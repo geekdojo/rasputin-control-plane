@@ -44,8 +44,12 @@ const (
 	// signinActionFailed is a fresh-sign-in action that ran and failed, or
 	// could not start (ERR-MESSAGE: not the sign-in's own failure).
 	signinActionFailed = launcherPath + "?signin=action-failed"
+	// signinStartPath starts a sign-in (Begin). A method's return whose
+	// code was refused because its identity session had already ended goes
+	// here, to sign in again (signinRestart, F-994-33).
+	signinStartPath = "/api/auth/signin"
 	// actionStartPath is where a prepared action's fresh sign-in starts.
-	actionStartPath = "/api/auth/signin?action="
+	actionStartPath = signinStartPath + "?action="
 	callbackPath    = "/api/auth/callback"
 )
 
@@ -436,10 +440,12 @@ type CallbackResult struct {
 }
 
 // refusal is one callback refusal: the class logged and where the browser
-// goes.
+// goes. restart marks a method's return that lost its identity session
+// (sessionEnded), which is logged as a restart, not a refusal.
 type refusal struct {
 	reason   string
 	location string
+	restart  bool
 }
 
 // Complete serves GET /api/auth/callback. The record is taken first, so it
@@ -457,7 +463,11 @@ func (s *SignIn) Complete(ctx context.Context, in CallbackInput) CallbackResult 
 	}
 	claims, ref := s.verify(ctx, rec, in.Query)
 	if ref != nil {
-		s.refused(ctx, ref.reason, claims.Subject)
+		if ref.restart {
+			s.restarted(ctx, rec)
+		} else {
+			s.refused(ctx, ref.reason, claims.Subject)
+		}
 		return CallbackResult{Status: http.StatusSeeOther, Location: ref.location}
 	}
 	p := Principal{Sub: claims.Subject, Name: claims.PreferredUsername, Roles: claims.Roles,
@@ -528,13 +538,23 @@ func (s *SignIn) verify(ctx context.Context, rec *pendingSignin, q url.Values) (
 	}
 	x := idclient.CodeExchange{Realm: s.d.Realm, ClientID: s.d.ClientID, Verifier: rec.verifier,
 		RedirectURI: s.redirectURI(), Forward: s.d.Door.SetForwarded}
-	raw, reason, err := exchangeReturn(ctx, q, s.d.Door.Issuer, x, s.d.Exchanger.ExchangeCode)
+	// refusedBy keeps the exchange's own error, which exchangeReturn drops
+	// for a refusal, so a method's invalid_grant can be told apart.
+	var refusedBy error
+	exchange := func(ctx context.Context, x idclient.CodeExchange) (secret.Value, error) {
+		raw, err := s.d.Exchanger.ExchangeCode(ctx, x)
+		refusedBy = err
+		return raw, err
+	}
+	raw, reason, err := exchangeReturn(ctx, q, s.d.Door.Issuer, x, exchange)
 	switch {
 	case reason == "code":
 		return idtoken.Claims{}, failed("state")
 	case reason == "exchange" && err != nil:
 		s.unavailable(ctx, kindOf(err))
 		return idtoken.Claims{}, &refusal{location: signinUnavailable}
+	case reason == "exchange" && sessionEnded(rec, refusedBy):
+		return idtoken.Claims{}, &refusal{reason: "session_ended", location: signinRestart, restart: true}
 	case reason != "":
 		return idtoken.Claims{}, failed(reason)
 	}
@@ -589,6 +609,36 @@ func exchangeReturn(ctx context.Context, q url.Values, issuer string, x idclient
 		return secret.Value{}, "exchange", err
 	}
 	return secret.Value{}, "exchange", nil
+}
+
+// signinRestart is where a method's return that lost its identity session
+// goes: a fresh, ordinary sign-in.
+const signinRestart = signinStartPath
+
+// sessionEnded reports whether a refused exchange is a method's return
+// whose identity session ended before the console exchanged its code
+// (F-994-33): the token endpoint answered invalid_grant, and the sign-in
+// added a sign-in method. Storing the method can complete a designation,
+// whose grant ends every identity session of the account before it gives
+// the role (register row C23), and that session is the one the code
+// belongs to. Only a method's return qualifies; the fresh sign-in it is
+// sent to is an ordinary one, so a second invalid_grant is a failure and
+// the restart never repeats.
+func sessionEnded(rec *pendingSignin, err error) bool {
+	if rec.action == nil || rec.action.method == "" {
+		return false
+	}
+	var ie *idclient.Error
+	return errors.As(err, &ie) && ie.OAuthError == "invalid_grant"
+}
+
+// restarted writes the INFO record of a method's return sent to sign in
+// again (sessionEnded): the method and the person it was started for.
+func (s *SignIn) restarted(ctx context.Context, rec *pendingSignin) {
+	s.log.LogAttrs(ctx, slog.LevelInfo,
+		"A sign-in that added a sign-in method ended before the console finished it, so the person is sent to sign in again.",
+		slog.String("event", "signin.restarted"), slog.String("reason", "session_ended"),
+		slog.String("method", string(rec.action.method)), slog.String("sub", rec.action.sub))
 }
 
 // runAction runs a fresh sign-in's action when the same person signed in
