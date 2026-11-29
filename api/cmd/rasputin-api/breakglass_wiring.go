@@ -63,6 +63,9 @@ type breakglassDeps struct {
 	mode   string
 	// run runs systemctl, to read whether a serial login getty runs.
 	run runFunc
+	// arch is the GOARCH this binary was built for; main sets it to
+	// runtime.GOARCH. amd64 offers no serial way (F-321-62).
+	arch string
 }
 
 // breakglassWiring is what wireBreakglass built: both nil when break-glass
@@ -89,7 +92,7 @@ func wireBreakglass(ctx context.Context, d breakglassDeps) (breakglassWiring, er
 		Busy: func(context.Context) (string, bool) { return "", false },
 		Facts: breakglass.Facts{ConsoleHost: d.host, PrimaryIP: d.primaryIP,
 			BMCHost: markerPresent(filepath.Join(d.dataDir, "bmc-host")), SerialLogin: serialLogin(d.run),
-			Arch: runtime.GOARCH},
+			Arch: d.arch},
 	}
 	// A nil *Monitor in the interface would read as a sign-in service.
 	if d.monitor != nil && d.restarter != nil {

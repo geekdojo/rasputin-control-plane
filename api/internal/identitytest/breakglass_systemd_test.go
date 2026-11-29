@@ -31,6 +31,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -822,12 +823,16 @@ func (bg *breakGlass) serialListed(step string) bool {
 	return false
 }
 
-// TC-321-77 (F-321-42, F-321-44): the real api lists the serial way exactly
-// while a serial getty runs under the runner's real systemd. The runner's
-// own serial gettys are stopped first, so the empty result is real, and
-// restarted at cleanup.
+// TC-321-77 (F-321-42, F-321-44, F-321-63): on arm64 the real api lists the
+// serial way exactly while a serial getty runs under the runner's real
+// systemd. On amd64 (F-321-62) it never lists it, even while the stand-in
+// runs, and logs no failed getty read. The api under test is built on the
+// runner as this test binary is (ci.yml), so runtime.GOARCH is its arch. The
+// runner's own serial gettys are stopped first, so the empty result is real,
+// and restarted at cleanup.
 func (bg *breakGlass) tcSerialWay() {
 	t, ctx := bg.t, bg.ctx
+	offered := runtime.GOARCH != "amd64"
 	run := bg.s.pair.run
 	stopped := bg.activeSerialGettys(ctx)
 	path := filepath.Join(unitDir, serialStandIn)
@@ -871,8 +876,12 @@ func (bg *breakGlass) tcSerialWay() {
 	if st, err := unitState(ctx, run, serialStandIn); err != nil || !strings.HasPrefix(st, "active/") {
 		t.Fatalf("TC-321-77: %s is %q (%v), want active", serialStandIn, st, err)
 	}
-	if !bg.serialListed("the stand-in running") {
-		t.Error("TC-321-77: the stand-in serial getty runs, yet the serial way is not listed")
+	if got := bg.serialListed("the stand-in running"); got != offered {
+		t.Errorf("TC-321-77: on %s with the stand-in serial getty running, the serial way listed = %v, want %v",
+			runtime.GOARCH, got, offered)
+	}
+	if !offered && bg.logHas("breakglass.serial_unread") {
+		t.Error("TC-321-77: on amd64 the api logged a failed serial getty read; it should read none")
 	}
 
 	if out, err := run(ctx, "systemctl", "stop", serialStandIn); err != nil {
