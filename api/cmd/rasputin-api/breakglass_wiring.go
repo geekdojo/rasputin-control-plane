@@ -88,7 +88,8 @@ func wireBreakglass(ctx context.Context, d breakglassDeps) (breakglassWiring, er
 		Now: time.Now, Rand: rand.Reader, IDs: rand.Text, Log: d.log, Alerts: d.alerts, Jobs: d.jobs,
 		Busy: func(context.Context) (string, bool) { return "", false },
 		Facts: breakglass.Facts{ConsoleHost: d.host, PrimaryIP: d.primaryIP,
-			BMCHost: markerPresent(filepath.Join(d.dataDir, "bmc-host")), SerialLogin: serialLogin(d.run)},
+			BMCHost: markerPresent(filepath.Join(d.dataDir, "bmc-host")), SerialLogin: serialLogin(d.run),
+			Arch: runtime.GOARCH},
 	}
 	// A nil *Monitor in the interface would read as a sign-in service.
 	if d.monitor != nil && d.restarter != nil {

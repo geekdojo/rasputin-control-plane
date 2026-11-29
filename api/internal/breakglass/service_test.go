@@ -100,6 +100,12 @@ type rig struct {
 
 func newRig(t *testing.T) *rig {
 	t.Helper()
+	return newRigOn(t, "arm64")
+}
+
+// newRigOn is a rig on the architecture arch (Facts.Arch).
+func newRigOn(t *testing.T, arch string) *rig {
+	t.Helper()
 	log, rec := logkittest.New()
 	r := &rig{alerts: &fakeAlerts{}, jobs: fakeJobs{}, identity: &fakeIdentity{st: identitystate.Failed},
 		clock: &clock{t: time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)}, rec: rec}
@@ -116,7 +122,8 @@ func newRig(t *testing.T) *rig {
 					return false, err
 				}
 				return r.serialOn, r.serialErr
-			}},
+			},
+			Arch: arch},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -169,7 +176,7 @@ func TestNew_RefusesAMissingCollaborator(t *testing.T) {
 		return Deps{Now: time.Now, Rand: rand.Reader, IDs: func() string { return "x" }, Log: slog.New(slog.DiscardHandler),
 			Alerts: &fakeAlerts{}, Jobs: fakeJobs{}, Busy: func(context.Context) (string, bool) { return "", false },
 			Facts: Facts{ConsoleHost: "h", PrimaryIP: func() net.IP { return nil }, BMCHost: func() bool { return false },
-				SerialLogin: func(context.Context) (bool, error) { return false, nil }}}
+				SerialLogin: func(context.Context) (bool, error) { return false, nil }, Arch: "arm64"}}
 	}
 	if _, err := New(good()); err != nil {
 		t.Fatalf("a complete Deps with no Identity: %v", err)
@@ -181,6 +188,8 @@ func TestNew_RefusesAMissingCollaborator(t *testing.T) {
 		"PrimaryIP": func(d *Deps) { d.Facts.PrimaryIP = nil }, "BMCHost": func(d *Deps) { d.Facts.BMCHost = nil },
 		// TC-321-74: the serial login fact is a collaborator too.
 		"SerialLogin": func(d *Deps) { d.Facts.SerialLogin = nil },
+		// F-321-62: so is the architecture.
+		"Arch": func(d *Deps) { d.Facts.Arch = "" },
 	} {
 		d := good()
 		edit(&d)
@@ -298,9 +307,13 @@ func TestAlerts_TC321_22(t *testing.T) {
 // the serial console only while the BMC-host marker is absent and a serial
 // login getty runs, and the ssh command; the state carries the sentence,
 // RESTART with enabled and a reason, and the session's jobs; a failed state
-// read keeps RESTART enabled; nothing else is ever listed.
+// read keeps RESTART enabled; nothing else is ever listed. F-321-62: an
+// amd64 control plane (the CWWK N100) has no reachable serial connector, so
+// it lists no serial way whatever the marker and getty say, and reads no
+// getty state, so it never WARNs breakglass.serial_unread.
 func TestStateAndWays_TC321_21(t *testing.T) {
 	r := newRig(t)
+	r64 := newRigOn(t, "amd64")
 	ids := func(w Ways) []string {
 		var out []string
 		for _, x := range w.Ways {
@@ -308,11 +321,12 @@ func TestStateAndWays_TC321_21(t *testing.T) {
 		}
 		return out
 	}
-	unread := func() []slog.Record { return r.events("breakglass.serial_unread", "") }
+	unread := func(r *rig) []slog.Record { return r.events("breakglass.serial_unread", "") }
 	cancelled, cancel := context.WithCancel(context.Background())
 	cancel()
 	for _, c := range []struct {
 		name      string
+		amd64     bool
 		marker    bool
 		on        bool
 		err       error
@@ -325,9 +339,16 @@ func TestStateAndWays_TC321_21(t *testing.T) {
 		{name: "marker present", marker: true, on: true, ctx: context.Background(), want: "screen,ssh"},
 		{name: "a failed read", on: true, err: errors.New("no bus"), ctx: context.Background(), want: "screen,ssh", calls: 1, wn: 1},
 		{name: "a cancelled context", on: true, ctx: cancelled, want: "screen,ssh", calls: 1, wn: 1},
+		{name: "amd64, marker absent, a getty running", amd64: true, on: true, ctx: context.Background(), want: "screen,ssh"},
+		{name: "amd64, marker present", amd64: true, marker: true, on: true, ctx: context.Background(), want: "screen,ssh"},
+		{name: "amd64, a failed read", amd64: true, on: true, err: errors.New("no bus"), ctx: context.Background(), want: "screen,ssh"},
 	} {
+		r := r
+		if c.amd64 {
+			r = r64
+		}
 		r.bmcHost, r.serialOn, r.serialErr, r.serialCalls = c.marker, c.on, c.err, 0
-		before := len(unread())
+		before := len(unread(r))
 		w := r.svc.Ways(c.ctx)
 		if got := strings.Join(ids(w), ","); got != c.want {
 			t.Errorf("%s: ways %s, want %s", c.name, got, c.want)
@@ -335,7 +356,7 @@ func TestStateAndWays_TC321_21(t *testing.T) {
 		if r.serialCalls != c.calls {
 			t.Errorf("%s: the serial login was read %d times, want %d", c.name, r.serialCalls, c.calls)
 		}
-		recs := unread()[before:]
+		recs := unread(r)[before:]
 		if len(recs) != c.wn {
 			t.Errorf("%s: %d breakglass.serial_unread records, want %d", c.name, len(recs), c.wn)
 		}
