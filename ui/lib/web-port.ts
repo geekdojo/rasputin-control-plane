@@ -38,3 +38,27 @@ export const WEB_PORT_EMPTY_ON_CREATE = 'Leave it empty if the app has no web pa
 
 /** On edit, an empty field keeps the stored port: no request removes one. */
 export const WEB_PORT_EMPTY_ON_EDIT = 'Leave it empty to keep the current port.';
+
+// The HTTPS box under the web-port field (geekdojo/geekdojo-brain#1153): the
+// app serves HTTPS on its web port, so the node's proxy dials it over TLS. It
+// is sent as the contract's `webTls`, and the api refuses it without a port.
+
+/** The box's label on both forms. */
+export const WEB_TLS_LABEL = 'THE APP SERVES HTTPS ON THIS PORT';
+
+/** What ticking the box means, on both forms. */
+export const WEB_TLS_MEANING =
+  "Tick this only if the app itself answers HTTPS on the web port. The node's proxy then connects to it over HTTPS on the node and does not check its certificate.";
+
+/**
+ * The `webTls` to send for the box.
+ *
+ *   - on create (`stored` absent): `true` when ticked, else undefined, so an
+ *     unticked box sends the same body as a form with no box;
+ *   - on edit: the value only when it differs from the app's stored `webTls`
+ *     (absent is false), else undefined, which keeps the stored value.
+ */
+export function webTlsValue(checked: boolean, stored?: boolean): boolean | undefined {
+  if (stored === undefined) return checked ? true : undefined;
+  return checked === stored ? undefined : checked;
+}

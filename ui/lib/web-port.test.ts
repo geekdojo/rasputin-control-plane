@@ -5,7 +5,7 @@
 
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
-import { webPortValue } from './web-port';
+import { webPortValue, webTlsValue } from './web-port';
 
 describe('webPortValue', () => {
   // TC-1090-01
@@ -51,5 +51,23 @@ describe('webPortValue', () => {
       assert.strictEqual(r, want);
       assert.ok(!JSON.stringify({ webPort: r }).includes('null'), `null on the wire for ${t}`);
     }
+  });
+});
+
+// geekdojo/geekdojo-brain#1153: the HTTPS box, turned into the contract's
+// webTls. Create sends only true; edit sends only a change.
+describe('webTlsValue', () => {
+  // TC-1153-21
+  test('on create, ticked is true and unticked sends nothing', () => {
+    assert.strictEqual(webTlsValue(true), true);
+    assert.strictEqual(webTlsValue(false), undefined);
+  });
+
+  // TC-1153-21
+  test('on edit, only a change from the stored value is sent', () => {
+    assert.strictEqual(webTlsValue(true, true), undefined);
+    assert.strictEqual(webTlsValue(false, true), false);
+    assert.strictEqual(webTlsValue(true, false), true);
+    assert.strictEqual(webTlsValue(false, false), undefined);
   });
 });

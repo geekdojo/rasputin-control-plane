@@ -380,7 +380,7 @@ func TestRelease_TC783_45_FailedJobLeavesTheRefForTheRetry(t *testing.T) {
 	a := composeNaming("x")
 	store, inv := seedComposeApp(t, id, a)
 	b := "services:\n  web:\n    image: me/web:2\n"
-	if err := store.EditCompose(ctx, id, ComposeHash(a), b, 0, time.Now().UTC()); err != nil {
+	if err := store.EditCompose(ctx, id, ComposeHash(a), b, 0, nil, time.Now().UTC()); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.RecordSecretRef(ctx, id, "x"); err != nil {

@@ -19,7 +19,7 @@ func TestStore_EditComposeWithAWebPort(t *testing.T) {
 	store, _ := seedCustomApp(t, "a")
 	now := time.Now().UTC()
 
-	if err := store.EditCompose(ctx, "a", ComposeHash(customV1), customV2, 9090, now); err != nil {
+	if err := store.EditCompose(ctx, "a", ComposeHash(customV1), customV2, 9090, nil, now); err != nil {
 		t.Fatalf("EditCompose with a port: %v", err)
 	}
 	got, _ := store.Get(ctx, "a")
@@ -28,7 +28,7 @@ func TestStore_EditComposeWithAWebPort(t *testing.T) {
 			got.ComposeYAML, got.PublishedPort, got.PreviousPublishedPort)
 	}
 
-	if err := store.EditCompose(ctx, "a", ComposeHash(customV2), customV1, 0, now); err != nil {
+	if err := store.EditCompose(ctx, "a", ComposeHash(customV2), customV1, 0, nil, now); err != nil {
 		t.Fatalf("EditCompose with no port: %v", err)
 	}
 	got, _ = store.Get(ctx, "a")
@@ -48,20 +48,20 @@ func TestStore_SetCustomWebPort(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A retained previous record, so "left alone" is about real values.
-	if err := store.EditCompose(ctx, "a", ComposeHash(customV1), customV2, 0, time.Now().UTC()); err != nil {
+	if err := store.EditCompose(ctx, "a", ComposeHash(customV1), customV2, 0, nil, time.Now().UTC()); err != nil {
 		t.Fatal(err)
 	}
 	before, _ := store.Get(ctx, "a")
 	catBefore, _ := store.Get(ctx, "cat")
 	later := before.UpdatedAt.Add(time.Minute)
 
-	if err := store.SetCustomWebPort(ctx, "cat", catBefore.ComposeSHA256, 9090, later); !errors.Is(err, ErrEditCatalogApp) {
+	if err := store.SetCustomWebPort(ctx, "cat", catBefore.ComposeSHA256, 9090, nil, later); !errors.Is(err, ErrEditCatalogApp) {
 		t.Errorf("catalog app: want ErrEditCatalogApp, got %v", err)
 	}
-	if err := store.SetCustomWebPort(ctx, "a", ComposeHash(customV1), 9090, later); !errors.Is(err, ErrComposeChanged) {
+	if err := store.SetCustomWebPort(ctx, "a", ComposeHash(customV1), 9090, nil, later); !errors.Is(err, ErrComposeChanged) {
 		t.Errorf("stale hash: want ErrComposeChanged, got %v", err)
 	}
-	if err := store.SetCustomWebPort(ctx, "ghost", ComposeHash(customV2), 9090, later); !errors.Is(err, sql.ErrNoRows) {
+	if err := store.SetCustomWebPort(ctx, "ghost", ComposeHash(customV2), 9090, nil, later); !errors.Is(err, sql.ErrNoRows) {
 		t.Errorf("unknown id: want sql.ErrNoRows, got %v", err)
 	}
 	if after, _ := store.Get(ctx, "a"); sameRecord(before, after) != "" || !after.UpdatedAt.Equal(before.UpdatedAt) {
@@ -71,7 +71,7 @@ func TestStore_SetCustomWebPort(t *testing.T) {
 		t.Errorf("a refused write changed the catalog app (%s)", sameRecord(catBefore, after))
 	}
 
-	if err := store.SetCustomWebPort(ctx, "a", before.ComposeSHA256, 9090, later); err != nil {
+	if err := store.SetCustomWebPort(ctx, "a", before.ComposeSHA256, 9090, nil, later); err != nil {
 		t.Fatalf("SetCustomWebPort: %v", err)
 	}
 	after, _ := store.Get(ctx, "a")

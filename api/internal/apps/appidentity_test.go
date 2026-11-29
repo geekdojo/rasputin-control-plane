@@ -292,7 +292,7 @@ func TestAppIdentity_CustomAppIsNeverGranted(t *testing.T) {
 	}
 	receiveWithin(t, deploys, "the deploy never reached the agent")
 
-	if err := store.EditCompose(ctx, testAppID, ComposeHash(customV1), customV2, 0, time.Now().UTC()); err != nil {
+	if err := store.EditCompose(ctx, testAppID, ComposeHash(customV1), customV2, 0, nil, time.Now().UTC()); err != nil {
 		t.Fatal(err)
 	}
 	r := runWorkflow(t, wf(t)(RevertWorkflow(store, inv, nc, nil, testSource(t), identity)), nc, revertSpec(testAppID, customV1), "job-test")

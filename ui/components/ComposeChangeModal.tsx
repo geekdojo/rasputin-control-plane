@@ -28,7 +28,15 @@ import {
 import { TIER_COPY, coLocatedSecretsWarning, grantLabel } from '../lib/privilege';
 import type { App, AppVolumesResponse, DroppedVolume } from '../lib/types';
 import { deleteWarning } from '../lib/volumes';
-import { WEB_PORT_EMPTY_ON_EDIT, WEB_PORT_LABEL, WEB_PORT_MEANING, webPortValue } from '../lib/web-port';
+import {
+  WEB_PORT_EMPTY_ON_EDIT,
+  WEB_PORT_LABEL,
+  WEB_PORT_MEANING,
+  WEB_TLS_LABEL,
+  WEB_TLS_MEANING,
+  webPortValue,
+  webTlsValue,
+} from '../lib/web-port';
 import { Btn, DIM, FG, HAIR_SOFT, Input, Textarea } from './kit';
 import { ModalPortal, useModalChrome } from './modal';
 import { ACCENT, MONO } from './ui-theme';
@@ -87,11 +95,14 @@ export function ComposeChangeModal({ app, kind, onFinished, onClose }: ComposeCh
   const { initialFocusRef } = useModalChrome({ open: true, onClose });
   const editorId = useId();
   const portId = useId();
+  const webTlsId = useId();
   const [volumes, setVolumes] = useState<AppVolumesResponse | null>(null);
   // The github.com repo catalog releases come from, for the warning's link.
   const [sourceRepo, setSourceRepo] = useState<string | undefined>(undefined);
   const [draft, setDraft] = useState<string>(kind === 'edit' ? app.composeYaml : '');
   const [portDraft, setPortDraft] = useState<string>(app.publishedPort === undefined ? '' : String(app.publishedPort));
+  // Starts from the stored flag, and is sent only when changed (#1153).
+  const [webTlsDraft, setWebTlsDraft] = useState<boolean>(app.webTls === true);
   // The body of the change that was refused, held only so the resubmit can
   // send the same thing again.
   const [refusedBody, setRefusedBody] = useState<ComposeChangeBody | null>(null);
@@ -178,7 +189,14 @@ export function ComposeChangeModal({ app, kind, onFinished, onClose }: ComposeCh
   function confirm() {
     let body: ComposeChangeBody;
     try {
-      body = bodyFor(kind, app, draft, consentedTier(raise, consented), webPortValue(portDraft));
+      body = bodyFor(
+        kind,
+        app,
+        draft,
+        consentedTier(raise, consented),
+        webPortValue(portDraft),
+        webTlsValue(webTlsDraft, app.webTls === true),
+      );
     } catch (e: unknown) {
       setError(String(e instanceof Error ? e.message : e));
       return;
@@ -289,6 +307,22 @@ export function ComposeChangeModal({ app, kind, onFinished, onClose }: ComposeCh
             <p style={{ color: DIM, fontSize: 9, fontFamily: MONO, margin: '6px 0 0', lineHeight: 1.5 }}>
               {WEB_PORT_MEANING} {WEB_PORT_EMPTY_ON_EDIT}
             </p>
+            <label
+              htmlFor={webTlsId}
+              style={{ display: 'flex', alignItems: 'flex-start', gap: 8, margin: '10px 0 0', cursor: 'pointer', color: FG, fontSize: 10, fontFamily: MONO, lineHeight: 1.6 }}
+            >
+              <input
+                id={webTlsId}
+                type="checkbox"
+                checked={webTlsDraft}
+                onChange={(e) => setWebTlsDraft(e.target.checked)}
+                disabled={busy}
+                aria-label="The app serves HTTPS on its web port"
+                style={{ marginTop: 3 }}
+              />
+              <span>{WEB_TLS_LABEL}</span>
+            </label>
+            <p style={{ color: DIM, fontSize: 9, fontFamily: MONO, margin: '6px 0 0', lineHeight: 1.5 }}>{WEB_TLS_MEANING}</p>
           </div>
         )}
 

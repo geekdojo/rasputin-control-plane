@@ -35,6 +35,8 @@ type webPortFixture struct {
 	deploys <-chan proto.AppDeployCmd
 	// leaves is every AppLeafCmd the node received.
 	leaves chan proto.AppLeafCmd
+	// rotate is the leaf rotator the sagas were registered over.
+	rotate apps.LeafRotator
 }
 
 func newWebPortFixture(t *testing.T) *webPortFixture {
@@ -80,7 +82,7 @@ func newWebPortFixture(t *testing.T) *webPortFixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = sub.Unsubscribe() })
-	return &webPortFixture{apiFixture: f, cookie: cookie, deploys: deploys, leaves: leaves}
+	return &webPortFixture{apiFixture: f, cookie: cookie, deploys: deploys, leaves: leaves, rotate: rotate}
 }
 
 // seedCustom is a custom app on n1 running compose with port (0 = none), as
@@ -223,7 +225,7 @@ func assertWebPortRefusal(t *testing.T, f *apiFixture, w interface {
 		t.Errorf("record route=%q code=%q, want %q and %q", keys["route"], keys["code"], route, code)
 	}
 	switch keys["cause"] {
-	case "type", "range", "compose_absent", "bind", "yaml":
+	case "type", "range", "compose_absent", "bind", "yaml", "port_absent":
 	default:
 		t.Errorf("record cause = %q, want a fixed cause", keys["cause"])
 	}
@@ -390,7 +392,7 @@ func TestPutCompose_NewComposeKeepsThePort(t *testing.T) {
 func TestPutCompose_PortOnlyEdit(t *testing.T) {
 	f := newWebPortFixture(t)
 	f.seedCustom(t, webPortAppID, customOld, 7070)
-	if err := f.appsStore.EditCompose(f.ctx, webPortAppID, apps.ComposeHash(customOld), customNew, 8080, time.Now().UTC()); err != nil {
+	if err := f.appsStore.EditCompose(f.ctx, webPortAppID, apps.ComposeHash(customOld), customNew, 8080, nil, time.Now().UTC()); err != nil {
 		t.Fatal(err)
 	}
 	before := f.row(t, webPortAppID)

@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"context"
 	"encoding/json"
 	"log"
 
@@ -13,9 +14,13 @@ import (
 // Register only on roles that accept apps (proto.AcceptsApps, compute);
 // StartNodeProxy does this. Returns the subscription so the caller can
 // unsubscribe at shutdown.
-func RegisterHandlers(nc *nats.Conn, nodeID string, store *LeafStore, reconcile func() error) (*nats.Subscription, error) {
+//
+// probe checks a route whose upstream is declared HTTPS after its leaf is
+// installed, and its answer rides the ack as UpstreamDetail
+// (geekdojo/geekdojo-brain#1153). A nil probe never probes.
+func RegisterHandlers(nc *nats.Conn, nodeID string, store *LeafStore, reconcile func() error, probe UpstreamProbe) (*nats.Subscription, error) {
 	subj := proto.AppLeafSubject(nodeID)
-	sub, err := nc.Subscribe(subj, func(m *nats.Msg) { handleLeaf(store, reconcile, m) })
+	sub, err := nc.Subscribe(subj, func(m *nats.Msg) { handleLeaf(store, reconcile, probe, m) })
 	if err != nil {
 		return nil, err
 	}
@@ -23,7 +28,7 @@ func RegisterHandlers(nc *nats.Conn, nodeID string, store *LeafStore, reconcile 
 	return sub, nil
 }
 
-func handleLeaf(store *LeafStore, reconcile func() error, m *nats.Msg) {
+func handleLeaf(store *LeafStore, reconcile func() error, probe UpstreamProbe, m *nats.Msg) {
 	var cmd proto.AppLeafCmd
 	if err := json.Unmarshal(m.Data, &cmd); err != nil {
 		bus.Respond(m, proto.AppLeafAck{OK: false, Detail: "bad cmd"})
@@ -62,7 +67,14 @@ func handleLeaf(store *LeafStore, reconcile func() error, m *nats.Msg) {
 	// a failure (e.g. Caddy not up yet) is logged, and startup + the next leaf
 	// change re-reconcile — never fail the delivery on a transient proxy issue.
 	reconcileBestEffort(reconcile, cmd.AppID)
-	bus.Respond(m, proto.AppLeafAck{OK: true})
+	ack := proto.AppLeafAck{OK: true}
+	if probe != nil && cmd.UpstreamTLS && cmd.UpstreamPort > 0 {
+		ack.UpstreamDetail = probe(context.Background(), cmd.UpstreamPort)
+		if ack.UpstreamDetail != "" {
+			log.Printf("rasputin-agent: app.leaf %s: upstream port %d: %s", cmd.AppID, cmd.UpstreamPort, ack.UpstreamDetail)
+		}
+	}
+	bus.Respond(m, ack)
 }
 
 func reconcileBestEffort(reconcile func() error, appID string) {

@@ -54,7 +54,7 @@ func TestProvisionAppLeaf_DeployPersistsSoTheSweepDoesNotReMint(t *testing.T) {
 	app := &App{ID: "a", Name: "jellyfin", TargetNode: "n", PublishedPort: 8096, ExposeLAN: true}
 
 	// 1. The deploy saga's leaf provisioning.
-	ok, detail := provisionAppLeaf(ctx, nc, rotate, app)
+	ok, detail, _ := provisionAppLeaf(ctx, nc, rotate, app)
 	if !ok {
 		t.Fatalf("deploy leaf provisioning failed: %s", detail)
 	}
@@ -108,7 +108,7 @@ func TestProvisionAppLeaf_RejectedLeafIsNotPersisted(t *testing.T) {
 	defer sub.Unsubscribe()
 
 	app := &App{ID: "a", Name: "jellyfin", TargetNode: "n", PublishedPort: 8096, ExposeLAN: true}
-	if ok, _ := provisionAppLeaf(ctx, nc, rotate, app); ok {
+	if ok, _, _ := provisionAppLeaf(ctx, nc, rotate, app); ok {
 		t.Fatal("a refused leaf must not report the app as routed")
 	}
 	if _, err := os.Stat(tlsca.LeafPathsIn(filepath.Join(leafRoot, "a")).CertPath); !os.IsNotExist(err) {

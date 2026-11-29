@@ -90,7 +90,9 @@ export type ComposeChangeBody =
   | { source: 'catalog'; acceptPrivilegeTier?: PrivilegeTier; deleteVolumes?: string[] }
   // webPort: the port on the node the compose publishes for the app's web
   // page (#1089, #1090). Absent: the app's stored port is kept.
-  | { composeYaml: string; webPort?: number | string; deleteVolumes?: string[] }
+  // webTls: the app serves HTTPS on that port (#1153). Absent: the stored
+  // value is kept.
+  | { composeYaml: string; webPort?: number | string; webTls?: boolean; deleteVolumes?: string[] }
   | { sha256: string; deleteVolumes?: string[] };
 
 // ----- which actions an app offers ------------------------------------------
@@ -151,11 +153,14 @@ export function upgradeBody(acceptPrivilegeTier?: PrivilegeTier): ComposeChangeB
 }
 
 /**
- * The edit body. `webPort` is sent only when defined: an absent key keeps the
- * app's stored port, and no request removes one.
+ * The edit body. `webPort` and `webTls` are each sent only when defined: an
+ * absent key keeps the app's stored value, and no request removes a port.
  */
-export function editBody(composeYaml: string, webPort?: number | string): ComposeChangeBody {
-  return webPort === undefined ? { composeYaml } : { composeYaml, webPort };
+export function editBody(composeYaml: string, webPort?: number | string, webTls?: boolean): ComposeChangeBody {
+  const body: { composeYaml: string; webPort?: number | string; webTls?: boolean } = { composeYaml };
+  if (webPort !== undefined) body.webPort = webPort;
+  if (webTls !== undefined) body.webTls = webTls;
+  return body;
 }
 
 /** The re-apply body. Throws when the app has no previous compose to name. */
@@ -168,7 +173,8 @@ export function revertBody(app: Pick<App, 'revertAvailable' | 'previousComposeSh
 
 /**
  * The body for a change of `kind`, for the app as the page last read it.
- * `acceptPrivilegeTier` applies to an upgrade only, `webPort` to an edit only.
+ * `acceptPrivilegeTier` applies to an upgrade only, `webPort` and `webTls` to
+ * an edit only.
  */
 export function bodyFor(
   kind: ComposeChangeKind,
@@ -176,12 +182,13 @@ export function bodyFor(
   composeYaml?: string,
   acceptPrivilegeTier?: PrivilegeTier,
   webPort?: number | string,
+  webTls?: boolean,
 ): ComposeChangeBody {
   switch (kind) {
     case 'upgrade':
       return upgradeBody(acceptPrivilegeTier);
     case 'edit':
-      return editBody(composeYaml ?? '', webPort);
+      return editBody(composeYaml ?? '', webPort, webTls);
     case 'revert':
       return revertBody(app);
   }
@@ -202,11 +209,10 @@ export function withDeleteVolumes(body: ComposeChangeBody, names: readonly strin
       ? { source: body.source, acceptPrivilegeTier: body.acceptPrivilegeTier, deleteVolumes }
       : { source: body.source, deleteVolumes };
   }
-  // The port the owner typed rides along too, or the redeploy would skip it.
+  // The port and HTTPS flag the owner set ride along too, or the redeploy
+  // would skip them (F-1153-02).
   if ('composeYaml' in body) {
-    return body.webPort === undefined
-      ? { composeYaml: body.composeYaml, deleteVolumes }
-      : { composeYaml: body.composeYaml, webPort: body.webPort, deleteVolumes };
+    return { ...editBody(body.composeYaml, body.webPort, body.webTls), deleteVolumes };
   }
   return { sha256: body.sha256, deleteVolumes };
 }

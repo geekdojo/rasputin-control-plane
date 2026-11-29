@@ -23,6 +23,11 @@ const (
 	// msgWebPortComposeUnreadable answers a compose that is not YAML or not a
 	// compose's shape while a web port is in effect (F-1091-01).
 	msgWebPortComposeUnreadable = "The Compose file could not be read, so the web port it publishes cannot be checked."
+	// The web-TLS refusals (geekdojo/geekdojo-brain#1153): "webTls" says the
+	// app serves HTTPS on its web port.
+	msgWebTLSInvalid        = `Whether the app serves HTTPS on its web port must be true or false.`
+	msgWebTLSWithoutPort    = "The app can serve HTTPS only on a web port, so set a web port to turn on HTTPS for it."
+	msgWebTLSWithoutCompose = `HTTPS for the web port is set only with a custom compose, so "webTls" goes only beside "composeYaml".`
 )
 
 // maxWebPort is the highest TCP port.
@@ -40,12 +45,24 @@ func parseWebPort(raw *int) (int, bool) {
 	return *raw, true
 }
 
-// isWebPortTypeError reports whether a body failed to decode because its
-// "webPort" is not a JSON integer: a string, a fraction, 8080.0, a boolean or
-// an object.
-func isWebPortTypeError(err error) bool {
+// parseWebTLS reads a decoded "webTls" beside portInEffect, the web port the
+// app will be served on (geekdojo/geekdojo-brain#1153). nil or false is
+// always accepted; true is accepted only with a web port in effect, since
+// HTTPS is a property of that port. The value is returned as given, so nil
+// still means "not declared".
+func parseWebTLS(raw *bool, portInEffect int) (*bool, bool) {
+	if raw != nil && *raw && portInEffect == 0 {
+		return nil, false
+	}
+	return raw, true
+}
+
+// isFieldTypeError reports whether a body failed to decode because field has
+// the wrong JSON type: for "webPort" a string, a fraction, 8080.0, a boolean
+// or an object; for "webTls" anything but true, false or null.
+func isFieldTypeError(err error, field string) bool {
 	var te *json.UnmarshalTypeError
-	return errors.As(err, &te) && te.Field == "webPort"
+	return errors.As(err, &te) && te.Field == field
 }
 
 // refuseWebPortPublish answers a coded 400, and reports true, when compose

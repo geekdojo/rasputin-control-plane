@@ -276,7 +276,11 @@ var ErrEditCatalogApp = errors.New(`this app was installed from the catalog, so 
 // the web port in effect on loopback (CheckWebPortPublish,
 // geekdojo/geekdojo-brain#1091), as at custom create; nothing else in it is
 // judged (ADR-0006 D12).
-func (s *Store) EditCompose(ctx context.Context, id, fromHash, composeYAML string, webPort int, now time.Time) error {
+//
+// webTLS is the owner's declaration that the app serves HTTPS on its web port
+// (geekdojo/geekdojo-brain#1153): nil keeps the stored web_tls, which the
+// previous record retains either way.
+func (s *Store) EditCompose(ctx context.Context, id, fromHash, composeYAML string, webPort int, webTLS *bool, now time.Time) error {
 	res, err := s.db.ExecContext(ctx, `
         UPDATE apps SET previous_compose_yaml = compose_yaml,
                         previous_compose_catalog_version = compose_catalog_version,
@@ -286,30 +290,34 @@ func (s *Store) EditCompose(ctx context.Context, id, fromHash, composeYAML strin
                         previous_operator_secrets = operator_secrets,
                         compose_yaml = ?, compose_sha256 = ?, compose_catalog_version = 0, privilege_tier = '',
                         published_port = CASE WHEN ? > 0 THEN ? ELSE published_port END,
+                        web_tls = COALESCE(?, web_tls),
                         operator_secrets = '', updated_at = ?
         WHERE id = ? AND compose_sha256 = ? AND source_tile = ''`,
-		composeYAML, ComposeHash(composeYAML), webPort, webPort, ms(now), id, fromHash)
+		composeYAML, ComposeHash(composeYAML), webPort, webPort, webTLS, ms(now), id, fromHash)
 	if err != nil {
 		return err
 	}
 	return s.customWriteOutcome(ctx, res, id)
 }
 
-// SetCustomWebPort sets a custom app's web port without changing its compose:
-// the port-only edit (geekdojo/geekdojo-brain#1089), an owner declaring a
-// different port beside the compose the app already runs. Only published_port
-// and updated_at change. The previous record is left alone, since the compose
-// it was retained beside has not been replaced.
+// SetCustomWebPort sets a custom app's web port, its web TLS, or both, without
+// changing its compose: the port-only or TLS-only edit
+// (geekdojo/geekdojo-brain#1089, #1153), an owner declaring a different port
+// or HTTPS flag beside the compose the app already runs. port 0 keeps the
+// stored port, and a nil webTLS keeps the stored flag. Only published_port,
+// web_tls and updated_at change. The previous record is left alone, since the
+// compose it was retained beside has not been replaced.
 //
 // Conditional twice, as EditCompose is: fromHash is the compose_sha256 the
 // caller read, and the row must have no source_tile. An unknown id is
 // sql.ErrNoRows, a catalog app is ErrEditCatalogApp, a stale hash is
 // ErrComposeChanged.
-func (s *Store) SetCustomWebPort(ctx context.Context, id, fromHash string, port int, now time.Time) error {
+func (s *Store) SetCustomWebPort(ctx context.Context, id, fromHash string, port int, webTLS *bool, now time.Time) error {
 	res, err := s.db.ExecContext(ctx, `
-        UPDATE apps SET published_port = ?, updated_at = ?
+        UPDATE apps SET published_port = CASE WHEN ? > 0 THEN ? ELSE published_port END,
+                        web_tls = COALESCE(?, web_tls), updated_at = ?
         WHERE id = ? AND compose_sha256 = ? AND source_tile = ''`,
-		port, ms(now), id, fromHash)
+		port, port, webTLS, ms(now), id, fromHash)
 	if err != nil {
 		return err
 	}
@@ -484,6 +492,26 @@ func (s *Store) RecordStatus(ctx context.Context, appID string, status proto.App
 		return sql.ErrNoRows
 	}
 	return nil
+}
+
+// NoteStatusDetail sets an app's last_detail without changing its status, and
+// only while its last_status is still status: a reason that explains the
+// current status (geekdojo/geekdojo-brain#1153, why a running app's HTTPS
+// name is not served) must not land on a row that has moved on. It reports
+// whether the row was written; an unknown id, or a status that no longer
+// matches, is (false, nil). last_status_at is left alone, as the status did
+// not change.
+func (s *Store) NoteStatusDetail(ctx context.Context, id string, status proto.AppStatus, detail string, now time.Time) (bool, error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE apps SET last_detail = ?, updated_at = ? WHERE id = ? AND last_status = ?`,
+		detail, ms(now), id, string(status))
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
 }
 
 func joinCols(cols []string) string {

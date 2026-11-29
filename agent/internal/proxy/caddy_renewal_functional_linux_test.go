@@ -91,7 +91,7 @@ func TestCaddyServesRenewedLeaf_RealCaddy(t *testing.T) {
 	r.legacyAdmin = ""
 
 	nc := startNATS(t)
-	sub, err := RegisterHandlers(nc, nodeID, store, r.Reconcile)
+	sub, err := RegisterHandlers(nc, nodeID, store, r.Reconcile, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

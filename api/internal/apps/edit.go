@@ -46,6 +46,10 @@ type HeldEdit struct {
 	// WebPort is the custom app's web port, 1-65535, or 0 when the owner
 	// declared none, which leaves the stored port as it is.
 	WebPort int
+	// WebTLS is the owner's declaration that the app serves HTTPS on its web
+	// port (geekdojo/geekdojo-brain#1153); nil when none was declared, which
+	// leaves the stored web_tls as it is.
+	WebTLS *bool
 }
 
 func NewComposeStash() *ComposeStash {
@@ -229,15 +233,26 @@ func editPersist(store *Store, inv *inventory.Store, nc *nats.Conn, stash *Compo
 			return abandon(fmt.Errorf("compose edit not applied: the compose held for this job is not the one pulled, and nothing on the node was changed: %w", ErrComposeChanged))
 		}
 		if app.ComposeSHA256 == toHash {
-			if held.WebPort != 0 && held.WebPort != app.PublishedPort {
-				// A port-only edit (geekdojo/geekdojo-brain#1089): the handler
-				// starts a job for the installed compose only when the owner
-				// declared a different web port beside it.
-				if err := store.SetCustomWebPort(sc.Ctx, app.ID, app.ComposeSHA256, held.WebPort, time.Now().UTC()); err != nil {
+			portChanged := held.WebPort != 0 && held.WebPort != app.PublishedPort
+			tlsChanged := held.WebTLS != nil && *held.WebTLS != app.WebTLS
+			if portChanged || tlsChanged {
+				// A port-only or TLS-only edit (geekdojo/geekdojo-brain#1089,
+				// #1153): the handler starts a job for the installed compose
+				// only when the owner declared a different web port or web TLS
+				// beside it.
+				if err := store.SetCustomWebPort(sc.Ctx, app.ID, app.ComposeSHA256, held.WebPort, held.WebTLS, time.Now().UTC()); err != nil {
 					return abandon(editWriteError("set web port", err))
 				}
-				sc.Log("info", fmt.Sprintf("web port set to %d (was %d)", held.WebPort, app.PublishedPort))
-				return json.Marshal(map[string]any{"appId": app.ID, "persisted": true, "composeSha256": toHash, "webPort": held.WebPort})
+				result := map[string]any{"appId": app.ID, "persisted": true, "composeSha256": toHash}
+				if portChanged {
+					sc.Log("info", fmt.Sprintf("web port set to %d (was %d)", held.WebPort, app.PublishedPort))
+					result["webPort"] = held.WebPort
+				}
+				if held.WebTLS != nil {
+					sc.Log("info", fmt.Sprintf("web TLS set to %t (was %t)", *held.WebTLS, app.WebTLS))
+					result["webTls"] = *held.WebTLS
+				}
+				return json.Marshal(result)
 			}
 			// The handler answers a compose that is already installed with a
 			// no-op and starts no job, so another job installed it during the
@@ -245,7 +260,7 @@ func editPersist(store *Store, inv *inventory.Store, nc *nats.Conn, stash *Compo
 			sc.Log("info", "the row already holds the submitted compose; deploying it")
 			return json.Marshal(map[string]any{"appId": app.ID, "persisted": false, "composeSha256": toHash})
 		}
-		if err := store.EditCompose(sc.Ctx, app.ID, app.ComposeSHA256, held.ComposeYAML, held.WebPort, time.Now().UTC()); err != nil {
+		if err := store.EditCompose(sc.Ctx, app.ID, app.ComposeSHA256, held.ComposeYAML, held.WebPort, held.WebTLS, time.Now().UTC()); err != nil {
 			return abandon(editWriteError("persist compose", err))
 		}
 		sc.Log("info", fmt.Sprintf("compose replaced (%.12s → %.12s)", app.ComposeSHA256, toHash))
@@ -254,6 +269,9 @@ func editPersist(store *Store, inv *inventory.Store, nc *nats.Conn, stash *Compo
 		}
 		if held.WebPort != 0 {
 			result["webPort"] = held.WebPort
+		}
+		if held.WebTLS != nil {
+			result["webTls"] = *held.WebTLS
 		}
 		return json.Marshal(result)
 	}

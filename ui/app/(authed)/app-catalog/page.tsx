@@ -1,7 +1,7 @@
 'use client';
 
 import { ExternalLink, FilePlus2, HardDrive, RefreshCw, Search, ShieldAlert, Store, UploadCloud } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import {
   CREATE_APP_FAILED,
   createApp,
@@ -25,7 +25,15 @@ import type { App, CatalogCollection, CatalogStatus, CatalogTile, Node } from '.
 import { coLocatedSecretsWarning, grantLabel, isRoutine, TIER_COPY, tierOf } from '../../../lib/privilege';
 import { appAccess } from '../../../lib/appurl';
 import { defaultDeployTarget, deployTargetLabel, offMeshTargetWarning } from '../../../lib/deploy-target';
-import { WEB_PORT_EMPTY_ON_CREATE, WEB_PORT_LABEL, WEB_PORT_MEANING, webPortValue } from '../../../lib/web-port';
+import {
+  WEB_PORT_EMPTY_ON_CREATE,
+  WEB_PORT_LABEL,
+  WEB_PORT_MEANING,
+  WEB_TLS_LABEL,
+  WEB_TLS_MEANING,
+  webPortValue,
+  webTlsValue,
+} from '../../../lib/web-port';
 import {
   backupsConfigured,
   criticalVolumes,
@@ -1060,6 +1068,8 @@ function CustomDrawer({ deployTargets, clusterId, onClose }: { deployTargets: No
   const [targetNode, setTargetNode] = useState('');
   const [composeYaml, setComposeYaml] = useState('');
   const [port, setPort] = useState('');
+  const [webTls, setWebTls] = useState(false);
+  const webTlsId = useId();
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [installed, setInstalled] = useState<App | null>(null);
@@ -1078,7 +1088,9 @@ function CustomDrawer({ deployTargets, clusterId, onClose }: { deployTargets: No
     setBusy(true);
     setErr(null);
     try {
-      setInstalled(await createApp({ name, targetNode: selectedTarget, composeYaml, webPort: webPortValue(port) }));
+      setInstalled(
+        await createApp({ name, targetNode: selectedTarget, composeYaml, webPort: webPortValue(port), webTls: webTlsValue(webTls) }),
+      );
     } catch (e) {
       // The api's own sentence, never the request URL and status (ERR-MESSAGE).
       setErr(errorSentence(e, CREATE_APP_FAILED));
@@ -1146,6 +1158,18 @@ function CustomDrawer({ deployTargets, clusterId, onClose }: { deployTargets: No
               <Hint style={{ marginTop: 6 }}>
                 Optional. {WEB_PORT_MEANING} {WEB_PORT_EMPTY_ON_CREATE}
               </Hint>
+              <label htmlFor={webTlsId} style={{ display: 'flex', alignItems: 'flex-start', gap: 8, marginTop: 8, cursor: 'pointer' }}>
+                <input
+                  id={webTlsId}
+                  type="checkbox"
+                  checked={webTls}
+                  onChange={(e) => setWebTls(e.target.checked)}
+                  aria-label="The app serves HTTPS on its web port"
+                  style={{ marginTop: 1 }}
+                />
+                <span style={{ color: FG, fontSize: 10, lineHeight: 1.5 }}>{WEB_TLS_LABEL}</span>
+              </label>
+              <Hint style={{ marginTop: 6 }}>{WEB_TLS_MEANING}</Hint>
             </div>
             <div>
               <SectionLabel>COMPOSE</SectionLabel>

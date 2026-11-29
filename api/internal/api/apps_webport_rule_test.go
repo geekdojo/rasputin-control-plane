@@ -233,7 +233,7 @@ func TestPutCompose_CatalogAppConflictsFirst(t *testing.T) {
 func TestPutCompose_RevertIsNotRechecked(t *testing.T) {
 	f := newWebPortFixture(t)
 	f.seedCustom(t, webPortAppID, everyInterface8080, 8080)
-	if err := f.appsStore.EditCompose(f.ctx, webPortAppID, apps.ComposeHash(everyInterface8080), loopback8080, 8080, time.Now().UTC()); err != nil {
+	if err := f.appsStore.EditCompose(f.ctx, webPortAppID, apps.ComposeHash(everyInterface8080), loopback8080, 8080, nil, time.Now().UTC()); err != nil {
 		t.Fatal(err)
 	}
 	f.put(t, webPortAppID, shaBody(everyInterface8080), http.StatusAccepted)

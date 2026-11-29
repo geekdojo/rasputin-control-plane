@@ -90,6 +90,15 @@ const (
 	// its compose is not YAML or not a compose's shape, so the publish
 	// cannot be checked.
 	codeWebPortComposeUnreadable = "web_port_compose_unreadable"
+	// codeWebTLSInvalid: a custom app's "webTls" is not true, false or null
+	// (geekdojo/geekdojo-brain#1153).
+	codeWebTLSInvalid = "web_tls_invalid"
+	// codeWebTLSWithoutPort: "webTls" is true and the app has no web port in
+	// effect, declared or stored, for HTTPS to be served on.
+	codeWebTLSWithoutPort = "web_tls_without_port"
+	// codeWebTLSWithoutCompose: PUT /api/apps/{id}/compose carried "webTls"
+	// without "composeYaml", the only variant it goes beside.
+	codeWebTLSWithoutCompose = "web_tls_without_compose"
 	// codeAppNameReserved: an app name is a label the sign-in doors keep for
 	// themselves (proto.IsReservedLabel), so no app was created
 	// (geekdojo/geekdojo-brain#983).

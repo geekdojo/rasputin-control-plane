@@ -47,7 +47,7 @@ func requestLeaf(t *testing.T, nc *nats.Conn, nodeID string, cmd proto.AppLeafCm
 func TestHandler_DeliverThenRemove(t *testing.T) {
 	nc := startNATS(t)
 	store := NewLeafStore(t.TempDir())
-	sub, err := RegisterHandlers(nc, "node-1", store, nil)
+	sub, err := RegisterHandlers(nc, "node-1", store, nil, nil)
 	if err != nil {
 		t.Fatalf("RegisterHandlers: %v", err)
 	}
