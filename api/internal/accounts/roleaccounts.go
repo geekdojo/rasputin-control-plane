@@ -10,9 +10,6 @@ import (
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/markers"
 )
 
-// typeRecoveryCodes is Keycloak 26.8.2's recovery-codes credential type.
-const typeRecoveryCodes = "recovery-authn-codes"
-
 // RoleAccounts is authz.RoleAccounts over Users: what the guard reads to
 // decide a disable or a delete, and what the designated-role grant reads to
 // decide C29. Facts carries the subject, the sign-in name, the console
@@ -57,7 +54,7 @@ func (a RoleAccounts) Facts(ctx context.Context, sub string) (authz.AccountFacts
 		RequiredActionPending: len(p.RequiredActions) > 0, AppRole: string(p.AppRole), Network: p.Network}
 	for _, c := range creds {
 		f.HoldsSecondStep = f.HoldsSecondStep || markers.IsSecondStep(c)
-		f.HoldsRecoveryCodes = f.HoldsRecoveryCodes || c == typeRecoveryCodes
+		f.HoldsRecoveryCodes = f.HoldsRecoveryCodes || c == markers.TypeRecoveryCodes
 	}
 	return f, nil
 }

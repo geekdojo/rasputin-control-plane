@@ -10,6 +10,13 @@
 // removals (geekdojo/geekdojo-brain#994) recompute them from what remains
 // (AfterRemoval), the one path that clears a marker.
 //
+// The sign-in flows ask for the second step the account holds, and the
+// identity service offers first whichever of the account's credentials
+// comes first in its stored order. So when a credential event stores a
+// second step, Writer also moves the account's recovery codes behind its
+// other credentials (geekdojo/geekdojo-brain#1160): the recovery code stays
+// one "Try another way" choice, never the default.
+//
 // Nothing here logs a user id.
 package markers
 
@@ -44,6 +51,9 @@ const (
 	typeOTP          = "otp"
 	typeWebAuthn     = "webauthn"
 	typePasswordless = "webauthn-passwordless"
+	// TypeRecoveryCodes is the recovery-codes credential type, the one
+	// home of the name.
+	TypeRecoveryCodes = "recovery-authn-codes"
 )
 
 // profileFields are the user profile's own fields a user PUT carries.
@@ -109,7 +119,9 @@ var _ events.UserSink = (*Writer)(nil)
 // authenticator app sets both doors' second-step markers; either sets
 // rasputin_second_step_any. A privileged account's two second-step markers
 // follow rasputin_second_step_any. Recovery codes and passwords set nothing.
-// The read and the write run under the accounts lock.
+// Once the markers are written it puts the account's recovery codes after
+// its second step (orderCodesLast). The reads, the write and the move run
+// under the accounts lock.
 func (w *Writer) UserEvent(ctx context.Context, e events.UserEvent) {
 	if !slices.Contains(credentialEvents, e.Type) || e.UserID == "" {
 		return
@@ -132,14 +144,28 @@ func (w *Writer) UserEvent(ctx context.Context, e events.UserEvent) {
 		return
 	}
 	set[flows.MarkerSecondStepAny] = true
-	w.outage(ctx, w.locked(ctx, e.UserID, set))
+	f, err := w.locked(ctx, e.UserID, set)
+	w.outage(ctx, f, err)
 }
 
-// locked is apply, following privilege, under the accounts lock.
-func (w *Writer) locked(ctx context.Context, userID string, set map[string]bool) error {
+// A failure is what outage logs for one kind of failed write.
+type failure struct{ event, sentence string }
+
+var (
+	writeFailed = failure{"identity.markers.write_failed", "A sign-in marker could not be written; the next credential event writes it."}
+	orderFailed = failure{"identity.markers.order_failed",
+		"An account's recovery codes could not be put after its second step; the next credential event puts them there."}
+)
+
+// locked is apply, following privilege, and then orderCodesLast, under the
+// accounts lock. A failed apply moves nothing.
+func (w *Writer) locked(ctx context.Context, userID string, set map[string]bool) (failure, error) {
 	w.d.Lock.Lock()
 	defer w.d.Lock.Unlock()
-	return w.apply(ctx, userID, set, true)
+	if err := w.apply(ctx, userID, set, true); err != nil {
+		return writeFailed, err
+	}
+	return orderFailed, w.orderCodesLast(ctx, userID)
 }
 
 // BeforePrivilege sets both doors' second-step markers and
@@ -292,11 +318,9 @@ func (w *Writer) AfterRemoval(ctx context.Context, userID string) error {
 
 // credentialTypes is the type of each of the account's credentials.
 func (w *Writer) credentialTypes(ctx context.Context, userID string) ([]string, error) {
-	var creds []struct {
-		Type string `json:"type"`
-	}
-	if _, err := w.d.Admin.Admin(ctx, http.MethodGet, w.userPath(userID)+"/credentials", nil, &creds); err != nil {
-		return nil, fmt.Errorf("markers: read the account's credentials: %w", err)
+	creds, err := w.credentials(ctx, userID)
+	if err != nil {
+		return nil, err
 	}
 	out := make([]string, 0, len(creds))
 	for _, c := range creds {
@@ -380,9 +404,19 @@ func holds(attrs map[string]any, name, value string) bool {
 	return slices.ContainsFunc(vs, func(v any) bool { s, _ := v.(string); return s == value })
 }
 
-// outage logs an Admin API failure at WARN once per run of failures, with
-// no user id, and clears the flag on success.
-func (w *Writer) outage(ctx context.Context, err error) {
+// credentials is the account's credentials, in the identity service's
+// stored order.
+func (w *Writer) credentials(ctx context.Context, userID string) ([]credential, error) {
+	var creds []credential
+	if _, err := w.d.Admin.Admin(ctx, http.MethodGet, w.userPath(userID)+"/credentials", nil, &creds); err != nil {
+		return nil, fmt.Errorf("markers: read the account's credentials: %w", err)
+	}
+	return creds, nil
+}
+
+// outage logs an Admin API failure, as f, at WARN once per run of
+// failures, with no user id, and clears the flag on success.
+func (w *Writer) outage(ctx context.Context, f failure, err error) {
 	w.mu.Lock()
 	first := err != nil && !w.down
 	w.down = err != nil
@@ -390,7 +424,7 @@ func (w *Writer) outage(ctx context.Context, err error) {
 	if !first {
 		return
 	}
-	attrs := []slog.Attr{slog.String("event", "identity.markers.write_failed")}
+	attrs := []slog.Attr{slog.String("event", f.event)}
 	// An Admin API error's path names the account, so only its status and
 	// kind are logged.
 	var ie *idclient.Error
@@ -399,5 +433,5 @@ func (w *Writer) outage(ctx context.Context, err error) {
 	} else {
 		attrs = append(attrs, slog.String("err", err.Error()))
 	}
-	w.log.LogAttrs(ctx, slog.LevelWarn, "A sign-in marker could not be written; the next credential event writes it.", attrs...)
+	w.log.LogAttrs(ctx, slog.LevelWarn, f.sentence, attrs...)
 }

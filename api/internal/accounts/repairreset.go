@@ -295,7 +295,7 @@ func (c *Changes) clearAccount(ctx context.Context, users RepairResetUsers, sub 
 	if err := designateLevels(ctx, c.d.Designations, sub, lv, ReasonRepair); err != nil {
 		return 0, clearDesignation, err
 	}
-	n, err := deleteCredentials(ctx, c.d.Users, sub, func(t string) bool { return markers.IsSecondStep(t) || t == typeRecoveryCodes })
+	n, err := deleteCredentials(ctx, c.d.Users, sub, func(t string) bool { return markers.IsSecondStep(t) || t == markers.TypeRecoveryCodes })
 	if err != nil {
 		return n, clearCredentials, err
 	}
