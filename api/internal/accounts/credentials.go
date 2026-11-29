@@ -54,7 +54,7 @@ func (c *Changes) removeCredential(ctx context.Context, _ *jobs.StepCtx, spec ch
 	switch {
 	case typ == typePassword:
 		return nil, refusal(StepChange, "password", sentencePassword)
-	case authz.HoldsPrivilege(f) && typ == typeRecoveryCodes:
+	case authz.HoldsPrivilege(f) && typ == markers.TypeRecoveryCodes:
 		return nil, refusal(StepChange, "keep_codes", sentenceKeepCodes)
 	case authz.HoldsPrivilege(f) && markers.IsSecondStep(typ) && steps <= 1:
 		return nil, refusal(StepChange, "keep_last_second_step", sentenceKeepLast)

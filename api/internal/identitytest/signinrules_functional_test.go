@@ -36,6 +36,7 @@ import (
 	"unicode/utf16"
 	"unicode/utf8"
 
+	"github.com/chromedp/chromedp"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/accounts"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/auth"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/converge"
@@ -115,6 +116,8 @@ func TestSignInRules_AgainstPinnedKeycloak(t *testing.T) {
 	t.Run("TC-1145-39 the breached-password warning at the password change, each door", func(t *testing.T) { r.tc1145breachUpdate(t) })
 	t.Run("TC-1145-40 offline, the breach check fails open", func(t *testing.T) { r.tc1145breachOffline(t) })
 	t.Run("TC-991-31 TS-18 C23 a privileged grant ends the password-only session", func(t *testing.T) { r.tc991privileged(t) })
+	t.Run("TC-1160-10 codes saved before an authenticator app: the app is offered first", func(t *testing.T) { r.tc1160app(t) })
+	t.Run("TC-1160-11 codes saved before a passkey: the passkey is offered first", func(t *testing.T) { r.tc1160passkey(t) })
 	t.Run("TC-987-20 the recovery-codes page completes after 6 minutes", func(t *testing.T) { r.tc20finish(t, page20) })
 }
 
@@ -1526,5 +1529,53 @@ func (r *rulesRig) tc1145stable(t *testing.T) {
 	}
 	if got := realmRep(t, r.admin(t))["passwordPolicy"]; got != flows.PasswordPolicy {
 		t.Errorf("passwordPolicy = %v, want %q", got, flows.PasswordPolicy)
+	}
+}
+
+// TC-1160-10 (geekdojo/geekdojo-brain#1160): an account that saved its
+// recovery codes before it added an authenticator app is offered the app
+// first at a password sign-in, at both doors; the recovery code is still
+// another way, and signs in.
+func (r *rulesRig) tc1160app(t *testing.T) {
+	a := r.account(t, "tc1160-codes-then-app", nil)
+	_, codes := r.enrol(t, a, false, true)
+	r.enrol(t, a, true, false) // a second required-action sign-in; enrol settles
+	g := r.fresh(t)
+	step := g.signIn(r.homeConsole(), a.name, a.pw)
+	if step.pageID() != "login-login-otp" || !strings.Contains(string(step.body), "kc-select-try-another-way-form") {
+		t.Fatalf("home door: the password led to %q, want the authenticator-code page offering another way", step.pageID())
+	}
+	rec := r.recoveryInstead(t, g, step)
+	if rec.pageID() != "login-login-recovery-authn-code-input" {
+		t.Fatalf("another way led to %q, want the recovery-code page", rec.pageID())
+	}
+	r.answerRecovery(t, g, rec, codes[0]).code(t)
+	if got := r.fresh(t).signIn(r.appAccount(), a.name, a.pw).pageID(); got != "login-login-otp" {
+		t.Errorf("app door: the password led to %q, want the authenticator-code page", got)
+	}
+}
+
+// TC-1160-11 (geekdojo/geekdojo-brain#1160, F-1160-02): an account that
+// saved its recovery codes before it registered a passkey at the home door
+// is offered the passkey first at a password sign-in there, and "Try
+// another way" still offers the recovery code.
+func (r *rulesRig) tc1160passkey(t *testing.T) {
+	bctx := r.browser(t)
+	if bctx == nil {
+		return
+	}
+	a := r.account(t, "tc1160-codes-then-passkey", nil)
+	r.enrol(t, a, false, true)
+	k := r.keyTab(t, bctx, "https://"+r.sites.Table.Home.Host)
+	r.registerKey(t, k, a, r.homeConsole(), false)
+	if got := r.passwordThenKey(t, k, a, r.homeConsole(), false); got != "login-webauthn-authenticate" {
+		t.Fatalf("home door: the password led to %q, want the passkey step", got)
+	}
+	r.settle(t)
+	if got := k.submit(chromedp.Click(chromedp.ID("try-another-way")), "try another way"); got != "login-select-authenticator" {
+		t.Fatalf("try another way opened %q, want the chooser", got)
+	}
+	if !evalT[bool](k.tab, `Array.from(document.querySelectorAll('button[name="authenticationExecution"]')).some(b => b.textContent.toLowerCase().includes('recovery'))`) {
+		t.Errorf("the chooser offers no recovery code")
 	}
 }
