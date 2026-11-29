@@ -14,7 +14,7 @@ import { go, RefusalLine } from './PreUpdateSignIn';
 export const CHOOSE_TITLE = 'CHOOSE A PASSWORD';
 export const CHOOSE_OPENING = "Rasputin's sign-in changed. Choose a password and add your email, then sign in with them.";
 export const PASSWORD_RULE = 'At least 15 characters. Three or four words work well.';
-export const EMAIL_NOTE = 'Rasputin never sends you email.';
+export const EMAIL_NOTE = 'Some apps need this address to sign you in, but Rasputin, itself, does not currently send email.';
 export const NO_GRANT = 'This step has expired. Start again from the sign-in page.';
 
 /** The sentence naming the home door, where the person goes next. */

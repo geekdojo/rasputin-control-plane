@@ -52,6 +52,9 @@ const (
 	samlSSOName = "rasputin-test"
 	// A fixed PKCE S256 pair: the walk never exchanges the code.
 	pkceChallenge = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+	// The hint under the email field on create-account and update-profile
+	// (geekdojo/geekdojo-brain#1159; TC-1159-03, TC-1159-04).
+	noEmailHint = "Some apps need this address to sign you in, but Rasputin, itself, does not currently send email."
 )
 
 // walk is the state the walk's checks share.
@@ -475,7 +478,7 @@ func (w *walk) otherDoorPages(t *testing.T, browserCtx context.Context) {
 			t.Fatalf("Create an account led to %q, want login-register", got)
 		}
 		w.checkPage(tb, m, "login-register")
-		for _, want := range []string{"Rasputin never sends you email.", "Your sign-in name can't be changed later."} {
+		for _, want := range []string{noEmailHint, "Your sign-in name can't be changed later."} {
 			if text := evalT[string](tb, `document.body.innerText`); !strings.Contains(text, want) {
 				t.Errorf("login-register does not say %q", want)
 			}
@@ -676,6 +679,10 @@ func (w *walk) profileAndFrontChannel(t *testing.T, browserCtx context.Context) 
 		t.Fatalf("a user with no name signing in led to %s, want login-update-profile", got)
 	}
 	w.checkPage(tb, m, "login-login-update-profile")
+	// TC-1159-03: the update-profile page says why the address is asked for.
+	if text := evalT[string](tb, `document.body.innerText`); !strings.Contains(text, noEmailHint) {
+		t.Errorf("login-login-update-profile does not say %q", noEmailHint)
+	}
 	if got := tb.submit(chromedp.Steps(
 		chromedp.SetValue(chromedp.ID("firstName"), "Walk"),
 		chromedp.SetValue(chromedp.ID("lastName"), "User"),

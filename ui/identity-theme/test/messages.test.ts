@@ -37,7 +37,7 @@ const SAMPLES: [string, string, string[]?][] = [
   ['rasputinRecoveryCodesUse', "Each code works once. Use one when you're asked for your second step, or to choose a new password."],
   ['rasputinUsernameFixed', "Your sign-in name can't be changed later."],
   ['rasputinDenyAppSignInPaused', "Signing in to this app is paused while the cluster's secret store is unavailable."],
-  ['rasputinNoEmail', 'Rasputin never sends you email.'],
+  ['rasputinNoEmail', 'Some apps need this address to sign you in, but Rasputin, itself, does not currently send email.'],
   ['rasputinCreateAtHome', 'No account yet? Create one on your home network at https://bench.local.', ['https://bench.local']],
 ];
 
