@@ -233,11 +233,19 @@ func SetBackupSchedule(ctx context.Context, st ScheduleSettings, s BackupSchedul
 //
 //   - schedule disabled → not due, and the reason says so, so a log reader can
 //     tell a disabled schedule from a broken one;
+//   - no claimed backup target → not due, with a reason that says so. A run
+//     with nowhere to write is refused at its own step 1, so submitting one
+//     every check interval only fills the job feed with failures and raises a
+//     job-failed alert per check; nothing is backed up until a disk is claimed,
+//     and the first scheduled run is due on the next check after the claim;
+//   - a claimed-target read that fails → not due, with the error as the
+//     reason, for the same reason as a failed settings read below;
 //   - a run already in flight → not due, because the saga's own step 1 would
 //     refuse it and a refused job in the feed every check interval is noise
 //     that would bury the failures §4.4 wants visible;
-//   - no successful run EVER → DUE. A fresh installation with a claimed target
-//     should get its first backup on the next check rather than a week later;
+//   - with a claimed target, no successful run EVER → DUE. A fresh
+//     installation with a claimed target should get its first backup on the
+//     next check rather than a week later;
 //   - a settings read that fails → not due, with the error as the reason. A
 //     scheduler cannot decide what a failed policy lookup means, and firing
 //     anyway would submit a job the policy might have forbidden.
@@ -249,6 +257,13 @@ func DueFunc(store *Store, st ScheduleSettings, defaultEnabled bool) func(contex
 		}
 		if !sched.Enabled {
 			return false, "the backup schedule is turned off"
+		}
+		claimed, err := store.ListClaimed(ctx)
+		if err != nil {
+			return false, fmt.Sprintf("could not read claimed backup targets: %v", err)
+		}
+		if len(claimed) == 0 {
+			return false, "no backup target is claimed, so a scheduled backup has nowhere to write; nothing is backed up until a disk is claimed under Storage → Backups"
 		}
 		running, err := store.ListRunning(ctx)
 		if err != nil {

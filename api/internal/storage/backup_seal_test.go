@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -420,6 +421,64 @@ func TestDueFuncGatesTheSchedule(t *testing.T) {
 	}
 	if ok, _ := due(ctx); ok {
 		t.Error("the schedule fired again immediately after a success, inside the cadence")
+	}
+}
+
+// TestDueFuncWaitsForAClaimedTarget pins that the schedule does not submit a
+// backup.run with nowhere to write (geekdojo/geekdojo-brain#1161), and that the
+// first run is due on the next check once a target is claimed.
+func TestDueFuncWaitsForAClaimedTarget(t *testing.T) {
+	h := newRunHarness(t, nil, runHarnessOpts{noTarget: true})
+	ctx := context.Background()
+	due := DueFunc(h.store, h.settings, true)
+
+	// TC-1161-01: no claimed target, schedule on by default, no runs → not due.
+	ok, reason := due(ctx)
+	if ok {
+		t.Error("the schedule fired with no claimed backup target")
+	}
+	if !strings.Contains(reason, "no backup target is claimed") {
+		t.Errorf("the skip reason is %q, which does not say no target is claimed", reason)
+	}
+
+	// TC-1161-02: once a target is claimed, still no success → due, as before.
+	seedRunTarget(t, h.store, h.key, runHarnessOpts{})
+	ok, reason = due(ctx)
+	if !ok {
+		t.Errorf("a never-backed-up installation with a claimed target is not due: %s", reason)
+	}
+	if !strings.Contains(reason, "ever succeeded") {
+		t.Errorf("the due reason is %q", reason)
+	}
+}
+
+// TestDueFuncFailsClosedWhenTargetsCannotBeRead pins the fail-closed branch:
+// a claimed-target read that errors skips the check with the error as reason.
+func TestDueFuncFailsClosedWhenTargetsCannotBeRead(t *testing.T) {
+	ctx := context.Background()
+	st, err := OpenStore(ctx, filepath.Join(t.TempDir(), "rasputin.db"))
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	// TC-1161-03: nil settings → default schedule on, so the gate reaches the
+	// target read, which fails on the closed store.
+	_, readErr := st.ListClaimed(ctx)
+	if readErr == nil {
+		t.Fatal("ListClaimed on a closed store did not error; the test cannot reach the branch")
+	}
+	ok, reason := DueFunc(st, nil, true)(ctx)
+	if ok {
+		t.Error("the schedule fired although the claimed targets could not be read")
+	}
+	if !strings.Contains(reason, "could not read claimed backup targets") {
+		t.Errorf("the skip reason is %q", reason)
+	}
+	if !strings.Contains(reason, readErr.Error()) {
+		t.Errorf("the skip reason %q does not carry the read error %q", reason, readErr)
 	}
 }
 
