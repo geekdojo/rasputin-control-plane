@@ -3,6 +3,7 @@ package breakglass
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base32"
 	"errors"
 	"log/slog"
@@ -419,6 +420,50 @@ func TestHashToleratesTyping_TC321_12(t *testing.T) {
 	}
 	if Hash([]byte("ABCDEFGHIJKLMNOPQRSA")) == want {
 		t.Error("a different code hashes the same")
+	}
+}
+
+// F-321-60: a code typed with 0, 1 and 8 for the O, I and B they look like
+// on a console, in mixed case, with or without dashes and spaces, hashes as
+// the printed one; a really wrong code still does not; and a valid code's
+// hash is the SHA-256 of its canonical form, as before the folding.
+func TestHashFoldsLookalikes_F321_60(t *testing.T) {
+	const printed = "BOIL2-ABIOB-QRST7-OIB34"
+	want := Hash([]byte(printed))
+	for _, typed := range []string{
+		"801L2A8108QRST701834",
+		"8o1l2-a8iO8-qrst7-01b34",
+		" 8O1L2 a81o8 QRST7 0i834 ",
+		"8-0-1-L-2-A-8-1-0-8-Q-R-S-T-7-0-1-8-3-4",
+	} {
+		if Hash([]byte(typed)) != want {
+			t.Errorf("%q hashes differently from %q", typed, printed)
+		}
+	}
+	for _, wrong := range []string{"BOIL2-ABIOB-QRST7-OIB35", "9OIL2-ABIOB-QRST7-OIB34", "BOIL2ABIOBQRST7OIB3"} {
+		if Hash([]byte(wrong)) == want {
+			t.Errorf("wrong code %q hashes as the printed one", wrong)
+		}
+	}
+	// A valid code hashes exactly as before: SHA-256 of its 20 characters.
+	if want != sha256.Sum256([]byte("BOIL2ABIOBQRST7OIB34")) {
+		t.Error("a valid code's hash changed")
+	}
+}
+
+// F-321-60 (the redemption's half): an issued code typed with every O, I and
+// B as 0, 1 and 8, lower-cased, redeems; a really wrong code is refused as
+// wrong.
+func TestRedeemFoldsLookalikes_F321_60(t *testing.T) {
+	r := newRig(t)
+	if err := r.svc.Issue(context.Background(), Hash([]byte("BOIL2ABIOBQRST7OIB34"))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.redeem("BOIL2-ABIOB-QRST7-OIB35", consoleOrigin, src); !errors.Is(err, ErrWrongCode) {
+		t.Fatalf("a wrong code: err = %v, want ErrWrongCode", err)
+	}
+	if _, err := r.redeem("801l2-a8108 qrst7 01834", consoleOrigin, src); err != nil {
+		t.Fatalf("the lookalike-typed code was refused: %v", err)
 	}
 }
 
