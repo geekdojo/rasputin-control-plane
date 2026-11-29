@@ -15,17 +15,19 @@ type EnrolPrefs struct {
 }
 
 // enrolPrefsForRole is the settings each auto-enrolled role gets, and false
-// for a role with none (geekdojo/geekdojo-brain#984). The control plane takes
-// neither: an approved route covering its own LAN, or the tailnet's resolver,
-// would take its console, sign-in doors and bus off the LAN path every other
-// node and every person reaches it on. The other roles keep the settings they
-// have always had.
+// for a role with none (geekdojo/geekdojo-brain#984). No node accepts the
+// tailnet's subnet routes: every node sits on the LAN a route would cover, so
+// an approved route for that LAN would send its LAN replies into the tunnel
+// and take it off its own LAN. Routes are for people's devices, not nodes.
+// The control plane also takes no tailnet DNS, so its console, sign-in doors
+// and bus stay on the LAN path every other node and every person reaches it
+// on; compute, storage and firewall keep the tailnet's DNS.
 func enrolPrefsForRole(role proto.NodeRole) (EnrolPrefs, bool) {
 	switch role {
 	case proto.RoleControlPlane:
 		return EnrolPrefs{AcceptRoutes: false, AcceptDNS: false}, true
 	case proto.RoleCompute, proto.RoleStorage, proto.RoleFirewall:
-		return EnrolPrefs{AcceptRoutes: true, AcceptDNS: true}, true
+		return EnrolPrefs{AcceptRoutes: false, AcceptDNS: true}, true
 	}
 	return EnrolPrefs{}, false
 }
