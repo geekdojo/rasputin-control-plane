@@ -107,10 +107,12 @@ type Deps struct {
 	// geekdojo/geekdojo-brain#981). true is a mismatch; an error is a check
 	// that could not finish.
 	Features func(ctx context.Context, kcInvocation string) (bool, error)
-	// BecameReady is called once on each reading that finds the service
-	// ready after any other state, or on the first reading that finds it
-	// ready: the sign-in history drain is marked dirty on that fact
-	// (geekdojo/geekdojo-brain#985). nil calls nothing: only the keycloak
+	// BecameReady is called once on each reading that finds the service in
+	// a state that serves (one that does not Block: ready, apps-paused or
+	// history-behind) after a state that blocks, or on the first reading
+	// that finds it serving: the sign-in history drain is marked dirty on
+	// that fact (geekdojo/geekdojo-brain#985, F-985-49). A move between two
+	// states that serve calls nothing. nil calls nothing: only the keycloak
 	// mode has a drain, and its wiring sets it.
 	BecameReady func()
 	// Now stamps when a state was first observed, and nothing else.
@@ -538,14 +540,17 @@ func (m *Monitor) record(ctx context.Context, st State, f facts) time.Time {
 		m.mu.Unlock()
 		return since
 	}
+	prev := m.last
 	m.last, m.since = st, m.d.Now()
 	since := m.since
 	m.mu.Unlock()
+	// The zero state "" of the first reading blocks, so a first reading that
+	// serves counts as a move from a state that blocks.
+	if m.d.BecameReady != nil && !st.Blocks() && prev.Blocks() {
+		m.d.BecameReady()
+	}
 	if st == Ready {
 		m.log.LogAttrs(ctx, slog.LevelInfo, "identity service ready")
-		if m.d.BecameReady != nil {
-			m.d.BecameReady()
-		}
 		return since
 	}
 	attrs := []slog.Attr{
