@@ -490,6 +490,40 @@ func recoveryInstead(t *testing.T, settle func(*testing.T), g *goClient, a doorA
 	return doorAnswer{}
 }
 
+// otpInstead is the "try another way" walk to the authenticator-code page,
+// for an account whose sign-in may offer its recovery code first (the
+// first-run rig and the accounts rig's methodRestart, F-994-34). settle
+// drains the source's last credential post before each post.
+func otpInstead(t *testing.T, settle func(*testing.T), g *goClient, a doorAnswer) doorAnswer {
+	t.Helper()
+	if a.pageID() == "login-login-otp" {
+		return a
+	}
+	settle(t)
+	sel := g.submit(a, "kc-select-try-another-way-form", nil)
+	if sel.pageID() != "login-select-authenticator" {
+		t.Fatalf("try another way opened %q, want the chooser", sel.pageID())
+	}
+	_, action := g.form(sel, "kc-select-credential-form")
+	for _, m := range regexp.MustCompile(`(?s)<button[^>]*name="authenticationExecution"[^>]*value="([^"]+)"[^>]*>(.*?)</button>`).FindAllSubmatch(sel.body, -1) {
+		if strings.Contains(strings.ToLower(string(m[2])), "authenticator") {
+			// The chooser's post answers the chosen page itself (200), or
+			// a redirect to it, as recoveryInstead reads it too.
+			settle(t)
+			b := g.send(http.MethodPost, action, url.Values{"authenticationExecution": {string(m[1])}}, nil)
+			if b.status >= 300 && b.status < 400 && b.loc != nil {
+				b = g.follow(b.at.ResolveReference(b.loc).String())
+			}
+			if b.pageID() != "login-login-otp" {
+				t.Fatalf("choosing the authenticator app opened %q (%d)", b.pageID(), b.status)
+			}
+			return b
+		}
+	}
+	t.Fatal("the chooser offers no authenticator app")
+	return a
+}
+
 // answerRecovery enters a recovery code on the recovery-code page.
 func (r *rulesRig) answerRecovery(t *testing.T, g *goClient, a doorAnswer, code string) doorAnswer {
 	t.Helper()
