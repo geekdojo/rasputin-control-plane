@@ -109,7 +109,8 @@ func sessionSet(g *goClient) bool {
 // identity sessions, and only then is the return's code exchanged. The
 // person lands on a fresh sign-in at the home door, not the failure
 // sentence, with no console session, and signing in there with the
-// password and an authenticator code mints a session holding admin.
+// password and an authenticator code (chosen if the service offers the
+// recovery code first) mints a session holding admin.
 func (r *accountsRig) methodRestart(t *testing.T) {
 	const name = "acct-restart"
 	id, pw := r.user(t, name)
@@ -180,9 +181,12 @@ func (r *accountsRig) methodRestart(t *testing.T) {
 
 	r.settle(t)
 	a = g.submit(a, "kc-form-login", map[string]string{"username": name, "password": string(pw.Reveal())})
-	if a.pageID() != pageOTP {
-		t.Fatalf("signing in again reached %q, want the authenticator-code page", a.pageID())
+	if !isSecondStep(a.pageID()) {
+		t.Fatalf("signing in again reached %q, want a second step", a.pageID())
 	}
+	// The account holds recovery codes and the new app; the service may
+	// offer either first (F-994-34), so take the app's page either way.
+	a = otpInstead(t, r.settle, g, a)
 	r.settle(t)
 	a = g.submit(a, "kc-otp-login-form", map[string]string{"otp": r.otpCode(t, otpSecret)})
 	if a.pageID() != consoleLoginPage || a.at == nil || a.at.Host != ConsoleHost || a.at.Path != "/login" || a.at.RawQuery != "" {
