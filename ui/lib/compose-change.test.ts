@@ -412,6 +412,41 @@ describe('the web port on an edit', () => {
   });
 });
 
+// geekdojo/geekdojo-brain#1153: the HTTPS flag on an edit, carried exactly
+// when defined, and on the resubmit after the volume prompt (F-1153-02).
+describe('the HTTPS flag on an edit', () => {
+  const app = { revertAvailable: true, previousComposeSha256: HASH };
+  const c = 'services: {}';
+
+  // TC-1153-22
+  test('editBody and bodyFor carry webTls exactly when defined, on edit only', () => {
+    assert.deepEqual(editBody(c, undefined, true), { composeYaml: c, webTls: true });
+    assert.deepEqual(editBody(c, 8443, false), { composeYaml: c, webPort: 8443, webTls: false });
+    const none = editBody(c, 8443, undefined);
+    assert.deepEqual(none, { composeYaml: c, webPort: 8443 });
+    assert.equal('webTls' in none, false);
+    assert.deepEqual(bodyFor('edit', app, c, undefined, 8443, true), { composeYaml: c, webPort: 8443, webTls: true });
+    assert.equal('webTls' in bodyFor('edit', app, c, undefined, 8443, undefined), false);
+    for (const kind of ['upgrade', 'revert'] as const) {
+      assert.equal('webTls' in bodyFor(kind, app, c, undefined, 8443, true), false, `${kind} carries webTls`);
+    }
+  });
+
+  // TC-1153-22
+  test('withDeleteVolumes keeps webTls and the port on resubmit', () => {
+    assert.deepEqual(withDeleteVolumes({ composeYaml: c, webPort: 8443, webTls: true }, ['v1']), {
+      composeYaml: c,
+      webPort: 8443,
+      webTls: true,
+      deleteVolumes: ['v1'],
+    });
+    assert.deepEqual(withDeleteVolumes({ composeYaml: c, webTls: false }, ['v1']), { composeYaml: c, webTls: false, deleteVolumes: ['v1'] });
+    const plain = withDeleteVolumes({ composeYaml: c, webPort: 8443 }, ['v1']);
+    assert.deepEqual(plain, { composeYaml: c, webPort: 8443, deleteVolumes: ['v1'] });
+    assert.equal('webTls' in plain, false);
+  });
+});
+
 describe('coded refusals', () => {
   const SENTENCE = 'The web port must be a whole number from 1 to 65535.';
 

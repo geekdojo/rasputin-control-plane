@@ -132,6 +132,11 @@ func (s *Server) handleListApps(w http.ResponseWriter, r *http.Request) {
 // refused after the name, compose, node and role checks. With a port, the
 // compose must then publish it on 127.0.0.1 only (refuseWebPortPublish,
 // geekdojo/geekdojo-brain#1091); with none, the compose is not read.
+//
+// "webTls" is optional too (geekdojo/geekdojo-brain#1153): true says the app
+// serves HTTPS on its web port, and the proxy then dials it over TLS. true
+// without a web port is web_tls_without_port; anything but true, false or
+// null is web_tls_invalid.
 func (s *Server) handleCreateApp(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Name        string `json:"name"`
@@ -141,10 +146,17 @@ func (s *Server) handleCreateApp(w http.ResponseWriter, r *http.Request) {
 		// false: tailnet-only by default; LAN is always an explicit opt-in.
 		ExposeLAN bool `json:"exposeLan"`
 		WebPort   *int `json:"webPort"`
+		// WebTLS says the app serves HTTPS on its web port
+		// (geekdojo/geekdojo-brain#1153); true only beside webPort.
+		WebTLS *bool `json:"webTls"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		if isWebPortTypeError(err) {
+		if isFieldTypeError(err, "webPort") {
 			s.writeCodedError(w, r, http.StatusBadRequest, codeWebPortInvalid, msgWebPortInvalid, slog.String("cause", "type"))
+			return
+		}
+		if isFieldTypeError(err, "webTls") {
+			s.writeCodedError(w, r, http.StatusBadRequest, codeWebTLSInvalid, msgWebTLSInvalid, slog.String("cause", "type"))
 			return
 		}
 		writeError(w, http.StatusBadRequest, "invalid json body")
@@ -192,6 +204,11 @@ func (s *Server) handleCreateApp(w http.ResponseWriter, r *http.Request) {
 		s.writeCodedError(w, r, http.StatusBadRequest, codeWebPortInvalid, msgWebPortInvalid, slog.String("cause", "range"))
 		return
 	}
+	webTLS, ok := parseWebTLS(req.WebTLS, webPort)
+	if !ok {
+		s.writeCodedError(w, r, http.StatusBadRequest, codeWebTLSWithoutPort, msgWebTLSWithoutPort, slog.String("cause", "port_absent"))
+		return
+	}
 	if s.refuseWebPortPublish(w, r, req.ComposeYAML, webPort) {
 		return
 	}
@@ -225,9 +242,10 @@ func (s *Server) handleCreateApp(w http.ResponseWriter, r *http.Request) {
 		ComposeYAML: req.ComposeYAML,
 		TargetNode:  req.TargetNode,
 		ExposeLAN:   req.ExposeLAN,
-		// A custom app serves plain HTTP on its web port: there is no
-		// declaring web TLS for one, so WebTLS stays false.
+		// The proxy dials the web port over TLS when the owner declared it
+		// HTTPS (geekdojo/geekdojo-brain#1153), plain HTTP otherwise.
 		PublishedPort: webPort,
+		WebTLS:        webTLS != nil && *webTLS,
 		LastStatus:    proto.AppStatusStopped,
 		CreatedAt:     now,
 		UpdatedAt:     now,
@@ -502,6 +520,10 @@ type composeRequest struct {
 	// beside "composeYaml": a whole number from 1 to 65535. Absent or null
 	// leaves the stored port as it is. Not a fourth variant either.
 	WebPort *int `json:"webPort"`
+	// WebTLS says a custom app serves HTTPS on its web port
+	// (geekdojo/geekdojo-brain#1153), only beside "composeYaml". Absent or
+	// null leaves the stored value as it is.
+	WebTLS *bool `json:"webTls"`
 }
 
 // PUT /api/apps/{id}/compose
@@ -539,6 +561,11 @@ type composeRequest struct {
 // web_port_without_compose, before the exactly-one-of check; a port that is
 // not a whole number from 1 to 65535 is a coded 400, web_port_invalid. The
 // installed compose with a different port is a port-only app.edit.
+//
+// "webTls" (geekdojo/geekdojo-brain#1153) also goes only beside "composeYaml":
+// without it, web_tls_without_compose; not true, false or null,
+// web_tls_invalid; true with no web port in effect, web_tls_without_port. The
+// installed compose with a different value is a TLS-only app.edit.
 //
 // A composeYaml is not validated, as it is not at custom create (ADR-0006
 // D12). It is also never put in the job's spec: specs are rendered on the
@@ -587,8 +614,13 @@ func (s *Server) handlePutAppCompose(w http.ResponseWriter, r *http.Request) {
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&req); err != nil {
-		if isWebPortTypeError(err) {
+		if isFieldTypeError(err, "webPort") {
 			s.writeCodedError(w, r, http.StatusBadRequest, codeWebPortInvalid, msgWebPortInvalid,
+				slog.String("app_id", app.ID), slog.String("cause", "type"))
+			return
+		}
+		if isFieldTypeError(err, "webTls") {
+			s.writeCodedError(w, r, http.StatusBadRequest, codeWebTLSInvalid, msgWebTLSInvalid,
 				slog.String("app_id", app.ID), slog.String("cause", "type"))
 			return
 		}
@@ -604,6 +636,11 @@ func (s *Server) handlePutAppCompose(w http.ResponseWriter, r *http.Request) {
 	// name (F-1089-02).
 	if req.WebPort != nil && req.ComposeYAML == nil {
 		s.writeCodedError(w, r, http.StatusBadRequest, codeWebPortWithoutCompose, msgWebPortWithoutCompose,
+			slog.String("app_id", app.ID), slog.String("cause", "compose_absent"))
+		return
+	}
+	if req.WebTLS != nil && req.ComposeYAML == nil {
+		s.writeCodedError(w, r, http.StatusBadRequest, codeWebTLSWithoutCompose, msgWebTLSWithoutCompose,
 			slog.String("app_id", app.ID), slog.String("cause", "compose_absent"))
 		return
 	}
@@ -638,7 +675,7 @@ func (s *Server) handlePutAppCompose(w http.ResponseWriter, r *http.Request) {
 	case req.Source != nil:
 		s.putComposeFromCatalog(w, r, app, *req.Source, req.AcceptPrivilegeTier, req.DeleteVolumes)
 	case req.ComposeYAML != nil:
-		s.putComposeYAML(w, r, app, *req.ComposeYAML, webPort, req.DeleteVolumes)
+		s.putComposeYAML(w, r, app, *req.ComposeYAML, webPort, req.WebTLS, req.DeleteVolumes)
 	default:
 		s.putComposeByHash(w, r, app, *req.SHA256, req.DeleteVolumes)
 	}
@@ -768,7 +805,12 @@ func userName(r *http.Request) string {
 // Anything else must publish the port in effect, declared or stored, on
 // 127.0.0.1 only (geekdojo/geekdojo-brain#1091); an app with neither is not
 // checked.
-func (s *Server) putComposeYAML(w http.ResponseWriter, r *http.Request, app *apps.App, compose string, webPort int, deleteVolumes []string) {
+//
+// webTLS (geekdojo/geekdojo-brain#1153) works as the port does: nil keeps the
+// stored value, the stored value is part of the no-op, a different value
+// beside the installed compose is a TLS-only app.edit, and true needs a port
+// in effect.
+func (s *Server) putComposeYAML(w http.ResponseWriter, r *http.Request, app *apps.App, compose string, webPort int, webTLS *bool, deleteVolumes []string) {
 	if strings.TrimSpace(compose) == "" {
 		writeError(w, http.StatusBadRequest, "composeYaml must not be empty")
 		return
@@ -777,7 +819,8 @@ func (s *Server) putComposeYAML(w http.ResponseWriter, r *http.Request, app *app
 		writeError(w, http.StatusConflict, apps.ErrEditCatalogApp.Error())
 		return
 	}
-	if apps.ComposeHash(compose) == app.ComposeSHA256 && (webPort == 0 || webPort == app.PublishedPort) {
+	if apps.ComposeHash(compose) == app.ComposeSHA256 && (webPort == 0 || webPort == app.PublishedPort) &&
+		(webTLS == nil || *webTLS == app.WebTLS) {
 		s.writeAppView(w, r, app)
 		return
 	}
@@ -787,6 +830,11 @@ func (s *Server) putComposeYAML(w http.ResponseWriter, r *http.Request, app *app
 	effective := webPort
 	if effective == 0 {
 		effective = app.PublishedPort
+	}
+	if _, ok := parseWebTLS(webTLS, effective); !ok {
+		s.writeCodedError(w, r, http.StatusBadRequest, codeWebTLSWithoutPort, msgWebTLSWithoutPort,
+			slog.String("app_id", app.ID), slog.String("cause", "port_absent"))
+		return
 	}
 	if s.refuseWebPortPublish(w, r, compose, effective, slog.String("app_id", app.ID)) {
 		return
@@ -803,7 +851,7 @@ func (s *Server) putComposeYAML(w http.ResponseWriter, r *http.Request, app *app
 		return
 	}
 	s.submitComposeJob(w, r, "app.edit", apps.ComposeChangeSpec{AppID: app.ID, DeleteVolumes: named}, func(jobID string) error {
-		return s.composeStash.Put(jobID, apps.HeldEdit{ComposeYAML: compose, WebPort: webPort})
+		return s.composeStash.Put(jobID, apps.HeldEdit{ComposeYAML: compose, WebPort: webPort, WebTLS: webTLS})
 	})
 }
 

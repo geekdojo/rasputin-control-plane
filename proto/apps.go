@@ -381,6 +381,12 @@ type AppLeafCmd struct {
 type AppLeafAck struct {
 	OK     bool   `json:"ok"`
 	Detail string `json:"detail,omitempty"`
+	// UpstreamDetail says why the app's declared HTTPS upstream (UpstreamTLS)
+	// cannot be reached, as a sentence for the app's status
+	// (geekdojo/geekdojo-brain#1153). Empty when the upstream speaks TLS, the
+	// check could not tell, or the route is plain HTTP. An older agent never
+	// sends it, and an older api ignores it.
+	UpstreamDetail string `json:"upstreamDetail,omitempty"`
 }
 
 // AppLeafSubject is the cmd subject for delivering a leaf to nodeID.

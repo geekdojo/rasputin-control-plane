@@ -580,6 +580,7 @@ func main() {
 			LANIP:       host.PrimaryLANIP,
 			Subscribe:   subscribe,
 			Logger:      logger,
+			Probe:       proxy.ProbeUpstreamTLS,
 		})
 	}
 

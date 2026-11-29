@@ -556,6 +556,9 @@ export function createApp(input: {
   // Sent as the form read it: the api is the one validator, and refuses a bad
   // value in its own words. Absent → no web port; JSON.stringify drops the key.
   webPort?: number | string;
+  // The app serves HTTPS on its web port (#1153). Absent → plain HTTP; the
+  // form sends only true.
+  webTls?: boolean;
 }): Promise<App> {
   return jsonFetch<App>('/api/apps', {
     method: 'POST',

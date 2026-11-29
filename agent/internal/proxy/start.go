@@ -32,6 +32,9 @@ type NodeProxyConfig struct {
 	// Subscribe registers a per-connection bus subscription with the agent.
 	Subscribe func(func(*nats.Conn) error)
 	Logger    *slog.Logger
+	// Probe checks a leaf's declared-HTTPS upstream after delivery
+	// (ProbeUpstreamTLS in the agent); nil never probes.
+	Probe UpstreamProbe
 }
 
 // StartNodeProxy starts the node-local app proxy (ADR-0004 §1/§6/§9) on a role
@@ -75,7 +78,7 @@ func StartNodeProxy(ctx context.Context, role proto.NodeRole, cfg NodeProxyConfi
 			"node_id", cfg.NodeID)
 	}
 	cfg.Subscribe(func(c *nats.Conn) error {
-		if _, err := RegisterHandlers(c, cfg.NodeID, store, r.Reconcile); err != nil {
+		if _, err := RegisterHandlers(c, cfg.NodeID, store, r.Reconcile, cfg.Probe); err != nil {
 			return fmt.Errorf("register proxy handlers: %w", err)
 		}
 		return nil

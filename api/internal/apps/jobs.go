@@ -109,14 +109,52 @@ func leafStep(store *Store, inv *inventory.Store, nc *nats.Conn, rotate LeafRota
 			sc.Log("info", "no published port — skipping proxy leaf")
 			return nil, nil
 		}
-		ok, detail := provisionAppLeaf(sc.Ctx, nc, rotate, app)
+		ok, detail, upstream := provisionAppLeaf(sc.Ctx, nc, rotate, app)
 		if !ok {
 			sc.Log("warn", detail+" (app is deployed; proxy unavailable)")
 			return nil, nil
 		}
 		sc.Log("info", detail)
+		noteUpstream(sc.Ctx, store, nc, app, app.LastStatus, upstream, time.Now().UTC(), sc.Log)
 		return nil, nil
 	}
+}
+
+// noteUpstream records why an app's declared HTTPS upstream cannot be reached
+// (AppLeafAck.UpstreamDetail, geekdojo/geekdojo-brain#1153) as the app's
+// last_detail, so the Apps page shows it beside the status. One helper for
+// every delivery the api runs after a deploy: the sagas' leaf step, the
+// reconcile sweep's recovery path and re-assert, and the daily renewal sweep.
+//
+// status is the app's status as the caller knows it NOW: the row's for the
+// leaf step and the sweeps, the post-drift status for the recovery path. Only
+// a running app is noted: the reason explains why a running app's HTTPS name
+// is not served, and must not overwrite a failed or stopped row's own reason
+// (ledger F-1153-07). The write is also conditional on the row still holding
+// status, so an app that stopped in between keeps its detail.
+//
+// A detail equal to the stored one is skipped, so the 5-minute re-assert
+// writes and emits once, not every tick. The status itself is not changed:
+// the reconcile sweep would flip a failed-but-running app straight back.
+//
+// A failed write is logged at warn and dropped, as every leaf-step failure is:
+// the route already fails closed (a 502 at the HTTPS name), and the next
+// delivery records the reason again.
+func noteUpstream(ctx context.Context, store *Store, nc *nats.Conn, app *App, status proto.AppStatus, detail string, now time.Time, log func(level, text string)) {
+	if detail == "" || status != proto.AppStatusRunning || detail == app.LastDetail {
+		return
+	}
+	ok, err := store.NoteStatusDetail(ctx, app.ID, status, detail, now)
+	if err != nil {
+		log("warn", fmt.Sprintf("%s: could not record why its HTTPS upstream is unreachable: %v", app.Name, err))
+		return
+	}
+	if !ok {
+		log("warn", fmt.Sprintf("%s: its status changed from %s before the HTTPS upstream reason was recorded; not recorded", app.Name, status))
+		return
+	}
+	log("warn", fmt.Sprintf("%s: %s", app.Name, detail))
+	emitChange(nc, app.ID, proto.AppDeployed, status, detail, now)
 }
 
 // provisionAppLeaf provisions an app's TLS leaf and ships it with its proxy
@@ -140,63 +178,66 @@ func leafStep(store *Store, inv *inventory.Store, nc *nats.Conn, rotate LeafRota
 // must never advance past what the node actually holds, or a node that failed
 // to take the leaf is never retried.
 //
-// Returns whether the node is now serving the app, plus a line to log. Callers
-// treat failure as non-fatal: an app that is up but unrouted is worth another
+// Returns whether the node is now serving the app, plus a line to log, plus
+// the node's reason its declared HTTPS upstream cannot be reached
+// (AppLeafAck.UpstreamDetail; "" for none), for noteUpstream. Callers treat
+// failure as non-fatal: an app that is up but unrouted is worth another
 // attempt on the next sweep, not a rollback of a working container.
-func provisionAppLeaf(ctx context.Context, nc *nats.Conn, rotate LeafRotator, app *App) (ok bool, detail string) {
+func provisionAppLeaf(ctx context.Context, nc *nats.Conn, rotate LeafRotator, app *App) (ok bool, detail, upstream string) {
 	if rotate == nil || app.PublishedPort == 0 {
-		return false, "no published port or leaf delivery disabled — nothing to route"
+		return false, "no published port or leaf delivery disabled — nothing to route", ""
 	}
 	leaf, renewed, commit, err := rotate(app)
 	// The leaf key is destroyed on every outcome, committed or not
 	// (ADR-0009). commit has run by the time this fires.
 	defer leaf.Key.Destroy()
 	if err != nil {
-		return false, "mint leaf failed: " + err.Error()
+		return false, "mint leaf failed: " + err.Error(), ""
 	}
 	dctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	accepted, rejectDetail, err := deliverLeaf(dctx, nc, app.TargetNode, leaf)
+	ack, err := deliverLeaf(dctx, nc, app.TargetNode, leaf)
 	if err != nil {
-		return false, "deliver leaf failed: " + err.Error()
+		return false, "deliver leaf failed: " + err.Error(), ""
 	}
-	if !accepted {
-		return false, "node rejected leaf: " + rejectDetail
+	if !ack.OK {
+		return false, "node rejected leaf: " + ack.Detail, ""
 	}
 	if renewed && commit != nil {
 		if err := commit(); err != nil {
 			// Delivered but not persisted. Harmless — the renewal sweep will
 			// re-mint and re-ship an equivalent leaf — but it is the state this
 			// function exists to avoid, so it is said out loud.
-			return true, "delivered TLS leaf + proxy route (persist failed: " + err.Error() + ")"
+			return true, "delivered TLS leaf + proxy route (persist failed: " + err.Error() + ")", ack.UpstreamDetail
 		}
 	}
-	return true, "delivered TLS leaf + proxy route"
+	return true, "delivered TLS leaf + proxy route", ack.UpstreamDetail
 }
 
-// deliverLeaf ships an AppLeafCmd to nodeID over the bus and reports whether the
-// node accepted it (ack.OK) plus any rejection detail. Shared by the deploy saga
-// and the rotation sweep so mint-and-ship lives in one place.
+// deliverLeaf ships an AppLeafCmd to nodeID over the bus and returns the node's
+// ack: whether it accepted (OK), any rejection detail, and any reason its
+// declared HTTPS upstream cannot be reached (UpstreamDetail). Shared by the
+// deploy saga and the rotation sweep so mint-and-ship lives in one place.
 //
 // It is where the leaf key leaves its secret.Value: revealed into the command's
 // KeyPEM immediately before marshalling, and into nothing else. The caller
 // owns the Value and destroys it.
-func deliverLeaf(ctx context.Context, nc *nats.Conn, nodeID string, leaf Leaf) (ok bool, detail string, err error) {
+func deliverLeaf(ctx context.Context, nc *nats.Conn, nodeID string, leaf Leaf) (proto.AppLeafAck, error) {
 	cmd := leaf.Cmd
 	cmd.KeyPEM = leaf.Key.Reveal()
 	payload, err := json.Marshal(cmd)
 	if err != nil {
-		return false, "", err
+		return proto.AppLeafAck{}, err
 	}
 	msg, err := nc.RequestWithContext(ctx, proto.AppLeafSubject(nodeID), payload)
 	if err != nil {
-		return false, "", err
+		return proto.AppLeafAck{}, err
 	}
 	var ack proto.AppLeafAck
 	if err := json.Unmarshal(msg.Data, &ack); err != nil {
-		return false, "", err
+		return proto.AppLeafAck{}, err
 	}
-	return ack.OK, ack.Detail, nil
+	return ack, nil
 }
 
 // LeafRemover deletes an app's on-disk leaf material on the control plane
@@ -453,6 +494,7 @@ func rotateLeavesSweep(store *Store, inv *inventory.Store, nc *nats.Conn, rotate
 			for _, m := range out.Log {
 				sc.Log(m.Level, m.Text)
 			}
+			noteUpstream(sc.Ctx, store, nc, app, app.LastStatus, out.UpstreamDetail, time.Now().UTC(), sc.Log)
 			if out.Renewed {
 				rotated++
 			}
@@ -501,6 +543,10 @@ type LeafResult struct {
 	Renewed bool
 	Err     error
 	Log     []LeafLog
+	// UpstreamDetail is the node's reason the app's declared HTTPS upstream
+	// cannot be reached (AppLeafAck.UpstreamDetail), "" for none. The sweeps
+	// pass it to noteUpstream; the exposure PATCH ignores it.
+	UpstreamDetail string
 }
 
 // RotateAppLeaf re-mints ONE app's TLS leaf if it needs it and ships it to the
@@ -555,18 +601,18 @@ func RotateAppLeaf(ctx context.Context, inv *inventory.Store, nc *nats.Conn, rot
 	}
 
 	dctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	ok, detail, derr := deliverLeaf(dctx, nc, app.TargetNode, leaf)
+	ack, derr := deliverLeaf(dctx, nc, app.TargetNode, leaf)
 	cancel()
 	if derr != nil {
 		return LeafResult{Outcome: LeafFailed, Renewed: renewed, Err: fmt.Errorf("deliver leaf: %w", derr),
 			Log: []LeafLog{{"warn", fmt.Sprintf("%s: deliver rotated leaf: %v", app.Name, derr)}}}
 	}
-	if !ok {
-		return LeafResult{Outcome: LeafFailed, Renewed: renewed, Err: fmt.Errorf("node rejected leaf: %s", detail),
-			Log: []LeafLog{{"warn", fmt.Sprintf("%s: node rejected rotated leaf: %s", app.Name, detail)}}}
+	if !ack.OK {
+		return LeafResult{Outcome: LeafFailed, Renewed: renewed, Err: fmt.Errorf("node rejected leaf: %s", ack.Detail),
+			Log: []LeafLog{{"warn", fmt.Sprintf("%s: node rejected rotated leaf: %s", app.Name, ack.Detail)}}}
 	}
 
-	res := LeafResult{Outcome: LeafShipped, Renewed: renewed}
+	res := LeafResult{Outcome: LeafShipped, Renewed: renewed, UpstreamDetail: ack.UpstreamDetail}
 	if !renewed {
 		// The common case: the app's existing leaf and its current route
 		// re-asserted. Not worth a log line per app per sweep.
@@ -704,6 +750,9 @@ func reconcileSweep(store *Store, inv *inventory.Store, nc *nats.Conn, rotate Le
 			}
 			checked++
 			if !isRealDrift(app, ack.Status, anyOutdated(ack.Services), time.Now().UTC()) {
+				if ack.Status == proto.AppStatusRunning && app.LastStatus == proto.AppStatusRunning && app.WebTLS && app.PublishedPort > 0 {
+					reassertTLSLeaf(sc, store, inv, nc, rotate, app)
+				}
 				continue
 			}
 			// Drift detected — update store + publish.
@@ -735,10 +784,14 @@ func reconcileSweep(store *Store, inv *inventory.Store, nc *nats.Conn, rotate Le
 			// is running must not be rolled back over a proxy hiccup, and the
 			// next sweep tries again.
 			if wasFailed && ack.Status == proto.AppStatusRunning {
-				ok, leafDetail := provisionAppLeaf(sc.Ctx, nc, rotate, app)
+				ok, leafDetail, upstream := provisionAppLeaf(sc.Ctx, nc, rotate, app)
 				if ok {
 					recovered++
 					sc.Log("info", fmt.Sprintf("%s recovered after a timed-out deploy: %s", app.Name, leafDetail))
+					// The row is now running with the drift detail, so the
+					// reason is noted against the post-drift status (ledger
+					// F-1153-07).
+					noteUpstream(sc.Ctx, store, nc, app, ack.Status, upstream, time.Now().UTC(), sc.Log)
 				} else {
 					sc.Log("warn", fmt.Sprintf("%s is running but unrouted: %s — retrying next sweep", app.Name, leafDetail))
 				}
@@ -752,6 +805,33 @@ func reconcileSweep(store *Store, inv *inventory.Store, nc *nats.Conn, rotate Le
 			"skipped": skipped, "failed": failed,
 		})
 	}
+}
+
+// reassertTLSLeaf re-delivers a running app's leaf when its web port is
+// declared HTTPS, so an app that starts answering only after its deploy's
+// leaf step still gets the plain-HTTP reason on its status at the next
+// reconcile tick (geekdojo/geekdojo-brain#1153, ledger F-1153-01). It uses
+// RotateAppLeaf, which asserts desired state; an unchanged leaf renders a
+// byte-identical Caddy config, so Caddy does nothing. Plain-HTTP apps are
+// never re-asserted here.
+//
+// The row is re-read first (ledger F-1153-09): the sweep's snapshot is from
+// its start, and an edit that turned HTTPS off since then must not have its
+// route re-delivered from the old row.
+func reassertTLSLeaf(sc *jobs.StepCtx, store *Store, inv *inventory.Store, nc *nats.Conn, rotate LeafRotator, snap *App) {
+	app, err := store.Get(sc.Ctx, snap.ID)
+	if err != nil {
+		sc.Log("warn", fmt.Sprintf("%s: re-read before re-asserting its HTTPS route: %v", snap.Name, err))
+		return
+	}
+	if app == nil || !app.WebTLS || app.PublishedPort == 0 || app.LastStatus != proto.AppStatusRunning {
+		return
+	}
+	out := RotateAppLeaf(sc.Ctx, inv, nc, rotate, app)
+	for _, m := range out.Log {
+		sc.Log(m.Level, m.Text)
+	}
+	noteUpstream(sc.Ctx, store, nc, app, app.LastStatus, out.UpstreamDetail, time.Now().UTC(), sc.Log)
 }
 
 // computeNodeStatus mirrors the api package's helper — duplicated here to

@@ -270,19 +270,19 @@ func TestStore_EditCompose(t *testing.T) {
 	}
 	now := time.Now().UTC()
 
-	if err := store.EditCompose(ctx, "a", ComposeHash("stale"), customV2, 0, now); !errors.Is(err, ErrComposeChanged) {
+	if err := store.EditCompose(ctx, "a", ComposeHash("stale"), customV2, 0, nil, now); !errors.Is(err, ErrComposeChanged) {
 		t.Errorf("stale hash: want ErrComposeChanged, got %v", err)
 	}
-	if err := store.EditCompose(ctx, "cat", ComposeHash(composeV1), customV2, 0, now); !errors.Is(err, ErrEditCatalogApp) {
+	if err := store.EditCompose(ctx, "cat", ComposeHash(composeV1), customV2, 0, nil, now); !errors.Is(err, ErrEditCatalogApp) {
 		t.Errorf("catalog app: want ErrEditCatalogApp, got %v", err)
 	}
-	if err := store.EditCompose(ctx, "ghost", ComposeHash(customV1), customV2, 0, now); !errors.Is(err, sql.ErrNoRows) {
+	if err := store.EditCompose(ctx, "ghost", ComposeHash(customV1), customV2, 0, nil, now); !errors.Is(err, sql.ErrNoRows) {
 		t.Errorf("unknown app: want sql.ErrNoRows, got %v", err)
 	}
 	if got, _ := store.Get(ctx, "cat"); got.ComposeYAML != composeV1 || got.PreviousComposeYAML != "" {
 		t.Error("a refused edit wrote a catalog app's row")
 	}
-	if err := store.EditCompose(ctx, "a", ComposeHash(customV1), customV2, 0, now); err != nil {
+	if err := store.EditCompose(ctx, "a", ComposeHash(customV1), customV2, 0, nil, now); err != nil {
 		t.Fatalf("EditCompose: %v", err)
 	}
 	got, _ := store.Get(ctx, "a")
@@ -402,7 +402,7 @@ func TestRevertSaga_ACustomAppReappliesItsPreviousCompose(t *testing.T) {
 	nc := startNATS(t)
 	fakePullAgent(t, nc, proto.AppPullAck{OK: true}, nil)
 	deploys := fakeDeployAgent(t, nc, proto.AppDeployAck{OK: true, Status: proto.AppStatusRunning})
-	if err := store.EditCompose(ctx, testAppID, ComposeHash(customV1), customV2, 0, time.Now().UTC()); err != nil {
+	if err := store.EditCompose(ctx, testAppID, ComposeHash(customV1), customV2, 0, nil, time.Now().UTC()); err != nil {
 		t.Fatal(err)
 	}
 	if step, err := runRevert(t, store, inv, nc, nil, testAppID, customV1); err != nil {

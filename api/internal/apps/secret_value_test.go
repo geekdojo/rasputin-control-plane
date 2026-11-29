@@ -163,7 +163,7 @@ func deployFamilyCases(id string) []deployFamilyCase {
 		}},
 		{"app.revert", func(t *testing.T, nc *nats.Conn, src SecretSource) (*Store, jobs.Workflow, any, func(string) error, string) {
 			store, inv := seedComposeApp(t, id, secretComposeV1)
-			if err := store.EditCompose(context.Background(), id, ComposeHash(secretComposeV1), customV2, 0, time.Now().UTC()); err != nil {
+			if err := store.EditCompose(context.Background(), id, ComposeHash(secretComposeV1), customV2, 0, nil, time.Now().UTC()); err != nil {
 				t.Fatal(err)
 			}
 			fakePullAgent(t, nc, proto.AppPullAck{OK: true}, nil)
@@ -354,7 +354,7 @@ func TestProvisionAppLeaf_KeyReachesTheBusThenIsDestroyed(t *testing.T) {
 	rot := &keyedRotator{key: key, renewed: true, answered: answered}
 	app := &App{ID: testAppID, Name: "jellyfin", TargetNode: "n", PublishedPort: 8096}
 
-	ok, detail := provisionAppLeaf(context.Background(), nc, rot.rotate, app)
+	ok, detail, _ := provisionAppLeaf(context.Background(), nc, rot.rotate, app)
 	if !ok {
 		t.Fatalf("provisionAppLeaf: %s", detail)
 	}
@@ -415,7 +415,7 @@ func TestLeafKey_DestroyedOnEveryOutcome(t *testing.T) {
 			if tc.rotation {
 				RotateAppLeaf(ctx, inv, nc, rot.rotate, app)
 			} else {
-				provisionAppLeaf(ctx, nc, rot.rotate, app)
+				_, _, _ = provisionAppLeaf(ctx, nc, rot.rotate, app)
 			}
 			if tc.renewed && rot.committed.Load() {
 				t.Error("commit ran on an outcome that must not commit")
