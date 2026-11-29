@@ -248,8 +248,13 @@ func (g *Granter) check(ctx context.Context, _ *jobs.StepCtx, sub string) (strin
 // markers (F-987-08; an account with no second step is waiting and gets
 // nothing); the identity sessions ended (C23); the console role given
 // (with the confirmed email for an administrator); gear-admin added to the
-// network grants held now (F-994-03); then app access. An empty field
-// grants nothing.
+// network grants held now (F-994-03); app access; then the console
+// sessions made before the role ended and the designation cleared. The
+// clear is the last write before the lock is released, so a grant queued on
+// the lock reads no designation and ends not_designated instead of granting
+// again (F-994-31). It follows the console sessions' end, so a failure
+// before it keeps the designation and the next sign-in tries again. An
+// empty field grants nothing.
 func (g *Granter) grant(ctx context.Context, _ *jobs.StepCtx, sub string) (string, error) {
 	g.d.Lock.Lock()
 	defer g.d.Lock.Unlock()
@@ -271,6 +276,12 @@ func (g *Granter) grant(ctx context.Context, _ *jobs.StepCtx, sub string) (strin
 		if err := g.d.Access.grantLocked(ctx, sub, x.AppRole); err != nil {
 			return "", err
 		}
+	}
+	if _, err := g.d.Console.EndBySub(ctx, sub); err != nil {
+		return "", fmt.Errorf("end console sessions: %w", err)
+	}
+	if err := g.d.Designations.Clear(ctx, sub); err != nil {
+		return "", fmt.Errorf("clear the designation: %w", err)
 	}
 	return outcomeGranted, nil
 }
@@ -326,15 +337,10 @@ func (g *Granter) lockedRole(ctx context.Context, sub string, x Designation) (st
 	return outcomeComplete, nil
 }
 
-// finish is step 3: the console sessions made before the role end, and the
-// designation is cleared.
-func (g *Granter) finish(ctx context.Context, _ *jobs.StepCtx, sub string) (string, error) {
-	if _, err := g.d.Console.EndBySub(ctx, sub); err != nil {
-		return "", err
-	}
-	if err := g.d.Designations.Clear(ctx, sub); err != nil {
-		return "", err
-	}
+// finish is step 3, and does nothing: the console sessions' end and the
+// designation's clear run in grant, under the lock (F-994-31). The step
+// stays so a granted job keeps its recorded check, grant and finish.
+func (g *Granter) finish(context.Context, *jobs.StepCtx, string) (string, error) {
 	return outcomeFinished, nil
 }
 

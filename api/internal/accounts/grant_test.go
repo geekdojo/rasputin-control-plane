@@ -295,9 +295,10 @@ func TestGranter_TC990_21(t *testing.T) {
 	}
 }
 
-// TestGrantRace_GrantStepUnderTheLock: every read and write of the grant
-// step, the markers and app access included, runs under the accounts lock
-// (geekdojo/geekdojo-brain#994); only the finish step's runs without it.
+// TestGrantRace_GrantStepUnderTheLock: every read and write of the grant,
+// the markers, app access, the console sessions' end and the designation's
+// clear included, runs under the accounts lock
+// (geekdojo/geekdojo-brain#994, F-994-31).
 func TestGrantRace_GrantStepUnderTheLock(t *testing.T) {
 	r := newGrantRig(t)
 	r.network = []string{"join"}
@@ -307,10 +308,11 @@ func TestGrantRace_GrantStepUnderTheLock(t *testing.T) {
 	if _, err := r.run(t, ""); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"EndBySub", "Clear"}; !slices.Equal(r.unlocked, want) {
-		t.Errorf("calls made without the lock: %v, want only %v", r.unlocked, want)
+	if len(r.unlocked) != 0 {
+		t.Errorf("calls made without the lock: %v, want none", r.unlocked)
 	}
-	if !slices.Contains(r.log.all(), "BeforePrivilege") || !slices.Contains(r.log.all(), "Access.Grant:admin") {
+	if calls := r.log.all(); !slices.Contains(calls, "BeforePrivilege") || !slices.Contains(calls, "Access.Grant:admin") ||
+		!slices.Contains(calls, "EndBySub") || !slices.Contains(calls, "Clear") {
 		t.Errorf("calls %v", r.log.all())
 	}
 }
