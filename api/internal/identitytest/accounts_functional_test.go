@@ -82,7 +82,9 @@ func newAccountsRig(t *testing.T, c *consoleRig) *accountsRig {
 		r.runner.Register(wf)
 	}
 	r.definitions(t, changes)
-	granter, err := accounts.NewGranter(accounts.GranterDeps{Designations: r.designations, Facts: r.ra, Markers: mw, Sessions: ender,
+	// The grant's ender tells the exchange gate of each EndAll (F-994-33).
+	grantEnder := gateEnder{inner: ender, gate: c.endGate}
+	granter, err := accounts.NewGranter(accounts.GranterDeps{Designations: r.designations, Facts: r.ra, Markers: mw, Sessions: grantEnder,
 		Roles: r.users, Users: r.users, Access: r.access, Console: r.sessions, Admins: r.ra, Lock: r.race.lock, Log: log, StepTimeout: 2 * time.Minute})
 	if err != nil {
 		t.Fatal(err)
@@ -716,4 +718,5 @@ func accountsCases(t *testing.T, c *consoleRig) {
 	t.Run("TC-994-44 a defined claim is admin-only", r.tc44)
 	t.Run("T279 T280 group definitions and membership", r.groups)
 	t.Run("GrantRace two overlapping grants for one account", r.grantRace)
+	t.Run("F-994-33 a method's sign-in whose session the grant ended signs in again", r.methodRestart)
 }

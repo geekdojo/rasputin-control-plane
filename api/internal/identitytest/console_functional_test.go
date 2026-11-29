@@ -129,6 +129,10 @@ type consoleRig struct {
 	// clock is its clock-sync fact, which holds unless a case turns it off.
 	signIn *auth.SignIn
 	clock  *switchClock
+	// endGate, once armed, holds the console's next code exchange until the
+	// designated-role grant has ended the armed account's identity sessions
+	// (F-994-33, methodRestart).
+	endGate *endGate
 }
 
 // switchClock is the api's clock-sync fact, switchable per case.
@@ -284,6 +288,7 @@ type recordingExchanger struct {
 }
 
 func (x recordingExchanger) ExchangeCode(ctx context.Context, c idclient.CodeExchange) (secret.Value, error) {
+	x.r.endGate.wait(ctx)
 	v, err := x.inner.ExchangeCode(ctx, c)
 	if err == nil {
 		x.r.mu.Lock()
@@ -416,6 +421,7 @@ func newConsoleRig(t *testing.T, env *Env) *consoleRig {
 		doorRig:  &doorRig{env: env, sink: &eventSink{}, passes: newPassWatch(), actions: &doorActions{}, cookiesIn: map[string][]string{}},
 		settings: &memSettings{m: map[string]string{}},
 		clock:    &switchClock{},
+		endGate:  &endGate{},
 	}
 	r.clock.synced.Store(true)
 	log, rec := logkittest.New()
