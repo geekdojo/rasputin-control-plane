@@ -513,7 +513,13 @@ func (r *firstRunRig) grantJobs(t *testing.T) []*jobs.Job {
 // outcomes are a job's step outcomes, by step.
 func (r *firstRunRig) outcomes(t *testing.T, id string) map[string]string {
 	t.Helper()
-	steps, err := r.ledger.ListSteps(t.Context(), id)
+	return stepOutcomes(t, r.ledger, id)
+}
+
+// stepOutcomes are job id's step outcomes in ledger, by step.
+func stepOutcomes(t *testing.T, ledger *jobs.Store, id string) map[string]string {
+	t.Helper()
+	steps, err := ledger.ListSteps(t.Context(), id)
 	if err != nil {
 		t.Fatal(err)
 	}

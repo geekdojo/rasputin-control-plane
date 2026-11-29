@@ -13,6 +13,7 @@ import (
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/events"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/flows"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/jobs"
+	"github.com/geekdojo/rasputin-control-plane/logkit/logkittest"
 )
 
 // The grant race (geekdojo/geekdojo-brain#994): two account writes that
@@ -218,4 +219,119 @@ func TestGrantRace_DoubledAccountRepaired(t *testing.T) {
 			t.Errorf("a later write: %v", err)
 		}
 	})
+}
+
+// releaseGate is a grant's accounts lock for TestGrantRace_SecondGrantCoalesces.
+// The first holder waits, once it has the lock, until another caller waits
+// for it; after its first release it waits again until that caller has
+// taken and released the lock. A grant that released the lock with its
+// designation still set lets the waiting grant read it and grant again.
+type releaseGate struct {
+	mu       sync.Mutex
+	waiting  atomic.Int32
+	locks    atomic.Int32
+	unlocks  atomic.Int32
+	queued   atomic.Bool
+	overtook atomic.Bool
+}
+
+// gateWait polls cond until it holds or ten seconds pass; it bounds the
+// wait for a test that went wrong, and decides nothing else.
+func gateWait(cond func() bool) bool {
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		if cond() {
+			return true
+		}
+	}
+	return false
+}
+
+func (l *releaseGate) Lock() {
+	l.waiting.Add(1)
+	l.mu.Lock()
+	l.waiting.Add(-1)
+	if l.locks.Add(1) == 1 {
+		l.queued.Store(gateWait(func() bool { return l.waiting.Load() > 0 }))
+	}
+}
+
+func (l *releaseGate) Unlock() {
+	n := l.unlocks.Add(1)
+	l.mu.Unlock()
+	if n == 1 {
+		l.overtook.Store(gateWait(func() bool { return l.unlocks.Load() > 1 }))
+	}
+}
+
+// countingSessions and countingConsole count the session ends a grant
+// makes.
+type countingSessions struct {
+	inner  Sessions
+	endAll atomic.Int32
+}
+
+func (s *countingSessions) EndAll(ctx context.Context, sub string) error {
+	s.endAll.Add(1)
+	return s.inner.EndAll(ctx, sub)
+}
+
+func (s *countingSessions) EndOffline(ctx context.Context, sub string) (int, error) {
+	return s.inner.EndOffline(ctx, sub)
+}
+
+type countingConsole struct {
+	inner    ConsoleSessions
+	endBySub atomic.Int32
+}
+
+func (c *countingConsole) EndBySub(ctx context.Context, sub string) (int64, error) {
+	c.endBySub.Add(1)
+	return c.inner.EndBySub(ctx, sub)
+}
+
+// TestGrantRace_SecondGrantCoalesces (F-994-31, bench F-1150-12): one
+// sign-in submits up to three grants for one account. The second waits for
+// the accounts lock while the first grants; the first releases the lock and
+// is then held until the second has run its grant step. The first cleared
+// the designation before it released the lock, so the second reads none
+// and ends not_designated: the person's sessions end once.
+func TestGrantRace_SecondGrantCoalesces(t *testing.T) {
+	h, _ := raceHarness(t)
+	h.kc.mu.Lock()
+	h.kc.observe = nil // this case gates the lock, not the writes
+	h.kc.mu.Unlock()
+	log, _ := logkittest.New()
+	lock := &releaseGate{}
+	ses := &countingSessions{inner: h.sessions}
+	con := &countingConsole{inner: h.console}
+	g, err := NewGranter(GranterDeps{Designations: h.designations, Facts: h.ra, Markers: h.mw, Sessions: ses,
+		Roles: h.users, Users: h.users, Access: h.access, Console: con, Admins: h.ra, Lock: lock, Log: log,
+		StepTimeout: time.Minute})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.runner.Register(g.Workflow())
+	ids := []string{h.submitGrant(t), h.submitGrant(t)}
+	h.runner.Wait()
+	if !lock.queued.Load() || !lock.overtook.Load() {
+		t.Fatalf("the gate did not run: the second grant queued %v, took the lock in the gap %v", lock.queued.Load(), lock.overtook.Load())
+	}
+	outcomes := map[string]int{}
+	for _, id := range ids {
+		r := h.result(t, id)
+		if r.job.Status != jobs.StatusSucceeded {
+			t.Errorf("grant %s %q", r.job.Status, r.job.Error)
+		}
+		outcomes[r.outcome(t, StepGrantRole)]++
+	}
+	if outcomes[outcomeGranted] != 1 || outcomes[outcomeNotDesignated] != 1 {
+		t.Errorf("grant step outcomes %v, want one granted and one not_designated", outcomes)
+	}
+	if n := ses.endAll.Load(); n != 1 {
+		t.Errorf("EndAll ran %d times, want once", n)
+	}
+	if n := con.endBySub.Load(); n != 1 {
+		t.Errorf("EndBySub ran %d times, want once", n)
+	}
+	h.healthy(t)
 }

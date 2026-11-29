@@ -23,11 +23,17 @@ import (
 )
 
 // contendedLock is the rig's one accounts lock, recording whether a caller
-// ever had to wait for it.
+// ever had to wait for it. Once holdRelease is set, the next caller to
+// release it is held after the release until another caller has taken and
+// released it (gapTaken records that it did): the gap a grant that
+// released the lock with its designation still set leaves open (F-994-31).
 type contendedLock struct {
-	inner   *sync.Mutex
-	waiting atomic.Int32
-	waited  atomic.Bool
+	inner       *sync.Mutex
+	waiting     atomic.Int32
+	waited      atomic.Bool
+	unlocks     atomic.Int32
+	holdRelease atomic.Bool
+	gapTaken    atomic.Bool
 }
 
 func (l *contendedLock) Lock() {
@@ -40,7 +46,20 @@ func (l *contendedLock) Lock() {
 	l.waiting.Add(-1)
 }
 
-func (l *contendedLock) Unlock() { l.inner.Unlock() }
+func (l *contendedLock) Unlock() {
+	n := l.unlocks.Add(1)
+	l.inner.Unlock()
+	if !l.holdRelease.CompareAndSwap(true, false) {
+		return
+	}
+	// The deadline bounds a test that went wrong; it decides nothing else.
+	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		if l.unlocks.Load() > n {
+			l.gapTaken.Store(true)
+			return
+		}
+	}
+}
 
 // raceGate, once armed with an account, holds the marker writer's first
 // read of that account's credentials (BeforePrivilege's first call) until
@@ -88,7 +107,10 @@ func (a gatedAdmin) Admin(ctx context.Context, method, path string, in, out any)
 
 // grantRace: a complete account designated app admin gets two grants at
 // once. The first holds the accounts lock from its markers' read until the
-// second waits for it, so the two overlap. Both succeed; the account ends
+// second waits for it, so the two overlap; once it releases the lock it is
+// held until the second has taken and released it (F-994-31). Both
+// succeed, one granted and the other not_designated, since the first
+// cleared the designation before it released the lock; the account ends
 // app admin with each marker stored once and the designation cleared, and
 // a later write of the account is accepted.
 func (r *accountsRig) grantRace(t *testing.T) {
@@ -101,6 +123,7 @@ func (r *accountsRig) grantRace(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.race.arm(id)
+	r.race.lock.holdRelease.Store(true)
 	var ids []string
 	for range 2 {
 		j, err := r.runner.Submit(t.Context(), accounts.GrantKind, accounts.GrantSpec{AccountID: id}, "accounts.designation")
@@ -113,10 +136,18 @@ func (r *accountsRig) grantRace(t *testing.T) {
 	if !r.race.opened.Load() {
 		t.Error("the second grant never waited for the accounts lock while the first wrote the markers")
 	}
+	if !r.race.lock.gapTaken.Load() {
+		t.Error("the second grant never took the accounts lock after the first released it")
+	}
+	grants := map[string]int{}
 	for _, jid := range ids {
 		if j := r.job(t, jid); j.Status != jobs.StatusSucceeded {
 			t.Errorf("grant %s %q", j.Status, j.Error)
 		}
+		grants[stepOutcomes(t, r.ledger, jid)[accounts.StepGrantRole]]++
+	}
+	if grants["granted"] != 1 || grants["not_designated"] != 1 {
+		t.Errorf("grant step outcomes %v, want one granted and one not_designated", grants)
 	}
 	status, rep := r.userRep(t, id)
 	if status != http.StatusOK {
