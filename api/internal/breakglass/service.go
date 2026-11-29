@@ -218,13 +218,23 @@ func New(d Deps) (*Service, error) {
 }
 
 // Hash is a typed repair code's hash: the code with its spaces and dashes
-// removed and its letters upper-cased, then SHA-256. The command hashes the
-// code it prints through it, and Redeem hashes what was typed.
+// removed, its letters upper-cased and the digits 0, 1 and 8 read as the
+// letters O, I and B they look like on a console, then SHA-256. A code is
+// base-32 (A-Z and 2-7), so it holds no 0, 1 or 8 and its hash is unchanged
+// by the folding (F-321-60). The command hashes the code it prints through
+// it, and Redeem hashes what was typed.
 func Hash(code []byte) [32]byte {
 	canon := make([]byte, 0, len(code))
 	for _, r := range strings.ToUpper(string(code)) {
-		if r == '-' || unicode.IsSpace(r) {
+		switch {
+		case r == '-' || unicode.IsSpace(r):
 			continue
+		case r == '0':
+			r = 'O'
+		case r == '1':
+			r = 'I'
+		case r == '8':
+			r = 'B'
 		}
 		canon = append(canon, string(r)...)
 	}
