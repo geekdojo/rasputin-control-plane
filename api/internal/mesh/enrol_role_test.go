@@ -3,7 +3,6 @@ package mesh
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -164,23 +163,26 @@ func (f *roleFixture) enrol(t *testing.T, id string) (*jobs.Job, []string) {
 
 // TC-984-04: the real dispatch sends each role its exact command. The control
 // plane gets both settings off and the loopback login server; compute,
-// storage and firewall get both on and the cluster login server, and every
-// other field is today's.
-// TC-984-06: the job's step log names the node, its role and both settings.
+// storage and firewall get AcceptRoutes=false, AcceptDNS=true and the cluster
+// login server; no role accepts routes; and every other field is today's.
+// TC-984-06: the job's step log holds exactly one line naming the node, its
+// role and both settings, matched against the four pinned strings.
 // TC-984-08: the control-plane enrolment through dispatch and record never
 // starts the supervisor (the only path to writeConfig), and its only write is
 // one ReconcileAppRecords carrying the door's record.
 func TestEnrollDispatch_CommandPerRole(t *testing.T) {
 	for _, tc := range []struct {
-		id    string
-		role  proto.NodeRole
-		login string
-		on    bool
+		id       string
+		role     proto.NodeRole
+		login    string
+		routes   bool
+		dns      bool
+		wantLine string
 	}{
-		{"cp1", proto.RoleControlPlane, "https://127.0.0.1:18080", false},
-		{"c01", proto.RoleCompute, roleClusterLogin, true},
-		{"stor1", proto.RoleStorage, roleClusterLogin, true},
-		{"fw", proto.RoleFirewall, roleClusterLogin, true},
+		{"cp1", proto.RoleControlPlane, "https://127.0.0.1:18080", false, false, "cp1 (controlplane) enrols with accept-routes=false accept-dns=false"},
+		{"c01", proto.RoleCompute, roleClusterLogin, false, true, "c01 (compute) enrols with accept-routes=false accept-dns=true"},
+		{"stor1", proto.RoleStorage, roleClusterLogin, false, true, "stor1 (storage) enrols with accept-routes=false accept-dns=true"},
+		{"fw", proto.RoleFirewall, roleClusterLogin, false, true, "fw (firewall) enrols with accept-routes=false accept-dns=true"},
 	} {
 		t.Run(string(tc.role), func(t *testing.T) {
 			f := newRoleFixture(t, nil)
@@ -200,16 +202,24 @@ func TestEnrollDispatch_CommandPerRole(t *testing.T) {
 			}
 			want := proto.MeshEnrollCmd{
 				LoginServer: tc.login, AuthKey: values[0], Hostname: tc.id,
-				AcceptDNS: tc.on, AcceptRoutes: tc.on,
+				AcceptDNS: tc.dns, AcceptRoutes: tc.routes,
+			}
+			if cmd.AcceptRoutes {
+				t.Errorf("%s (%s) command has AcceptRoutes=true; no role may accept routes", tc.id, tc.role)
+			}
+			if cmd.AcceptRoutes != want.AcceptRoutes {
+				t.Errorf("AcceptRoutes = %t, want %t", cmd.AcceptRoutes, want.AcceptRoutes)
+			}
+			if cmd.AcceptDNS != want.AcceptDNS {
+				t.Errorf("AcceptDNS = %t, want %t", cmd.AcceptDNS, want.AcceptDNS)
 			}
 			if cmd.LoginServer != want.LoginServer || cmd.AuthKey != want.AuthKey || cmd.Hostname != want.Hostname ||
-				cmd.AcceptDNS != want.AcceptDNS || cmd.AcceptRoutes != want.AcceptRoutes ||
 				len(cmd.AdvertiseRoutes) != 0 || len(cmd.LegacyTrustBundlePEM) != 0 {
 				t.Errorf("command = %+v\nwant      %+v", cmd, want)
 			}
 
 			// TC-984-06
-			wantLine := fmt.Sprintf("%s (%s) enrols with accept-routes=%t accept-dns=%t", tc.id, tc.role, tc.on, tc.on)
+			wantLine := tc.wantLine
 			n := 0
 			for _, l := range lines {
 				if strings.Contains(l, "enrols with") {
