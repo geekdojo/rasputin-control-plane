@@ -113,7 +113,7 @@ describe('TC-1005-26 CHOOSE A PASSWORD (F-1005-02)', () => {
     }
     assert.equal(CHOOSE_OPENING, "Rasputin's sign-in changed. Choose a password and add your email, then sign in with them.");
     assert.equal(PASSWORD_RULE, 'At least 15 characters. Three or four words work well.');
-    assert.equal(EMAIL_NOTE, 'Rasputin never sends you email.');
+    assert.equal(EMAIL_NOTE, 'Some apps need this address to sign you in, but Rasputin, itself, does not currently send email.');
     assert.equal(
       nextAddress('https://sso-bench.local'),
       "Sign-in now has its own page, at https://sso-bench.local. You'll go there next; it's part of this Rasputin.",

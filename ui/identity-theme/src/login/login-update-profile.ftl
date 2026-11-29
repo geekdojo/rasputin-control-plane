@@ -2,8 +2,9 @@
   Copied from Keycloak 26.8.2, themes/src/main/resources/theme/base/login/login-update-profile.ftl.
   Copyright Red Hat, Inc. and/or its affiliates and other contributors.
   Licensed under the Apache License, Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0).
-  Changed for Rasputin (geekdojo/geekdojo-brain#988): inside the Rasputin frame; "Rasputin never
-  sends you email" under the email field.
+  Changed for Rasputin (geekdojo/geekdojo-brain#988, #1159): inside the Rasputin frame; "Some apps
+  need this address to sign you in, but Rasputin, itself, does not currently send email." under
+  the email field.
 -->
 <#import "template.ftl" as layout>
 <#import "user-profile-commons.ftl" as userProfileCommons>

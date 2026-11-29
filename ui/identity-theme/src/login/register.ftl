@@ -2,8 +2,9 @@
   Copied from Keycloak 26.8.2, themes/src/main/resources/theme/base/login/register.ftl.
   Copyright Red Hat, Inc. and/or its affiliates and other contributors.
   Licensed under the Apache License, Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0).
-  Changed for Rasputin (geekdojo/geekdojo-brain#988): "Rasputin never sends you email" and "Your
-  sign-in name can't be changed later." under their fields; the reCAPTCHA branch and its inline
+  Changed for Rasputin (geekdojo/geekdojo-brain#988, #1159): "Some apps need this address to sign
+  you in, but Rasputin, itself, does not currently send email." and "Your sign-in name can't be
+  changed later." under their fields; the reCAPTCHA branch and its inline
   callback dropped (no external resource, and the realm configures none); messages escaped,
   never ?no_esc.
 -->
