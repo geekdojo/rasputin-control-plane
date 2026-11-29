@@ -136,7 +136,9 @@ func newRepairService(t *testing.T, r *repairRig, identity breakglass.Identity) 
 			SerialLogin: func(ctx context.Context) (bool, error) {
 				r.serialCtx = ctx
 				return r.serialOn, r.serialErr
-			}},
+			},
+			// The serial way is offered on arm64 only (F-321-62).
+			Arch: "arm64"},
 	})
 	if err != nil {
 		t.Fatal(err)

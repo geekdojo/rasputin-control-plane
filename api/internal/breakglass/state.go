@@ -138,8 +138,8 @@ type Ways struct {
 }
 
 // Ways are the ways that exist on this control plane: its own screen and
-// keyboard, its serial console only while it is not the BMC link's host and
-// a serial login runs on it, and SSH with -t, which gives the command a
+// keyboard, its serial console only while it is not amd64 nor the BMC
+// link's host and a serial login runs on it, and SSH with -t, which gives the command a
 // terminal to print into.
 func (s *Service) Ways(ctx context.Context) Ways {
 	const cmd = "rasputin-api repair-code"
@@ -153,11 +153,12 @@ func (s *Service) Ways(ctx context.Context) Ways {
 }
 
 // serialLogin is whether the serial console offers a root login now: never
-// on the BMC link's host, which is checked first and reads no unit, and
-// otherwise only while a serial login getty runs. A login state that can't
-// be read offers none (ERR-CLOSED), with a WARN.
+// on amd64, whose serial port has no reachable connector (F-321-62), nor on
+// the BMC link's host; both are checked first and read no unit. Otherwise
+// only while a serial login getty runs. A login state that can't be read
+// offers none (ERR-CLOSED), with a WARN.
 func (s *Service) serialLogin(ctx context.Context) bool {
-	if s.d.Facts.BMCHost() {
+	if s.d.Facts.Arch == "amd64" || s.d.Facts.BMCHost() {
 		return false
 	}
 	on, err := s.d.Facts.SerialLogin(ctx)

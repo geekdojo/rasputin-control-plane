@@ -143,6 +143,11 @@ type Facts struct {
 	// plane now, so its serial console offers a root login
 	// (geekdojo/geekdojo-brain#321, F-321-42).
 	SerialLogin func(ctx context.Context) (bool, error)
+	// Arch is the control plane's architecture, runtime.GOARCH. An amd64
+	// control plane (the CWWK N100) runs a serial getty on firmware COM1 but
+	// has no serial connector a person can reach, so it offers no serial way
+	// (F-321-62).
+	Arch string
 }
 
 // Deps are Service's collaborators. New refuses a nil one, except Identity:
@@ -207,7 +212,7 @@ func New(d Deps) (*Service, error) {
 	case d.Busy == nil:
 		return nil, errors.New("breakglass: Deps.Busy is nil")
 	case d.Facts.ConsoleHost == "" || d.Facts.PrimaryIP == nil || d.Facts.BMCHost == nil ||
-		d.Facts.SerialLogin == nil:
+		d.Facts.SerialLogin == nil || d.Facts.Arch == "":
 		return nil, errors.New("breakglass: Deps.Facts is incomplete")
 	}
 	return &Service{

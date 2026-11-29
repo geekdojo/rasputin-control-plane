@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -2148,6 +2149,7 @@ func main() {
 		monitor: identityState.monitor, restarter: identityRestart, alerts: alertsSvc, jobs: jobStore,
 		host: consoleHost(), primaryIP: lanWatch.PrimaryIP, dataDir: dataDir, identityCA: identityCA != nil, log: logger,
 		resets: acct.repairResets, move: moveHolder, mode: identityW.mode, run: execrun.CombinedOutput,
+		arch: runtime.GOARCH,
 	})
 	if err != nil {
 		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: break-glass", "err", err.Error())
