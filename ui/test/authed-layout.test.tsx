@@ -6,6 +6,7 @@ import type { ReactNode } from 'react';
 // The App Router's own context: the signed-in layout reads useRouter(), which
 // throws outside a mounted router. Providing it is what lets the real layout
 // render here, so its wiring runs instead of being restated in a test.
+// Non-public Next path: Next publishes no way to give a test its router; if an upgrade moves this module, the test build (tsc -p tsconfig.test.json) fails until this import is updated (F-1005-32).
 import { AppRouterContext, type AppRouterInstance } from 'next/dist/shared/lib/app-router-context.shared-runtime';
 import AuthedLayout from '../app/(authed)/layout';
 import SettingsPage from '../app/(authed)/settings/page';
