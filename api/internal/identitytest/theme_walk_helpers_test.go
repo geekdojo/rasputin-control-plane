@@ -368,15 +368,19 @@ func (a resourceAllowlist) allows(path string) bool {
 	return false
 }
 
-// passkeyModuleProblems is TC-988-67's check on one page's request paths:
-// the passkey modules load only from the assets directory, never from
-// base's unprefixed path, and webauthnAuthenticate.js, which holds the one
-// pending request's abort controller, loads at most once (exactly once
-// when wantOne).
-func passkeyModuleProblems(paths []string, assets string, wantOne bool) []string {
+// passkeyModuleProblems is TC-988-67's check: over every request path in
+// a window (all), the passkey modules load only from the assets directory,
+// never from base's unprefixed path; over one document's paths (page),
+// webauthnAuthenticate.js, which holds the one pending request's abort
+// controller, loads at most once (exactly once when wantOne). A module is
+// one instance per document, so a window spanning two pages that each load
+// it is not two instances.
+func passkeyModuleProblems(all, page []string, assets string, wantOne bool) []string {
 	var out []string
-	var auth []string
-	for _, p := range paths {
+	isAuth := func(rel string) bool {
+		return strings.HasSuffix(rel, "/js/webauthnAuthenticate.js") || rel == "js/webauthnAuthenticate.js"
+	}
+	for _, p := range all {
 		m := loginResourceRE.FindStringSubmatch(p)
 		if m == nil {
 			continue
@@ -384,17 +388,31 @@ func passkeyModuleProblems(paths []string, assets string, wantOne bool) []string
 		if m[1] == "js/webauthnAuthenticate.js" || m[1] == "js/passkeysConditionalAuth.js" {
 			out = append(out, "base's unprefixed "+p+" was requested")
 		}
-		if strings.HasSuffix(m[1], "/js/webauthnAuthenticate.js") || m[1] == "js/webauthnAuthenticate.js" {
+		if isAuth(m[1]) && m[1] != assets+"/js/webauthnAuthenticate.js" {
+			out = append(out, p+" is not under the assets directory "+assets)
+		}
+	}
+	var auth []string
+	for _, p := range page {
+		if m := loginResourceRE.FindStringSubmatch(p); m != nil && isAuth(m[1]) {
 			auth = append(auth, p)
-			if m[1] != assets+"/js/webauthnAuthenticate.js" {
-				out = append(out, p+" is not under the assets directory "+assets)
-			}
 		}
 	}
 	if len(auth) > 1 || (wantOne && len(auth) != 1) {
 		out = append(out, fmt.Sprintf("webauthnAuthenticate.js was requested %d times (%q), want %s", len(auth), auth, map[bool]string{true: "exactly once", false: "at most once"}[wantOne]))
 	}
 	return out
+}
+
+// lastDocument is reqs from the last document request on: the page the tab
+// shows and what it loaded. With no document request, it is all of reqs.
+func lastDocument(reqs []request) []request {
+	for i := len(reqs) - 1; i >= 0; i-- {
+		if reqs[i].document {
+			return reqs[i:]
+		}
+	}
+	return reqs
 }
 
 // requestPaths are the URL paths of reqs.
@@ -839,7 +857,7 @@ func (w *walk) checkPage(tb *tab, m mark, want string) {
 	}
 	// TC-988-67: one passkey module instance, from the assets directory; the
 	// passkey second step loads it.
-	for _, p := range passkeyModuleProblems(requestPaths(reqs), w.allow.Assets, f.PageID == "login-webauthn-authenticate") {
+	for _, p := range passkeyModuleProblems(requestPaths(reqs), requestPaths(lastDocument(reqs)), w.allow.Assets, f.PageID == "login-webauthn-authenticate") {
 		t.Errorf("%sTC-988-67: %s", where, p)
 	}
 	for _, e := range errs {

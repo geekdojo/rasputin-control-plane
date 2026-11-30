@@ -952,9 +952,12 @@ func (w *walk) passkeys(t *testing.T, browserCtx context.Context) {
 		t.Errorf("TC-988-21: the passkey sign-in logged %s", e)
 	}
 	// TC-988-67: the sign-in page's conditional passkey code and the button
-	// share one webauthnAuthenticate.js, from the assets directory.
+	// share one webauthnAuthenticate.js, from the assets directory. The
+	// window renders one Keycloak page, the sign-in page; the callback
+	// after it is the tab's own stub, which loads nothing.
 	reqs, _ := tb.since(start)
-	for _, p := range passkeyModuleProblems(requestPaths(reqs), w.allow.Assets, true) {
+	paths := requestPaths(reqs)
+	for _, p := range passkeyModuleProblems(paths, paths, w.allow.Assets, true) {
 		t.Errorf("TC-988-67: the passkey sign-in: %s", p)
 	}
 }
