@@ -540,9 +540,11 @@ func (rp *repairs) tc59BroughtBack(removed string) {
 		if len(creds) != 0 {
 			t.Errorf("TC-321-59: %s holds %d credentials", name, len(creds))
 		}
-		var reason string
-		if err := rp.rdb().QueryRowContext(rp.ctx, `SELECT reason FROM designations WHERE sub = ?`, rp.opID(name)).Scan(&reason); err != nil || reason != "moved" {
-			t.Errorf("TC-321-59: %s designation %q (%v)", name, reason, err)
+		// geekdojo/geekdojo-brain#1167: the move designates nobody. The
+		// first account (the removed operator here) is the only one given a
+		// role, so those brought back hold none.
+		if n := rp.count(`SELECT COUNT(*) FROM designations WHERE sub = ?`, rp.opID(name)); n != 0 {
+			t.Errorf("TC-321-59: %s has %d designation rows, want none", name, n)
 		}
 	}
 	if rp.blankAlert() {

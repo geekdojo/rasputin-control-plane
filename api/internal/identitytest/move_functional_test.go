@@ -1,17 +1,20 @@
 package identitytest
 
-// Identity 5.1's move of the pre-update operators against the real
-// identity service (geekdojo/geekdojo-brain#1004; TC-1004-01, -02, -04,
-// -05, -06, -07, -08, -20 and -22): the first-run rig's home door, console
-// sign-in, designated-role grant and observer, with identity.move as main
-// wires it over the auth store's old tables and the realm, on a runner the
-// kind table decides with the move's state. A fixture rasputin.db is built
-// here by auth.Store with five pre-update operators, each with a passkey
-// row (a soft P-256 authenticator's COSE key, its private key kept by the
-// fixture) and a session row. Identity 5.2's bridge (geekdojo/geekdojo-brain#1005,
-// TC-1005-29 to -32; TS-31's bridge leg) sets each moved operator's first
-// password and email through auth.Service's real routes, from the
-// fixture's old soft passkey, and the old sessions are read after the move.
+// Identity 5.1's move of the pre-update operator against the real identity
+// service (geekdojo/geekdojo-brain#1004; TC-1004-01, -02, -04, -05, -06,
+// -07, -08, -20 and -22; revised by geekdojo/geekdojo-brain#1167, TC-1167-22
+// and -24): the first-run rig's home door, console sign-in, first account's
+// give, designated-role grant and observer, with identity.move as main wires
+// it over the auth store's old tables and the realm, on a runner the kind
+// table decides with the move's state. A fixture rasputin.db is built here by
+// auth.Store with the one pre-update operator a pre-update cluster has
+// (Bryce, 2026-11-30: "Plan around there only ever being one account"), with
+// a passkey row (a soft P-256 authenticator's COSE key, its private key kept
+// by the fixture) and a session row. The move makes it the cluster's first
+// account, administrator from import. Identity 5.2's bridge
+// (geekdojo/geekdojo-brain#1005, TC-1005-29 to -32; TS-31's bridge leg) sets
+// its first password and email through auth.Service's real routes, from the
+// fixture's old soft passkey, and the old session is read after the move.
 //
 // It starts an Env of its own, closed with proof in its cleanup. It skips
 // without RASPUTIN_IDENTITY_HOME or RASPUTIN_IDENTITY_THEME and fails instead
@@ -33,7 +36,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -102,8 +104,8 @@ func newMoveRig(t *testing.T, env *Env) *moveRig {
 	if r.state, err = move.NewState(r.store, r.moveStore, r.users, r.removed); err != nil {
 		t.Fatal(err)
 	}
-	mover, err := move.New(move.Deps{Admin: r.session, OldUsers: r.store, Persons: r.users, Designations: r.designations,
-		Facts: r.removed.Facts(), Removed: r.removed, Ready: alwaysReady{}, Records: r.moveStore, Lock: &sync.Mutex{},
+	mover, err := move.New(move.Deps{Admin: r.session, OldUsers: r.store, Persons: r.users, FirstAdmins: r.admins, Giver: r.give,
+		Facts: r.removed.Facts(), Removed: r.removed, Ready: alwaysReady{}, Records: r.moveStore, Lock: r.lock,
 		Realm: baselineRealm, Now: time.Now, Log: log, StepTimeout: 2 * time.Minute})
 	if err != nil {
 		t.Fatal(err)
@@ -130,12 +132,12 @@ func newMoveRig(t *testing.T, env *Env) *moveRig {
 
 // installBridge installs the move's bridge on the console's auth service
 // as main wires it (identitymove_wiring.go): move.Accounts over the
-// record, the old store and the designations; accounts.set_first_password
+// record, the old store and the first account's row; accounts.set_first_password
 // on the move's authorized runner, so the kind table decides its bridge
 // grant; the real password policy over a staged deny list.
 func (r *moveRig) installBridge(t *testing.T, log *slog.Logger) {
 	t.Helper()
-	accts, err := move.NewAccounts(r.moveStore, r.state, r.store, r.designations)
+	accts, err := move.NewAccounts(r.moveStore, r.state, r.store, r.admins)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,7 +150,8 @@ func (r *moveRig) installBridge(t *testing.T, log *slog.Logger) {
 		t.Fatal(err)
 	}
 	fp, err := accounts.NewFirstPassword(accounts.FirstPasswordDeps{Users: r.users, Checker: checker, Removed: r.removed, Facts: r.moveStore,
-		Runner: r.moveRunner, Passwords: accounts.NewHeld(), Emails: accounts.NewHeld(), Lock: &sync.Mutex{}, Log: log, StepTimeout: 2 * time.Minute})
+		Runner: r.moveRunner, Passwords: accounts.NewHeld(), Emails: accounts.NewHeld(), FirstAdmins: r.admins, Lock: r.lock, Log: log,
+		StepTimeout: 2 * time.Minute})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,14 +162,15 @@ func (r *moveRig) installBridge(t *testing.T, log *slog.Logger) {
 	}
 }
 
-// seed writes the five pre-update operators with a passkey row and a
-// session row each, Bryce older than bryce, and converges out of first run.
+// seed writes the one pre-update operator, Bryce, with a passkey row and a
+// session row, and converges out of first run. A door account takes
+// "bryce" before the move (tcFixture), so Bryce maps to bryce-2.
 func (r *moveRig) seed(t *testing.T) {
 	t.Helper()
 	ctx := t.Context()
 	base := time.Now().Add(-time.Hour).UTC().Truncate(time.Second)
 	for i, o := range []struct{ name, want string }{
-		{"Bryce", "bryce-2"}, {"bryce", "bryce-3"}, {"b", "b-1"}, {"9lives", "u9lives"}, {"carol", "carol"},
+		{"Bryce", "bryce-2"},
 	} {
 		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 		if err != nil {
@@ -193,15 +197,21 @@ func (r *moveRig) seed(t *testing.T) {
 	r.converge(t)
 }
 
-func (r *moveRig) status(t *testing.T, stage string) {
+// status checks first run is closed and first_admin names the moved
+// operator, or nobody before the move (geekdojo/geekdojo-brain#1167).
+func (r *moveRig) status(t *testing.T, stage string, moved bool) {
 	t.Helper()
 	g, _ := r.next(t)
 	st := g.send(http.MethodGet, "https://"+ConsoleHost+"/api/auth/status", nil, nil)
 	if !strings.Contains(string(st.body), `"firstRun":false`) {
 		t.Errorf("%s: status %s, want not first run", stage, st.body)
 	}
-	if c := r.claims(t); len(c) != 0 {
-		t.Errorf("%s: first_admin rows %v", stage, c)
+	want := []string(nil)
+	if moved {
+		want = []string{auth.MovedAccountID(r.ops[0].handle)}
+	}
+	if c := r.claims(t); !slices.Equal(c, want) {
+		t.Errorf("%s: first_admin rows %v, want %v", stage, c, want)
 	}
 }
 
@@ -339,7 +349,9 @@ func (r *moveRig) designation(t *testing.T, id string) (accounts.Designation, bo
 	return x, ok
 }
 
-// assertMoved checks a moved account as the move leaves it.
+// assertMoved checks the moved operator as the move leaves it: the
+// cluster's first account, console admin and app admin from import, no
+// designation, its given fact set (TC-1167-22).
 func (r *moveRig) assertMoved(t *testing.T, o oldOp) {
 	t.Helper()
 	id := auth.MovedAccountID(o.handle)
@@ -347,7 +359,7 @@ func (r *moveRig) assertMoved(t *testing.T, o oldOp) {
 	attrs, _ := rep["attributes"].(map[string]any)
 	app, _ := attrs[accounts.AttrAppRole].([]any)
 	actions, _ := rep["requiredActions"].([]any)
-	if rep["username"] != o.want || rep["enabled"] != true || len(app) != 1 || app[0] != "user" {
+	if rep["username"] != o.want || rep["enabled"] != true || len(app) != 1 || app[0] != "admin" {
 		t.Errorf("%s: username %v enabled %v app %v", o.name, rep["username"], rep["enabled"], app)
 	}
 	if !slices.Contains(actions, any(flows.ActionRecoveryCodes)) {
@@ -362,11 +374,14 @@ func (r *moveRig) assertMoved(t *testing.T, o oldOp) {
 	if c := r.credTypes(t, id); len(c) != 0 {
 		t.Errorf("%s: credentials %v, want none", o.name, c)
 	}
-	if c := r.consoleRoles(t, id); len(c) != 0 {
-		t.Errorf("%s: console roles %v, want none", o.name, c)
+	if c := r.consoleRoles(t, id); !slices.Contains(c, string(authz.Admin)) {
+		t.Errorf("%s: console roles %v, want admin", o.name, c)
 	}
-	if x, ok := r.designation(t, id); !ok || x.ConsoleRole != "admin" || x.AppRole != accounts.AppAdmin || x.Reason != accounts.ReasonMoved {
-		t.Errorf("%s: designation %+v %v, want admin/admin moved", o.name, x, ok)
+	if x, ok := r.designation(t, id); ok {
+		t.Errorf("%s: designation %+v, want none", o.name, x)
+	}
+	if row, ok, err := r.admins.FirstAdmin(t.Context()); err != nil || !ok || row.Sub != id || !row.Given {
+		t.Errorf("%s: first account %+v %v %v, want it, given", o.name, row, ok, err)
 	}
 }
 
@@ -437,9 +452,10 @@ func hasConsoleSession(g *goClient) bool {
 }
 
 // bridge sets o's first password and email through the bridge
-// (TC-1005-29, TC-1005-30): the grant is single-use, acts only for its own
-// account and opens no session; the account reads back an unconfirmed
-// email and a password that is not temporary; the job's spec holds only
+// (TC-1005-29, TC-1005-30; TC-1167-33): the grant is single-use, acts only
+// for its own account and opens no session; the account reads back its
+// email, confirmed because it is the first account, and a password that is
+// not temporary; the job's spec holds only
 // the account id; a second ceremony is refused has_password.
 func (r *moveRig) bridge(t *testing.T, o oldOp, email string) secret.Value {
 	t.Helper()
@@ -494,7 +510,9 @@ func (r *moveRig) bridge(t *testing.T, o oldOp, email string) secret.Value {
 	rep := r.rep(t, id)
 	attrs, _ := rep["attributes"].(map[string]any)
 	actions, _ := rep["requiredActions"].([]any)
-	if rep["email"] != strings.ToLower(email) || attrs[flows.AttrConfirmedEmail] != nil || slices.Contains(actions, any("UPDATE_PASSWORD")) {
+	confirmed, _ := attrs[flows.AttrConfirmedEmail].([]any)
+	if rep["email"] != strings.ToLower(email) || len(confirmed) != 1 || confirmed[0] != strings.ToLower(email) ||
+		slices.Contains(actions, any("UPDATE_PASSWORD")) {
 		t.Errorf("%s: email %v, confirmed %v, required actions %v", o.want, rep["email"], attrs[flows.AttrConfirmedEmail], actions)
 	}
 	if !slices.Contains(r.credTypes(t, id), "password") {
@@ -586,19 +604,11 @@ func (r *moveRig) drive(t *testing.T, p person, a doorAnswer, atCodes func(doorA
 	t.Fatalf("%s: the sign-in did not reach the console", p.name)
 }
 
-// requireTOTP sets the authenticator app as the account's required action.
-func (r *moveRig) requireTOTP(t *testing.T, id string) {
-	t.Helper()
-	rep := r.rep(t, id)
-	rep["requiredActions"] = []string{flows.ActionConfigureTOTP}
-	r.admin(t).must(http.StatusNoContent, http.MethodPut, "/users/"+id, rep)
-}
-
 // complete sets the moved operator's first password and email through the
-// bridge, signs in with the password (no console role), saves recovery
-// codes, then enrols an authenticator app at the next sign-in, checking
-// the console roles after each (TC-1005-31).
-func (r *moveRig) complete(t *testing.T, o oldOp) (string, []string) {
+// bridge, then signs in with the password and saves recovery codes, adding
+// no second step, and returns the client that reached the console
+// (TC-1167-22).
+func (r *moveRig) complete(t *testing.T, o oldOp) (string, *goClient) {
 	t.Helper()
 	id := auth.MovedAccountID(o.handle)
 	email := o.want + "@move.invalid"
@@ -606,20 +616,11 @@ func (r *moveRig) complete(t *testing.T, o oldOp) (string, []string) {
 	g, _ := r.next(t)
 	p := person{name: o.want, email: email, pw: pw, g: g}
 	r.drive(t, p, g.signIn(consoleSignin(), o.want, pw), func(a doorAnswer) {
-		if c := r.consoleRoles(t, id); len(c) != 0 {
-			t.Errorf("%s: after a password-only sign-in, console roles %v", o.want, c)
-		}
 		fields, _ := g.form(a, "kc-recovery-codes-settings-form")
 		r.codes[id] = strings.Split(fields.Get("generatedRecoveryAuthnCodes"), ",")
 	})
 	r.runner.Wait()
-	afterCodes := r.consoleRoles(t, id)
-	r.requireTOTP(t, id)
-	g2, _ := r.next(t)
-	p.g = g2
-	r.drive(t, p, g2.signIn(consoleSignin(), o.want, pw), nil)
-	r.runner.Wait()
-	return id, afterCodes
+	return id, g
 }
 
 // ---- the test ----------------------------------------------------------------
@@ -648,20 +649,18 @@ func TestMove_AgainstPinnedKeycloak(t *testing.T) {
 	t.Run("TC-1004-22 K-PARTIALIMPORT at the pinned Keycloak", func(t *testing.T) { r.tc22(t) })
 	var before map[string]string
 	t.Run("TC-1004-01 TC-1004-08 the fixture and a door account that took bryce", func(t *testing.T) { before = r.tcFixture(t) })
-	t.Run("TC-1004-04 TC-1004-06 TC-1004-08 the move", func(t *testing.T) { r.tcMove(t, before) })
-	t.Run("TC-1005-32 old sessions after the move", func(t *testing.T) { r.tc1005_32(t) })
+	t.Run("TC-1004-04 TC-1004-06 TC-1004-08 TC-1167-22 the move, the operator administrator from import", func(t *testing.T) { r.tcMove(t, before) })
+	t.Run("TC-1005-32 TC-1167-24 the old session after the move", func(t *testing.T) { r.tc1005_32(t) })
 	t.Run("TC-1004-02 a re-run creates no second account", func(t *testing.T) { r.tc02(t, before) })
-	t.Run("TC-1004-02 F-1004-10 a re-run whose mapping changed keeps the held names", func(t *testing.T) { r.tc02Remapped(t) })
-	t.Run("TC-1004-04 TC-1005-29 TC-1005-30 TC-1005-31 C29 the first to finish, through the bridge, becomes administrator", func(t *testing.T) {
+	t.Run("TC-1004-02 F-1004-10 a re-run whose mapping changed keeps the held name", func(t *testing.T) { r.tc02Remapped(t) })
+	t.Run("TC-1004-04 TC-1004-05 TC-1005-29 TC-1005-30 TC-1167-22 TC-1167-24 the bridge, then a password-only console", func(t *testing.T) {
 		r.tc04(t)
-		r.tc1005_31(t)
 	})
-	t.Run("TC-1004-05 TC-1005-32 C25 the second to finish waits", func(t *testing.T) { r.tc05(t) })
-	t.Run("TC-1004-06 C15 deleting a moved person", func(t *testing.T) { r.tc06(t) })
-	t.Run("TC-1005-32 the old tables after the bridge", func(t *testing.T) { r.tc1005_32Tables(t) })
 	var token string
 	t.Run("TC-1004-20 the repair re-run's refusals", func(t *testing.T) { token = r.tc20(t) })
-	t.Run("TC-1004-07 the repair re-run leaves the removed person out", func(t *testing.T) { r.tc07(t, token) })
+	t.Run("TC-1004-07 TC-1167-15 the repair re-run gives the first account again", func(t *testing.T) { r.tc07(t, token) })
+	t.Run("TC-1004-06 C15 deleting the moved person", func(t *testing.T) { r.tc06(t) })
+	t.Run("TC-1005-32 the old tables after the bridge", func(t *testing.T) { r.tc1005_32Tables(t) })
 }
 
 // TC-1004-22: partialImport with SKIP adds a new user under its own id with
@@ -724,7 +723,7 @@ func (r *moveRig) tc22(t *testing.T) {
 // dump taken after the api opened the fixture.
 func (r *moveRig) tcFixture(t *testing.T) map[string]string {
 	r.seed(t)
-	r.status(t, "before the move")
+	r.status(t, "before the move", false)
 	if p, err := r.state.Pending(t.Context()); err != nil || !p {
 		t.Fatalf("Pending before the move: %v %v", p, err)
 	}
@@ -734,15 +733,17 @@ func (r *moveRig) tcFixture(t *testing.T) map[string]string {
 	if _, ok := r.designation(t, r.door); ok || len(r.consoleRoles(t, r.door)) != 0 {
 		t.Errorf("the door account was designated or given a role")
 	}
-	r.beforeKept = r.dumpKept(t, r.ops[4].handle)
+	r.beforeKept = r.dumpKept(t, r.ops[0].handle)
 	return r.dump(t)
 }
 
-// tcMove: the move succeeds; every old operator is imported under its
-// moved id and mapped name, designated, app user, no credential, no email
-// (TC-1004-04); the door account is untouched and the old Bryce and bryce
-// are bryce-2 and bryce-3, in the job's result and the rows (TC-1004-08);
-// the old tables are byte-equal (TC-1004-06); first run stays closed.
+// tcMove: the move succeeds; the old operator is imported under its moved
+// id and mapped name, with no credential and no email, and is the cluster's
+// first account, console admin and app admin from import with no
+// designation (TC-1004-04 revised by TC-1167-22); the door account is
+// untouched and the old Bryce is bryce-2, in the job's result and the rows
+// (TC-1004-08); the old tables are byte-equal (TC-1004-06); first run stays
+// closed.
 func (r *moveRig) tcMove(t *testing.T, before map[string]string) {
 	job, res := r.runMove(t)
 	if job.Status != jobs.StatusSucceeded {
@@ -781,7 +782,7 @@ func (r *moveRig) tcMove(t *testing.T, before map[string]string) {
 		t.Errorf("the move changed the old tables")
 	}
 	r.ids, r.created = r.realm(t)
-	r.status(t, "after the move")
+	r.status(t, "after the move", true)
 }
 
 func mapsEqual(a, b map[string]string) bool {
@@ -864,75 +865,57 @@ func (r *moveRig) tc02Remapped(t *testing.T) {
 	}
 }
 
-// TC-1004-04: the old Bryce (bryce-2), the first to finish, holds no
-// console role after a password-only sign-in or after saving recovery
-// codes; once an authenticator app is enrolled it holds console admin and
-// app admin and its designation is gone. First run stays closed.
+// TC-1004-04 and TC-1004-05 (revised by TC-1167-22 and -24, one
+// operator): the first account bridges, sets a password and saves codes,
+// adding no second step. Its first /api/auth/me holds admin and GET
+// /api/nodes answers 200; no grant job runs for it, no console session is
+// ended (no rolechange.ended), and no second sign-in is needed. It is not
+// waiting: the waiting count does not count it. Its old session no longer
+// resolves (E3). First run stays closed.
 func (r *moveRig) tc04(t *testing.T) {
-	id, afterCodes := r.complete(t, r.ops[0])
-	if len(afterCodes) != 0 {
-		t.Errorf("after recovery codes only, console roles %v", afterCodes)
+	o := r.ops[0]
+	id, g := r.complete(t, o)
+	r.settle(t)
+	status, m := me(t, g.c)
+	if roles, _ := m["roles"].([]any); status != http.StatusOK || !slices.Contains(roles, any(string(authz.Admin))) {
+		t.Errorf("/api/auth/me after the first sign-in: %d %v, want admin", status, m)
 	}
-	if !slices.Contains(r.consoleRoles(t, id), string(authz.Admin)) {
-		t.Errorf("console roles %v, want admin", r.consoleRoles(t, id))
-	}
-	pr, err := r.users.Read(t.Context(), id)
-	if err != nil || pr.AppRole != accounts.AppAdmin {
-		t.Errorf("app access %q (%v), want admin", pr.AppRole, err)
-	}
-	if x, ok := r.designation(t, id); ok {
-		t.Errorf("the designation outlived the grant: %+v", x)
-	}
-	r.status(t, "after a moved account was granted")
-}
-
-// TC-1004-05 (CI): the second to finish (b-1) holds no console role, its
-// designation is waiting and the waiting count counts it, its completing
-// sign-in submits no grant and a later grant gives nothing.
-func (r *moveRig) tc05(t *testing.T) {
-	o := r.ops[2]
-	id := auth.MovedAccountID(o.handle)
-	if x, _ := r.designation(t, id); x.Reason != accounts.ReasonWaiting {
-		t.Fatalf("after the first administrator, %s is %q, want waiting", o.want, x.Reason)
-	}
-	// TC-1005-32: once the first account is administrator, b-1's old
-	// session holds no console role and still needs a password.
-	if code, m := r.oldMe(t, o); code != http.StatusOK || fmt.Sprint(m["roles"]) != "[]" || fmt.Sprint(m["preUpdate"]) != "map[needsPassword:true]" {
-		t.Errorf("b-1's old session after the first administrator: %d %v", code, m)
-	}
-	_, _ = r.complete(t, o)
-	if c := r.consoleRoles(t, id); len(c) != 0 {
-		t.Errorf("the second to finish holds %v", c)
+	if a := g.send(http.MethodGet, consoleURL("/api/nodes"), nil, nil); a.status != http.StatusOK {
+		t.Errorf("GET /api/nodes: %d %s", a.status, a.body)
 	}
 	for _, j := range r.grantJobs(t) {
 		if strings.Contains(string(j.Spec), id) {
-			t.Errorf("a grant was submitted for a waiting account: %s", j.ID)
+			t.Errorf("a grant job ran for the first account: %s", j.ID)
 		}
 	}
-	j, err := r.runner.Submit(t.Context(), accounts.GrantKind, accounts.GrantSpec{AccountID: id}, "tc1004-05")
-	if err != nil {
-		t.Fatal(err)
+	for _, rec := range r.apiRec.Records() {
+		if ev, _ := logkittest.Attr(rec, "event"); ev == "rolechange.ended" {
+			if sub, _ := logkittest.Attr(rec, "sub"); sub == id {
+				t.Error("the first account's console session was ended")
+			}
+		}
 	}
-	r.runner.Wait()
-	if out := r.outcomes(t, j.ID); out[accounts.StepCheck] != "waiting_for_admin" || len(r.consoleRoles(t, id)) != 0 {
-		t.Errorf("a later grant: %v, console %v", out, r.consoleRoles(t, id))
+	if x, ok := r.designation(t, id); ok {
+		t.Errorf("a designation: %+v", x)
 	}
-	// Waiting: the four moved accounts left, and the door account when it
-	// holds no app access.
-	want := len(r.ops) - 1
+	base := 0
 	if dp, err := r.users.Read(t.Context(), r.door); err == nil && dp.AppRole == "" {
-		want++
+		base = 1 // the door account, when it holds no app access
 	}
-	if n, err := r.waiting.Count(t.Context()); err != nil || n != want {
-		t.Errorf("the waiting count %d (%v), want %d", n, err, want)
+	if n, err := r.waiting.Count(t.Context()); err != nil || n != base {
+		t.Errorf("the waiting count %d (%v), want %d: the moved operator is not waiting", n, err, base)
 	}
+	if code, _ := r.oldMe(t, o); code != http.StatusUnauthorized {
+		t.Errorf("the old session after the bridge: %d, want 401", code)
+	}
+	r.status(t, "after the first sign-in", true)
 }
 
-// TC-1004-06 (C15): accounts.delete of a moved person removes only that
-// person's credentials and sessions rows; its users row is byte-equal.
+// TC-1004-06 (C15): accounts.delete of the moved person removes only its
+// credentials and sessions rows; its users row is byte-equal.
 func (r *moveRig) tc06(t *testing.T) {
 	rv := revokeOn(t, r.consoleRig)
-	o := r.ops[4]
+	o := r.ops[0]
 	id := auth.MovedAccountID(o.handle)
 	before := r.dump(t)
 	users, creds, sess := rv.movedRows(t, o.handle)
@@ -947,11 +930,6 @@ func (r *moveRig) tc06(t *testing.T) {
 	now := r.dump(t)
 	if now["users"] != before["users"] {
 		t.Error("the delete changed the users table")
-	}
-	for _, other := range r.ops[:4] {
-		if _, c, s := rv.movedRows(t, other.handle); c != 1 || s != 1 {
-			t.Errorf("%s lost rows: %d credentials, %d sessions", other.name, c, s)
-		}
 	}
 	r.removedID = id
 }
@@ -975,8 +953,8 @@ func (r *moveRig) c9(t *testing.T) {
 func (r *moveRig) tc20(t *testing.T) string {
 	r.c9(t)
 	st, err := r.state.Repair(t.Context())
-	if err != nil || !st.Holds || st.Accounts != len(r.ops)-1 {
-		t.Fatalf("C9: %+v %v, want holding with %d", st, err, len(r.ops)-1)
+	if err != nil || !st.Holds || st.Accounts != len(r.ops) {
+		t.Fatalf("C9: %+v %v, want holding with %d", st, err, len(r.ops))
 	}
 	count := func() int {
 		js, err := r.ledger.ListJobsByKind(t.Context(), move.Kind, 1000)
@@ -1004,10 +982,10 @@ func (r *moveRig) tc20(t *testing.T) string {
 	return st.Token
 }
 
-// TC-1004-07: a repair session's re-run in C9's state with the current
-// token succeeds: every pre-update operator but the removed one is back
-// under the same id and mapped name, designated moved, app user, no
-// credential. First run stays closed.
+// TC-1004-07 (revised by TC-1167-15, one operator): a repair session's
+// re-run in C9's state with the current token succeeds: the operator is
+// back under the same id and mapped name with no credential, and, imported
+// afresh, is given administrator again. First run stays closed.
 func (r *moveRig) tc07(t *testing.T, token string) {
 	j, err := r.moveRunner.SubmitFor(t.Context(), breakglass.Session{}.Submitter(), move.Kind, move.Spec{Repair: true, StateToken: token}, nil)
 	if err != nil {
@@ -1021,58 +999,26 @@ func (r *moveRig) tc07(t *testing.T, token string) {
 	names, _ := r.realm(t)
 	want := map[string]string{}
 	for _, o := range r.ops {
-		if id := auth.MovedAccountID(o.handle); id != r.removedID {
-			want[id] = o.want
-		}
+		want[auth.MovedAccountID(o.handle)] = o.want
 	}
 	if !mapsEqual(names, want) {
 		t.Errorf("the realm after the re-run %v, want %v", names, want)
 	}
 	for _, o := range r.ops {
-		if auth.MovedAccountID(o.handle) != r.removedID {
-			r.assertMoved(t, o)
-		}
+		r.assertMoved(t, o)
 	}
-	r.status(t, "after the repair re-run")
+	r.status(t, "after the repair re-run", true)
 }
 
-// TC-1005-32 (issue TC-05): after the move, a fixture old session is an
-// administrator session of its moved account that needs a password.
+// TC-1005-32 (issue TC-05; revised by TC-1167-24): after the move and
+// before its bridge, the first account's old session is an administrator
+// session of its moved account that needs a password.
 func (r *moveRig) tc1005_32(t *testing.T) {
-	for _, o := range []oldOp{r.ops[0], r.ops[2]} {
-		code, m := r.oldMe(t, o)
-		if code != http.StatusOK || m["sub"] != auth.MovedAccountID(o.handle) || m["name"] != o.want ||
-			fmt.Sprint(m["roles"]) != "[admin]" || fmt.Sprint(m["preUpdate"]) != "map[needsPassword:true]" {
-			t.Errorf("%s's old session after the move: %d %v", o.want, code, m)
-		}
-	}
-}
-
-// TC-1005-31 (issue TC-04), the end: with the authenticator app enrolled,
-// the password alone no longer reaches the console, and the password with
-// a saved recovery code standing in for the second step does.
-func (r *moveRig) tc1005_31(t *testing.T) {
 	o := r.ops[0]
-	id := auth.MovedAccountID(o.handle)
-	codes := r.codes[id]
-	if len(codes) < 2 {
-		t.Fatalf("%d recovery codes saved", len(codes))
-	}
-	pw := r.passwords[id]
-	g, _ := r.next(t)
-	a := g.signIn(consoleSignin(), o.want, pw)
-	if !isSecondStep(a.pageID()) {
-		t.Fatalf("the password alone reached %q, want a second step", a.pageID())
-	}
-	rec := recoveryInstead(t, r.settle, g, a)
-	if rec.pageID() != "login-login-recovery-authn-code-input" {
-		t.Fatalf("want the recovery-code page, got %q", rec.pageID())
-	}
-	r.settle(t)
-	done := g.submit(rec, "kc-recovery-code-login-form", map[string]string{"recoveryCodeInput": codes[0]})
-	r.atConsole(t, person{name: o.want, g: g}, done)
-	if !slices.Contains(r.consoleRoles(t, id), string(authz.Admin)) {
-		t.Errorf("console roles %v", r.consoleRoles(t, id))
+	code, m := r.oldMe(t, o)
+	if code != http.StatusOK || m["sub"] != auth.MovedAccountID(o.handle) || m["name"] != o.want ||
+		fmt.Sprint(m["roles"]) != "[admin]" || fmt.Sprint(m["preUpdate"]) != "map[needsPassword:true]" {
+		t.Errorf("%s's old session after the move: %d %v", o.want, code, m)
 	}
 }
 
@@ -1080,14 +1026,14 @@ func (r *moveRig) tc1005_31(t *testing.T) {
 // for the removed person's credentials and sessions rows (C15): the
 // bridge wrote none of them.
 func (r *moveRig) tc1005_32Tables(t *testing.T) {
-	if got := r.dumpKept(t, r.ops[4].handle); !mapsEqual(got, r.beforeKept) {
+	if got := r.dumpKept(t, r.ops[0].handle); !mapsEqual(got, r.beforeKept) {
 		t.Errorf("the old tables changed beyond C15's rows")
 	}
 	db := r.db(t)
 	defer func() { _ = db.Close() }()
 	for _, table := range []string{"credentials", "sessions"} {
 		var n int
-		if err := db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM "+table+" WHERE user_id = ?", r.ops[4].handle).Scan(&n); err != nil || n != 0 {
+		if err := db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM "+table+" WHERE user_id = ?", r.ops[0].handle).Scan(&n); err != nil || n != 0 {
 			t.Errorf("the removed person's %s: %d (%v)", table, n, err)
 		}
 	}

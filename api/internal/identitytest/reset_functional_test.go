@@ -354,10 +354,10 @@ func TestReset_AgainstPinnedKeycloak(t *testing.T) {
 		"smtpServer": map[string]string{"host": "127.0.0.1", "port": port, "from": "reset@rasputin.invalid"}})
 
 	t.Run("TC-992-35 the start links", func(t *testing.T) { r.tc35(t) })
-	t.Run("TC-992-25 IA-F3 codeless, unknown and code-only privileged", func(t *testing.T) { r.tc25(t) })
+	t.Run("TC-992-25 TC-1167-38 IA-F3 codeless, unknown, a code-only administrator and the require-a-second-step deny", func(t *testing.T) { r.tc25(t) })
 	t.Run("TC-992-26 IA-F4 TS-21 the home door, and TC-992-36 the hint", func(t *testing.T) { r.tc26(t) })
 	t.Run("TC-992-27 IA-F4 TS-21 the app door", func(t *testing.T) { r.tc27(t) })
-	t.Run("TC-992-28 a privileged code reset", func(t *testing.T) { r.tc28(t) })
+	t.Run("TC-992-28 TC-1167-38 an opted-in account's code and second step", func(t *testing.T) { r.tc28(t) })
 	t.Run("TC-992-29 the deny list at the new password", func(t *testing.T) { r.tc29(t) })
 	t.Run("TC-992-33 TS-26 a held source still resets", func(t *testing.T) { r.tc33(t) })
 	t.Run("TC-992-37 T200 the reset code's token", func(t *testing.T) { r.tc37(t) })
@@ -415,9 +415,14 @@ func (r *resetRig) tc35(t *testing.T) {
 	}
 }
 
-// TC-992-25: a codeless household account and an unknown name get the
-// codeless sentence, the same text; a privileged account holding only
-// codes gets the privileged sentence after its code; no password changes.
+// TC-992-25 (revised by TC-1167-38): a codeless household account and an
+// unknown name get the codeless sentence, the same text. An administrator
+// that never turned on "require a second step", holding codes only, resets
+// with one code and no second step, and its new password alone signs in
+// (B1). An account whose setting is on but that holds no second step (a
+// state the setting refuses to enter, set here through the Admin API as
+// the deny's backstop) gets the require-a-second-step sentence after its
+// code, and its password is unchanged.
 func (r *resetRig) tc25(t *testing.T) {
 	codeless, _ := r.household(t, "reset-codeless")
 	before := r.passwordCreated(t, codeless)
@@ -429,17 +434,36 @@ func (r *resetRig) tc25(t *testing.T) {
 	if a.sentence() != b.sentence() || errorText(a) != errorText(b) {
 		t.Errorf("the codeless and unknown answers differ: %q / %q", a.sentence(), b.sentence())
 	}
+	if r.passwordCreated(t, codeless) != before {
+		t.Error("a refused reset changed a password")
+	}
+
 	id, pw := r.user(t, "reset-codes-admin")
 	codes, _ := r.enrol(t, id, "reset-codes-admin", pw, false)
 	r.grantRole(t, id, "admin")
-	priorAdmin := r.passwordCreated(t, id)
 	g := r.fresh(t)
 	got := r.code(t, g, r.chooseUser(t, g, r.resetHome, "reset-codes-admin"), codes[0])
-	if !strings.Contains(pageText(got), flows.SentenceResetPrivileged) {
-		t.Errorf("a code-only administrator reached %q, want the privileged sentence", got.pageID())
+	if got.pageID() != pageUpdatePassword {
+		t.Fatalf("a code-only administrator reached %q %q, want the new-password page with no second step", got.pageID(), pageText(got))
 	}
-	if r.passwordCreated(t, codeless) != before || r.passwordCreated(t, id) != priorAdmin {
-		t.Error("a refused reset changed a password")
+	newPw := r.strong("codes-admin")
+	r.newPassword(t, g, got, newPw)
+	r.settle(t)
+	if !r.signsIn(t, "reset-codes-admin", newPw) {
+		t.Error("the administrator's new password alone does not sign in")
+	}
+
+	oid, opw := r.user(t, "reset-optin-nostep")
+	ocodes, _ := r.enrol(t, oid, "reset-optin-nostep", opw, false)
+	r.setAttrs(t, oid, map[string][]string{flows.AttrRequireMFA: {"true"}})
+	prior := r.passwordCreated(t, oid)
+	g = r.fresh(t)
+	got = r.code(t, g, r.chooseUser(t, g, r.resetHome, "reset-optin-nostep"), ocodes[0])
+	if !strings.Contains(pageText(got), flows.SentenceResetRequireMFA) {
+		t.Errorf("an opted-in account with no second step reached %q, want the require-a-second-step sentence", got.pageID())
+	}
+	if r.passwordCreated(t, oid) != prior || !r.signsIn(t, "reset-optin-nostep", string(opw.Reveal())) {
+		t.Error("a refused reset changed the password")
 	}
 }
 
@@ -540,7 +564,7 @@ func (r *resetRig) tc26(t *testing.T) {
 
 func (r *resetRig) tc27(t *testing.T) {
 	f := r.resetFully(t, "app", r.resetApp)
-	if f.end.at == nil || f.end.at.Host != r.sites.Table.App.Host || !strings.Contains(pageText(f.end), "Your password is changed. Sign in with it and your second step.") {
+	if f.end.at == nil || f.end.at.Host != r.sites.Table.App.Host || !strings.Contains(pageText(f.end), "Your password is changed. Sign in with it.") {
 		t.Fatalf("the app reset ended at %v (%q)", f.end.at, f.end.pageID())
 	}
 	// The reset's own identity session at the app door is gone: an app's
@@ -551,13 +575,16 @@ func (r *resetRig) tc27(t *testing.T) {
 	r.checkEnded(t, f, r.resetApp)
 }
 
-// TC-992-28: an administrator with codes and an authenticator app gives
-// one code, then its authenticator code, never offered a recovery code at
-// the second step, and its new password signs in.
+// TC-992-28 (revised by TC-1167-38): an account that requires a second
+// step, holding codes and an authenticator app, gives one code, then its
+// authenticator code, never offered a recovery code at the second step, and
+// its new password signs in, asked for its second step.
 func (r *resetRig) tc28(t *testing.T) {
 	id, pw := r.user(t, "reset-admin-otp")
 	codes, otpSecret := r.enrol(t, id, "reset-admin-otp", pw, true)
 	r.grantRole(t, id, "admin")
+	r.setAttrs(t, id, map[string][]string{flows.AttrRequireMFA: {"true"}, flows.MarkerSecondStepHome: {"true"},
+		flows.MarkerSecondStepApp: {"true"}, flows.MarkerSecondStepAny: {"true"}})
 	g := r.fresh(t)
 	step := r.code(t, g, r.chooseUser(t, g, r.resetHome, "reset-admin-otp"), codes[0])
 	if step.pageID() != pageOTP {
@@ -577,6 +604,9 @@ func (r *resetRig) tc28(t *testing.T) {
 	_, out := r.admin(t).must(http.StatusOK, http.MethodGet, "/users/"+id+"/credentials", nil)
 	if !strings.Contains(string(out), `"password"`) {
 		t.Error("the administrator has no password credential")
+	}
+	if r.signsIn(t, "reset-admin-otp", newPw) {
+		t.Error("the opted-in account's new password alone signed in, with no second step asked for")
 	}
 }
 

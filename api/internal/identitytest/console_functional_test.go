@@ -124,15 +124,17 @@ type consoleRig struct {
 	// rig's fixed ones.
 	claim lateClaim
 	reg   lateRegistration
+	// admins is the first account's row, real over rasputin.db, and mfa the
+	// first account's give and the require-a-second-step setup's codes action
+	// and turn-on, set by the rig that builds them
+	// (geekdojo/geekdojo-brain#1167); unset, each refuses.
+	admins *auth.FirstAdmins
+	mfa    lateMFA
 	// signIn is the console's sign-in, which the home door's policy reads as
 	// its issued actions, as main wires it (geekdojo/geekdojo-brain#1150);
 	// clock is its clock-sync fact, which holds unless a case turns it off.
 	signIn *auth.SignIn
 	clock  *switchClock
-	// endGate, once armed, holds the console's next code exchange until the
-	// designated-role grant has ended the armed account's identity sessions
-	// (F-994-33, methodRestart).
-	endGate *endGate
 }
 
 // switchClock is the api's clock-sync fact, switchable per case.
@@ -183,6 +185,66 @@ func (l *lateClaim) SignedIn(ctx context.Context, sub string) {
 	if o != nil {
 		o.SignedIn(ctx, sub)
 	}
+}
+
+// lateMFA is the first account's give and the require-a-second-step
+// setup's codes action and turn-on, set after the sign-in is built. Unset,
+// each answers an error.
+type lateMFA struct {
+	mu      sync.Mutex
+	give    auth.FirstAdminGiver
+	codes   auth.CodesSetup
+	require auth.RequireMFA
+}
+
+var errUnsetInRig = errors.New("not set in this rig")
+
+func (l *lateMFA) setGive(g auth.FirstAdminGiver) { l.mu.Lock(); l.give = g; l.mu.Unlock() }
+
+func (l *lateMFA) setSetup(c auth.CodesSetup, q auth.RequireMFA) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.codes, l.require = c, q
+}
+
+func (l *lateMFA) Give(ctx context.Context, sub string) error {
+	l.mu.Lock()
+	g := l.give
+	l.mu.Unlock()
+	if g == nil {
+		return errUnsetInRig
+	}
+	return g.Give(ctx, sub)
+}
+
+func (l *lateMFA) Ensure(ctx context.Context, sub string) (bool, error) {
+	l.mu.Lock()
+	c := l.codes
+	l.mu.Unlock()
+	if c == nil {
+		return false, errUnsetInRig
+	}
+	return c.Ensure(ctx, sub)
+}
+
+func (l *lateMFA) Remove(ctx context.Context, sub string) error {
+	l.mu.Lock()
+	c := l.codes
+	l.mu.Unlock()
+	if c == nil {
+		return errUnsetInRig
+	}
+	return c.Remove(ctx, sub)
+}
+
+func (l *lateMFA) Enable(ctx context.Context, p auth.Principal) (string, error) {
+	l.mu.Lock()
+	q := l.require
+	l.mu.Unlock()
+	if q == nil {
+		return "", errUnsetInRig
+	}
+	return q.Enable(ctx, p)
 }
 
 // lateRegistration is the door policy's registration collaborators, each
@@ -288,7 +350,6 @@ type recordingExchanger struct {
 }
 
 func (x recordingExchanger) ExchangeCode(ctx context.Context, c idclient.CodeExchange) (secret.Value, error) {
-	x.r.endGate.wait(ctx)
 	v, err := x.inner.ExchangeCode(ctx, c)
 	if err == nil {
 		x.r.mu.Lock()
@@ -421,7 +482,6 @@ func newConsoleRig(t *testing.T, env *Env) *consoleRig {
 		doorRig:  &doorRig{env: env, sink: &eventSink{}, passes: newPassWatch(), actions: &doorActions{}, cookiesIn: map[string][]string{}},
 		settings: &memSettings{m: map[string]string{}},
 		clock:    &switchClock{},
-		endGate:  &endGate{},
 	}
 	r.clock.synced.Store(true)
 	log, rec := logkittest.New()
@@ -451,7 +511,21 @@ func newConsoleRig(t *testing.T, env *Env) *consoleRig {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = r.designations.Close() })
-	if r.sessions, err = auth.NewConsoleSessions(store, time.Now, rand.Reader, r.designations); err != nil {
+	if r.sessions, err = auth.NewConsoleSessions(store, time.Now, rand.Reader); err != nil {
+		t.Fatal(err)
+	}
+	if r.admins, err = auth.NewFirstAdmins(store, time.Now); err != nil {
+		t.Fatal(err)
+	}
+	// The role reader the role-change sink refreshes from, and what the
+	// launcher's turn-on reads, over the same Admin API session as main's
+	// (geekdojo/geekdojo-brain#1167).
+	consoleUsers, err := accounts.NewUsers(accounts.UsersDeps{Admin: r.session, Realm: baselineRealm, ConsoleClient: baselineConsole})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mfaSetup, err := accounts.NewMFASetup(consoleUsers, r.clock)
+	if err != nil {
 		t.Fatal(err)
 	}
 	if r.authSvc, err = auth.NewService(store, auth.Config{RPID: ConsoleHost, RPOrigins: []string{"https://" + ConsoleHost},
@@ -466,6 +540,7 @@ func newConsoleRig(t *testing.T, env *Env) *consoleRig {
 		Door: table.Home, ConsoleHost: ConsoleHost, ClientID: baselineConsole, Realm: baselineRealm,
 		Exchanger: recordingExchanger{inner: client, r: r}, Verifier: verifier, Ender: adminEnder{s: r.session},
 		Ready: doorReady{}, Sessions: r.sessions, FirstRun: &r.claim, Claimer: &r.claim, Observer: &r.claim,
+		FirstAdmins: r.admins, FirstAdmin: &r.mfa, Setup: mfaSetup, CodesSetup: &r.mfa, RequireMFA: &r.mfa,
 		Actions: r.signInActions(), Clock: r.clock,
 		Now: time.Now, Rand: rand.Reader, Log: log,
 	})
@@ -494,7 +569,7 @@ func newConsoleRig(t *testing.T, env *Env) *consoleRig {
 	appReset := resetDone(table.App, "app", "rasputin-reset-app", appReturn)
 	r.resetHome = auth.ResetStartURL(table.Home, "rasputin-reset-home", homeReturn)
 	r.resetApp = auth.ResetStartURL(table.App, "rasputin-reset-app", appReturn)
-	roleSink, err := auth.NewRoleChangeSink(r.sessions, log)
+	roleSink, err := auth.NewRoleChangeSink(r.sessions, consoleUsers, log)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -711,8 +786,8 @@ func TestConsole_AgainstPinnedKeycloak(t *testing.T) {
 	if browserCtx == nil {
 		return
 	}
-	// viewer: the sign-in rules refuse a password alone for admin and
-	// operator (TC-987-01), and these cases sign in with a password.
+	// viewer: these cases sign in with a password; since #1167 a privileged
+	// account's password alone is admitted too (TC-1167-35).
 	id, pw := r.fixture(t, "console-fixture", "viewer")
 	// An app-door user too, for TS-20's app-door sign-in (TC-987-02's
 	// household account).
@@ -728,7 +803,7 @@ func TestConsole_AgainstPinnedKeycloak(t *testing.T) {
 	t.Run("TC-989-37 converge writes the console's address", func(t *testing.T) { r.tc37(t) })
 	t.Run("TC-989-32 SO-18 the cross-site return", func(t *testing.T) { r.tc32(t, browserCtx, "console-fixture", pw) })
 	t.Run("TC-989-36 TS-20 one subject, and an app-door code refused", func(t *testing.T) { r.tc36(t, "console-fixture", pw) })
-	t.Run("TC-989-33 IA-F7 a role change ends the session", func(t *testing.T) { r.tc33(t) })
+	t.Run("TC-989-33 TC-1167-34 IA-F7 a role change refreshes the session", func(t *testing.T) { r.tc33(t) })
 	t.Run("TC-989-34 IA-F7 the back-channel logout", func(t *testing.T) { r.tc34(t) })
 	t.Run("TC-989-35 IA-F7 no token in rasputin.db", func(t *testing.T) { r.tc35(t) })
 	t.Run("TC-989-38 T161 the upstream shapes", func(t *testing.T) { r.tc38(t) })
@@ -917,10 +992,10 @@ func (r *consoleRig) tc36(t *testing.T, name string, pw secret.Value) {
 	}
 }
 
-// TC-989-33 (IA-F7): a role mapping added through the api's own Admin API
-// session reaches the role-change sink through the drain, and the
-// fixture's next gated request answers 401. A fixture of its own: the
-// role it gains (operator) makes a password alone refused afterwards.
+// TC-989-33 (IA-F7, revised by TC-1167-34): a role mapping added through
+// the api's own Admin API session reaches the role-change sink through the
+// drain, and the fixture's open console carries the new role on its next
+// request, with no second sign-in.
 func (r *consoleRig) tc33(t *testing.T) {
 	id, pw := r.fixture(t, "console-fixture-role", "viewer")
 	c := r.signInGo(t, "127.0.0.46", "console-fixture-role", pw)
@@ -936,11 +1011,15 @@ func (r *consoleRig) tc33(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.settle(t)
-	if got := gated(t, c); got != http.StatusUnauthorized {
-		t.Errorf("a gated route after the role change: %d, want 401", got)
+	// Revised by TC-1167-34 (IA-F7 "refreshes"): the open console carries the
+	// roles the account holds now, with no second sign-in.
+	if got := gated(t, c); got != http.StatusOK {
+		t.Errorf("a gated route after the role change: %d, want 200", got)
 	}
-	if status, _ := me(t, c); status != http.StatusUnauthorized {
-		t.Errorf("/api/auth/me after the role change: %d", status)
+	status, m := me(t, c)
+	roles, _ := m["roles"].([]any)
+	if status != http.StatusOK || !slices.Contains(roles, any("operator")) {
+		t.Errorf("/api/auth/me after the role change: %d %v, want operator", status, m)
 	}
 }
 
