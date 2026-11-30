@@ -8,9 +8,8 @@
 
 import { useEffect, useState } from 'react';
 import type { CSSProperties } from 'react';
-import { Btn, DIM, FG, HAIR } from '../kit';
+import { Btn, DIM, FG, HAIR, launcherButton } from '../kit';
 import { MONO } from '../ui-theme';
-import { launcherButton } from '../SignInLauncher';
 import { getMe } from '../../lib/auth';
 import {
   BRIDGE_CHOOSER,

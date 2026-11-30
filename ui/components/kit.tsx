@@ -207,6 +207,25 @@ export function btnStyle(variant: BtnVariant, small: boolean, hover: boolean, di
   };
 }
 
+/**
+ * The sign-in launcher's full-width button look (SIGN IN, CREATE ACCOUNT),
+ * with the given border. The bridge's offer on /login wears it too
+ * (geekdojo/geekdojo-brain#1005).
+ */
+export function launcherButton(border: string): CSSProperties {
+  return {
+    display: 'block',
+    textAlign: 'center',
+    padding: '10px 14px',
+    border: `1px solid ${border}`,
+    color: FG,
+    fontFamily: MONO,
+    fontSize: 11,
+    letterSpacing: '0.12em',
+    textDecoration: 'none',
+  };
+}
+
 // The prop list is the full button surface rather than a hand-picked seven.
 // It used to be closed, which meant there was no way to give the per-row and
 // per-card actions an accessible name: a table of five apps shipped five

@@ -13,27 +13,8 @@
 // It is a component of its own, apart from app/login/page.tsx, so the page's
 // router and fetches stay out of what the DOM tests render.
 
-import type { CSSProperties } from 'react';
-import { DIM, FG, HAIR, HAIR_SOFT, PANEL } from './kit';
-import { ACCENT, MONO } from './ui-theme';
-
-/**
- * The launcher's full-width button look (SIGN IN, CREATE ACCOUNT), with the
- * given border. The bridge's offer on /login wears it too (#1005).
- */
-export function launcherButton(border: string): CSSProperties {
-  return {
-    display: 'block',
-    textAlign: 'center',
-    padding: '10px 14px',
-    border: `1px solid ${border}`,
-    color: FG,
-    fontFamily: MONO,
-    fontSize: 11,
-    letterSpacing: '0.12em',
-    textDecoration: 'none',
-  };
-}
+import { DIM, FG, HAIR, HAIR_SOFT, launcherButton, PANEL } from './kit';
+import { ACCENT } from './ui-theme';
 
 /** The reasons the api sends a sign-in back to the launcher for. */
 export type SignInReturn =
