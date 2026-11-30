@@ -78,3 +78,90 @@ test("F-988-12: no template or script sets or reads data-theme or the console's 
     assert.doesNotMatch(src, /localStorage/, `${name} reads browser storage`);
   }
 });
+
+// TC-988-48 (F-988-42, F-988-43, F-988-44): the "Try another way" chooser's
+// option rules are scoped to its form, and the bare .rasp-choice-* rules the
+// passkey step's key list, the conditional passkey page and login-otp's app
+// list share are unchanged.
+const CHOOSER = '#kc-select-credential-form';
+
+/** Each rule's selectors and declarations, comments out (an @media's inner rules included). */
+function rules(css: string): { selectors: string[]; decls: [string, string][] }[] {
+  const text = css.replace(/\/\*[\s\S]*?\*\//g, '');
+  return [...text.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => ({
+    selectors: m[1].split(',').map((s) => s.trim()),
+    decls: m[2]
+      .split(';')
+      .map((d) => d.trim())
+      .filter(Boolean)
+      .map((d) => {
+        const i = d.indexOf(':');
+        return [d.slice(0, i).trim(), d.slice(i + 1).trim()] as [string, string];
+      }),
+  }));
+}
+
+// The bare rules as they stood before the chooser fix, declaration for
+// declaration.
+const BARE: Record<string, [string, string][]> = {
+  '.rasp-choices': [['list-style', 'none'], ['margin', '0'], ['padding', '0']],
+  '.rasp-choice-item': [
+    ['display', 'flex'],
+    ['align-items', 'center'],
+    ['gap', '10px'],
+    ['padding', '8px 0'],
+    ['border-bottom', '1px solid rgba(var(--rasp-fg-rgb), 0.1)'],
+  ],
+  '.rasp-choice-body': [['display', 'flex'], ['flex-direction', 'column']],
+  '.rasp-choice-heading': [['color', 'var(--rasp-fg)']],
+};
+
+/** The problems with the chooser's styles in a signin.css. */
+function chooserStyleProblems(css: string): string[] {
+  const out: string[] = [];
+  const all = rules(css);
+  for (const [sel, want] of Object.entries(BARE)) {
+    const got = all.filter((r) => r.selectors.includes(sel)).flatMap((r) => r.decls);
+    if (JSON.stringify(got) !== JSON.stringify(want)) out.push(`the bare ${sel} rules are ${JSON.stringify(got)}, want ${JSON.stringify(want)}`);
+  }
+  const choiceClass = /\.rasp-choice(s|-[a-z]+)\b/;
+  for (const r of all) {
+    for (const s of r.selectors) {
+      if (choiceClass.test(s) && !(s in BARE) && !s.startsWith(CHOOSER + ' ')) out.push(`the selector ${s} styles a shared choice class outside ${CHOOSER}`);
+    }
+  }
+  const option = all.filter((r) => r.selectors.includes(`${CHOOSER} .rasp-choice-item`)).flatMap((r) => r.decls);
+  const get = (p: string) => option.find(([k]) => k === p)?.[1];
+  if (get('white-space') !== 'normal') out.push(`the chooser's option sets white-space ${get('white-space')}, want normal`);
+  const body = all.filter((r) => r.selectors.includes(`${CHOOSER} .rasp-choice-body`)).flatMap((r) => r.decls);
+  if (!body.some(([k, v]) => k === 'min-width' && v === '0')) out.push("the chooser's option body does not set min-width: 0");
+  return out;
+}
+
+test('TC-988-48: the chooser rules are scoped to its form and the shared rules are unchanged', () => {
+  assert.deepEqual(chooserStyleProblems(read(path.join(SRC, 'resources', 'css', 'signin.css'))), []);
+});
+
+test("TC-988-48: the chooser option's bottom border is the kit's default button border", () => {
+  const kit = rules(committed()).find((r) => r.selectors.includes('.rasp-btn-default'))?.decls.find(([k]) => k === 'border')?.[1];
+  const ours = rules(read(path.join(SRC, 'resources', 'css', 'signin.css')))
+    .filter((r) => r.selectors.includes(`${CHOOSER} .rasp-choice-item`))
+    .flatMap((r) => r.decls)
+    .find(([k]) => k === 'border-bottom')?.[1];
+  assert.ok(kit, 'components.css has no .rasp-btn-default border');
+  assert.equal(ours, kit);
+});
+
+test('TC-988-48: a signin.css with an option declaration moved onto the bare .rasp-choice-item fails', () => {
+  const css = read(path.join(SRC, 'resources', 'css', 'signin.css'));
+  const moved = css.replace(`${CHOOSER} .rasp-choice-item {`, '.rasp-choice-item {');
+  assert.notEqual(moved, css);
+  const problems = chooserStyleProblems(moved);
+  assert.ok(problems.some((p) => p.startsWith('the bare .rasp-choice-item rules are')), JSON.stringify(problems));
+  assert.ok(problems.some((p) => p.startsWith("the chooser's option sets white-space undefined")), JSON.stringify(problems));
+});
+
+test('TC-988-48: an unscoped chooser selector fails, naming it', () => {
+  const css = read(path.join(SRC, 'resources', 'css', 'signin.css')) + '\nform .rasp-choice-arrow {\n  flex: none;\n}\n';
+  assert.deepEqual(chooserStyleProblems(css), [`the selector form .rasp-choice-arrow styles a shared choice class outside ${CHOOSER}`]);
+});

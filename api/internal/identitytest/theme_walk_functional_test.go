@@ -29,8 +29,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -61,13 +59,15 @@ const (
 type walk struct {
 	env   *Env
 	front string
-	words forbiddenWords
-	allow resourceAllowlist
-	table map[string]pageEntry
-	seen  map[string]bool
-	admin func(t *testing.T) adminAPI
-	attrs map[string]string // the three link attributes as set
-	via   walkVia
+	// install is the install name every checked page shows (TC-988-18).
+	install string
+	words   forbiddenWords
+	allow   resourceAllowlist
+	table   map[string]pageEntry
+	seen    map[string]bool
+	admin   func(t *testing.T) adminAPI
+	attrs   map[string]string // the three link attributes as set
+	via     walkVia
 }
 
 // walkVia is the way the walk reaches the identity service: the front's
@@ -128,18 +128,10 @@ func TestIdentity_ThemeWalk(t *testing.T) {
 	})
 	importBaseline(t, env)
 
-	table, err := buildPageTable(coverageTemplates(t))
-	if err != nil {
-		t.Fatalf("TC-988-19: %v", err)
-	}
-	var allow resourceAllowlist
-	b, err := os.ReadFile(filepath.Join(env.h.cfg.ThemeDir, "resource-allowlist.json"))
-	if err != nil || json.Unmarshal(b, &allow) != nil || len(allow.Login) == 0 {
-		t.Fatalf("the built theme's resource-allowlist.json is missing or empty: %v", err)
-	}
+	table, allow, words := loadThemeChecks(t, env)
 	front := env.FrontURL()
 	w := &walk{
-		env: env, front: front, words: loadForbiddenWords(t), allow: allow, table: table, seen: map[string]bool{},
+		env: env, front: front, install: installName, words: words, allow: allow, table: table, seen: map[string]bool{},
 		admin: func(t *testing.T) adminAPI { a, _ := baselineAdmin(t, env); a.t = t; return a },
 		attrs: map[string]string{
 			"rasputin.console-url":    front,

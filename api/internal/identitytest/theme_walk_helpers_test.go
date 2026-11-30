@@ -114,17 +114,19 @@ var walkedPages = []string{
 	"login-login-page-expired", "login-logout-confirm", "login-frontchannel-logout", "login-saml-post-form",
 }
 
-// deferredPages are rendered only once a later item's flow, binding or door
-// exists, each naming that item.
-var deferredPages = map[string]string{
-	"login-login-username":                          "Identity 4.5 (geekdojo/geekdojo-brain#987): the split sign-in flows",
-	"login-login-password":                          "Identity 4.5 (geekdojo/geekdojo-brain#987): the split sign-in flows",
-	"login-login-passkeys-conditional-authenticate": "Identity 4.5 (geekdojo/geekdojo-brain#987): the passkey-first flow",
-	"login-webauthn-authenticate":                   "Identity 4.5 (geekdojo/geekdojo-brain#987): the passkey second step",
-	"login-select-authenticator":                    "Identity 4.5 (geekdojo/geekdojo-brain#987): a second step with alternatives",
-	"login-login-recovery-authn-code-input":         "Identity 4.5 (geekdojo/geekdojo-brain#987): the recovery-code second step",
-	"login-login-reset-otp":                         "Identity 4.10 (geekdojo/geekdojo-brain#992): the reset flow",
+// rulesPages are the second-step page ids TestSignInRules_AgainstPinnedKeycloak
+// renders in Chrome and holds to TC-988-18's checks (TC-988-52, TC-988-53):
+// the theme walk changes no authentication flow, so it never reaches them.
+var rulesPages = map[string]string{
+	"login-webauthn-authenticate":           "TestSignInRules_AgainstPinnedKeycloak TC-1160-11: the passkey second step",
+	"login-select-authenticator":            "TestSignInRules_AgainstPinnedKeycloak TC-1160-11: Try another way's chooser",
+	"login-login-recovery-authn-code-input": "TestSignInRules_AgainstPinnedKeycloak TC-1160-11: the recovery-code second step",
 }
+
+// deferredPages are rendered only once a later item's flow, binding or door
+// exists, each naming that item. None is deferred now; a new one must name
+// its issue and be overridden (buildPageTable).
+var deferredPages = map[string]string{}
 
 // neverPages are never rendered for this realm, each with the reason.
 var neverPages = map[string]string{
@@ -143,6 +145,13 @@ var neverPages = map[string]string{
 	"login-login-oauth-grant":                    "no client is consent-required",
 	"login-code":                                 "no out-of-band redirect",
 	"login-cli_splash":                           "no out-of-band redirect",
+	// No flow uses these providers (identity/flows/definition.go, reset.go):
+	// the reset flow's code step is auth-otp-form, and sign-in asks for the
+	// name and password on one page.
+	"login-login-reset-otp":                         "no flow uses its provider",
+	"login-login-username":                          "no flow uses its provider",
+	"login-login-password":                          "no flow uses its provider",
+	"login-login-passkeys-conditional-authenticate": "no flow uses its provider",
 }
 
 // notPages are base templates that are macros or fragments, never a page.
@@ -154,14 +163,23 @@ var notPages = map[string]bool{
 // pageID is the data-page-id Keycloak gives the page a template renders.
 func pageID(template string) string { return "login-" + strings.TrimSuffix(template, ".ftl") }
 
+// templateOf is the template that renders a login page id.
+func templateOf(id string) string { return strings.TrimPrefix(id, "login-") + ".ftl" }
+
 // buildPageTable makes the table from the theme's coverage record: every
-// base template is a page id with a row, or a fragment. It fails on a
-// template with no row, and on a row no template has.
-func buildPageTable(templates []string) (map[string]pageEntry, error) {
+// base template, overridden or reviewed, is a page id with a row, or a
+// fragment. It fails on a template with no row, on a row no template has,
+// on a walked or deferred row whose template is not overridden (a page a
+// person reaches renders from our copy, never base's; F-988-42), and on a
+// deferral that names no issue.
+func buildPageTable(overridden, reviewed []string) (map[string]pageEntry, error) {
 	table := map[string]pageEntry{}
 	var problems []string
 	for _, id := range walkedPages {
 		table[id] = pageEntry{status: pageWalked}
+	}
+	for id, why := range rulesPages {
+		table[id] = pageEntry{status: pageWalked, why: why}
 	}
 	for id, why := range deferredPages {
 		table[id] = pageEntry{status: pageDeferred, why: why}
@@ -169,8 +187,12 @@ func buildPageTable(templates []string) (map[string]pageEntry, error) {
 	for id, why := range neverPages {
 		table[id] = pageEntry{status: pageNever, why: why}
 	}
+	ours := map[string]bool{}
+	for _, tpl := range overridden {
+		ours[tpl] = true
+	}
 	seen := map[string]bool{}
-	for _, tpl := range templates {
+	for _, tpl := range append(slices.Clone(overridden), reviewed...) {
 		if notPages[tpl] {
 			continue
 		}
@@ -180,12 +202,14 @@ func buildPageTable(templates []string) (map[string]pageEntry, error) {
 			problems = append(problems, fmt.Sprintf("the template %s renders %s, which the page table does not hold", tpl, id))
 		}
 	}
-	for id := range table {
+	for id, e := range table {
 		if !seen[id] {
 			problems = append(problems, fmt.Sprintf("the page table holds %s, which no base template renders", id))
+			continue
 		}
-	}
-	for id, e := range table {
+		if e.status != pageNever && !ours[templateOf(id)] {
+			problems = append(problems, fmt.Sprintf("the page table says a person reaches %s, but its template %s is not overridden; override it and list it in coverage.json", id, templateOf(id)))
+		}
 		if e.status == pageDeferred && !strings.Contains(e.why, "geekdojo/geekdojo-brain#") {
 			problems = append(problems, fmt.Sprintf("%s is deferred without naming the issue that builds it", id))
 		}
@@ -210,31 +234,111 @@ func classify(table map[string]pageEntry, id string) (pageEntry, error) {
 	return e, nil
 }
 
-// coverageTemplates are the base templates the theme's coverage record names.
-func coverageTemplates(t *testing.T) []string {
-	t.Helper()
-	b, err := os.ReadFile(filepath.Join(uiDir, "identity-theme", "coverage.json"))
+// ---- the coverage record and the render rule (F-988-42) --------------------
+
+// coverageFile is the theme's coverage record, ui/identity-theme/coverage.json.
+var coverageFile = filepath.Join(uiDir, "identity-theme", "coverage.json")
+
+// themeCoverage is what the harness reads of the coverage record: the base
+// templates we override, and those only reviewed.
+type themeCoverage struct {
+	overridden []string
+	reviewed   []string
+	// ours is overridden as a set, for the render rule.
+	ours map[string]bool
+}
+
+// readCoverage reads the coverage record at file. An absent, unreadable,
+// malformed or empty record is an error naming the file: the page table and
+// the render rule never run on an empty set.
+func readCoverage(file string) (themeCoverage, error) {
+	b, err := os.ReadFile(file)
 	if err != nil {
-		t.Fatal(err)
+		return themeCoverage{}, fmt.Errorf("the theme's coverage record %s cannot be read: %w", file, err)
 	}
-	var c struct {
+	var raw struct {
 		Overridden []struct {
 			Template string `json:"template"`
 		} `json:"overriddenTemplates"`
 		Reviewed map[string]string `json:"reviewedTemplates"`
 	}
-	if err := json.Unmarshal(b, &c); err != nil {
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return themeCoverage{}, fmt.Errorf("the theme's coverage record %s does not parse: %w", file, err)
+	}
+	c := themeCoverage{ours: map[string]bool{}}
+	for _, o := range raw.Overridden {
+		if o.Template != "" {
+			c.overridden = append(c.overridden, o.Template)
+			c.ours[o.Template] = true
+		}
+	}
+	if len(c.overridden) == 0 {
+		return themeCoverage{}, fmt.Errorf("the theme's coverage record %s lists no overridden template", file)
+	}
+	for k := range raw.Reviewed {
+		c.reviewed = append(c.reviewed, k)
+	}
+	sort.Strings(c.overridden)
+	sort.Strings(c.reviewed)
+	return c, nil
+}
+
+// coverageOnce reads the real record once for every test in the package:
+// the render rule runs on every page a goClient or tab reads.
+var coverageOnce = sync.OnceValues(func() (themeCoverage, error) { return readCoverage(coverageFile) })
+
+// loadCoverage is the real coverage record, or fails the calling test.
+func loadCoverage(t testing.TB) themeCoverage {
+	t.Helper()
+	c, err := coverageOnce()
+	if err != nil {
 		t.Fatal(err)
 	}
-	var out []string
-	for _, o := range c.Overridden {
-		out = append(out, o.Template)
+	return c
+}
+
+// checkRenderedPage is the render rule: a page inside the Rasputin frame
+// (data-rasputin-theme="rasputin") whose id is a login page must render from
+// a template we override. Base's template inside our frame is a stock page
+// in the Rasputin look (F-988-42). The api's own door pages
+// (rasputin-door-*) and pages without the marker pass.
+func checkRenderedPage(overridden map[string]bool, theme, pageID string) error {
+	if len(overridden) == 0 {
+		return fmt.Errorf("the render rule has no overridden template to check %s against", pageID)
 	}
-	for k := range c.Reviewed {
-		out = append(out, k)
+	if theme != "rasputin" || !strings.HasPrefix(pageID, "login-") {
+		return nil
 	}
-	sort.Strings(out)
-	return out
+	if tpl := templateOf(pageID); !overridden[tpl] {
+		return fmt.Errorf("the realm rendered %s from base's %s inside the Rasputin frame; override it and list it in coverage.json", pageID, tpl)
+	}
+	return nil
+}
+
+// renderRule holds a page a test read to checkRenderedPage, failing t.
+func renderRule(t testing.TB, theme, pageID string) {
+	t.Helper()
+	if err := checkRenderedPage(loadCoverage(t).ours, theme, pageID); err != nil {
+		t.Error(err)
+	}
+}
+
+// loadThemeChecks are what TC-988-18's checks read, for every walk that
+// runs them: the page table from the coverage record, the built theme's
+// resource allowlist (missing or empty fails t) and the forbidden words.
+func loadThemeChecks(t *testing.T, env *Env) (map[string]pageEntry, resourceAllowlist, forbiddenWords) {
+	t.Helper()
+	c := loadCoverage(t)
+	table, err := buildPageTable(c.overridden, c.reviewed)
+	if err != nil {
+		t.Fatalf("TC-988-19: %v", err)
+	}
+	var allow resourceAllowlist
+	b, err := os.ReadFile(filepath.Join(env.h.cfg.ThemeDir, "resource-allowlist.json"))
+	if err != nil || json.Unmarshal(b, &allow) != nil || len(allow.Login) == 0 {
+		t.Fatalf("the built theme's resource-allowlist.json is missing or empty: %v", err)
+	}
+	return table, allow, loadForbiddenWords(t)
 }
 
 // ---- the resource allowlist ------------------------------------------------
@@ -540,9 +644,15 @@ func (tb *tab) submit(a chromedp.Action[chromedp.Void], what string) string {
 	return tb.pageID()
 }
 
+// pageID is the shown page's id, held to the render rule.
 func (tb *tab) pageID() string {
 	tb.t.Helper()
-	return evalT[string](tb, `document.body ? (document.body.dataset.pageId || '') : ''`)
+	p := evalT[struct {
+		ID    string `json:"id"`
+		Theme string `json:"theme"`
+	}](tb, `document.body ? { id: document.body.dataset.pageId || '', theme: document.body.dataset.rasputinTheme || '' } : { id: '', theme: '' }`)
+	renderRule(tb.t, p.Theme, p.ID)
+	return p.ID
 }
 
 func evalT[T any](tb *tab, expr string) T {
@@ -630,8 +740,8 @@ func (w *walk) checkPage(tb *tab, m mark, want string) {
 	if f.Theme != "rasputin" {
 		t.Errorf("%sdata-rasputin-theme = %q, want rasputin", where, f.Theme)
 	}
-	if !strings.Contains(f.TextContent, installName) {
-		t.Errorf("%sthe page does not show the install name %q", where, installName)
+	if !strings.Contains(f.TextContent, w.install) {
+		t.Errorf("%sthe page does not show the install name %q", where, w.install)
 	}
 	for _, s := range append([]string{f.Text, "title: " + f.Title}, f.Read...) {
 		for _, h := range w.words.hits(s) {

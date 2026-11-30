@@ -615,6 +615,11 @@ drain feeds the throttle, the marker writer and the converger's admin-event rech
 policy pauses clients through the converger. Five test app clients are bound through `AppBindings`
 to the app-clients, administering, administrators-first and network-devices variants.
 `TestConverge_AgainstPinnedKeycloak` carries the upgrade path (TC-987-17).
+TC-1160-11 also holds the passkey step, the "Try another way" chooser and the recovery-code page
+to the theme walk's page checks, with the chooser's heading, width, contrast and overflow at the
+default viewport and at 375 px; and every page any identity test reads through the Go door client
+or a browser tab must render, when it carries the Rasputin frame, from a template the theme
+overrides (the render rule, geekdojo/geekdojo-brain#988, TC-988-50 to TC-988-53).
 
 To run it locally, use the theme command in [The sign-in theme walk](#the-sign-in-theme-walk) with
 this test's name. It takes over six minutes: TC-987-20 opens a page first and answers it last.

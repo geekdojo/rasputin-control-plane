@@ -388,6 +388,10 @@
       "template": "saml-post-form.ftl"
     },
     {
+      "upstreamSha256": "ec3d0709501eaeca57b13411d818b851098564087db9da2da5facd52fa67b752",
+      "template": "select-authenticator.ftl"
+    },
+    {
       "upstreamSha256": "ee72898d9d6a20e5c3aebd75540e8b9153e8d0163cf4ed4e468821fb3975100a",
       "template": "template.ftl"
     },
@@ -416,12 +420,11 @@
     "login-idp-link-email.ftl": "Never rendered: the realm has no identity provider, and D11 (no email).",
     "login-oauth-grant.ftl": "Never rendered: no client is consent-required.",
     "login-oauth2-device-verify-user-code.ftl": "Never rendered: the device-flow feature is disabled.",
-    "login-reset-otp.ftl": "Rendered only by the reset flow, Identity 4.10 (geekdojo/geekdojo-brain#992), which reviews it; inside our frame, with mapped classes and no inline script.",
+    "login-reset-otp.ftl": "Never rendered: no flow names the reset-otp provider; the reset flow's code step is auth-otp-form.",
     "login-verify-email.ftl": "Never rendered: D11, Rasputin sends no email.",
     "login-x509-info.ftl": "Never rendered: no X.509 client-certificate authenticator.",
     "password-commons.ftl": "A macro our templates import: one checkbox, labelled by logoutOtherSessions, which we override; mapped classes, no inline script.",
     "register-commons.ftl": "A macro register.ftl imports; it renders only when the terms required action is on, which it is not.",
-    "select-authenticator.ftl": "The second-step chooser, rendered once Identity 4.5's flows (geekdojo/geekdojo-brain#987) exist; inside our frame, with mapped classes, our copy for each way to sign in and no inline script.",
     "select-organization.ftl": "Never rendered: the organization feature is disabled.",
     "terms.ftl": "Never rendered: the terms required action is disabled.",
     "theme-resources.ftl": "Favicon and style macros base's frame used; our frame does not import it.",

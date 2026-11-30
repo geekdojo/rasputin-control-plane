@@ -6,6 +6,11 @@
     "attestationConveyancePreference": [],
     "auth": [
       "attemptedUsername",
+      "authenticationSelections",
+      "authenticationSelections.authExecId",
+      "authenticationSelections.displayName",
+      "authenticationSelections.helpText",
+      "authenticationSelections.iconCssClass",
       "selectedCredential",
       "showResetCredentials",
       "showTryAnotherWayLink",
