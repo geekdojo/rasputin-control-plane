@@ -577,6 +577,7 @@ func (r *firstRunRig) tc03(t *testing.T, a person) {
 	if a.g == nil {
 		t.Fatal("TC-990-01 did not run")
 	}
+	a.g.t = t // the client was made in TC-990-01, which has ended; its cookie jar holds A's first session
 	aID := r.idOf(t, a.name)
 	r.settle(t)
 	r.runner.Wait()

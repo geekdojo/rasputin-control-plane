@@ -721,10 +721,14 @@ func (r *accountsRig) sessionIDs(t *testing.T, id string) []string {
 }
 
 // TC-994-41: an app-only designation completes at an app-door sign-in with
-// no console sign-in in between (F-994-01).
+// no console sign-in in between (F-994-01). The account starts with its
+// recovery codes pending, so the grant is a designation: since
+// geekdojo/geekdojo-brain#1167 a grant waits only on a pending required
+// action, and one to an account with nothing pending applies at once
+// (TC-994-36).
 func (r *accountsRig) tc41(t *testing.T) {
 	const name = "acct-appadm"
-	id, pw := r.user(t, name)
+	id, pw := r.user(t, name, flows.ActionRecoveryCodes)
 	_, pending, err := r.ask(t, r.actor, accounts.KindGrantAccess, spec("accountId", id, "level", "admin"), "")
 	if err != nil || pending == nil {
 		t.Fatalf("grant_access admin: %v", err)
