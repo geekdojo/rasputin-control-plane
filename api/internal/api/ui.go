@@ -1,10 +1,12 @@
 package api
 
 import (
+	"bytes"
 	"io/fs"
 	"net/http"
 	"path"
 	"strings"
+	"time"
 )
 
 // SetUIDir tells the server to serve the built web UI (a Next.js static
@@ -54,6 +56,7 @@ func (h uiHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// curl/scripts aren't fooled. Plain 404 if even that is missing.
 		if body, err := fs.ReadFile(h.fsys, "404.html"); err == nil {
 			w.Header().Set("Content-Security-Policy", pagePolicy(r, body))
+			w.Header().Set("Cache-Control", "no-store")
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.Write(body)
@@ -64,29 +67,48 @@ func (h uiHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// _next/static files carry a content hash in the name — cache forever.
-	// Everything else (route .html, RSC .txt payloads) must revalidate so a
-	// new image's UI shows up on the next reload, not after a cache purge.
 	if strings.HasPrefix(name, "_next/static/") {
 		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-	} else {
-		w.Header().Set("Cache-Control", "no-cache")
+		http.ServeFileFS(w, r, h.fsys, name)
+		return
 	}
-	if strings.HasSuffix(name, ".html") {
-		h.setPagePolicy(w, r, name)
-	}
-	http.ServeFileFS(w, r, h.fsys, name)
+	h.serveUncached(w, r, name)
 }
 
-// setPagePolicy sets the Content-Security-Policy of the console page name,
-// built from the bytes about to be served (pagePolicy). A page that cannot be
-// read gets the baseline's script-src 'none', and ServeFileFS then answers
-// the read failure with its own status.
-func (h uiHandler) setPagePolicy(w http.ResponseWriter, r *http.Request, name string) {
-	policy := contentSecurityPolicy
-	if body, err := fs.ReadFile(h.fsys, name); err == nil {
-		policy = pagePolicy(r, body)
+// conditionalHeaders are the request headers that can turn a response into a
+// 304 or a 412. serveUncached strips them all.
+var conditionalHeaders = []string{"If-Modified-Since", "If-None-Match", "If-Match", "If-Unmodified-Since", "If-Range"}
+
+// serveUncached serves every file outside _next/static (route .html, RSC .txt
+// payloads, root files) with Cache-Control: no-store and no validator. These
+// names are the same in every build, so a validator lets a browser that
+// loaded a newer build keep showing it after a downgrade, rollback or reflash
+// to an older one: the older image's files carry an older modtime, and
+// If-Modified-Since then answers 304 (geekdojo/geekdojo-brain#1166). The zero
+// modtime drops Last-Modified, and stripping the conditional headers closes
+// If-None-Match: *, which ServeContent answers 304 even with no ETag set.
+func (h uiHandler) serveUncached(w http.ResponseWriter, r *http.Request, name string) {
+	body, err := fs.ReadFile(h.fsys, name)
+	if strings.HasSuffix(name, ".html") {
+		policy := contentSecurityPolicy
+		if err == nil {
+			policy = pagePolicy(r, body)
+		}
+		w.Header().Set("Content-Security-Policy", policy)
 	}
-	w.Header().Set("Content-Security-Policy", policy)
+	w.Header().Set("Cache-Control", "no-store")
+	if err != nil {
+		// Not logged: uiHandler has no logger, the export sits on the
+		// read-only image partition, and ServeFileFS (which this replaced)
+		// answered read failures with a status and no log either.
+		http.Error(w, "The page could not be read.", http.StatusInternalServerError)
+		return
+	}
+	plain := r.Clone(r.Context())
+	for _, k := range conditionalHeaders {
+		plain.Header.Del(k)
+	}
+	http.ServeContent(w, plain, name, time.Time{}, bytes.NewReader(body))
 }
 
 // resolve maps a cleaned, slash-free request path to a file in the export.

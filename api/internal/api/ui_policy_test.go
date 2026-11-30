@@ -124,6 +124,46 @@ func TestPagePolicy_RefusedHostOrUnreadablePageGetsNoScript(t *testing.T) {
 	if got := w.Header().Get("Content-Security-Policy"); got != contentSecurityPolicy {
 		t.Errorf("unreadable page: policy = %q, want the baseline's script-src 'none'", got)
 	}
+	// TC-1166-06: the read failure is a 500 that is never stored.
+	if w.Code != http.StatusInternalServerError {
+		t.Errorf("unreadable page: status = %d, want 500", w.Code)
+	}
+	if got := strings.TrimSpace(w.Body.String()); got != "The page could not be read." {
+		t.Errorf("unreadable page: body = %q, want the read-failure sentence", got)
+	}
+	if got := w.Header().Get("Cache-Control"); got != "no-store" {
+		t.Errorf("unreadable page: Cache-Control = %q, want no-store", got)
+	}
+}
+
+// TC-1166-07: the plain-HTTP bootstrap serves the trust page and the RSC
+// payloads uncached, and still caches _next/static immutable.
+func TestUIHandler_BootstrapRoutePagesNeverAnswer304(t *testing.T) {
+	f := newAPIFixture(t)
+	f.srv.SetUIDir(writeExport(t))
+	h := f.srv.BootstrapHandler()
+	do := func(path string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodGet, path, nil)
+		r.Header.Set("If-Modified-Since", "Sat, 28 Nov 2099 10:00:00 GMT")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+	for _, path := range []string{"/trust", "/index.txt"} {
+		w := do(path)
+		if w.Code != http.StatusOK {
+			t.Errorf("bootstrap %s: status = %d, want 200", path, w.Code)
+		}
+		if got := w.Header().Get("Cache-Control"); got != "no-store" {
+			t.Errorf("bootstrap %s: Cache-Control = %q, want no-store", path, got)
+		}
+		if got := w.Header().Get("Last-Modified"); got != "" {
+			t.Errorf("bootstrap %s: Last-Modified = %q, want none", path, got)
+		}
+	}
+	if got := do("/_next/static/chunks/x.js").Header().Get("Cache-Control"); got != "public, max-age=31536000, immutable" {
+		t.Errorf("bootstrap static chunk: Cache-Control = %q, want immutable", got)
+	}
 }
 
 // writeExport writes a static export whose pages each hold an inline script
