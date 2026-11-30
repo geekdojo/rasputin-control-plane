@@ -91,20 +91,27 @@ func TestIdentitySystemd_BreakGlassRepairs(t *testing.T) {
 	rp.tc60OtherSessions()
 }
 
-// seed writes the pre-update operators into rasputin.db (seedDB).
+// seed writes the pre-update operators into rasputin.db (seedDB), each a
+// second after the one before it, so repairOps[0] is the move's first
+// account. The move orders old users by created_at, held to the
+// millisecond, then by handle (move.mapKeeping); seeded back to back they
+// mostly share a millisecond, and the random handles would then pick the
+// first account, which TC-321-57 removes and TC-321-59 expects to stay
+// gone.
 func (rp *repairs) seed(t *testing.T, dbPath string) {
 	st, err := auth.OpenStore(t.Context(), dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = st.Close() }()
-	for _, name := range repairOps {
+	start := time.Now().UTC().Add(-time.Duration(len(repairOps)) * time.Second)
+	for i, name := range repairOps {
 		h := make([]byte, 16)
 		if _, err := rand.Read(h); err != nil {
 			t.Fatal(err)
 		}
 		rp.handles[name] = h
-		if err := st.CreateUser(t.Context(), &auth.User{ID: h, Name: name, DisplayName: name, CreatedAt: time.Now().UTC()}); err != nil {
+		if err := st.CreateUser(t.Context(), &auth.User{ID: h, Name: name, DisplayName: name, CreatedAt: start.Add(time.Duration(i) * time.Second)}); err != nil {
 			t.Fatalf("seed %s: %v", name, err)
 		}
 	}
