@@ -61,9 +61,10 @@ func (l *contendedLock) Unlock() {
 	}
 }
 
-// raceGate, once armed with an account, holds the marker writer's first
-// read of that account's credentials (BeforePrivilege's first call) until
-// another caller waits for the accounts lock, or the call's context ends.
+// raceGate, once armed with an account, holds the grant's first read of
+// that account (its app-access write's read, under the lock; a grant writes
+// no marker since geekdojo/geekdojo-brain#1167) until another caller waits
+// for the accounts lock, or the call's context ends.
 type raceGate struct {
 	lock *contendedLock
 	mu   sync.Mutex
@@ -74,7 +75,7 @@ type raceGate struct {
 
 func (g *raceGate) arm(id string) {
 	g.mu.Lock()
-	g.path = "/admin/realms/" + baselineRealm + "/users/" + id + "/credentials"
+	g.path = "/admin/realms/" + baselineRealm + "/users/" + id
 	g.mu.Unlock()
 }
 
@@ -94,7 +95,8 @@ func (g *raceGate) hold(ctx context.Context, method, path string) {
 	}
 }
 
-// gatedAdmin is the marker writer's Admin API session, through the gate.
+// gatedAdmin is an Admin API session through the gate: the marker writer's
+// and the grant's app access.
 type gatedAdmin struct {
 	inner markers.Admin
 	gate  *raceGate
@@ -106,13 +108,14 @@ func (a gatedAdmin) Admin(ctx context.Context, method, path string, in, out any)
 }
 
 // grantRace: a complete account designated app admin gets two grants at
-// once. The first holds the accounts lock from its markers' read until the
-// second waits for it, so the two overlap; once it releases the lock it is
-// held until the second has taken and released it (F-994-31). Both
+// once. The first holds the accounts lock from its app-access read until
+// the second waits for it, so the two overlap; once it releases the lock it
+// is held until the second has taken and released it (F-994-31). Both
 // succeed, one granted and the other not_designated, since the first
 // cleared the designation before it released the lock; the account ends
-// app admin with each marker stored once and the designation cleared, and
-// a later write of the account is accepted.
+// app admin stored once, no marker stored twice, and the designation
+// cleared, and a later write of the
+// account is accepted.
 func (r *accountsRig) grantRace(t *testing.T) {
 	const name = "acct-race"
 	id, pw := r.user(t, name)
@@ -134,7 +137,7 @@ func (r *accountsRig) grantRace(t *testing.T) {
 	}
 	r.runner.Wait()
 	if !r.race.opened.Load() {
-		t.Error("the second grant never waited for the accounts lock while the first wrote the markers")
+		t.Error("the second grant never waited for the accounts lock while the first wrote")
 	}
 	if !r.race.lock.gapTaken.Load() {
 		t.Error("the second grant never took the accounts lock after the first released it")
@@ -155,8 +158,8 @@ func (r *accountsRig) grantRace(t *testing.T) {
 	}
 	attrs, _ := rep["attributes"].(map[string]any)
 	for _, m := range []string{flows.MarkerSecondStepHome, flows.MarkerSecondStepApp, flows.MarkerSecondStepAny} {
-		if vs, _ := attrs[m].([]any); len(vs) != 1 || vs[0] != "true" {
-			t.Errorf("%s holds %v, want exactly one value true", m, attrs[m])
+		if vs, _ := attrs[m].([]any); len(vs) > 1 {
+			t.Errorf("%s holds %v, want at most one value", m, attrs[m])
 		}
 	}
 	if vs, _ := attrs[accounts.AttrAppRole].([]any); len(vs) != 1 || vs[0] != string(accounts.AppAdmin) {

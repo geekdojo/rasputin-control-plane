@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/geekdojo/rasputin-control-plane/api/internal/accounts"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/auth"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/doors"
 	idclient "github.com/geekdojo/rasputin-control-plane/api/internal/identity/client"
@@ -48,6 +47,43 @@ type syncedClock struct{}
 
 func (syncedClock) Synced(context.Context) bool { return true }
 
+// fakeSignInAccounts are the accounts' parts of the sign-in, none of them
+// called by the wiring (geekdojo/geekdojo-brain#1167).
+func fakeSignInAccounts() signInAccounts {
+	return signInAccounts{firstAdmins: noFirstAdmin{}, firstAdmin: noGive{}, setup: noSetup{}, codesSetup: noCodes{},
+		requireMFA: noRequire{}, roles: noRoles{}}
+}
+
+type noFirstAdmin struct{}
+
+func (noFirstAdmin) FirstAdmin(context.Context) (auth.FirstAdminRow, bool, error) {
+	return auth.FirstAdminRow{}, false, nil
+}
+
+type noGive struct{}
+
+func (noGive) Give(context.Context, string) error       { return nil }
+func (noGive) GiveLocked(context.Context, string) error { return nil }
+
+type noSetup struct{}
+
+func (noSetup) Check(context.Context, string) (auth.Setup, error) { return auth.Setup{}, nil }
+
+type noCodes struct{}
+
+func (noCodes) Ensure(context.Context, string) (bool, error) { return false, nil }
+func (noCodes) Remove(context.Context, string) error         { return nil }
+
+type noRequire struct{}
+
+func (noRequire) Enable(context.Context, auth.Principal) (string, error) {
+	return "", errors.New("unused")
+}
+
+type noRoles struct{}
+
+func (noRoles) ConsoleRoles(context.Context, string) ([]string, error) { return nil, nil }
+
 type readyNow struct{}
 
 func (readyNow) Ready(context.Context) error { return nil }
@@ -60,12 +96,7 @@ func consoleAuth(t *testing.T) (*auth.Service, *auth.ConsoleSessions) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	designations, err := accounts.OpenDesignations(t.Context(), path, time.Now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = designations.Close() })
-	sessions, err := auth.NewConsoleSessions(store, time.Now, rand.Reader, designations)
+	sessions, err := auth.NewConsoleSessions(store, time.Now, rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +121,7 @@ func TestConsoleSignInWiring_OnlyUnderKeycloakWithDoors(t *testing.T) {
 			w, err := consoleSignInWiring(t.Context(), consoleSignInDeps{mode: mode, doorsOn: doorsOn, table: table, host: "ci.local",
 				client: idclient.Disabled{Kind: idclient.ErrDisabled}, session: &recordingAdmin{}, ready: readyNow{},
 				sessions: sessions, identity: sessionsEnder(), firstRun: notFirstRun{}, claimer: noClaimer{}, observer: noObserver{},
-				clock: syncedClock{}, now: time.Now, log: slog.New(slog.DiscardHandler)})
+				accounts: fakeSignInAccounts(), clock: syncedClock{}, now: time.Now, log: slog.New(slog.DiscardHandler)})
 			if err != nil {
 				t.Fatalf("%s doors=%v: %v", mode, doorsOn, err)
 			}

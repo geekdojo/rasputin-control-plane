@@ -56,6 +56,11 @@ type pendingAction struct {
 	// fresh sign-in carries. Both are empty for every other action.
 	method   Method
 	kcAction string
+	// requireMFA marks a method's setup that turns on the "require a second
+	// step" setting at its successful end, and addedCodes that PrepareMethod
+	// added the recovery-codes required action for it, which a cancelled or
+	// failed return takes back (geekdojo/geekdojo-brain#1167).
+	requireMFA, addedCodes bool
 	// forwarded marks that the doors forwarded kcAction once (forward).
 	forwarded bool
 }

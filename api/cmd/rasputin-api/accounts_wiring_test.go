@@ -50,6 +50,10 @@ func accountsFixture(t *testing.T, dbPath string) (accountsDeps, *logkittest.Rec
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
+	firstAdmins, err := auth.NewFirstAdmins(store, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
 	log, rec := logkittest.New()
 	kinds, err := authz.NewKindPolicy(noAppFacts{})
 	if err != nil {
@@ -68,7 +72,7 @@ func accountsFixture(t *testing.T, dbPath string) (accountsDeps, *logkittest.Rec
 	}
 	return accountsDeps{mode: identityModeKeycloak, admin: refusingAdmin{}, dbPath: dbPath, mac: mac,
 		console: nullConsole{}, moved: store, kinds: kinds, runner: refusingRunner{}, listDir: t.TempDir(),
-		designations: designations, markers: mw, lock: lock, log: log}, rec
+		designations: designations, markers: mw, firstAdmins: firstAdmins, clock: syncedClock{}, lock: lock, log: log}, rec
 }
 
 // waitingSink counts SetWaiting calls.

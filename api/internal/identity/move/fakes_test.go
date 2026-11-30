@@ -40,6 +40,7 @@ type world struct {
 	imports     []importBody
 
 	old     *auth.Store
+	admins  *auth.FirstAdmins
 	store   *Store
 	records Records
 	dbPath  string
@@ -128,9 +129,42 @@ func (p fPersons) Read(_ context.Context, sub string) (accounts.Person, error) {
 	return out, nil
 }
 
-type fDes struct{ w *world }
+// fAdmins is the real first account's row over the world's database,
+// logging each call ("record-first", "first-read", "clear-given") and
+// failing it by name.
+type fAdmins struct{ w *world }
 
-func (d fDes) DesignateMoved(context.Context, string) error { return d.w.call("designate") }
+func (a fAdmins) RecordFirstAdmin(ctx context.Context, sub string) error {
+	if err := a.w.call("record-first:" + sub); err != nil {
+		return err
+	}
+	return a.w.admins.RecordFirstAdmin(ctx, sub)
+}
+
+func (a fAdmins) FirstAdmin(ctx context.Context) (auth.FirstAdminRow, bool, error) {
+	if err := a.w.call("first-read"); err != nil {
+		return auth.FirstAdminRow{}, false, err
+	}
+	return a.w.admins.FirstAdmin(ctx)
+}
+
+func (a fAdmins) ClearFirstAdminGiven(ctx context.Context, sub string) error {
+	if err := a.w.call("clear-given:" + sub); err != nil {
+		return err
+	}
+	return a.w.admins.ClearFirstAdminGiven(ctx, sub)
+}
+
+// fGiver is the first account's give: it logs "give:<sub>" and, unless it
+// fails, writes the given fact as accounts.FirstAdmin does last.
+type fGiver struct{ w *world }
+
+func (g fGiver) GiveLocked(ctx context.Context, sub string) error {
+	if err := g.w.call("give:" + sub); err != nil {
+		return err
+	}
+	return g.w.admins.MarkFirstAdminGiven(ctx, sub)
+}
 
 type fFacts struct{ w *world }
 
@@ -217,6 +251,9 @@ func newWorld(t *testing.T) *world {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = w.old.Close() })
+	if w.admins, err = auth.NewFirstAdmins(w.old, func() time.Time { return time.UnixMilli(5_000_000) }); err != nil {
+		t.Fatal(err)
+	}
 	if w.store, err = OpenStore(t.Context(), w.dbPath); err != nil {
 		t.Fatal(err)
 	}
@@ -230,7 +267,7 @@ func newWorld(t *testing.T) *world {
 }
 
 func (w *world) deps() Deps {
-	return Deps{Admin: fAdmin{w}, OldUsers: failingOld{w: w, inner: w.old}, Persons: fPersons{w}, Designations: fDes{w},
+	return Deps{Admin: fAdmin{w}, OldUsers: failingOld{w: w, inner: w.old}, Persons: fPersons{w}, FirstAdmins: fAdmins{w}, Giver: fGiver{w},
 		Facts: fFacts{w}, Removed: fRemoved{w}, Ready: fReady{w}, Records: w.records, Lock: &sync.Mutex{},
 		Realm: "rasputin", Now: func() time.Time { return time.UnixMilli(5_000_000) }, Log: w.log, StepTimeout: time.Minute}
 }

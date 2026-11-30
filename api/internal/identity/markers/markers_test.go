@@ -134,8 +134,8 @@ func markersOf(f *fakeAdmin) []string {
 
 func sorted(s ...string) []string { slices.Sort(s); return s }
 
-// TC-987-36: the markers each credential event sets, for privileged and
-// unprivileged accounts; what sets nothing; the unknown-client and Admin
+// TC-987-36 (revised by TC-1167-30): the markers each credential event
+// sets, for privileged, unprivileged and opted-in accounts; what sets nothing; the unknown-client and Admin
 // failure WARNs; the attribute map preserved; and the corrections count.
 func TestUserEvent_Markers(t *testing.T) {
 	cases := []struct {
@@ -152,13 +152,19 @@ func TestUserEvent_Markers(t *testing.T) {
 			sorted(flows.MarkerSecondStepHome, flows.MarkerSecondStepApp, flows.MarkerSecondStepAny)},
 		{"authenticator app by UPDATE_CREDENTIAL", "UPDATE_CREDENTIAL", "otp", "rasputin-console", nil, nil,
 			sorted(flows.MarkerSecondStepHome, flows.MarkerSecondStepApp, flows.MarkerSecondStepAny)},
+		// TC-1167-30: a privileged account without the setting gets only
+		// its door's markers, as anyone does.
 		{"console admin's home passkey", "UPDATE_CREDENTIAL", "webauthn-passwordless", "rasputin-console", []string{"admin"}, nil,
-			sorted(flows.MarkerWebAuthnHome, flows.MarkerSecondStepHome, flows.MarkerSecondStepApp, flows.MarkerSecondStepAny)},
+			sorted(flows.MarkerWebAuthnHome, flows.MarkerSecondStepHome, flows.MarkerSecondStepAny)},
 		{"operator's app passkey", "UPDATE_CREDENTIAL", "webauthn", "rasputin-account", []string{"operator"}, nil,
-			sorted(flows.MarkerWebAuthnApp, flows.MarkerSecondStepHome, flows.MarkerSecondStepApp, flows.MarkerSecondStepAny)},
+			sorted(flows.MarkerWebAuthnApp, flows.MarkerSecondStepApp, flows.MarkerSecondStepAny)},
 		{"app admin's passkey", "UPDATE_CREDENTIAL", "webauthn", "rasputin-console", nil, map[string]any{"rasputin_app_role": []any{"admin"}},
-			sorted(flows.MarkerWebAuthnHome, flows.MarkerSecondStepHome, flows.MarkerSecondStepApp, flows.MarkerSecondStepAny)},
+			sorted(flows.MarkerWebAuthnHome, flows.MarkerSecondStepHome, flows.MarkerSecondStepAny)},
 		{"gear-admin's passkey", "UPDATE_CREDENTIAL", "webauthn", "rasputin-console", nil, map[string]any{"rasputin_network": []any{"gear-read", "gear-admin"}},
+			sorted(flows.MarkerWebAuthnHome, flows.MarkerSecondStepHome, flows.MarkerSecondStepAny)},
+		// TC-1167-30, J1 option (i): an account that requires a second step
+		// has its app-door second-step marker follow _any.
+		{"opted-in account's home passkey", "UPDATE_CREDENTIAL", "webauthn-passwordless", "rasputin-console", nil, map[string]any{flows.AttrRequireMFA: []any{"true"}},
 			sorted(flows.MarkerWebAuthnHome, flows.MarkerSecondStepHome, flows.MarkerSecondStepApp, flows.MarkerSecondStepAny)},
 		{"recovery codes", "UPDATE_CREDENTIAL", "recovery-authn-codes", "rasputin-console", []string{"admin"}, nil, nil},
 		{"a password", "UPDATE_PASSWORD", "password", "rasputin-console", nil, nil, nil},
@@ -229,15 +235,15 @@ func TestUserEvent_Markers(t *testing.T) {
 	}
 }
 
-// TC-987-37: BeforePrivilege writes both doors' second-step markers and
+// TC-987-37, TC-1167-30: BeforeRequire writes both doors' second-step markers and
 // _any for an account holding an authenticator app or a passkey, refuses
 // one holding none with ErrNoSecondStep, and wraps a read error; neither
 // refusal writes.
-func TestBeforePrivilege(t *testing.T) {
+func TestBeforeRequire(t *testing.T) {
 	for _, creds := range [][]string{{"password", "otp"}, {"webauthn"}, {"webauthn-passwordless", "recovery-authn-codes"}} {
 		f := &fakeAdmin{user: newUser(), creds: creds}
 		w, _ := newWriter(t, f)
-		if err := w.BeforePrivilege(t.Context(), userID); err != nil {
+		if err := w.BeforeRequire(t.Context(), userID); err != nil {
 			t.Fatalf("%v: %v", creds, err)
 		}
 		if got := markersOf(f); !slices.Equal(got, sorted(flows.MarkerSecondStepHome, flows.MarkerSecondStepApp, flows.MarkerSecondStepAny)) {
@@ -246,13 +252,13 @@ func TestBeforePrivilege(t *testing.T) {
 	}
 	f := &fakeAdmin{user: newUser(), creds: []string{"password", "recovery-authn-codes"}}
 	w, _ := newWriter(t, f)
-	if err := w.BeforePrivilege(t.Context(), userID); !errors.Is(err, ErrNoSecondStep) || len(f.puts) != 0 {
+	if err := w.BeforeRequire(t.Context(), userID); !errors.Is(err, ErrNoSecondStep) || len(f.puts) != 0 {
 		t.Errorf("no second step: %v, %d writes", err, len(f.puts))
 	}
 	down := errors.New("down")
 	f = &fakeAdmin{user: newUser(), fail: down}
 	w, _ = newWriter(t, f)
-	if err := w.BeforePrivilege(t.Context(), userID); !errors.Is(err, down) || errors.Is(err, ErrNoSecondStep) {
+	if err := w.BeforeRequire(t.Context(), userID); !errors.Is(err, down) || errors.Is(err, ErrNoSecondStep) {
 		t.Errorf("a read error: %v", err)
 	}
 }
@@ -300,8 +306,16 @@ func TestAfterRemoval_TC994_19(t *testing.T) {
 			sorted(flows.MarkerSecondStepHome, flows.MarkerSecondStepApp, flows.MarkerSecondStepAny), 1},
 		{"c: a home passkey only, unprivileged", homeOnly(), []string{"password", "webauthn"}, nil,
 			sorted(flows.MarkerWebAuthnHome, flows.MarkerSecondStepHome, flows.MarkerSecondStepAny), 1},
+		// TC-1167-30: a privileged account without the setting is recomputed
+		// as anyone is; an opted-in one keeps its app-door marker following
+		// _any; once its setting is gone it is recomputed as anyone is.
 		{"c: a home passkey only, privileged", homeOnly(), []string{"password", "webauthn"}, []string{"operator"},
+			sorted(flows.MarkerWebAuthnHome, flows.MarkerSecondStepHome, flows.MarkerSecondStepAny), 1},
+		{"c: a home passkey only, opted in", withRequire(homeOnly()), []string{"password", "webauthn"}, nil,
 			sorted(flows.MarkerWebAuthnHome, flows.MarkerSecondStepHome, flows.MarkerSecondStepApp, flows.MarkerSecondStepAny), 0},
+		{"c: a home passkey only, setting removed", homeOnly(), []string{"password", "webauthn"}, nil,
+			sorted(flows.MarkerWebAuthnHome, flows.MarkerSecondStepHome, flows.MarkerSecondStepAny), 1},
+		{"a: opted in, no second step left", withRequire(all()), []string{"password", "recovery-authn-codes"}, nil, nil, 1},
 		{"d: unchanged", all(), []string{"otp", "webauthn-passwordless"}, nil,
 			sorted(flows.Markers...), 0},
 	}
@@ -327,6 +341,12 @@ func TestAfterRemoval_TC994_19(t *testing.T) {
 	if err := w.AfterRemoval(t.Context(), userID); err == nil || len(f.puts) != 0 {
 		t.Errorf("a failed read: %v, %d writes", err, len(f.puts))
 	}
+}
+
+// withRequire is attrs with the require-a-second-step setting on.
+func withRequire(attrs map[string]any) map[string]any {
+	attrs[flows.AttrRequireMFA] = []any{"true"}
+	return attrs
 }
 
 func creds(types ...string) []credential {

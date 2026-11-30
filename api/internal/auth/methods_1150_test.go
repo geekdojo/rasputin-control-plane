@@ -37,7 +37,7 @@ func methodRequest(sub, path string, cookies ...*http.Cookie) *http.Request {
 // cookie it set (nil when none) and the error.
 func (r *signinRig) prepareMethod(sub string, m Method, cookies ...*http.Cookie) (string, *http.Cookie, error) {
 	w := recorder()
-	next, err := r.si.PrepareMethod(w, methodRequest(sub, "/api/me/sign-in-methods", cookies...), m)
+	next, err := r.si.PrepareMethod(w, methodRequest(sub, "/api/me/sign-in-methods", cookies...), m, false)
 	for _, c := range w.Result().Cookies() {
 		if c.Name == pendingCookieName && c.Value != "" {
 			return next, c, err
@@ -153,14 +153,14 @@ func TestPrepareMethod_TC1150_02(t *testing.T) {
 	t.Run("no sign-in installed", func(t *testing.T) {
 		f := newAuthFixture(t)
 		w := recorder()
-		if _, err := f.svc.PrepareMethod(w, methodRequest(rigSub, "/api/me/sign-in-methods"), MethodPasskey); !errors.Is(err, ErrNoAction) ||
+		if _, err := f.svc.PrepareMethod(w, methodRequest(rigSub, "/api/me/sign-in-methods"), MethodPasskey, false); !errors.Is(err, ErrNoAction) ||
 			len(w.Result().Cookies()) != 0 {
 			t.Errorf("err %v cookies %v", err, w.Result().Cookies())
 		}
 	})
 	t.Run("the principal's account", func(t *testing.T) {
 		w := recorder()
-		next, err := r.f.svc.PrepareMethod(w, methodRequest(rigSub, "/api/me/sign-in-methods"), MethodPasskey)
+		next, err := r.f.svc.PrepareMethod(w, methodRequest(rigSub, "/api/me/sign-in-methods"), MethodPasskey, false)
 		if err != nil || next != "/api/auth/signin?action=add_passkey" {
 			t.Fatalf("PrepareMethod = %q, %v", next, err)
 		}

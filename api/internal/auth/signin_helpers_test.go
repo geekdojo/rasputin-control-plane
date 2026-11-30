@@ -304,6 +304,94 @@ type signinRig struct {
 	// clock is the clock-sync fact (geekdojo/geekdojo-brain#1150); it holds
 	// unless a test turns it off.
 	clock *fakeClockFact
+	// giver is the first account's give over the fixture's real FirstAdmins;
+	// setup, codes and require are the require-a-second-step setup's fakes
+	// (geekdojo/geekdojo-brain#1167).
+	giver   *fakeGiver
+	setup   *fakeSetup
+	codes   *fakeCodes
+	require *fakeRequire
+}
+
+// fakeGiver records each give and, unless err is set, writes the given fact
+// through the real FirstAdmins, as accounts.FirstAdmin does last.
+type fakeGiver struct {
+	mu     sync.Mutex
+	admins *FirstAdmins
+	subs   []string
+	err    error
+}
+
+func (g *fakeGiver) Give(ctx context.Context, sub string) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.subs = append(g.subs, sub)
+	if g.err != nil {
+		return g.err
+	}
+	return g.admins.MarkFirstAdminGiven(ctx, sub)
+}
+
+func (g *fakeGiver) gave() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return append([]string(nil), g.subs...)
+}
+
+// fakeSetup answers what an account lacks.
+type fakeSetup struct {
+	mu    sync.Mutex
+	setup Setup
+	err   error
+	calls int
+}
+
+func (s *fakeSetup) Check(context.Context, string) (Setup, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.calls++
+	return s.setup, s.err
+}
+
+// fakeCodes is CodesSetup: Ensure answers added (or ensureErr); Remove
+// records its calls (or fails with removeErr).
+type fakeCodes struct {
+	mu                   sync.Mutex
+	added                bool
+	ensureErr, removeErr error
+	ensured, removed     []string
+}
+
+func (c *fakeCodes) Ensure(_ context.Context, sub string) (bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.ensured = append(c.ensured, sub)
+	return c.added, c.ensureErr
+}
+
+func (c *fakeCodes) Remove(_ context.Context, sub string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.removed = append(c.removed, sub)
+	return c.removeErr
+}
+
+// fakeRequire is RequireMFA: it records each principal and answers the
+// job's Tasks page, or err.
+type fakeRequire struct {
+	mu  sync.Mutex
+	ps  []Principal
+	err error
+}
+
+func (q *fakeRequire) Enable(_ context.Context, p Principal) (string, error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.ps = append(q.ps, p)
+	if q.err != nil {
+		return "", q.err
+	}
+	return "/tasks?id=job-1", nil
 }
 
 // fakeClockFact is the clock-sync fact, switchable, counting its reads.
@@ -389,11 +477,13 @@ func newSigninRig(t *testing.T) *signinRig {
 	}
 	log, rec := logkittest.New()
 	r := &signinRig{f: f, door: table.Home, app: table.App, is: is, ex: &fakeExchanger{}, ender: &fakeEnder{}, action: &fakeAction{}, log: rec,
-		first: &fakeFirstRun{}, claimer: &fakeClaimer{sub: "sub-earliest"}, observer: &fakeObserver{}, clock: newFakeClockFact(true)}
+		first: &fakeFirstRun{}, claimer: &fakeClaimer{sub: "sub-earliest"}, observer: &fakeObserver{}, clock: newFakeClockFact(true),
+		giver: &fakeGiver{admins: f.admins}, setup: &fakeSetup{}, codes: &fakeCodes{}, require: &fakeRequire{}}
 	r.si, err = NewSignIn(SignInDeps{
 		Door: table.Home, ConsoleHost: rigConsole, ClientID: "rasputin-console", Realm: "rasputin",
 		Exchanger: r.ex, Verifier: v, Ender: r.ender, Ready: fakeReady{}, Sessions: f.sessions,
 		FirstRun: r.first, Claimer: r.claimer, Observer: r.observer,
+		FirstAdmins: f.admins, FirstAdmin: r.giver, Setup: r.setup, CodesSetup: r.codes, RequireMFA: r.require,
 		Actions: map[string]Action{"test-action": r.action}, Clock: r.clock, Now: f.clock.Now, Rand: rand.Reader, Log: log,
 	})
 	if err != nil {

@@ -37,7 +37,7 @@ func (a loggedAdmin) Admin(ctx context.Context, method, path string, in, out any
 }
 
 // TestGrantRace_UserEventHoldsTheLock: the drain's write reads and writes
-// the account under the accounts lock; BeforePrivilege and AfterRemoval,
+// the account under the accounts lock; BeforeRequire and AfterRemoval,
 // whose callers hold it, never take it (it is not re-entrant).
 func TestGrantRace_UserEventHoldsTheLock(t *testing.T) {
 	f := &fakeAdmin{user: newUser(), creds: []string{"password", "otp"}}
@@ -52,14 +52,14 @@ func TestGrantRace_UserEventHoldsTheLock(t *testing.T) {
 	}
 	l.calls = nil
 	f.user = newUser()
-	if err := w.BeforePrivilege(t.Context(), userID); err != nil {
+	if err := w.BeforeRequire(t.Context(), userID); err != nil {
 		t.Fatal(err)
 	}
 	if err := w.AfterRemoval(t.Context(), userID); err != nil {
 		t.Fatal(err)
 	}
 	if slices.Contains(l.calls, "lock") {
-		t.Errorf("BeforePrivilege or AfterRemoval took the lock: %v", l.calls)
+		t.Errorf("BeforeRequire or AfterRemoval took the lock: %v", l.calls)
 	}
 }
 
@@ -99,7 +99,7 @@ func TestGrantRace_WriteRepairsDoubledMarkers(t *testing.T) {
 		attrs[m] = []any{"true", "true"}
 	}
 	w, _ := newWriter(t, f)
-	if err := w.BeforePrivilege(t.Context(), userID); err != nil {
+	if err := w.BeforeRequire(t.Context(), userID); err != nil {
 		t.Fatal(err)
 	}
 	if len(f.puts) != 1 {
@@ -114,7 +114,7 @@ func TestGrantRace_WriteRepairsDoubledMarkers(t *testing.T) {
 	if got := values(sent, "pet"); !slices.Equal(got, []string{"cat"}) {
 		t.Errorf("another attribute sent as %v", got)
 	}
-	if err := w.BeforePrivilege(t.Context(), userID); err != nil || len(f.puts) != 1 {
+	if err := w.BeforeRequire(t.Context(), userID); err != nil || len(f.puts) != 1 {
 		t.Errorf("a healthy account was written again: %v, %d writes", err, len(f.puts))
 	}
 }

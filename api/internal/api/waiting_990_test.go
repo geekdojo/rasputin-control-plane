@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"crypto/rand"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -78,11 +77,6 @@ func TestWaiting_TC990_25(t *testing.T) {
 	}
 }
 
-// claimDesignator writes nothing: the restore tests need only the claim.
-type claimDesignator struct{}
-
-func (claimDesignator) DesignateFirstAdmin(context.Context, *sql.Tx, string) error { return nil }
-
 // TC-990-04 (api half) and C03: a first-run claim alone, with no
 // pre-update operator, closes the restore surface, and status says
 // firstRun:false.
@@ -91,15 +85,13 @@ func TestRestore_TC990_04_ClaimClosesTheSurface(t *testing.T) {
 	if w := rf.do(t, http.MethodGet, "/api/restore/candidates", nil); w.Code != http.StatusOK {
 		t.Fatalf("a fresh box: %d", w.Code)
 	}
-	cs, err := auth.NewConsoleSessions(rf.authStore, time.Now, rand.Reader, claimDesignator{})
+	cs, err := auth.NewConsoleSessions(rf.authStore, time.Now, rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, claimed, err := cs.CreateWithClaim(rf.ctx, auth.Principal{Sub: "a", Session: auth.SessionRef{SID: "s"}}, &auth.Claim{Sub: "a"})
-	if err != nil || !claimed {
+	if claimed, err := cs.Claim(rf.ctx, "a"); err != nil || !claimed {
 		t.Fatalf("the claim: %v %v", claimed, err)
 	}
-	c.Destroy()
 	if w := rf.do(t, http.MethodGet, "/api/restore/candidates", nil); w.Code != http.StatusConflict {
 		t.Errorf("candidates after the claim: %d %s", w.Code, w.Body.String())
 	}

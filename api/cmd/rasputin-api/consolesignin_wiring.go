@@ -128,6 +128,11 @@ type consoleSignInDeps struct {
 	firstRun auth.FirstRunner
 	claimer  auth.Claimer
 	observer auth.Observer
+	// accounts are the accounts wiring's parts of the sign-in: the first
+	// account's row and give, the require-a-second-step setup, and the role
+	// reader the role-change sink refreshes from
+	// (geekdojo/geekdojo-brain#1167).
+	accounts signInAccounts
 	// clock is the one clock-sync fact main builds, shared with converge
 	// (geekdojo/geekdojo-brain#1150).
 	clock auth.ClockFact
@@ -193,7 +198,7 @@ func consoleSignInWiring(ctx context.Context, d consoleSignInDeps) (consoleSignI
 		return consoleSignIn{}, nil
 	}
 	if d.client == nil || d.session == nil || d.ready == nil || d.sessions == nil || d.identity == nil || d.now == nil || d.log == nil || d.host == "" ||
-		d.firstRun == nil || d.claimer == nil || d.observer == nil || d.clock == nil {
+		d.firstRun == nil || d.claimer == nil || d.observer == nil || d.clock == nil || !d.accounts.complete() {
 		return consoleSignIn{}, errors.New("console sign-in: a collaborator is nil under keycloak with the doors on")
 	}
 	home := d.table.Home
@@ -205,6 +210,8 @@ func consoleSignInWiring(ctx context.Context, d consoleSignInDeps) (consoleSignI
 		Door: home, ConsoleHost: d.host, ClientID: flows.ConsoleClient, Realm: identityRealm,
 		Exchanger: d.client, Verifier: verifier, Ender: sidEnder{session: d.session}, Ready: d.ready,
 		Sessions: d.sessions, FirstRun: d.firstRun, Claimer: d.claimer, Observer: d.observer,
+		FirstAdmins: d.accounts.firstAdmins, FirstAdmin: d.accounts.firstAdmin,
+		Setup: d.accounts.setup, CodesSetup: d.accounts.codesSetup, RequireMFA: d.accounts.requireMFA,
 		Actions: d.actions, Clock: d.clock, Now: d.now, Rand: rand.Reader, Log: d.log,
 	})
 	if err != nil {
@@ -219,7 +226,7 @@ func consoleSignInWiring(ctx context.Context, d consoleSignInDeps) (consoleSignI
 	if err != nil {
 		return consoleSignIn{}, err
 	}
-	sink, err := auth.NewRoleChangeSink(d.sessions, d.log)
+	sink, err := auth.NewRoleChangeSink(d.sessions, d.accounts.roles, d.log)
 	if err != nil {
 		return consoleSignIn{}, fmt.Errorf("console sign-in: %w", err)
 	}

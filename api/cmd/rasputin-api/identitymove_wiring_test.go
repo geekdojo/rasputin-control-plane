@@ -51,7 +51,7 @@ func TestIdentityMoveWiring_TC1004_23(t *testing.T) {
 	}
 	deps := func(mode string, holder *moveStateHolder) identityMoveDeps {
 		return identityMoveDeps{mode: mode, dbPath: dbPath, session: cd.session, oldUsers: ad.moved, acct: acct,
-			designations: ad.designations, monitor: st.monitor, converger: conv.converger, ledger: cd.ledger,
+			firstAdmins: ad.firstAdmins, monitor: st.monitor, converger: conv.converger, ledger: cd.ledger,
 			holder: holder, auth: svc, runner: ad.runner, signInOrigin: "https://sso-ci.local",
 			newCorrelationID: func() string { return "id" }, rand: rand.Reader, now: time.Now, log: slog.New(slog.DiscardHandler)}
 	}
@@ -129,7 +129,7 @@ func TestIdentityMoveWiring_TC1005_24_Bridge(t *testing.T) {
 			t.Fatal(err)
 		}
 		w, err := identityMoveWiring(t.Context(), identityMoveDeps{mode: mode, dbPath: dbPath, session: cd.session, oldUsers: ad.moved,
-			acct: acct, designations: ad.designations, monitor: st.monitor, converger: conv.converger, ledger: cd.ledger,
+			acct: acct, firstAdmins: ad.firstAdmins, monitor: st.monitor, converger: conv.converger, ledger: cd.ledger,
 			holder: &moveStateHolder{}, auth: svc, runner: ad.runner, signInOrigin: origin,
 			newCorrelationID: func() string { return "id" }, rand: rand.Reader, now: time.Now, log: slog.New(slog.DiscardHandler)})
 		t.Cleanup(w.close)
@@ -171,7 +171,7 @@ func TestIdentityMoveWiring_TC1005_24_Bridge(t *testing.T) {
 		"checker":          func(d *identityMoveDeps) { d.acct.checker = nil },
 	} {
 		d := identityMoveDeps{mode: identityModeKeycloak, dbPath: dbPath, session: cd.session, oldUsers: ad.moved, acct: acct,
-			designations: ad.designations, monitor: st.monitor, converger: conv.converger, ledger: cd.ledger, holder: &moveStateHolder{},
+			firstAdmins: ad.firstAdmins, monitor: st.monitor, converger: conv.converger, ledger: cd.ledger, holder: &moveStateHolder{},
 			auth: &auth.Service{}, runner: ad.runner, signInOrigin: "https://sso-ci.local", newCorrelationID: func() string { return "id" },
 			rand: rand.Reader, now: time.Now, log: slog.New(slog.DiscardHandler)}
 		edit(&d)

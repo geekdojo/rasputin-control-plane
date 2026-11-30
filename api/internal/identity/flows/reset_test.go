@@ -21,13 +21,13 @@ func flowAliases(nodes []Node) []string {
 	return out
 }
 
-// TC-992-01: the reset flow's shape. Its top level is choose-user, codes,
-// no-codes, the second-step flows, the deny flows, then reset-password, each
-// REQUIRED or CONDITIONAL; no second step holds a recovery code; each deny
-// flow checks not-executed against every second step; Render, Aliases and
-// RealmRules name it. The seven sign-in flows' golden files are unchanged
-// by the privilegedBranches factoring (F-992-04): TestFlow_VariantsAndStructure
-// compares each with its golden file byte for byte.
+// TC-992-01 (revised by TC-1167-37): the reset flow's shape. Its top level
+// is choose-user, codes, no-codes, the one require-mfa second step, its deny,
+// then reset-password, each REQUIRED or CONDITIONAL; the second step and the
+// deny are conditioned on rasputin_require_mfa = "true" and never on a role
+// or grant; the second step offers passkey, security key or OTP and no
+// recovery code; the deny checks the second step did not run; Render,
+// Aliases and RealmRules name it.
 func TestResetFlow_TC992_01_Shape(t *testing.T) {
 	f := ResetFlow()
 	golden(t, ResetAlias, f)
@@ -40,14 +40,8 @@ func TestResetFlow_TC992_01_Shape(t *testing.T) {
 	if f[0].Provider != ProviderChooseUser || f[len(f)-1].Provider != ProviderResetPassword {
 		t.Fatalf("top level starts %q and ends %q", f[0].Provider, f[len(f)-1].Provider)
 	}
-	parts := []string{"privileged-admin", "privileged-operator", "privileged-app-admin", "privileged-gear-admin"}
-	want := []string{ResetAlias + "-codes", ResetAlias + "-no-codes"}
-	var steps, denyFlows []string
-	for _, p := range parts {
-		steps = append(steps, ResetAlias+"-"+p+"-second-step")
-		denyFlows = append(denyFlows, ResetAlias+"-"+p+"-deny")
-	}
-	want = append(append(want, steps...), denyFlows...)
+	step, deny := ResetAlias+"-require-mfa-second-step", ResetAlias+"-require-mfa-deny"
+	want := []string{ResetAlias + "-codes", ResetAlias + "-no-codes", step, deny}
 	if got := flowAliases(f); !slices.Equal(got, want) {
 		t.Fatalf("sub-flows %v, want %v", got, want)
 	}
@@ -60,40 +54,34 @@ func TestResetFlow_TC992_01_Shape(t *testing.T) {
 	if noCodes.Children[0].Config["flow_to_check"] != codes.Alias || noCodes.Children[0].Config["check_result"] != "not-executed" {
 		t.Errorf("no-codes checks %v", noCodes.Children[0].Config)
 	}
-	for i, alias := range steps {
-		n, _ := find(f, alias)
-		var checked []string
-		for _, c := range n.Children {
-			if c.Provider == ProviderRecoveryCode {
-				t.Errorf("%s offers a recovery code", alias)
-			}
-			if c.Provider == ConditionSubFlowExecuted {
-				checked = append(checked, c.Config["flow_to_check"])
-			}
+	isRequireMFA := func(n Node) bool {
+		return n.Provider == ConditionUserAttribute && n.Config["attribute_name"] == AttrRequireMFA &&
+			n.Config["attribute_expected_value"] == "true" && n.Config["not"] == "false"
+	}
+	s, _ := find(f, step)
+	if !isRequireMFA(s.Children[0]) || s.Children[1].Provider != ConditionUserConfigured {
+		t.Errorf("%s starts %+v", step, s.Children[:2])
+	}
+	var alts []string
+	for _, c := range s.Children {
+		if c.Provider == ProviderRecoveryCode {
+			t.Errorf("%s offers a recovery code", step)
 		}
-		if !slices.Equal(checked, steps[:i]) && !(i == 0 && len(checked) == 0) {
-			t.Errorf("%s checks %v, want the earlier second steps %v", alias, checked, steps[:i])
-		}
-		var alts []string
-		for _, c := range n.Children {
-			if c.Requirement == Alternative {
-				alts = append(alts, c.Provider)
-			}
-		}
-		if !slices.Equal(alts, []string{ProviderPasskey, ProviderSecurityKey, ProviderOTP}) {
-			t.Errorf("%s offers %v", alias, alts)
+		if c.Requirement == Alternative {
+			alts = append(alts, c.Provider)
 		}
 	}
-	for _, alias := range denyFlows {
-		n, _ := find(f, alias)
-		var checked []string
-		for _, c := range n.Children {
-			if c.Provider == ConditionSubFlowExecuted {
-				checked = append(checked, c.Config["flow_to_check"])
-			}
-		}
-		if !slices.Equal(checked, steps) {
-			t.Errorf("%s checks %v, want every second step", alias, checked)
+	if !slices.Equal(alts, []string{ProviderPasskey, ProviderSecurityKey, ProviderOTP}) {
+		t.Errorf("%s offers %v", step, alts)
+	}
+	d, _ := find(f, deny)
+	if !isRequireMFA(d.Children[0]) || d.Children[1].Provider != ConditionSubFlowExecuted ||
+		d.Children[1].Config["flow_to_check"] != step || d.Children[1].Config["check_result"] != "not-executed" {
+		t.Errorf("%s is %+v", deny, d.Children)
+	}
+	for _, st := range Flatten(ResetAlias, f) {
+		if st.Provider == ConditionUserRole || st.Config["attribute_name"] == attrAppRole || st.Config["attribute_name"] == attrNetwork {
+			t.Errorf("the reset keys a branch on a role or grant: %+v", st)
 		}
 	}
 	if _, ok := Render(Inputs{}).Flows[ResetAlias]; !ok {
@@ -120,24 +108,36 @@ func TestResetFlow_TC992_01_Shape(t *testing.T) {
 	}
 }
 
-// TC-992-02: the two deny sentences, byte for byte, and each deny holds its
-// own.
+// TC-992-02 (revised by TC-1167-37, F-1167-31): the two deny sentences,
+// byte for byte, and each deny holds its own. The require-a-second-step
+// sentence names the second step and the recovery code, and points a sole
+// administrator to the repair code.
 func TestResetFlow_TC992_02_Sentences(t *testing.T) {
 	const noCodes = "Recovery codes can't be used for this account. Sign in with a passkey, or ask an administrator to reset your password."
-	const privileged = "An administrator who has lost their password also needs their passkey, security key or authenticator app. Otherwise ask another administrator, or use the repair code on the control plane."
-	if SentenceResetNoCodes != noCodes || SentenceResetPrivileged != privileged {
-		t.Fatal("a reset sentence differs from the issue's")
+	const requireMFA = "This account requires a second step, so resetting its password needs one too. Use your passkey, security key or authenticator app with a recovery code, or ask an administrator. If you are the only administrator, use the repair code on the control plane."
+	if SentenceResetNoCodes != noCodes || SentenceResetRequireMFA != requireMFA {
+		t.Fatal("a reset sentence differs from the record's")
+	}
+	for _, part := range []string{"second step", "recovery code", "only administrator", "repair code on the control plane"} {
+		if !strings.Contains(requireMFA, part) {
+			t.Errorf("SentenceResetRequireMFA does not name %q", part)
+		}
 	}
 	f := ResetFlow()
 	if got := denies(f[2].Children); !slices.Equal(got, []string{noCodes}) {
 		t.Errorf("no-codes denies with %q", got)
 	}
-	for _, n := range f {
-		if strings.HasSuffix(n.Alias, "-deny") {
-			if got := denies(n.Children); !slices.Equal(got, []string{privileged}) {
-				t.Errorf("%s denies with %q", n.Alias, got)
+	n := 0
+	for _, x := range f {
+		if strings.HasSuffix(x.Alias, "-deny") {
+			n++
+			if got := denies(x.Children); !slices.Equal(got, []string{requireMFA}) {
+				t.Errorf("%s denies with %q", x.Alias, got)
 			}
 		}
+	}
+	if n != 1 {
+		t.Errorf("%d require-mfa deny flows, want 1", n)
 	}
 }
 

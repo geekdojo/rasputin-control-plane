@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"sync"
 	"time"
 
@@ -86,9 +87,18 @@ type Admin interface {
 	Admin(ctx context.Context, method, path string, in, out any) (idclient.Response, error)
 }
 
-// Designations writes the moved designation (*accounts.Designations).
-type Designations interface {
-	DesignateMoved(ctx context.Context, sub string) error
+// FirstAdmins records the cluster's first account (*auth.FirstAdmins): the
+// one pre-update operator is it (geekdojo/geekdojo-brain#1167).
+type FirstAdmins interface {
+	RecordFirstAdmin(ctx context.Context, sub string) error
+	FirstAdmin(ctx context.Context) (auth.FirstAdminRow, bool, error)
+	ClearFirstAdminGiven(ctx context.Context, sub string) error
+}
+
+// Giver gives the first account its roles under the accounts lock the
+// import holds (*accounts.FirstAdmin).
+type Giver interface {
+	GiveLocked(ctx context.Context, sub string) error
 }
 
 // Facts records the app-access fact (removednames.AccessFacts).
@@ -103,14 +113,15 @@ type Ready interface {
 
 // Deps are a Mover's collaborators. New refuses a missing one.
 type Deps struct {
-	Admin        Admin
-	OldUsers     OldUsers
-	Persons      Persons
-	Designations Designations
-	Facts        Facts
-	Removed      Removed
-	Ready        Ready
-	Records      Records
+	Admin       Admin
+	OldUsers    OldUsers
+	Persons     Persons
+	FirstAdmins FirstAdmins
+	Giver       Giver
+	Facts       Facts
+	Removed     Removed
+	Ready       Ready
+	Records     Records
 	// Lock is the one accounts lock, held around the import.
 	Lock sync.Locker
 	// Realm is the realm the accounts go to: rasputin.
@@ -131,7 +142,7 @@ type Mover struct {
 
 // New checks d and returns a Mover. It does no I/O.
 func New(d Deps) (*Mover, error) {
-	if d.Admin == nil || d.OldUsers == nil || d.Persons == nil || d.Designations == nil || d.Facts == nil ||
+	if d.Admin == nil || d.OldUsers == nil || d.Persons == nil || d.FirstAdmins == nil || d.Giver == nil || d.Facts == nil ||
 		d.Removed == nil || d.Ready == nil || d.Records == nil || d.Lock == nil || d.Now == nil || d.Log == nil {
 		return nil, errors.New("move: New: a collaborator is nil")
 	}
@@ -358,8 +369,17 @@ func (m *Mover) mappings(ctx context.Context, repair bool) ([]Mapping, int, erro
 }
 
 // importAccounts is step 2, under the accounts lock: the names mapped, the
-// app-access fact and the designation written for each account, one
-// partialImport, then each account read back by id.
+// app-access fact written for each account, the first account recorded,
+// one partialImport, each account read back by id, then the first account
+// given administrator (geekdojo/geekdojo-brain#1167).
+//
+// A pre-update cluster has one operator (Bryce, 2026-11-30: "Plan around
+// there only ever being one account"), so the move's first account is the
+// earliest mapped, ms[0], or the one first_admin already names on a repair
+// re-run (F-1167-06). It is administrator from import: recorded before the
+// import, given after the read-back, its given fact written last. A re-run
+// finds it given and gives nothing; a repair re-run that imports it afresh
+// clears the fact first, so it is given again.
 func (m *Mover) importAccounts(sc *jobs.StepCtx, spec Spec) (map[string]any, error) {
 	ctx := sc.Ctx
 	m.d.Lock.Lock()
@@ -373,10 +393,9 @@ func (m *Mover) importAccounts(sc *jobs.StepCtx, spec Spec) (map[string]any, err
 			return nil, fail(StepImport, sentenceMove, causeAccessFact, fmt.Errorf("record the app-access fact: %w", err))
 		}
 	}
-	for _, x := range ms {
-		if err := m.d.Designations.DesignateMoved(ctx, x.AccountID); err != nil {
-			return nil, fail(StepImport, sentenceMove, causeDesignation, fmt.Errorf("designate: %w", err))
-		}
+	first, give, err := m.recordFirst(ctx, ms, spec.Repair)
+	if err != nil {
+		return nil, err
 	}
 	body := importBody{IfResourceExists: "SKIP", Users: make([]importUser, 0, len(ms))}
 	for _, x := range ms {
@@ -410,8 +429,49 @@ func (m *Mover) importAccounts(sc *jobs.StepCtx, spec Spec) (map[string]any, err
 		}
 		res.Accounts = append(res.Accounts, Moved{AccountID: x.AccountID, From: x.From, To: x.To})
 	}
+	if give {
+		if err := m.d.Giver.GiveLocked(ctx, first); err != nil {
+			return nil, fail(StepImport, sentenceMove, causeDesignation, fmt.Errorf("give the first account: %w", err))
+		}
+	}
 	return map[string]any{"outcome": res.Outcome, "accounts": res.Accounts, "leftOut": res.LeftOut,
 		"counts": counts{Accounts: len(ms), Renamed: renamed, LeftOut: leftOut}}, nil
+}
+
+// recordFirst records the first account before the import and reports it,
+// with whether it is to be given administrator after the import: it is
+// imported now and not yet given. No account to import records nothing
+// (F-1167-19). The account is whichever the row holds after the record, in
+// both modes (F-1167-06); in repair mode, when that account is imported
+// again, its given fact is cleared so it is given again.
+func (m *Mover) recordFirst(ctx context.Context, ms []Mapping, repair bool) (string, bool, error) {
+	if len(ms) == 0 {
+		return "", false, nil
+	}
+	failed := func(what string, err error) error {
+		return fail(StepImport, sentenceMove, causeDesignation, fmt.Errorf("%s: %w", what, err))
+	}
+	if err := m.d.FirstAdmins.RecordFirstAdmin(ctx, ms[0].AccountID); err != nil {
+		return "", false, failed("record the first account", err)
+	}
+	row, ok, err := m.d.FirstAdmins.FirstAdmin(ctx)
+	switch {
+	case err != nil:
+		return "", false, failed("read the first account back", err)
+	case !ok:
+		return "", false, failed("read the first account back", errors.New("no row"))
+	}
+	imported := slices.ContainsFunc(ms, func(x Mapping) bool { return x.AccountID == row.Sub })
+	if !imported {
+		return row.Sub, false, nil
+	}
+	if repair && row.Given {
+		if err := m.d.FirstAdmins.ClearFirstAdminGiven(ctx, row.Sub); err != nil {
+			return "", false, failed("clear the first account's given fact", err)
+		}
+		return row.Sub, true, nil
+	}
+	return row.Sub, !row.Given, nil
 }
 
 // record is step 3: the move rows from the import's result, written last.

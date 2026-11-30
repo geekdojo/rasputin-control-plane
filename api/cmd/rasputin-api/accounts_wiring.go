@@ -71,6 +71,11 @@ type accountsDeps struct {
 	// second-step marker writer (markerWriter).
 	designations *accounts.Designations
 	markers      *markers.Writer
+	// firstAdmins is the first account's row (geekdojo/geekdojo-brain#1167);
+	// clock is main's one clock-sync fact, which the require-a-second-step
+	// request reads (F-1167-33).
+	firstAdmins *auth.FirstAdmins
+	clock       auth.ClockFact
 	// lock is the one accounts lock, main's, which the marker writer's drain
 	// sink holds too (#994).
 	lock sync.Locker
@@ -126,6 +131,35 @@ type accountsWiring struct {
 	// repairReset is its job (#321, C1).
 	repairResets *accounts.RepairResets
 	repairReset  jobs.Workflow
+	// signIn are the first account's give and the require-a-second-step
+	// setup the console's sign-in takes (geekdojo/geekdojo-brain#1167).
+	signIn signInAccounts
+}
+
+// signInAccounts are the accounts' parts of the console's sign-in
+// (geekdojo/geekdojo-brain#1167): the first account's row and its give, the
+// require-a-second-step setup (what is missing, the codes action beside it,
+// and the turn-on at its end), and the role reader the role-change sink
+// refreshes an open console from. All nil outside keycloak.
+type signInAccounts struct {
+	firstAdmins auth.FirstAdminReader
+	firstAdmin  firstAdminGiver
+	setup       auth.SetupChecker
+	codesSetup  auth.CodesSetup
+	requireMFA  auth.RequireMFA
+	roles       auth.RoleReader
+}
+
+// firstAdminGiver is the first account's give as the sign-in and the move
+// take it (*accounts.FirstAdmin).
+type firstAdminGiver interface {
+	auth.FirstAdminGiver
+	GiveLocked(ctx context.Context, sub string) error
+}
+
+// complete reports whether every part was built.
+func (s signInAccounts) complete() bool {
+	return s.firstAdmins != nil && s.firstAdmin != nil && s.setup != nil && s.codesSetup != nil && s.requireMFA != nil && s.roles != nil
 }
 
 // wireAccounts builds the accounts under keycloak. A removed-name list that
@@ -137,7 +171,8 @@ func wireAccounts(ctx context.Context, d accountsDeps) (accountsWiring, error) {
 		return accountsWiring{}, nil
 	}
 	if d.admin == nil || d.mac == nil || d.console == nil || d.moved == nil || d.kinds == nil || d.runner == nil || d.log == nil ||
-		d.designations == nil || d.markers == nil || d.lock == nil || d.dbPath == "" || d.listDir == "" {
+		d.designations == nil || d.markers == nil || d.lock == nil || d.dbPath == "" || d.listDir == "" ||
+		d.firstAdmins == nil || d.clock == nil {
 		return accountsWiring{}, errors.New("accounts: a collaborator is nil under keycloak")
 	}
 	var removed removedList
@@ -212,9 +247,13 @@ func wireAccounts(ctx context.Context, d accountsDeps) (accountsWiring, error) {
 		return accountsWiring{}, err
 	}
 	granter, err := accounts.NewGranter(accounts.GranterDeps{
-		Designations: d.designations, Facts: roleAccounts, Markers: d.markers, Sessions: ender, Roles: users, Users: users,
-		Access: access, Console: d.console, Admins: roleAccounts, Lock: lock, Log: d.log, StepTimeout: accountsStepTimeout,
+		Designations: d.designations, Facts: roleAccounts, Roles: users, Users: users, Access: access, Lock: lock, Log: d.log,
+		StepTimeout: accountsStepTimeout,
 	})
+	if err != nil {
+		return accountsWiring{}, err
+	}
+	firstAdmin, err := accounts.NewFirstAdmin(accounts.FirstAdminDeps{Roles: users, Users: users, Access: access, Facts: d.firstAdmins, Lock: lock})
 	if err != nil {
 		return accountsWiring{}, err
 	}
@@ -224,18 +263,31 @@ func wireAccounts(ctx context.Context, d accountsDeps) (accountsWiring, error) {
 	}
 	fresh := accounts.NewFresh()
 	changes, err := accounts.NewChanges(accounts.ChangesDeps{
-		Guard: guard, Users: users, Access: access, Sessions: ender, Markers: d.markers, Designations: d.designations,
+		Guard: guard, Users: users, Access: access, Markers: d.markers, Designations: d.designations,
 		Facts: roleAccounts, Revoker: rev, Removed: removed, Held: held, Fresh: fresh, Lock: lock, Log: d.log,
 		StepTimeout: accountsStepTimeout,
 	})
 	if err != nil {
 		return accountsWiring{}, err
 	}
-	requests, err := accounts.NewRequests(accounts.RequestsDeps{Authorizer: d.kinds, Runner: d.runner, Held: held, Facts: roleAccounts, Log: d.log})
+	requests, err := accounts.NewRequests(accounts.RequestsDeps{Authorizer: d.kinds, Runner: d.runner, Held: held, Facts: roleAccounts,
+		Credentials: users, Clock: d.clock, Log: d.log})
 	if err != nil {
 		return accountsWiring{}, err
 	}
 	freshAction, err := accounts.NewFreshAction(d.runner, fresh)
+	if err != nil {
+		return accountsWiring{}, err
+	}
+	mfaSetup, err := accounts.NewMFASetup(users, d.clock)
+	if err != nil {
+		return accountsWiring{}, err
+	}
+	codesSetup, err := accounts.NewCodesSetup(users, lock)
+	if err != nil {
+		return accountsWiring{}, err
+	}
+	requireMFA, err := accounts.NewRequireMFA(freshAction)
 	if err != nil {
 		return accountsWiring{}, err
 	}
@@ -261,7 +313,9 @@ func wireAccounts(ctx context.Context, d accountsDeps) (accountsWiring, error) {
 		users: users, first: first, waiting: waiting, observer: observer, granter: granter,
 		requests: requests, freshAction: freshAction, changes: changes, definitions: definitions,
 		grantWaiting: grantWaiting, lock: lock, facts: facts, checker: checker,
-		repairResets: repairResets, repairReset: repairReset}, nil
+		repairResets: repairResets, repairReset: repairReset,
+		signIn: signInAccounts{firstAdmins: d.firstAdmins, firstAdmin: firstAdmin, setup: mfaSetup, codesSetup: codesSetup,
+			requireMFA: requireMFA, roles: users}}, nil
 }
 
 // register registers identity.revoke, accounts.reset_password,

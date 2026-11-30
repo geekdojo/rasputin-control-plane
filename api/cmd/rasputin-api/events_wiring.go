@@ -175,9 +175,9 @@ func eventsDeps(ctx context.Context, idw identityWiring, marks eventsMarks, tabl
 	return deps, th
 }
 
-// markerWriter is the one second-step marker writer: the drain's user sink
-// and the designated-role grant's BeforePrivilege
-// (geekdojo/geekdojo-brain#990). lock is the one accounts lock, which its
+// markerWriter is the one second-step marker writer: the drain's user sink,
+// and the account changes' BeforeRequire and AfterRemoval
+// (geekdojo/geekdojo-brain#990, geekdojo/geekdojo-brain#1167). lock is the one accounts lock, which its
 // drain sink holds as every account change does (geekdojo/geekdojo-brain#994).
 // It is nil outside keycloak, and nil, with one ERROR record, when it cannot
 // be built.

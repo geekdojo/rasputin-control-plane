@@ -40,8 +40,9 @@ CREATE INDEX IF NOT EXISTS idx_sessions_user_id    ON sessions(user_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at);
 
 -- The first-run claim (geekdojo/geekdojo-brain#990, register row C03): at
--- most one row, naming the account the api designated as the first
--- administrator. Its presence ends first run.
+-- most one row, naming the cluster's first account. Its presence ends first
+-- run. given_at (added by migrations) is set once that account has been
+-- given administrator (geekdojo/geekdojo-brain#1167), and never again.
 CREATE TABLE IF NOT EXISTS first_admin (
     id         INTEGER PRIMARY KEY CHECK (id = 1),
     sub        TEXT NOT NULL,          -- the identity service's subject
@@ -55,4 +56,7 @@ CREATE TABLE IF NOT EXISTS first_admin (
 var migrations = []string{
 	`ALTER TABLE credentials ADD COLUMN backup_eligible INTEGER NOT NULL DEFAULT 0`,
 	`ALTER TABLE credentials ADD COLUMN backup_state    INTEGER NOT NULL DEFAULT 0`,
+	// The first account's given fact (geekdojo/geekdojo-brain#1167): unix
+	// milliseconds, NULL until the give completes.
+	`ALTER TABLE first_admin ADD COLUMN given_at INTEGER`,
 }

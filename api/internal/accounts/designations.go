@@ -15,13 +15,14 @@ import (
 // Reason is why an account holds a designation.
 type Reason string
 
-// The reasons (geekdojo/geekdojo-brain#990). first_admin is the first-run
-// claim's; moved is Identity 5.1's moved operator; reset is Identity 4.10's;
+// The reasons (geekdojo/geekdojo-brain#990). reset is Identity 4.10's;
 // repair is the break-glass repair's (#321); grant is any privileged grant
-// to an account that does not yet hold a second step and recovery codes
-// (C3); waiting is a moved operator who finished after another became
-// administrator (C25, geekdojo/geekdojo-brain#1004): a pre-fill that grants
-// nothing until an administrator grants it with accounts.grant_waiting.
+// to an account with a required action pending. first_admin (the first-run
+// claim's), moved (Identity 5.1's moved operator) and waiting (C25, a moved
+// operator who finished after another became administrator, which grants
+// nothing until accounts.grant_waiting grants it) are no longer written:
+// the cluster's first account is given its roles when it is created
+// (geekdojo/geekdojo-brain#1167), and a row stored before still reads.
 const (
 	ReasonFirstAdmin Reason = "first_admin"
 	ReasonMoved      Reason = "moved"
@@ -77,9 +78,8 @@ CREATE TABLE IF NOT EXISTS designations (
 const designationsUpgrade = `ALTER TABLE designations ADD COLUMN network TEXT NOT NULL DEFAULT ''`
 
 // Designations is the model service over the designations table: one row
-// per designated account. Its callers are the first-run claim
-// (DesignateFirstAdmin, in the claim's transaction), the grant workflow and
-// its observer, the waiting count, and Identity 5.1, 4.10, 4.12 and #321's
+// per designated account. Its callers are the grant workflow and its
+// observer, the waiting count, and Identity 4.10, 4.12 and #321's
 // re-designations (Designate).
 type Designations struct {
 	db  *sql.DB
@@ -184,9 +184,8 @@ func (d *Designations) Designate(ctx context.Context, x Designation) error {
 // DesignateTx records x inside tx, a transaction on the same database. An
 // account already designated keeps the higher of each field, its first
 // created_at, and takes x's reason when x raises one. This is the system's
-// re-designation (the first-run claim, a reset, a repair, removing second
-// steps); an administrator's choice replaces its field instead (Choose,
-// F-994-02).
+// re-designation (a reset, a repair); an administrator's choice replaces its
+// field instead (Choose, F-994-02).
 func (d *Designations) DesignateTx(ctx context.Context, tx *sql.Tx, x Designation) error {
 	if tx == nil {
 		return errors.New("accounts: designate: no transaction")
@@ -331,68 +330,6 @@ func (d *Designations) change(ctx context.Context, sub string, edit func(x Desig
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("accounts: change a designation: %w", err)
-	}
-	return nil
-}
-
-// DesignateFirstAdmin is the first-run claim's designation, inside the
-// claim's transaction (auth.Designator): console role admin and app access
-// admin, reason first_admin.
-func (d *Designations) DesignateFirstAdmin(ctx context.Context, tx *sql.Tx, sub string) error {
-	return d.DesignateTx(ctx, tx, Designation{Sub: sub, ConsoleRole: string(authz.Admin), AppRole: AppAdmin, Reason: ReasonFirstAdmin})
-}
-
-// DesignateMoved is Identity 5.1's designation of a moved operator
-// (geekdojo/geekdojo-brain#1004): console role admin and app access admin,
-// reason moved. A waiting row becomes moved again, so a repair re-run
-// designates afresh; any other row is re-designated as DesignateTx does.
-func (d *Designations) DesignateMoved(ctx context.Context, sub string) error {
-	x := Designation{Sub: sub, ConsoleRole: string(authz.Admin), AppRole: AppAdmin, Reason: ReasonMoved}
-	if err := x.Valid(); err != nil {
-		return err
-	}
-	tx, err := d.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("accounts: designate a moved account: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-	old, found, err := get(ctx, tx, sub)
-	switch {
-	case err != nil:
-		return err
-	case found && old.Reason == ReasonWaiting:
-		err = put(ctx, tx, x, old.CreatedAt)
-	default:
-		err = d.DesignateTx(ctx, tx, x)
-	}
-	if err != nil {
-		return err
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("accounts: designate a moved account: %w", err)
-	}
-	return nil
-}
-
-// WaitMoved sets every moved row except except's to waiting: except is the
-// moved account becoming the administrator (C25). Other reasons are left as
-// they are.
-func (d *Designations) WaitMoved(ctx context.Context, except string) error {
-	if _, err := d.db.ExecContext(ctx, `UPDATE designations SET reason = ? WHERE reason = ? AND sub != ?`,
-		string(ReasonWaiting), string(ReasonMoved), except); err != nil {
-		return fmt.Errorf("accounts: set the moved designations waiting: %w", err)
-	}
-	return nil
-}
-
-// Wait sets sub's row to waiting: a moved account that finished while an
-// administrator exists (C25).
-func (d *Designations) Wait(ctx context.Context, sub string) error {
-	if sub == "" {
-		return errors.New("accounts: set a designation waiting: no account id")
-	}
-	if _, err := d.db.ExecContext(ctx, `UPDATE designations SET reason = ? WHERE sub = ?`, string(ReasonWaiting), sub); err != nil {
-		return fmt.Errorf("accounts: set a designation waiting: %w", err)
 	}
 	return nil
 }

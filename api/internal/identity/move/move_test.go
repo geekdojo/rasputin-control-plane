@@ -21,7 +21,8 @@ import (
 // partialImport with ifResourceExists=SKIP; each user under
 // MovedAccountID(handle), enabled, rasputin_app_role=user, the
 // recovery-codes action, offline_access, and no credentials or email. The
-// calls run: access facts, designations, import, read-back, rows.
+// calls run (revised by TC-1167-14): access facts, the first account
+// recorded and read back, import, read-back, the give, rows.
 func TestMove_TC1004_10_Shape(t *testing.T) {
 	w := newWorld(t)
 	h1 := w.addOld(t, 1, "Alice", 1)
@@ -52,13 +53,14 @@ func TestMove_TC1004_10_Shape(t *testing.T) {
 	}
 	var order []string
 	for _, c := range w.log1() {
-		if c == "fact" || c == "designate" || c == "import" || c == "read" || c == "record" {
+		c, _, _ = strings.Cut(c, ":")
+		if c == "fact" || c == "record-first" || c == "first-read" || c == "import" || c == "read" || c == "give" || c == "record" {
 			if len(order) == 0 || order[len(order)-1] != c {
 				order = append(order, c)
 			}
 		}
 	}
-	if !slices.Equal(order, []string{"fact", "designate", "import", "read", "record"}) {
+	if !slices.Equal(order, []string{"fact", "record-first", "first-read", "import", "read", "give", "record"}) {
 		t.Errorf("order %v", order)
 	}
 	var res importResult
@@ -117,7 +119,9 @@ func TestMove_TC1004_11_FailClosed(t *testing.T) {
 		{"read-back no app access", func(w *world) { w.noApp = true }, StepImport, causeReadBackAccess, sentenceMove, true, false},
 		{"read-back not found", func(w *world) { w.fail["read"] = &idclient.Error{Status: 404, Kind: idclient.ErrNotFound} }, StepImport, causeReadBack, sentenceMove, true, true},
 		{"access fact unreadable", func(w *world) { w.fail["fact"] = removednames.ErrUnreadable }, StepImport, causeAccessFact, sentenceMove, false, false},
-		{"designation", func(w *world) { w.fail["designate"] = errDown }, StepImport, causeDesignation, sentenceMove, false, false},
+		{"first account record", func(w *world) { w.fail["record-first"] = errDown }, StepImport, causeDesignation, sentenceMove, false, false},
+		{"first account read-back", func(w *world) { w.fail["first-read"] = errDown }, StepImport, causeDesignation, sentenceMove, false, false},
+		{"first account give", func(w *world) { w.fail["give"] = errDown }, StepImport, causeDesignation, sentenceMove, true, false},
 		{"map", func(w *world) {}, StepImport, causeMapping, sentenceMove, false, false},
 		{"not ready", func(w *world) { w.fail["ready"] = errDown }, StepCheck, causeNotReady, sentenceNotReady, false, false},
 		{"record", func(w *world) { w.fail["record"] = errDown }, StepRecord, causeRecord, sentenceMove, true, false},
@@ -339,7 +343,7 @@ func TestNew_TC1004_23(t *testing.T) {
 	before := len(w.log1())
 	for name, edit := range map[string]func(d *Deps){
 		"Admin": func(d *Deps) { d.Admin = nil }, "OldUsers": func(d *Deps) { d.OldUsers = nil },
-		"Persons": func(d *Deps) { d.Persons = nil }, "Designations": func(d *Deps) { d.Designations = nil },
+		"Persons": func(d *Deps) { d.Persons = nil }, "FirstAdmins": func(d *Deps) { d.FirstAdmins = nil }, "Giver": func(d *Deps) { d.Giver = nil },
 		"Facts": func(d *Deps) { d.Facts = nil }, "Removed": func(d *Deps) { d.Removed = nil },
 		"Ready": func(d *Deps) { d.Ready = nil }, "Records": func(d *Deps) { d.Records = nil },
 		"Lock": func(d *Deps) { d.Lock = nil }, "Now": func(d *Deps) { d.Now = nil }, "Log": func(d *Deps) { d.Log = nil },

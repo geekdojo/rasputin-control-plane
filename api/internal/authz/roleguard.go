@@ -55,10 +55,10 @@ type AccountFacts struct {
 	// Roles are the account's console roles.
 	Roles   []string
 	Enabled bool
-	// HoldsSecondStep is a passkey, security key or authenticator app;
-	// HoldsRecoveryCodes is saved recovery codes; RequiredActionPending is
-	// a required action the account has not finished (C29).
-	HoldsSecondStep, HoldsRecoveryCodes, RequiredActionPending bool
+	// RequiredActionPending is a required action the account has not
+	// finished; RequireMFA is its "require a second step" setting
+	// (geekdojo/geekdojo-brain#1167).
+	RequiredActionPending, RequireMFA bool
 	// AppRole is the app access (rasputin_app_role): "", user or admin.
 	// Network is the network grants (rasputin_network).
 	AppRole string
@@ -255,9 +255,9 @@ func notPermitted() *Refusal {
 }
 
 // removesAdmin reports whether ch takes the admin role from an enabled
-// administrator: a disable, a delete, removing the second steps (which
-// demotes), or a role other than admin. App access and network grants
-// leave the console role alone.
+// administrator: a disable, a delete, or a role other than admin. Removing
+// the second steps keeps the role (geekdojo/geekdojo-brain#1167), and app
+// access and network grants leave the console role alone.
 func removesAdmin(target AccountFacts, ch RoleChange) bool {
 	if !target.Enabled || highest(target.Roles) != rank(string(Admin)) {
 		return false
@@ -265,7 +265,7 @@ func removesAdmin(target AccountFacts, ch RoleChange) bool {
 	switch ch.Op {
 	case OpSetRole:
 		return ch.Role != string(Admin)
-	case OpDisable, OpDelete, OpRemoveSecondSteps:
+	case OpDisable, OpDelete:
 		return true
 	}
 	return false
@@ -281,16 +281,16 @@ func highest(roles []string) int {
 }
 
 // DesignationComplete reports whether a privileged role can start now on
-// the account f describes: it holds a second step and recovery codes and
-// has no required action pending (C29). Identity 4.8's
+// the account f describes: it has no required action pending. No role waits
+// for a second step or recovery codes (geekdojo/geekdojo-brain#1167; C29's
+// privileged clause superseded). Identity 4.8's
 // accounts.grant_designated_role (geekdojo/geekdojo-brain#990) and 4.12's
 // app-administrator and gear-administrator grants decide on the same fact.
 func DesignationComplete(f AccountFacts) bool {
-	return f.HoldsSecondStep && f.HoldsRecoveryCodes && !f.RequiredActionPending
+	return !f.RequiredActionPending
 }
 
-// designationSentence says what f must do before its role starts. A
-// missing credential takes precedence over a pending action.
+// designationSentence says what f must do before its role starts.
 func designationSentence(f AccountFacts) string {
 	name := f.Name
 	if name == "" {
@@ -298,14 +298,6 @@ func designationSentence(f AccountFacts) string {
 	}
 	if name == "" {
 		name = "this person"
-	}
-	switch {
-	case !f.HoldsSecondStep && !f.HoldsRecoveryCodes:
-		return "This role starts after " + name + " adds a passkey, security key or authenticator app and saves recovery codes at the next sign-in."
-	case !f.HoldsSecondStep:
-		return "This role starts after " + name + " adds a passkey, security key or authenticator app at the next sign-in."
-	case !f.HoldsRecoveryCodes:
-		return "This role starts after " + name + " saves recovery codes at the next sign-in."
 	}
 	return "This role starts after " + name + " finishes setting up their account at the next sign-in."
 }

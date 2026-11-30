@@ -84,7 +84,7 @@ func complete(sub, role string) AccountFacts {
 	if role != "" {
 		roles = []string{role}
 	}
-	return AccountFacts{Sub: sub, Name: sub, Username: sub, Roles: roles, Enabled: true, HoldsSecondStep: true, HoldsRecoveryCodes: true}
+	return AccountFacts{Sub: sub, Name: sub, Username: sub, Roles: roles, Enabled: true}
 }
 
 func guard(t *testing.T, f *fakeAccounts) *RoleGuard {
@@ -242,13 +242,14 @@ func TestTC1000_13_LastAdmin(t *testing.T) {
 // TC-1000-04: an operator grant to an account with neither a second step
 // nor codes is a designation with the issue's sentence, and apply gets it.
 func TestTC1000_04_DesignationSentence(t *testing.T) {
-	maya := AccountFacts{Sub: "maya", Name: "Maya", Username: "maya", Enabled: true}
+	// Revised by TC-1167-31: the only wait is a pending required action.
+	maya := AccountFacts{Sub: "maya", Name: "Maya", Username: "maya", Enabled: true, RequiredActionPending: true}
 	f := newFake(complete("a", "admin"), maya)
 	var rec recorder
 	d, err := guard(t, f).Change(t.Context(), "a", RoleChange{Target: "maya", Op: OpSetRole, Role: "operator", Fresh: true}, rec.apply)
 	want := Decision{Kind: Designate, Role: "operator", Raises: true,
-		Sentence: "This role starts after Maya adds a passkey, security key or authenticator app and saves recovery codes at the next sign-in.",
-		Unnamed:  "This role starts after this person adds a passkey, security key or authenticator app and saves recovery codes at the next sign-in."}
+		Sentence: "This role starts after Maya finishes setting up their account at the next sign-in.",
+		Unnamed:  "This role starts after this person finishes setting up their account at the next sign-in."}
 	if err != nil || d != want {
 		t.Fatalf("TC-1000-04: %+v, %v, want %+v", d, err, want)
 	}
@@ -261,16 +262,19 @@ func TestTC1000_04_DesignationSentence(t *testing.T) {
 	}
 }
 
-// TC-1000-15: every designation variant, designate only on a raise, and
-// DesignationComplete's truth table.
+// TC-1000-15 (revised by TC-1167-31): every designation variant,
+// designate only on a raise and only while a required action is pending,
+// and DesignationComplete's truth table. Holding no second step and no
+// recovery codes never delays a role.
 func TestTC1000_15_DesignationVariants(t *testing.T) {
-	base := func(role string, second, codes, pending bool) AccountFacts {
-		f := AccountFacts{Sub: "t", Username: "maya", Enabled: true, HoldsSecondStep: second, HoldsRecoveryCodes: codes, RequiredActionPending: pending}
+	base := func(role string, pending bool) AccountFacts {
+		f := AccountFacts{Sub: "t", Username: "maya", Enabled: true, RequiredActionPending: pending}
 		if role != "" {
 			f.Roles = []string{role}
 		}
 		return f
 	}
+	const waits = "This role starts after maya finishes setting up their account at the next sign-in."
 	for _, c := range []struct {
 		name     string
 		target   AccountFacts
@@ -278,45 +282,63 @@ func TestTC1000_15_DesignationVariants(t *testing.T) {
 		kind     Kind
 		sentence string
 	}{
-		{"second step missing", base("", false, true, false), "operator", Designate,
-			"This role starts after maya adds a passkey, security key or authenticator app at the next sign-in."},
-		{"codes missing", base("", true, false, false), "operator", Designate,
-			"This role starts after maya saves recovery codes at the next sign-in."},
-		{"action pending", base("", true, true, true), "operator", Designate,
-			"This role starts after maya finishes setting up their account at the next sign-in."},
-		{"both missing and pending", base("", false, false, true), "admin", Designate,
-			"This role starts after maya adds a passkey, security key or authenticator app and saves recovery codes at the next sign-in."},
-		{"complete", base("", true, true, false), "operator", Apply, ""},
-		{"operator to admin, codes missing", base("operator", true, false, false), "admin", Designate,
-			"This role starts after maya saves recovery codes at the next sign-in."},
-		{"viewer grant, nothing held", base("", false, false, false), "viewer", Apply, ""},
-		{"admin to operator, nothing held", base("admin", false, false, false), "operator", Apply, ""},
-		{"admin to viewer, nothing held", base("admin", false, false, false), "viewer", Apply, ""},
-		{"operator to viewer, nothing held", base("operator", false, false, false), "viewer", Apply, ""},
-		{"operator to operator, nothing held", base("operator", false, false, false), "operator", Apply, ""},
+		{"action pending", base("", true), "operator", Designate, waits},
+		{"action pending, to admin", base("", true), "admin", Designate, waits},
+		{"nothing pending, nothing held", base("", false), "operator", Apply, ""},
+		{"operator to admin, nothing pending, nothing held", base("operator", false), "admin", Apply, ""},
+		{"viewer grant, action pending", base("", true), "viewer", Apply, ""},
+		{"admin to operator, nothing held", base("admin", false), "operator", Apply, ""},
+		{"admin to viewer, nothing held", base("admin", false), "viewer", Apply, ""},
+		{"operator to viewer, nothing held", base("operator", false), "viewer", Apply, ""},
+		{"operator to operator, nothing held", base("operator", false), "operator", Apply, ""},
 	} {
 		f := newFake(complete("a", "admin"), complete("b", "admin"), c.target)
 		var rec recorder
 		d, err := guard(t, f).Change(t.Context(), "a", RoleChange{Target: "t", Op: OpSetRole, Role: c.role, Fresh: true}, rec.apply)
-		want := Decision{Kind: c.kind, Role: c.role, Sentence: c.sentence, Raises: c.kind == Designate || c.name == "complete",
+		raises := c.kind == Designate || strings.HasPrefix(c.name, "nothing pending") || strings.HasPrefix(c.name, "operator to admin")
+		want := Decision{Kind: c.kind, Role: c.role, Sentence: c.sentence, Raises: raises,
 			Unnamed: strings.Replace(c.sentence, "maya", "this person", 1)}
 		if err != nil || d != want || rec.got != want {
 			t.Errorf("TC-1000-15 %s: %+v, %v (apply got %+v), want %+v", c.name, d, err, rec.got, want)
 		}
 	}
-	for _, second := range []bool{false, true} {
-		for _, codes := range []bool{false, true} {
-			for _, pending := range []bool{false, true} {
-				want := second && codes && !pending
-				if got := DesignationComplete(AccountFacts{HoldsSecondStep: second, HoldsRecoveryCodes: codes, RequiredActionPending: pending}); got != want {
-					t.Errorf("TC-1000-15 DesignationComplete(second %v, codes %v, pending %v) = %v", second, codes, pending, got)
-				}
-			}
+	for _, pending := range []bool{false, true} {
+		if got := DesignationComplete(AccountFacts{RequiredActionPending: pending}); got != !pending {
+			t.Errorf("TC-1000-15 DesignationComplete(pending %v) = %v", pending, got)
 		}
 	}
 	// With no display name and no sign-in name the sentence still reads.
-	if got := designationSentence(AccountFacts{}); got != "This role starts after this person adds a passkey, security key or authenticator app and saves recovery codes at the next sign-in." {
+	if got := designationSentence(AccountFacts{}); got != "This role starts after this person finishes setting up their account at the next sign-in." {
 		t.Errorf("TC-1000-15 nameless sentence = %q", got)
+	}
+}
+
+// TC-1167-31: AccountFacts carries the require-a-second-step setting; a
+// target with nothing pending and no second step gets a privileged change
+// applied at a fresh sign-in; removing an administrator's second steps is
+// not a last-administrator change.
+func TestTC1167_31_NoSecondStepWait(t *testing.T) {
+	_ = AccountFacts{RequireMFA: true}
+	for _, ch := range []RoleChange{
+		{Op: OpSetRole, Role: "admin"}, {Op: OpSetAppAccess, AppRole: AppRoleAdmin}, {Op: OpSetNetwork, Network: []string{NetworkGearAdmin}},
+	} {
+		f := newFake(complete("a", "admin"), AccountFacts{Sub: "t", Username: "maya", Enabled: true})
+		ch.Target, ch.Fresh = "t", true
+		var rec recorder
+		d, err := guard(t, f).Change(t.Context(), "a", ch, rec.apply)
+		if err != nil || d.Kind != Apply || !d.Raises || rec.calls != 1 {
+			t.Errorf("op %d: %+v, %v, want Apply", ch.Op, d, err)
+		}
+	}
+	if removesAdmin(AccountFacts{Enabled: true, Roles: []string{"admin"}}, RoleChange{Op: OpRemoveSecondSteps}) {
+		t.Error("removesAdmin is true for OpRemoveSecondSteps")
+	}
+	one := 1
+	f := newFake(complete("a", "admin"), complete("t", "admin"))
+	f.admins = &one
+	var rec recorder
+	if d, err := guard(t, f).Change(t.Context(), "a", RoleChange{Target: "t", Op: OpRemoveSecondSteps, Fresh: true}, rec.apply); err != nil || rec.calls != 1 {
+		t.Errorf("removing the only other admin's second steps: %+v, %v", d, err)
 	}
 }
 

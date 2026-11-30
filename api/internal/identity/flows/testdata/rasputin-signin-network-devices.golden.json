@@ -122,125 +122,25 @@
             ]
           },
           {
-            "alias": "rasputin-signin-network-devices-privileged-admin",
-            "requirement": "CONDITIONAL",
-            "children": [
-              {
-                "provider": "conditional-user-role",
-                "requirement": "REQUIRED",
-                "configAlias": "rasputin-signin-network-devices-privileged-admin-role",
-                "config": {
-                  "condUserRole": "rasputin-console.admin",
-                  "negate": "false"
-                }
-              },
-              {
-                "provider": "conditional-credential",
-                "requirement": "REQUIRED",
-                "configAlias": "rasputin-signin-network-devices-privileged-admin-no-passkey",
-                "config": {
-                  "credentials": "webauthn-passwordless",
-                  "included": "false"
-                }
-              },
-              {
-                "provider": "conditional-sub-flow-executed",
-                "requirement": "REQUIRED",
-                "configAlias": "rasputin-signin-network-devices-privileged-admin-no-webauthn-step",
-                "config": {
-                  "check_result": "not-executed",
-                  "flow_to_check": "rasputin-signin-network-devices-second-step-webauthn"
-                }
-              },
-              {
-                "provider": "conditional-sub-flow-executed",
-                "requirement": "REQUIRED",
-                "configAlias": "rasputin-signin-network-devices-privileged-admin-no-codes-step",
-                "config": {
-                  "check_result": "not-executed",
-                  "flow_to_check": "rasputin-signin-network-devices-second-step-codes"
-                }
-              },
-              {
-                "provider": "deny-access-authenticator",
-                "requirement": "REQUIRED",
-                "configAlias": "rasputin-signin-network-devices-privileged-admin-deny",
-                "config": {
-                  "denyErrorMessage": "This account signs in with two steps, and none of its second steps works here. Ask another administrator to reset your sign-in."
-                }
-              }
-            ]
-          },
-          {
-            "alias": "rasputin-signin-network-devices-privileged-operator",
-            "requirement": "CONDITIONAL",
-            "children": [
-              {
-                "provider": "conditional-user-role",
-                "requirement": "REQUIRED",
-                "configAlias": "rasputin-signin-network-devices-privileged-operator-role",
-                "config": {
-                  "condUserRole": "rasputin-console.operator",
-                  "negate": "false"
-                }
-              },
-              {
-                "provider": "conditional-credential",
-                "requirement": "REQUIRED",
-                "configAlias": "rasputin-signin-network-devices-privileged-operator-no-passkey",
-                "config": {
-                  "credentials": "webauthn-passwordless",
-                  "included": "false"
-                }
-              },
-              {
-                "provider": "conditional-sub-flow-executed",
-                "requirement": "REQUIRED",
-                "configAlias": "rasputin-signin-network-devices-privileged-operator-no-webauthn-step",
-                "config": {
-                  "check_result": "not-executed",
-                  "flow_to_check": "rasputin-signin-network-devices-second-step-webauthn"
-                }
-              },
-              {
-                "provider": "conditional-sub-flow-executed",
-                "requirement": "REQUIRED",
-                "configAlias": "rasputin-signin-network-devices-privileged-operator-no-codes-step",
-                "config": {
-                  "check_result": "not-executed",
-                  "flow_to_check": "rasputin-signin-network-devices-second-step-codes"
-                }
-              },
-              {
-                "provider": "deny-access-authenticator",
-                "requirement": "REQUIRED",
-                "configAlias": "rasputin-signin-network-devices-privileged-operator-deny",
-                "config": {
-                  "denyErrorMessage": "This account signs in with two steps, and none of its second steps works here. Ask another administrator to reset your sign-in."
-                }
-              }
-            ]
-          },
-          {
-            "alias": "rasputin-signin-network-devices-privileged-app-admin",
+            "alias": "rasputin-signin-network-devices-require-mfa",
             "requirement": "CONDITIONAL",
             "children": [
               {
                 "provider": "conditional-user-attribute",
                 "requirement": "REQUIRED",
-                "configAlias": "rasputin-signin-network-devices-privileged-app-admin-role",
+                "configAlias": "rasputin-signin-network-devices-require-mfa-attribute",
                 "config": {
-                  "attribute_expected_value": "^admin$",
-                  "attribute_name": "rasputin_app_role",
+                  "attribute_expected_value": "true",
+                  "attribute_name": "rasputin_require_mfa",
                   "include_group_attributes": "false",
                   "not": "false",
-                  "regex": "true"
+                  "regex": "false"
                 }
               },
               {
                 "provider": "conditional-credential",
                 "requirement": "REQUIRED",
-                "configAlias": "rasputin-signin-network-devices-privileged-app-admin-no-passkey",
+                "configAlias": "rasputin-signin-network-devices-require-mfa-no-passkey",
                 "config": {
                   "credentials": "webauthn-passwordless",
                   "included": "false"
@@ -249,7 +149,7 @@
               {
                 "provider": "conditional-sub-flow-executed",
                 "requirement": "REQUIRED",
-                "configAlias": "rasputin-signin-network-devices-privileged-app-admin-no-webauthn-step",
+                "configAlias": "rasputin-signin-network-devices-require-mfa-no-webauthn-step",
                 "config": {
                   "check_result": "not-executed",
                   "flow_to_check": "rasputin-signin-network-devices-second-step-webauthn"
@@ -258,7 +158,7 @@
               {
                 "provider": "conditional-sub-flow-executed",
                 "requirement": "REQUIRED",
-                "configAlias": "rasputin-signin-network-devices-privileged-app-admin-no-codes-step",
+                "configAlias": "rasputin-signin-network-devices-require-mfa-no-codes-step",
                 "config": {
                   "check_result": "not-executed",
                   "flow_to_check": "rasputin-signin-network-devices-second-step-codes"
@@ -267,62 +167,9 @@
               {
                 "provider": "deny-access-authenticator",
                 "requirement": "REQUIRED",
-                "configAlias": "rasputin-signin-network-devices-privileged-app-admin-deny",
+                "configAlias": "rasputin-signin-network-devices-require-mfa-deny",
                 "config": {
-                  "denyErrorMessage": "This account signs in with two steps, and none of its second steps works here. Ask another administrator to reset your sign-in."
-                }
-              }
-            ]
-          },
-          {
-            "alias": "rasputin-signin-network-devices-privileged-gear-admin",
-            "requirement": "CONDITIONAL",
-            "children": [
-              {
-                "provider": "conditional-user-attribute",
-                "requirement": "REQUIRED",
-                "configAlias": "rasputin-signin-network-devices-privileged-gear-admin-grant",
-                "config": {
-                  "attribute_expected_value": "^gear-admin$",
-                  "attribute_name": "rasputin_network",
-                  "include_group_attributes": "false",
-                  "not": "false",
-                  "regex": "true"
-                }
-              },
-              {
-                "provider": "conditional-credential",
-                "requirement": "REQUIRED",
-                "configAlias": "rasputin-signin-network-devices-privileged-gear-admin-no-passkey",
-                "config": {
-                  "credentials": "webauthn-passwordless",
-                  "included": "false"
-                }
-              },
-              {
-                "provider": "conditional-sub-flow-executed",
-                "requirement": "REQUIRED",
-                "configAlias": "rasputin-signin-network-devices-privileged-gear-admin-no-webauthn-step",
-                "config": {
-                  "check_result": "not-executed",
-                  "flow_to_check": "rasputin-signin-network-devices-second-step-webauthn"
-                }
-              },
-              {
-                "provider": "conditional-sub-flow-executed",
-                "requirement": "REQUIRED",
-                "configAlias": "rasputin-signin-network-devices-privileged-gear-admin-no-codes-step",
-                "config": {
-                  "check_result": "not-executed",
-                  "flow_to_check": "rasputin-signin-network-devices-second-step-codes"
-                }
-              },
-              {
-                "provider": "deny-access-authenticator",
-                "requirement": "REQUIRED",
-                "configAlias": "rasputin-signin-network-devices-privileged-gear-admin-deny",
-                "config": {
-                  "denyErrorMessage": "This account signs in with two steps, and none of its second steps works here. Ask another administrator to reset your sign-in."
+                  "denyErrorMessage": "This account requires a second step, and none that it holds works here. Ask an administrator to reset your second steps, or, if you are the only administrator, use the repair code on the control plane."
                 }
               }
             ]

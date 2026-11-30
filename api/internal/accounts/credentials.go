@@ -5,7 +5,6 @@ import (
 	"errors"
 	"slices"
 
-	"github.com/geekdojo/rasputin-control-plane/api/internal/authz"
 	idclient "github.com/geekdojo/rasputin-control-plane/api/internal/identity/client"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/markers"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/jobs"
@@ -18,16 +17,18 @@ import (
 const (
 	sentenceNoCredential = "That sign-in method no longer exists."
 	sentencePassword     = "Your password can't be removed. Change it instead."
-	sentenceKeepCodes    = "An account with a privileged role keeps its recovery codes, so they weren't removed."
-	sentenceKeepLast     = "An account with a privileged role keeps at least one passkey, security key or authenticator app, so this one wasn't removed."
+	sentenceKeepCodes    = "This account requires a second step, so it keeps its recovery codes. Turn that setting off first to remove them."
+	sentenceKeepLast     = "This account requires a second step, so it keeps at least one passkey, security key or authenticator app. Turn that setting off first to remove this one."
 )
 
 // typePassword is Keycloak 26.8.2's password credential type.
 const typePassword = "password"
 
 // removeCredential removes one of the person's credentials under the lock.
-// The password is never removed, nor an unknown id; a privileged account
-// (authz.HoldsPrivilege) keeps its recovery codes and its last second step.
+// The password is never removed, nor an unknown id; an account that
+// requires a second step (geekdojo/geekdojo-brain#1167 P5) keeps its
+// recovery codes and its last second step, decided here under the lock, so
+// a turn-on queued ahead of this removal is seen.
 // The markers are recomputed from what remains. #991's sign_out steps
 // follow, keeping the request's own session.
 func (c *Changes) removeCredential(ctx context.Context, _ *jobs.StepCtx, spec changeSpec) (map[string]any, error) {
@@ -54,9 +55,9 @@ func (c *Changes) removeCredential(ctx context.Context, _ *jobs.StepCtx, spec ch
 	switch {
 	case typ == typePassword:
 		return nil, refusal(StepChange, "password", sentencePassword)
-	case authz.HoldsPrivilege(f) && typ == markers.TypeRecoveryCodes:
+	case f.RequireMFA && typ == markers.TypeRecoveryCodes:
 		return nil, refusal(StepChange, "keep_codes", sentenceKeepCodes)
-	case authz.HoldsPrivilege(f) && markers.IsSecondStep(typ) && steps <= 1:
+	case f.RequireMFA && markers.IsSecondStep(typ) && steps <= 1:
 		return nil, refusal(StepChange, "keep_last_second_step", sentenceKeepLast)
 	}
 	if err := c.d.Users.DeleteCredential(ctx, sub, spec.CredentialID); err != nil {

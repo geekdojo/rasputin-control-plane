@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -13,8 +14,10 @@ import (
 	"testing"
 	"time"
 
+	idclient "github.com/geekdojo/rasputin-control-plane/api/internal/identity/client"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/events"
 	"github.com/geekdojo/rasputin-control-plane/logkit/logkittest"
+	"github.com/geekdojo/rasputin-control-plane/secret"
 )
 
 // logoutClaims are a valid logout token's claims for sid.
@@ -137,19 +140,45 @@ func (s recordingSink) AdminEvent(_ context.Context, e events.AdminEvent) {
 	*s.seen = append(*s.seen, e.ID)
 }
 
-// TC-989-20: a client or realm role-mapping event ends only that user's
-// sessions; other resource types end nothing; a store error is an ERROR and
-// the drain's later sinks still run.
+// fakeRoles answers each account's console roles now, or err; an account
+// it does not hold is idclient.ErrNotFound.
+type fakeRoles struct {
+	roles map[string][]string
+	err   error
+}
+
+func (f fakeRoles) ConsoleRoles(_ context.Context, sub string) ([]string, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	r, ok := f.roles[sub]
+	if !ok {
+		return nil, fmt.Errorf("read %s: %w", sub, idclient.ErrNotFound)
+	}
+	return r, nil
+}
+
+// TC-989-20 (revised by TC-1167-34): a client or realm role-mapping event
+// rewrites only that user's sessions to the roles the account holds now;
+// other resource types change nothing; a store error is one ERROR and the
+// drain's later sinks still run.
 func TestRoleChangeSink(t *testing.T) {
 	f := newAuthFixture(t)
 	log, rec := logkittest.New()
-	sink, err := NewRoleChangeSink(f.sessions, log)
+	roles := fakeRoles{roles: map[string][]string{"X": {"viewer"}, "Y": {"admin"}, "Z": {"admin"}}}
+	sink, err := NewRoleChangeSink(f.sessions, roles, log)
 	if err != nil {
 		t.Fatal(err)
 	}
-	x := consoleCookie(t, f, Principal{Sub: "X", Session: SessionRef{SID: "x1"}})
+	x := consoleCookie(t, f, Principal{Sub: "X", Roles: []string{"admin"}, Session: SessionRef{SID: "x1"}})
 	y := consoleCookie(t, f, Principal{Sub: "Y", Session: SessionRef{SID: "y1"}})
-	live := func(c *http.Cookie) bool { return get(f.handler(), "/api/auth/me", c).Code == http.StatusOK }
+	rolesOf := func(c *http.Cookie) []string {
+		p, ok, err := f.sessions.Resolve(f.ctx, secret.New([]byte(c.Value)))
+		if err != nil || !ok {
+			return nil
+		}
+		return p.Roles
+	}
 	for _, e := range []events.AdminEvent{
 		{ID: "1", ResourceType: "USER", ResourcePath: "users/X"},
 		{ID: "2", ResourceType: "CLIENT", ResourcePath: "clients/c-1"},
@@ -158,16 +187,19 @@ func TestRoleChangeSink(t *testing.T) {
 	} {
 		sink.AdminEvent(f.ctx, e)
 	}
-	if !live(x) || !live(y) {
-		t.Fatal("an unrelated event ended a session")
+	if !slices.Equal(rolesOf(x), []string{"admin"}) || !slices.Equal(rolesOf(y), []string{}) {
+		t.Fatal("an unrelated event changed a session")
 	}
 	sink.AdminEvent(f.ctx, events.AdminEvent{ID: "5", ResourceType: "CLIENT_ROLE_MAPPING", ResourcePath: "users/X/role-mappings/clients/c-1"})
-	if live(x) || !live(y) {
-		t.Fatal("a client role change ended the wrong sessions")
+	if !slices.Equal(rolesOf(x), []string{"viewer"}) || !slices.Equal(rolesOf(y), []string{}) {
+		t.Fatalf("a client role change rewrote %v and %v", rolesOf(x), rolesOf(y))
 	}
 	sink.AdminEvent(f.ctx, events.AdminEvent{ID: "6", ResourceType: "REALM_ROLE_MAPPING", ResourcePath: "users/Y/role-mappings/realm"})
-	if live(y) {
-		t.Fatal("a realm role change did not end the user's session")
+	if !slices.Equal(rolesOf(y), []string{"admin"}) {
+		t.Fatalf("a realm role change gave %v", rolesOf(y))
+	}
+	if len(rec.Matching(slog.LevelInfo, "A role change refreshed the account's console sessions.")) != 2 || len(rec.AtLevel(slog.LevelError)) != 0 {
+		t.Errorf("log %s", rec.Text())
 	}
 
 	if _, err := f.store.db.Exec(`DROP TABLE console_sessions`); err != nil {
@@ -184,9 +216,116 @@ func TestRoleChangeSink(t *testing.T) {
 	if recs := rec.AtLevel(slog.LevelError); len(recs) != 1 {
 		t.Errorf("log %s, want one ERROR", rec.Text())
 	}
-	if _, err := NewRoleChangeSink(nil, log); err == nil {
+	if _, err := NewRoleChangeSink(nil, roles, log); err == nil {
 		t.Error("NewRoleChangeSink accepted a nil store")
 	}
+	if _, err := NewRoleChangeSink(f.sessions, nil, log); err == nil {
+		t.Error("NewRoleChangeSink accepted a nil role reader")
+	}
+}
+
+// TC-1167-34: the sink refreshes from the account's roles as they are when
+// the event is handled, whichever order the event and the session land in.
+// The first-run give's event after the stored session leaves it with admin
+// and ends nothing; before it, rewrites nothing and the later session still
+// carries admin; a later lowering rewrites every session of that account
+// only; a roles read error ends the sessions with ERROR
+// rolechange.store_failed; a deleted account ends them with INFO
+// rolechange.ended.
+func TestRoleChangeSink_TC1167_34_Refresh(t *testing.T) {
+	ev := events.AdminEvent{ID: "g", ResourceType: "CLIENT_ROLE_MAPPING", ResourcePath: "users/F/role-mappings/clients/c"}
+	setup := func(t *testing.T, roles RoleReader) (*authFixture, *RoleChangeSink, *logkittest.Recorder) {
+		f := newAuthFixture(t)
+		log, rec := logkittest.New()
+		sink, err := NewRoleChangeSink(f.sessions, roles, log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f, sink, rec
+	}
+	resolve := func(f *authFixture, c *http.Cookie) ([]string, bool) {
+		p, ok, err := f.sessions.Resolve(f.ctx, secret.New([]byte(c.Value)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p.Roles, ok
+	}
+	t.Run("event after the stored session", func(t *testing.T) {
+		f, sink, rec := setup(t, fakeRoles{roles: map[string][]string{"F": {"admin"}}})
+		c := consoleCookie(t, f, Principal{Sub: "F", Roles: []string{"admin"}})
+		sink.AdminEvent(f.ctx, ev)
+		if roles, ok := resolve(f, c); !ok || !slices.Equal(roles, []string{"admin"}) {
+			t.Errorf("session resolves %v, %v", roles, ok)
+		}
+		recs := rec.Matching(slog.LevelInfo, "A role change refreshed the account's console sessions.")
+		if len(recs) != 1 || len(rec.Matching(slog.LevelInfo, "A role change ended the account's console sessions.")) != 0 {
+			t.Fatalf("log %s", rec.Text())
+		}
+		if sub, _ := logkittest.Attr(recs[0], "sub"); sub != "F" {
+			t.Errorf("sub %q", sub)
+		}
+		if n, _ := logkittest.Attr(recs[0], "sessions"); fmt.Sprint(n) != "1" {
+			t.Errorf("sessions %v", n)
+		}
+	})
+	t.Run("event before the stored session", func(t *testing.T) {
+		f, sink, rec := setup(t, fakeRoles{roles: map[string][]string{"F": {"admin"}}})
+		sink.AdminEvent(f.ctx, ev)
+		c := consoleCookie(t, f, Principal{Sub: "F", Roles: []string{"admin"}})
+		if roles, ok := resolve(f, c); !ok || !slices.Equal(roles, []string{"admin"}) {
+			t.Errorf("session resolves %v, %v", roles, ok)
+		}
+		if len(rec.AtLevel(slog.LevelInfo)) != 0 {
+			t.Errorf("0 rows rewritten logged %s", rec.Text())
+		}
+	})
+	t.Run("a lowering", func(t *testing.T) {
+		f, sink, _ := setup(t, fakeRoles{roles: map[string][]string{"F": {"viewer"}}})
+		a := consoleCookie(t, f, Principal{Sub: "F", Roles: []string{"admin"}, Session: SessionRef{SID: "f1"}})
+		b := consoleCookie(t, f, Principal{Sub: "F", Roles: []string{"admin"}, Session: SessionRef{SID: "f2"}})
+		o := consoleCookie(t, f, Principal{Sub: "O", Roles: []string{"admin"}})
+		sink.AdminEvent(f.ctx, ev)
+		for _, c := range []*http.Cookie{a, b} {
+			if roles, _ := resolve(f, c); !slices.Equal(roles, []string{"viewer"}) {
+				t.Errorf("F's session resolves %v", roles)
+			}
+		}
+		if roles, _ := resolve(f, o); !slices.Equal(roles, []string{"admin"}) {
+			t.Errorf("another account's session resolves %v", roles)
+		}
+	})
+	t.Run("roles read error", func(t *testing.T) {
+		f, sink, rec := setup(t, fakeRoles{err: &idclient.Error{Op: "admin", Path: "/admin/realms/rasputin/users/F", Status: 503, Kind: idclient.ErrUnreachable}})
+		c := consoleCookie(t, f, Principal{Sub: "F", Roles: []string{"admin"}})
+		sink.AdminEvent(f.ctx, ev)
+		if _, ok := resolve(f, c); ok {
+			t.Error("the session survived a roles read error")
+		}
+		if recs := rec.AtLevel(slog.LevelError); len(recs) != 1 || strings.Contains(rec.Text(), "/admin/realms") {
+			t.Errorf("log %s", rec.Text())
+		} else if e, _ := logkittest.Attr(recs[0], "event"); e != "rolechange.store_failed" {
+			t.Errorf("event %v", e)
+		}
+	})
+	t.Run("account gone", func(t *testing.T) {
+		f, sink, rec := setup(t, fakeRoles{roles: map[string][]string{}})
+		c := consoleCookie(t, f, Principal{Sub: "F", Roles: []string{"admin"}})
+		sink.AdminEvent(f.ctx, ev)
+		if _, ok := resolve(f, c); ok {
+			t.Error("the session survived a deleted account")
+		}
+		if recs := rec.Matching(slog.LevelInfo, "A role change ended the account's console sessions."); len(recs) != 1 {
+			t.Errorf("log %s", rec.Text())
+		}
+	})
+	t.Run("other events", func(t *testing.T) {
+		f, sink, rec := setup(t, fakeRoles{roles: map[string][]string{"F": {"viewer"}}})
+		c := consoleCookie(t, f, Principal{Sub: "F", Roles: []string{"admin"}})
+		sink.AdminEvent(f.ctx, events.AdminEvent{ID: "u", ResourceType: "USER", ResourcePath: "users/F"})
+		if roles, _ := resolve(f, c); !slices.Equal(roles, []string{"admin"}) || rec.Text() != "" {
+			t.Errorf("an unrelated event changed %v: %s", roles, rec.Text())
+		}
+	})
 }
 
 // TC-989-22: sign-out deletes the row, clears the cookie and ends the

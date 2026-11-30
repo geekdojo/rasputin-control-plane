@@ -36,10 +36,43 @@ type AccountRequester interface {
 // until then POST /api/accounts/jobs answers 503 identity_not_ready.
 func (s *Server) SetAccountRequests(rq AccountRequester) { s.accountRequests = rq }
 
+// codeSetupNeeded: turning on "require a second step" needs a setup first
+// (geekdojo/geekdojo-brain#1167 P2).
+const codeSetupNeeded = "setup_needed"
+
+// setupLaunch is where the setup a setup_needed answer names starts: the
+// add-a-method launcher, posted with requireMFA.
+const setupLaunch = "/api/me/sign-in-methods"
+
+// setupNeededBody is setup_needed's 409 body: the coded error, and what is
+// missing, the methods that meet it and where to start one (F-1167-28).
+type setupNeededBody struct {
+	codedError
+	Needs      string   `json:"needs"`
+	Methods    []string `json:"methods"`
+	Launch     string   `json:"launch"`
+	RequireMFA bool     `json:"requireMFA"`
+}
+
+// writeSetupNeeded answers 409 setup_needed for setup, and writes one INFO
+// record under its correlation id: a person was pointed to a setup, which is
+// normal flow, not a refusal. It names what is missing, never a credential.
+func (s *Server) writeSetupNeeded(w http.ResponseWriter, r *http.Request, setup auth.Setup) {
+	id := s.newCorrelationID()
+	s.log.LogAttrs(r.Context(), slog.LevelInfo, "Turning on require a second step needs a setup first.",
+		slog.String("event", "accounts.require_mfa.setup_needed"), slog.String("needs", setup.Needs),
+		slog.String("correlation_id", id), slog.String("route", r.Pattern))
+	writeJSON(w, http.StatusConflict, setupNeededBody{
+		codedError: codedError{Error: setup.Sentence(), Code: codeSetupNeeded, CorrelationID: id},
+		Needs:      setup.Needs, Methods: setup.Methods, Launch: setupLaunch, RequireMFA: true,
+	})
+}
+
 // POST /api/accounts/jobs
 // Body: {"kind": "accounts.<kind>", "spec": {...}, "value": "..."}.
 // Answers 200 {"next": "/api/auth/signin?action=<kind>"} when the change
-// needs a fresh sign-in, else 202 {"job": "<id>"}.
+// needs a fresh sign-in, 409 setup_needed when turning on "require a second
+// step" needs a setup first (writeSetupNeeded), else 202 {"job": "<id>"}.
 func (s *Server) handleAccountJob(w http.ResponseWriter, r *http.Request) {
 	if s.accountRequests == nil {
 		s.writeCodedError(w, r, http.StatusServiceUnavailable, codeIdentityNotReady, msgAccountsNotReady, slog.String("cause", "unwired"))
@@ -85,6 +118,10 @@ func (s *Server) handleAccountJob(w http.ResponseWriter, r *http.Request) {
 		// fixed cause is logged.
 		s.writeCodedError(w, r, http.StatusServiceUnavailable, codeIdentityNotReady, msgAccountsNotReady,
 			slog.String("kind", req.Kind), slog.String("cause", "submit"))
+		return
+	}
+	if ans.Setup != nil {
+		s.writeSetupNeeded(w, r, *ans.Setup)
 		return
 	}
 	if ans.Fresh != nil {

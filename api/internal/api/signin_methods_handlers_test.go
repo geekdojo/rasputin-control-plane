@@ -27,6 +27,13 @@ func (c *switchClock) Synced(context.Context) bool { return c.synced.Load() }
 // over a clock-sync fact that holds until the test turns it off.
 func methodRoute(t *testing.T, f *apiFixture) *switchClock {
 	t.Helper()
+	return methodRouteWith(t, f, &fakeSetup{}, &fakeCodes{})
+}
+
+// methodRouteWith is methodRoute over the require-a-second-step setup's
+// fakes (geekdojo/geekdojo-brain#1167).
+func methodRouteWith(t *testing.T, f *apiFixture, setup *fakeSetup, codes *fakeCodes) *switchClock {
+	t.Helper()
 	table, err := doors.New("ci")
 	if err != nil {
 		t.Fatal(err)
@@ -36,6 +43,7 @@ func methodRoute(t *testing.T, f *apiFixture) *switchClock {
 	si, err := auth.NewSignIn(auth.SignInDeps{Door: table.Home, ConsoleHost: "ci.local", ClientID: flows.ConsoleClient, Realm: "rasputin",
 		Exchanger: unusedExchange{}, Verifier: unusedTokens{}, Ender: unusedEnder{}, Ready: readyNow{}, Sessions: f.sessions,
 		FirstRun: f.authSvc, Claimer: unusedClaimer{}, Observer: unusedObserver{},
+		FirstAdmins: unusedFirstAdmins{}, FirstAdmin: unusedGive{}, Setup: setup, CodesSetup: codes, RequireMFA: unusedRequire{},
 		Actions: map[string]auth.Action{}, Clock: clock, Now: time.Now, Rand: rand.Reader, Log: slog.New(slog.DiscardHandler)})
 	if err != nil {
 		t.Fatal(err)
@@ -73,7 +81,9 @@ func pendingOf(w *httptest.ResponseRecorder) *http.Cookie {
 // response carries the body.
 func TestAddSignInMethod_TC1150_12(t *testing.T) {
 	const (
-		msgBody  = "The request body must be a JSON object with one string field, method."
+		// Revised by TC-1167-52: the body also takes an optional
+		// requireMFA.
+		msgBody  = "The request body must be a JSON object with a string field, method, and optionally a true or false field, requireMFA."
 		msgClock = "Authenticator apps can be added once Rasputin's clock is set. Add a passkey or security key now, or try again later."
 		sentinel = "BODY-SENTINEL-1150"
 	)

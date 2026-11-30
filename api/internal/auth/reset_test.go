@@ -273,7 +273,7 @@ func TestResetDone_TC992_09_Success(t *testing.T) {
 	app := newResetRig(t, true, nil)
 	app.ex.token = app.is.sign(t, app.access(nil))
 	out, sentence := app.rd.Finish(t.Context(), app.query())
-	if out != ResetOutcomeDone || sentence != "Your password is changed. Sign in with it and your second step." {
+	if out != ResetOutcomeDone || sentence != "Your password is changed. Sign in with it." {
 		t.Errorf("app door: %s %q", out, sentence)
 	}
 	if d, _ := logkittest.Attr(app.events("reset.done")[0], "door"); d != "app" {

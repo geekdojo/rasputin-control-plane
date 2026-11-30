@@ -12,6 +12,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/geekdojo/rasputin-control-plane/api/internal/auth"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/authz"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/jobs"
 	"github.com/geekdojo/rasputin-control-plane/secret"
@@ -49,8 +50,10 @@ const (
 // FreshKinds are the kinds that run only from a fresh sign-in's callback
 // (C18, C24): always for removing second steps or a credential, and for
 // the three grants when they raise privilege; always for granting a
-// waiting entry.
-var FreshKinds = []string{KindSetRoles, KindGrantAccess, KindSetNetwork, KindRemoveSecondSteps, KindRemoveCredential, KindGrantWaiting}
+// waiting entry and for the "require a second step" setting, on or off
+// (geekdojo/geekdojo-brain#1167 P5).
+var FreshKinds = []string{KindSetRoles, KindGrantAccess, KindSetNetwork, KindRemoveSecondSteps, KindRemoveCredential, KindGrantWaiting,
+	KindSetRequireMFA}
 
 // The specs. Each carries opaque ids and enums only, never a name, an
 // email or a label: a spec is persisted, shown on the Tasks page and
@@ -98,6 +101,8 @@ type requestSpec struct {
 	Grants       *[]string `json:"grants"`
 	CredentialID *string   `json:"credentialId"`
 	KeepSID      *string   `json:"keepSid"`
+	// On is set_require_mfa's.
+	On *bool `json:"on"`
 	// The definitions' fields (PR 2): a group's or a claim's name, a
 	// claim's kind, allowed values and chosen clients, and group ids.
 	Name     *string   `json:"name"`
@@ -111,7 +116,7 @@ type requestSpec struct {
 // fields is which of s's fields are present, accountId aside.
 func (s requestSpec) fields() map[string]bool {
 	return map[string]bool{"role": s.Role != nil, "level": s.Level != nil, "grants": s.Grants != nil,
-		"credentialId": s.CredentialID != nil, "keepSid": s.KeepSID != nil, "name": s.Name != nil, "kind": s.Kind != nil,
+		"credentialId": s.CredentialID != nil, "keepSid": s.KeepSID != nil, "on": s.On != nil, "name": s.Name != nil, "kind": s.Kind != nil,
 		"values": s.Values != nil, "clients": s.Clients != nil, "groupId": s.GroupID != nil, "groupIds": s.GroupIDs != nil}
 }
 
@@ -174,6 +179,8 @@ var requestKinds = map[string]kindRule{
 	KindSetDisplayName:    {value: valueText, build: account},
 	KindRemoveSecondSteps: {fresh: freshAlways, build: account},
 	KindGrantWaiting:      {fresh: freshAlways, op: authz.OpSetRole, build: account},
+	KindSetRequireMFA: {fields: []string{"on"}, fresh: freshAlways,
+		build: func(s requestSpec, _ string) any { return RequireMFASpec{AccountID: *s.AccountID, On: *s.On} }},
 	KindRemoveCredential: {fields: []string{"credentialId"}, fresh: freshAlways, keep: true,
 		build: func(s requestSpec, keep string) any {
 			return CredentialSpec{AccountID: *s.AccountID, CredentialID: *s.CredentialID, KeepSID: keep}
@@ -236,11 +243,13 @@ type FreshPayload struct {
 // Destroy is a no-op: a fresh kind carries no value (auth.ActionPayload).
 func (*FreshPayload) Destroy() {}
 
-// Answer is Request's answer: the fresh sign-in the change needs, or the
-// job it started.
+// Answer is Request's answer: the fresh sign-in the change needs, the job
+// it started, or, for turning on "require a second step" with a requirement
+// missing, the setup that meets it (geekdojo/geekdojo-brain#1167 P2).
 type Answer struct {
 	Fresh *FreshPayload
 	Job   *jobs.Job
+	Setup *auth.Setup
 }
 
 // RequestsDeps are a Requests' collaborators. NewRequests refuses a
@@ -254,7 +263,12 @@ type RequestsDeps struct {
 	// Facts reads the target without the lock, to tell whether a grant
 	// raises privilege; the job decides again under the lock.
 	Facts FactsReader
-	Log   *slog.Logger
+	// Credentials and Clock decide, without the lock, what turning on
+	// "require a second step" still needs (SetupNeeded); the job decides
+	// again under the lock (F-1167-33).
+	Credentials CredentialReader
+	Clock       auth.ClockFact
+	Log         *slog.Logger
 }
 
 // Requests decides an account change request (geekdojo/geekdojo-brain#994).
@@ -265,7 +279,8 @@ type Requests struct {
 
 // NewRequests checks d and returns a Requests. It does no I/O.
 func NewRequests(d RequestsDeps) (*Requests, error) {
-	if d.Authorizer == nil || d.Runner == nil || d.Held == nil || d.Facts == nil || d.Log == nil {
+	if d.Authorizer == nil || d.Runner == nil || d.Held == nil || d.Facts == nil || d.Credentials == nil || d.Clock == nil ||
+		d.Log == nil {
 		return nil, errors.New("accounts: NewRequests: a collaborator is nil")
 	}
 	return &Requests{d: d, log: d.Log.With("component", "accounts")}, nil
@@ -276,9 +291,10 @@ func NewRequests(d RequestsDeps) (*Requests, error) {
 // the spec is decoded strictly and the value checked (*InvalidRequest);
 // keepSid is the request's own session, on one's own account only; the
 // kind table's dry run decides (*authz.KindRefusal, or an error wrapping
-// authz.ErrCheckFailed); a change that needs a fresh sign-in answers Fresh
-// and submits nothing; anything else is submitted, its value held beside
-// the job. Request owns in.Value and destroys it unless it is held.
+// authz.ErrCheckFailed); turning on "require a second step" with a
+// requirement missing answers Setup, and submits nothing; a change that
+// needs a fresh sign-in answers Fresh and submits nothing; anything else is
+// submitted, its value held beside the job. Request owns in.Value and destroys it unless it is held.
 func (rq *Requests) Request(ctx context.Context, by authz.Submitter, sid string, in RequestInput) (Answer, error) {
 	held := false
 	defer func() {
@@ -315,6 +331,15 @@ func (rq *Requests) Request(ctx context.Context, by authz.Submitter, sid string,
 	}
 	if err := rq.d.Authorizer.Authorize(ctx, in.Kind, b, by); err != nil {
 		return Answer{}, err
+	}
+	if in.Kind == KindSetRequireMFA && *raw.On {
+		types, err := rq.d.Credentials.Credentials(ctx, *raw.AccountID)
+		if err != nil {
+			return Answer{}, fmt.Errorf("accounts: read what the account holds: %w", err)
+		}
+		if s := SetupNeeded(types, rq.d.Clock.Synced(ctx)); !s.Met() {
+			return Answer{Setup: &s}, nil
+		}
 	}
 	if rq.needsFresh(ctx, in.Kind, rule, raw) {
 		return Answer{Fresh: &FreshPayload{Kind: in.Kind, Spec: spec}}, nil

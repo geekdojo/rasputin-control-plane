@@ -40,6 +40,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -630,7 +631,10 @@ func (s *consoleStack) awaitReady(ctx context.Context, admin *idclient.Session) 
 
 // fixture makes the synthetic fixture account with a password and the
 // console's viewer role, and returns its subject. Not admin or operator:
-// the sign-in rules refuse a password alone for those (TC-987-01).
+// checkJobRefusals needs a viewer. The stack is at first run, and the first
+// sign-in's callback gives administrator to the realm's earliest-created
+// account (geekdojo/geekdojo-brain#1167, TC-1167-06), so an account that
+// never signs in is created strictly earlier and takes the claim.
 func (s *consoleStack) fixture(t *testing.T, admin *idclient.Session) string {
 	t.Helper()
 	pw, err := randomSecret(s.cfg.Rand)
@@ -639,6 +643,7 @@ func (s *consoleStack) fixture(t *testing.T, admin *idclient.Session) string {
 	}
 	s.fixturePassword = pw
 	ctx := t.Context()
+	s.firstAccount(t, admin)
 	resp, err := admin.Admin(ctx, http.MethodPost, "/admin/realms/"+baselineRealm+"/users", map[string]any{
 		"username": consoleFixture, "enabled": true, "email": consoleFixture + "@console.invalid", "emailVerified": true,
 		"firstName": "Console", "lastName": "Fixture",
@@ -682,6 +687,38 @@ func (s *consoleStack) fixture(t *testing.T, admin *idclient.Session) string {
 		t.Fatal(err)
 	}
 	return id
+}
+
+// firstAccountName is the account the stack creates before the fixture, so
+// that the first-run claim names it and not the fixture. It never signs in.
+const firstAccountName = "console-stack-first"
+
+// firstAccount creates firstAccountName and returns once the clock has
+// passed its createdTimestamp, so the fixture, created next, is strictly
+// later (a tie would go to the lower id, accounts.FirstAccount.Earliest).
+// The identity service runs on this host, on this clock.
+func (s *consoleStack) firstAccount(t *testing.T, admin *idclient.Session) {
+	t.Helper()
+	ctx := t.Context()
+	resp, err := admin.Admin(ctx, http.MethodPost, "/admin/realms/"+baselineRealm+"/users", map[string]any{
+		"username": firstAccountName, "enabled": true, "email": firstAccountName + "@console.invalid", "emailVerified": true,
+		"firstName": "Console", "lastName": "First",
+	}, nil)
+	if err != nil {
+		t.Fatalf("create the first account: %v", err)
+	}
+	var u struct {
+		Created int64 `json:"createdTimestamp"`
+	}
+	if _, err := admin.Admin(ctx, http.MethodGet, "/admin/realms/"+baselineRealm+"/users/"+resp.Location[strings.LastIndex(resp.Location, "/")+1:], nil, &u); err != nil || u.Created == 0 {
+		t.Fatalf("read the first account's createdTimestamp: %d (%v)", u.Created, err)
+	}
+	for time.Now().UnixMilli() <= u.Created {
+		if ctx.Err() != nil {
+			t.Fatalf("the clock never passed the first account's createdTimestamp %d", u.Created)
+		}
+		runtime.Gosched()
+	}
 }
 
 // grantEvent is the part of an admin event the drain wait reads.

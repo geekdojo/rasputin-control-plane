@@ -137,7 +137,17 @@ type SignInDeps struct {
 	FirstRun FirstRunner
 	Claimer  Claimer
 	Observer Observer
-	Actions  map[string]Action
+	// FirstAdmins and FirstAdmin are the first account's row and its give
+	// (geekdojo/geekdojo-brain#1167).
+	FirstAdmins FirstAdminReader
+	FirstAdmin  FirstAdminGiver
+	// Setup, CodesSetup and RequireMFA turn on the "require a second step"
+	// setting at the end of the setup that meets it
+	// (geekdojo/geekdojo-brain#1167).
+	Setup      SetupChecker
+	CodesSetup CodesSetup
+	RequireMFA RequireMFA
+	Actions    map[string]Action
 	// Clock is the api's clock-sync fact: an authenticator app is added, and
 	// its kc_action forwarded, only while it holds
 	// (geekdojo/geekdojo-brain#1150).
@@ -175,6 +185,10 @@ func NewSignIn(d SignInDeps) (*SignIn, error) {
 		return nil, errors.New("auth: SignInDeps.Sessions is nil")
 	case d.FirstRun == nil || d.Claimer == nil || d.Observer == nil:
 		return nil, errors.New("auth: SignInDeps.FirstRun, Claimer or Observer is nil")
+	case d.FirstAdmins == nil || d.FirstAdmin == nil:
+		return nil, errors.New("auth: SignInDeps.FirstAdmins or FirstAdmin is nil")
+	case d.Setup == nil || d.CodesSetup == nil || d.RequireMFA == nil:
+		return nil, errors.New("auth: SignInDeps.Setup, CodesSetup or RequireMFA is nil")
 	case d.Clock == nil:
 		return nil, errors.New("auth: SignInDeps.Clock is nil")
 	case d.Now == nil:
@@ -477,16 +491,26 @@ func (s *SignIn) Complete(ctx context.Context, in CallbackInput) CallbackResult 
 		s.d.Observer.SignedIn(ctx, p.Sub)
 		return res
 	}
-	claim := s.claim(ctx)
-	cookie, claimed, err := s.d.Sessions.CreateWithClaim(ctx, p, claim)
+	if sub := s.claim(ctx); sub != "" {
+		claimed, err := s.d.Sessions.Claim(ctx, sub)
+		if err != nil {
+			s.log.LogAttrs(ctx, slog.LevelError, "A console sign-in could not store its session.",
+				slog.String("event", "signin.store_failed"), slog.String("sub", p.Sub), slog.String("err", err.Error()))
+			return CallbackResult{Status: http.StatusInternalServerError}
+		}
+		if claimed {
+			s.log.LogAttrs(ctx, slog.LevelInfo, "First run is over: the account created first is the cluster's first account.",
+				slog.String("event", "firstrun.claimed"), slog.String("sub", sub))
+		}
+	}
+	if s.give(ctx, p.Sub) && !p.HasRole(string(authz.Admin)) {
+		p.Roles = append(p.Roles, string(authz.Admin))
+	}
+	cookie, err := s.d.Sessions.Create(ctx, p)
 	if err != nil {
 		s.log.LogAttrs(ctx, slog.LevelError, "A console sign-in could not store its session.",
 			slog.String("event", "signin.store_failed"), slog.String("sub", p.Sub), slog.String("err", err.Error()))
 		return CallbackResult{Status: http.StatusInternalServerError}
-	}
-	if claimed {
-		s.log.LogAttrs(ctx, slog.LevelInfo, "First run is over: the account created first is designated the first administrator.",
-			slog.String("event", "firstrun.claimed"), slog.String("sub", claim.Sub))
 	}
 	s.log.LogAttrs(ctx, slog.LevelInfo, "A person signed in to the console.",
 		slog.String("event", "signin.succeeded"), slog.String("sub", p.Sub))
@@ -495,21 +519,53 @@ func (s *SignIn) Complete(ctx context.Context, in CallbackInput) CallbackResult 
 		Admin: p.HasRole(string(authz.Admin))}
 }
 
-// claim is the first-run claim a callback tries, or nil: while first run
+// give gives sub administrator when it is the first account and has not
+// been given it yet (geekdojo/geekdojo-brain#1167), whatever its token
+// holds, and reports whether this callback gave it. The given fact, not the
+// token, decides, so a give that stopped part way is finished at the next
+// callback and an administrator's later demotion is never undone. A read or
+// give error gives nothing here: the session carries the token's roles, and
+// the next callback tries again while the fact is unset.
+func (s *SignIn) give(ctx context.Context, sub string) bool {
+	row, ok, err := s.d.FirstAdmins.FirstAdmin(ctx)
+	switch {
+	case err != nil:
+		s.log.LogAttrs(ctx, slog.LevelWarn, "The first account could not be read, so this sign-in gives no role.",
+			slog.String("event", "firstadmin.unreadable"), slog.String("err", err.Error()))
+		return false
+	case !ok || row.Sub != sub || row.Given:
+		return false
+	}
+	if err := s.d.FirstAdmin.Give(ctx, sub); err != nil {
+		// The Admin API's error names the account in its path, so only its
+		// status and kind are logged.
+		attrs := []slog.Attr{slog.String("event", "firstadmin.give_failed"), slog.String("sub", sub), slog.String("kind", kindOf(err))}
+		var ie *idclient.Error
+		if errors.As(err, &ie) {
+			attrs = append(attrs, slog.Int("status", ie.Status))
+		}
+		s.log.LogAttrs(ctx, slog.LevelWarn, "The first account could not be given administrator; its next sign-in tries again.", attrs...)
+		return false
+	}
+	s.log.LogAttrs(ctx, slog.LevelInfo, "The first account was given administrator.",
+		slog.String("event", "firstadmin.granted"), slog.String("sub", sub))
+	return true
+}
+
+// claim is the account a first-run claim names, or "": while first run
 // holds, the realm's earliest-created person, whoever is signing in (D13:
 // the first account created, not the first to finish). A first-run read
 // error is not first run, and an Earliest error claims nothing; either way
-// the session is minted with the roles its token carries, and a later
-// callback tries again.
-func (s *SignIn) claim(ctx context.Context) *Claim {
+// a later callback tries again.
+func (s *SignIn) claim(ctx context.Context) string {
 	first, err := s.d.FirstRun.FirstRun(ctx)
 	if err != nil {
 		s.log.LogAttrs(ctx, slog.LevelWarn, "First run could not be read, so this sign-in claims nothing.",
 			slog.String("event", "firstrun.unreadable"), slog.String("err", err.Error()))
-		return nil
+		return ""
 	}
 	if !first {
-		return nil
+		return ""
 	}
 	sub, err := s.d.Claimer.Earliest(ctx)
 	if err != nil {
@@ -521,9 +577,9 @@ func (s *SignIn) claim(ctx context.Context) *Claim {
 			attrs = append(attrs, slog.Int("status", ie.Status))
 		}
 		s.log.LogAttrs(ctx, slog.LevelWarn, "The first account could not be read, so this sign-in claims nothing.", attrs...)
-		return nil
+		return ""
 	}
-	return &Claim{Sub: sub}
+	return sub
 }
 
 // verify runs every check of the callback in order, and returns the
@@ -618,9 +674,9 @@ const signinRestart = signinStartPath
 // sessionEnded reports whether a refused exchange is a method's return
 // whose identity session ended before the console exchanged its code
 // (F-994-33): the token endpoint answered invalid_grant, and the sign-in
-// added a sign-in method. Storing the method can complete a designation,
-// whose grant ends every identity session of the account before it gives
-// the role (register row C23), and that session is the one the code
+// added a sign-in method. Something else may have ended the account's
+// identity sessions meanwhile, such as an administrator's sign-out or a
+// lowering of its app access, and that session is the one the code
 // belongs to. Only a method's return qualifies; the fresh sign-in it is
 // sent to is an ordinary one, so a second invalid_grant is a failure and
 // the restart never repeats.

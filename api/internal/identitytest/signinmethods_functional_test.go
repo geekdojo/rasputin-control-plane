@@ -36,6 +36,7 @@ import (
 	"github.com/geekdojo/rasputin-control-plane/api/internal/auth"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/authz"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/flows"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/markers"
 	"github.com/geekdojo/rasputin-control-plane/logkit/logkittest"
 	"github.com/geekdojo/rasputin-control-plane/secret"
 )
@@ -71,11 +72,18 @@ func (r *methodsRig) session(t *testing.T, sub, name string) *http.Cookie {
 // prepare is PrepareMethod for the person, with a fresh console session.
 func (r *methodsRig) prepare(t *testing.T, sub, name string, m auth.Method) (launch, error) {
 	t.Helper()
+	return r.prepareMFA(t, sub, name, m, false)
+}
+
+// prepareMFA is prepare with requireMFA: the setup also turns on "require a
+// second step" at its end (geekdojo/geekdojo-brain#1167).
+func (r *methodsRig) prepareMFA(t *testing.T, sub, name string, m auth.Method, requireMFA bool) (launch, error) {
+	t.Helper()
 	l := launch{session: r.session(t, sub, name)}
 	req := httptest.NewRequest(http.MethodPost, "https://"+ConsoleHost+"/api/me/sign-in-methods", nil)
 	req = req.WithContext(auth.WithPrincipal(req.Context(), auth.Principal{Sub: sub, Name: name}))
 	w := httptest.NewRecorder()
-	next, err := r.authSvc.PrepareMethod(w, req, m)
+	next, err := r.authSvc.PrepareMethod(w, req, m, requireMFA)
 	if err != nil {
 		return l, err
 	}
@@ -200,14 +208,19 @@ func sessionInTab(t *testing.T, tb *tab) string {
 }
 
 // designatedWithCodes is an account with a password and recovery codes,
-// designated admin and admin, signed in once so it holds the codes.
+// signed in once so it holds the codes, then designated admin and admin. It
+// is designated after that sign-in: with nothing pending its setup is
+// complete (geekdojo/geekdojo-brain#1167), so the method's verified return
+// is the sign-in that submits the grant.
 func (r *methodsRig) designatedWithCodes(t *testing.T, name string) (string, secret.Value) {
 	t.Helper()
 	id, pw := r.user(t, name, flows.ActionRecoveryCodes)
-	if err := r.designations.Designate(t.Context(), accounts.Designation{Sub: id, ConsoleRole: string(authz.Admin),
-		AppRole: accounts.AppAdmin, Reason: accounts.ReasonPrivileged}); err != nil {
-		t.Fatal(err)
-	}
+	defer func() {
+		if err := r.designations.Designate(t.Context(), accounts.Designation{Sub: id, ConsoleRole: string(authz.Admin),
+			AppRole: accounts.AppAdmin, Reason: accounts.ReasonPrivileged}); err != nil {
+			t.Fatal(err)
+		}
+	}()
 	g, _ := r.next(t)
 	a := g.signIn(consoleSignin(), name, pw)
 	if a.pageID() != "login-login-recovery-authn-code-config" {
@@ -223,8 +236,9 @@ func (r *methodsRig) designatedWithCodes(t *testing.T, name string) (string, sec
 }
 
 // granted asserts the one grant job submitted since before finished
-// granted, and the account holds console admin and app admin, has no
-// console or identity session and is no longer designated.
+// granted, and the account holds console admin and app admin and is no
+// longer designated; its console session and identity session are not
+// ended (geekdojo/geekdojo-brain#1167: C23 superseded).
 func (r *methodsRig) granted(t *testing.T, id string, before int) {
 	t.Helper()
 	r.runner.Wait()
@@ -241,13 +255,11 @@ func (r *methodsRig) granted(t *testing.T, id string, before int) {
 	if p, err := r.users.Read(t.Context(), id); err != nil || p.AppRole != accounts.AppAdmin {
 		t.Errorf("app access %q (%v), want admin", p.AppRole, err)
 	}
-	if n := r.sessionsOf(t, id); n != 0 {
-		t.Errorf("%d console sessions after the grant, want none", n)
+	if n := r.sessionsOf(t, id); n == 0 {
+		t.Error("the grant ended the console session")
 	}
-	_, out := r.admin(t).must(http.StatusOK, http.MethodGet, "/users/"+id+"/sessions", nil)
-	var idSessions []map[string]any
-	if err := json.Unmarshal(out, &idSessions); err != nil || len(idSessions) != 0 {
-		t.Errorf("%d identity sessions after the grant (%v), want none (C23)", len(idSessions), err)
+	if n := r.sessionCount(t, id); n == 0 {
+		t.Error("the grant ended the identity sessions")
 	}
 	if _, ok, _ := r.designations.Get(t.Context(), id); ok {
 		t.Error("the designation was not cleared")
@@ -338,28 +350,39 @@ func TestSignInMethods_AgainstPinnedKeycloak(t *testing.T) {
 	r.browser = browserCtx
 
 	// First: the first account is the realm's first person, the claim.
-	t.Run("TC-1150-16 C29 IA-F1 K-AIA the designated first account adds a passkey and is granted", func(t *testing.T) { r.tc16(t) })
-	t.Run("TC-1150-17 a cancel grants nothing", func(t *testing.T) { r.tc17(t) })
+	t.Run("TC-1150-16 TC-1167-18 K-AIA the first account, administrator from creation, adds a passkey", func(t *testing.T) { r.tc16(t) })
+	t.Run("TC-1150-17 a cancel stores nothing", func(t *testing.T) { r.tc17(t) })
 	t.Run("TC-1150-18 a security key", func(t *testing.T) { r.tc18(t) })
 	t.Run("TC-1150-19 an authenticator app while the clock is set", func(t *testing.T) { r.tc19(t) })
 	t.Run("TC-1150-20 a role-less account adds recovery codes", func(t *testing.T) { r.tc20(t) })
 	t.Run("TC-1150-21 the clock rule at the launcher and at the door", func(t *testing.T) { r.tc21(t) })
 	t.Run("TC-1150-22 the door refuses every kc_action it did not issue", func(t *testing.T) { r.tc22(t) })
 	t.Run("TC-1150-23 another person's sign-in in the first person's browser", func(t *testing.T) { r.tc23(t) })
+
+	// The "require a second step" setting (geekdojo/geekdojo-brain#1167).
+	m := newMFARig(t, r)
+	t.Run("TC-1167-55 K-AIA-WITH-REQUIRED the guided setup turns it on at its end", m.tc55)
+	t.Run("TC-1167-56 both requirements held: a fresh sign-in, then the Tasks page", m.tc56)
+	t.Run("TC-1167-57 a cancelled or abandoned setup leaves it off", m.tc57)
+	t.Run("TC-1167-58 an administrator's remove_second_steps turns it off", func(t *testing.T) { m.tc58(t, r.idOf(t, "tc1150-16")) })
 }
 
-// TC-1150-16: the first account, designated with recovery codes alone, adds
-// a passkey: the page right after the password is the registration, the
-// callback lands on the launcher with no new session, and the grant the
-// callback submitted finishes granted.
+// TC-1150-16 (revised by TC-1167-18): the first account, administrator from
+// its sign-up's callback with no designation, adds a passkey: the page right
+// after the password is the registration, the callback lands on the
+// launcher with no new session, no grant job is submitted, and it still
+// holds admin.
 func (r *methodsRig) tc16(t *testing.T) {
 	a := r.newPerson(t, "tc1150-16")
 	r.atConsole(t, a, r.saveCodes(t, a, r.register(t, a, r.openForm(t, a), "")))
 	id := r.idOf(t, a.name)
-	if d := r.designated(t); len(d) != 1 || d[0].Sub != id {
-		t.Fatalf("designations %+v, want the first account's", d)
+	if d := r.designated(t); len(d) != 0 {
+		t.Fatalf("designations %+v, want none", d)
 	}
 	r.runner.Wait()
+	if roles, _ := r.users.ConsoleRoles(t.Context(), id); !slices.Contains(roles, string(authz.Admin)) {
+		t.Fatalf("the first account holds %v, want admin", roles)
+	}
 	before := len(r.grantJobs(t))
 	l := r.mustPrepare(t, id, a.name, auth.MethodPasskey)
 	tb := r.tabWith(t, l, webauthn.AuthenticatorTransportInternal)
@@ -370,20 +393,27 @@ func (r *methodsRig) tc16(t *testing.T) {
 	if got := sessionInTab(t, tb); got != l.session.Value {
 		t.Error("the return replaced the console session cookie")
 	}
-	r.granted(t, id, before)
+	r.runner.Wait()
+	if n := len(r.grantJobs(t)) - before; n != 0 {
+		t.Errorf("%d grant jobs, want none", n)
+	}
+	if roles, _ := r.users.ConsoleRoles(t.Context(), id); !slices.Contains(roles, string(authz.Admin)) {
+		t.Errorf("after the passkey the first account holds %v", roles)
+	}
 	// First run is over: converge's next run drops the recovery codes as a
 	// default action (TC-990-24), so the accounts the later cases create
 	// carry no required action besides their own.
 	r.converge(t)
 }
 
-// TC-1150-17: a designated account with codes alone cancels the passkey
-// page: the launcher's cancel sentence, no session, no grant, the
-// designation kept and no role.
+// TC-1150-17 (revised for geekdojo/geekdojo-brain#1167): an account with
+// codes cancels the passkey page: the launcher's cancel sentence, no
+// session and no passkey stored. (Its designation no longer waits for a
+// second step, so the cancel's verified return may grant it; that is
+// TC-1167-31's rule, not this case's.)
 func (r *methodsRig) tc17(t *testing.T) {
 	const name = "tc1150-17"
 	id, pw := r.designatedWithCodes(t, name)
-	before := len(r.grantJobs(t))
 	l := r.mustPrepare(t, id, name, auth.MethodPasskey)
 	g := r.goWith(t, l)
 	page := r.passwordStep(t, g, l, name, pw)
@@ -393,16 +423,8 @@ func (r *methodsRig) tc17(t *testing.T) {
 	r.settle(t)
 	landed(t, g, g.submit(page, "kc-webauthn-settings-form", map[string]string{"cancel-aia": "true"}), "method-cancelled")
 	r.runner.Wait()
-	for _, j := range r.grantJobs(t)[before:] {
-		if o := r.outcomes(t, j.ID); o[accounts.StepGrantRole] == "granted" {
-			t.Errorf("a cancel's grant job granted: %v", o)
-		}
-	}
-	if _, ok, _ := r.designations.Get(t.Context(), id); !ok {
-		t.Error("the designation was cleared")
-	}
-	if roles, _ := r.users.ConsoleRoles(t.Context(), id); slices.Contains(roles, string(authz.Admin)) {
-		t.Errorf("after a cancel the account holds %v", roles)
+	if slices.ContainsFunc(r.credentials(t, id), func(c credential) bool { return markers.IsSecondStep(c.Type) }) {
+		t.Error("a cancel stored a passkey")
 	}
 }
 

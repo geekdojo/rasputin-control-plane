@@ -40,7 +40,6 @@ import (
 	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/emulation"
 	"github.com/chromedp/chromedp"
-	"github.com/geekdojo/rasputin-control-plane/api/internal/accounts"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/auth"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/converge"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/flows"
@@ -88,7 +87,7 @@ func TestSignInRules_AgainstPinnedKeycloak(t *testing.T) {
 	var page20 recoveryPage
 	t.Run("TC-987-20 open the recovery-codes page", func(t *testing.T) { page20 = r.tc20open(t) })
 	t.Run("TC-987-17 the rig's converge from the baseline", func(t *testing.T) { r.tc17(t) })
-	t.Run("TC-987-01 a privileged password alone gets no code at either door", func(t *testing.T) { r.tc01(t) })
+	t.Run("TC-987-01 TC-1167-35 a privileged password alone is admitted at either door", func(t *testing.T) { r.tc01(t) })
 	t.Run("TC-987-02 a household password alone", func(t *testing.T) { r.tc02(t) })
 	t.Run("TC-987-03 an other-door passkey never blocks a password sign-in", func(t *testing.T) { r.tc03(t) })
 	t.Run("TC-987-04 an operator's authenticator app, a recovery code standing in, and the password alone", func(t *testing.T) { r.tc04(t) })
@@ -98,7 +97,7 @@ func TestSignInRules_AgainstPinnedKeycloak(t *testing.T) {
 	t.Run("TC-987-08 the administering variant", func(t *testing.T) { r.tc08(t) })
 	t.Run("TC-987-09 recovery codes alone never ask for a code", func(t *testing.T) { r.tc09(t) })
 	t.Run("TC-987-10 a passkey alone at its door", func(t *testing.T) { r.tc10(t) })
-	t.Run("TC-987-11 BeforePrivilege writes the markers first", func(t *testing.T) { r.tc11(t) })
+	t.Run("TC-987-11 TC-1167-30 BeforeRequire writes the markers, and a recovery code stands in at the app door", func(t *testing.T) { r.tc11(t) })
 	t.Run("TC-987-12 every method at each door, and the gate on a cookie", func(t *testing.T) { r.tc12(t) })
 	t.Run("TC-987-13 no page asks for a step the account lacks", func(t *testing.T) { r.tc13(t) })
 	t.Run("TC-987-14 admins-first and network devices", func(t *testing.T) { r.tc14(t) })
@@ -118,7 +117,7 @@ func TestSignInRules_AgainstPinnedKeycloak(t *testing.T) {
 	t.Run("TC-1145-38 the breached-password warning at account creation", func(t *testing.T) { r.tc1145breachRegistration(t) })
 	t.Run("TC-1145-39 the breached-password warning at the password change, each door", func(t *testing.T) { r.tc1145breachUpdate(t) })
 	t.Run("TC-1145-40 offline, the breach check fails open", func(t *testing.T) { r.tc1145breachOffline(t) })
-	t.Run("TC-991-31 TS-18 C23 a privileged grant ends the password-only session", func(t *testing.T) { r.tc991privileged(t) })
+	t.Run("TC-991-31 TC-1167-46 a privileged grant ends no session", func(t *testing.T) { r.tc991privileged(t) })
 	t.Run("TC-1160-10 codes saved before an authenticator app: the app is offered first", func(t *testing.T) { r.tc1160app(t) })
 	t.Run("TC-1160-11 codes saved before a passkey: the passkey is offered first", func(t *testing.T) { r.tc1160passkey(t) })
 	t.Run("TC-987-20 the recovery-codes page completes after 6 minutes", func(t *testing.T) { r.tc20finish(t, page20) })
@@ -156,20 +155,24 @@ func refused(t *testing.T, what string, a doorAnswer, sentence string) {
 	}
 }
 
-// TC-987-01: an admin and an operator holding only a password get no code at
-// the home door (console) or the app door (account), each refused with the
-// privileged sentence, and each attempt is a LOGIN_ERROR.
+// TC-987-01 (revised by TC-1167-35): an admin, an operator and an app
+// administrator holding only a password, none of them requiring a second
+// step, each get a code with the password alone at the home door (console)
+// and the app door (account), and no attempt is a LOGIN_ERROR.
 func (r *rulesRig) tc01(t *testing.T) {
-	for _, role := range []string{"admin", "operator"} {
+	for _, role := range []string{"admin", "operator", "app-admin"} {
 		a := r.account(t, "tc01-"+role, nil)
-		r.grantConsole(t, a, role)
+		if role == "app-admin" {
+			r.setAttributes(t, a, map[string][]string{"rasputin_app_role": {"admin"}})
+		} else {
+			r.grantConsole(t, a, role)
+		}
 		before := r.loginErrors(t, a)
 		for _, d := range r.bothDoors() {
-			got := r.fresh(t).signIn(d.auth(), a.name, a.pw)
-			refused(t, role+" at the "+d.name, got, flows.SentencePrivileged)
+			r.fresh(t).signIn(d.auth(), a.name, a.pw).code(t)
 		}
-		if after := r.loginErrors(t, a); after-before != 2 {
-			t.Errorf("%s: %d LOGIN_ERROR events for two refused sign-ins, want 2", role, after-before)
+		if after := r.loginErrors(t, a); after != before {
+			t.Errorf("%s: %d LOGIN_ERROR events for two admitted sign-ins, want none", role, after-before)
 		}
 	}
 }
@@ -529,12 +532,7 @@ func (r *rulesRig) lockSession(t *testing.T) lockSession {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	designations, err := accounts.OpenDesignations(t.Context(), path, time.Now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = designations.Close() })
-	sessions, err := auth.NewConsoleSessions(store, time.Now, rand.Reader, designations)
+	sessions, err := auth.NewConsoleSessions(store, time.Now, rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -571,7 +569,8 @@ func (l lockSession) send(method, path string, upgrade bool) *httptest.ResponseR
 	return w
 }
 
-// TC-987-06: disabling the app-clients variant's privileged Deny through the
+// TC-987-06: disabling the app-clients variant's require-a-second-step Deny
+// (geekdojo/geekdojo-brain#1167) through the
 // Admin API and draining raises the critical alert and locks control (a
 // POST 423 with its code, the serial console refused, a GET 200); converge
 // restores the flow, the alert clears and the POST passes.
@@ -581,7 +580,7 @@ func (r *rulesRig) tc06(t *testing.T) {
 		t.Fatalf("intact: a control POST answered %d", w.Code)
 	}
 	api := r.admin(t)
-	alias := flows.AppClients.Alias() + "-privileged-admin"
+	alias := flows.AppClients.Alias() + "-require-mfa"
 	_, out := api.must(http.StatusOK, http.MethodGet, "/authentication/flows/"+alias+"/executions", nil)
 	var execs []map[string]any
 	if err := json.Unmarshal(out, &execs); err != nil {
@@ -692,36 +691,36 @@ func (r *rulesRig) tc10(t *testing.T) {
 	}
 }
 
-// TC-987-11: BeforePrivilege writes both doors' second-step markers and
-// _any for an account with a home-door passkey; once made admin, its
-// password at the app door is asked for the second step, where a recovery
-// code stands in. For an account with no second step it returns
-// ErrNoSecondStep.
+// TC-987-11 (revised by TC-1167-30, J1 option (i)): BeforeRequire writes
+// both doors' second-step markers and _any for an account with a home-door
+// passkey that turned "require a second step" on; its password at the app
+// door is then asked for the second step, where a recovery code stands in.
+// For an account with no second step it returns ErrNoSecondStep.
 func (r *rulesRig) tc11(t *testing.T) {
 	bctx := r.browser(t)
 	if bctx == nil {
 		return
 	}
-	a := r.account(t, "tc11-promoted", nil)
+	a := r.account(t, "tc11-opted-in", nil)
 	_, codes := r.enrol(t, a, false, true)
 	k := r.keyTab(t, bctx, "https://"+r.sites.Table.Home.Host)
 	r.registerKey(t, k, a, r.homeConsole(), false)
-	if err := r.marks.BeforePrivilege(t.Context(), a.id); err != nil {
+	r.setAttributes(t, a, map[string][]string{flows.AttrRequireMFA: {"true"}})
+	if err := r.marks.BeforeRequire(t.Context(), a.id); err != nil {
 		t.Fatal(err)
 	}
 	for _, m := range []string{flows.MarkerSecondStepHome, flows.MarkerSecondStepApp, flows.MarkerSecondStepAny} {
 		if got := r.attr(t, a, m); got != "true" {
-			t.Errorf("%s = %q before the grant", m, got)
+			t.Errorf("%s = %q after BeforeRequire", m, got)
 		}
 	}
-	r.grantConsole(t, a, "admin")
 	g := r.fresh(t)
 	step := g.signIn(r.appAccount(), a.name, a.pw)
 	r.answerRecovery(t, g, r.recoveryInstead(t, g, step), codes[0]).code(t)
 
 	none := r.account(t, "tc11-none", nil)
-	if err := r.marks.BeforePrivilege(t.Context(), none.id); !errors.Is(err, markers.ErrNoSecondStep) {
-		t.Errorf("BeforePrivilege with no second step = %v", err)
+	if err := r.marks.BeforeRequire(t.Context(), none.id); !errors.Is(err, markers.ErrNoSecondStep) {
+		t.Errorf("BeforeRequire with no second step = %v", err)
 	}
 }
 
@@ -819,9 +818,8 @@ func (r *rulesRig) tc13(t *testing.T) {
 		k := r.keyTab(t, bctx, "https://"+r.sites.Table.Home.Host)
 		r.registerKey(t, k, a, r.homeConsole(), false)
 		if privileged {
-			if err := r.marks.BeforePrivilege(t.Context(), a.id); err != nil {
-				t.Fatal(err)
-			}
+			// TC-1167-35: an administrator not requiring a second step, with a
+			// home-door passkey only, is asked for none at the app door.
 			r.grantConsole(t, a, "admin")
 		}
 		got := r.fresh(t).signIn(r.appAccount(), a.name, a.pw) // the passkey's other door
@@ -837,7 +835,8 @@ func (r *rulesRig) tc13(t *testing.T) {
 // TC-987-14: an administrators-first client refuses a user with its
 // sentence and admits an app admin after its second step, never on the
 // password alone; a network-devices client refuses an account without
-// grants with its sentence, and a gear-admin's password alone.
+// grants with its sentence, and admits a gear-admin's password alone
+// (TC-1167-35).
 func (r *rulesRig) tc14(t *testing.T) {
 	user := r.account(t, "tc14-user", map[string][]string{"rasputin_app_role": {"user"}})
 	refused(t, "a user at the admins-first client", r.fresh(t).signIn(r.appClient(rulesAdminsFirst), user.name, user.pw), flows.SentenceAdminsFirst)
@@ -853,8 +852,10 @@ func (r *rulesRig) tc14(t *testing.T) {
 	}
 	noGrant := r.account(t, "tc14-no-grant", nil)
 	refused(t, "no network grant", r.fresh(t).signIn(r.appClient(rulesNetworkDevices), noGrant.name, noGrant.pw), flows.SentenceNoNetworkAccess)
+	// TC-1167-35: a gear-admin not requiring a second step is admitted
+	// with its password alone.
 	gear := r.account(t, "tc14-gear-admin", map[string][]string{"rasputin_network": {"gear-admin"}})
-	refused(t, "a gear-admin's password alone", r.fresh(t).signIn(r.appClient(rulesNetworkDevices), gear.name, gear.pw), flows.SentencePrivileged)
+	r.fresh(t).signIn(r.appClient(rulesNetworkDevices), gear.name, gear.pw).code(t)
 }
 
 // upstreamClient signs in straight at Keycloak, past the doors and their

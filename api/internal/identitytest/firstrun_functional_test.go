@@ -43,7 +43,6 @@ import (
 	"github.com/geekdojo/rasputin-control-plane/api/internal/auth"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/authz"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/flows"
-	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/markers"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/removednames"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/sessions"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/jobs"
@@ -95,6 +94,11 @@ type firstRunRig struct {
 	otp     *totpCodes
 	ip      atomic.Uint32
 	rec     *logkittest.Recorder
+	// give is the first account's give and lock the one accounts lock the
+	// rig's grants hold, which the move's import shares, as main wires them
+	// (geekdojo/geekdojo-brain#1167).
+	give *accounts.FirstAdmin
+	lock *sync.Mutex
 	// top is the test the rig was built in. A person outlives the subtest
 	// that made them (TC-990-01's A and B sign in again in TC-990-03 and
 	// TC-990-05), so their passwords are destroyed when it ends.
@@ -137,24 +141,18 @@ func newFirstRunRig(t *testing.T, env *Env) *firstRunRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	table := r.sites.Table
-	mw, err := markers.New(markers.Deps{Admin: r.session, Realm: baselineRealm, Lock: lock, Log: log, DoorOf: func(c string) (flows.Door, bool) {
-		switch {
-		case slices.Contains(table.Home.Clients, c):
-			return flows.DoorHome, true
-		case slices.Contains(table.App.Clients, c):
-			return flows.DoorApp, true
-		}
-		return "", false
-	}})
+	granter, err := accounts.NewGranter(accounts.GranterDeps{Designations: r.designations, Facts: ra, Roles: r.users, Users: r.users,
+		Access: access, Lock: lock, Log: log, StepTimeout: 2 * time.Minute})
 	if err != nil {
 		t.Fatal(err)
 	}
-	granter, err := accounts.NewGranter(accounts.GranterDeps{Designations: r.designations, Facts: ra, Markers: mw, Sessions: ender,
-		Roles: r.users, Users: r.users, Access: access, Console: r.sessions, Admins: ra, Lock: lock, Log: log, StepTimeout: 2 * time.Minute})
+	// The first account's give, as main wires it (geekdojo/geekdojo-brain#1167).
+	give, err := accounts.NewFirstAdmin(accounts.FirstAdminDeps{Roles: r.users, Users: r.users, Access: access, Facts: r.admins, Lock: lock})
 	if err != nil {
 		t.Fatal(err)
 	}
+	r.mfa.setGive(give)
+	r.give, r.lock = give, lock
 	if r.ledger, err = jobs.OpenStore(ctx, r.dbPath); err != nil {
 		t.Fatal(err)
 	}
@@ -369,10 +367,11 @@ func TestFirstRun_AgainstPinnedKeycloak(t *testing.T) {
 	var a, b person
 	t.Run("TC-990-29 a sign-up from a node or tailnet address is refused at the door", func(t *testing.T) { r.tc29(t) })
 	t.Run("TC-990-04 TS-31 a pre-update operator: not first run, and a sign-up claims nothing", func(t *testing.T) { r.tc04(t) })
-	t.Run("TC-990-01 IA-F1 TS-19 the account created first is the one designee", func(t *testing.T) { a, b = r.tc01(t) })
+	t.Run("TC-990-01 TC-1167-20 IA-F1 TS-19 the account created first is the one administrator", func(t *testing.T) { a, b = r.tc01(t) })
 	t.Run("TC-990-05 IA-F5 a role-less account holds self only; app and mesh sign-ins refused", func(t *testing.T) { r.tc05(t, b) })
-	t.Run("TC-990-03 C29 F-987-08 the designation is granted only with a second step", func(t *testing.T) { r.tc03(t, a) })
-	t.Run("TC-990-24 the recovery codes are a default action during first run only", func(t *testing.T) { r.tc24(t) })
+	t.Run("TC-990-03 TC-1167-18 the first account is administrator from creation, with no second step", func(t *testing.T) { r.tc03(t, a) })
+	t.Run("TC-1167-21 F-1167-01 a demotion of the first account is not undone at its next sign-in", func(t *testing.T) { r.tc1167_21(t, a) })
+	t.Run("TC-990-24 TC-1167-20 the recovery codes are a default action during first run only; a later sign-up holds no role", func(t *testing.T) { r.tc24(t) })
 	t.Run("TC-990-11 T250 T251 T252", func(t *testing.T) { r.tc11(t, a) })
 	t.Run("TC-990-19 F-991-12 a removed and an in-use email get the same answer", func(t *testing.T) { r.tc19(t, a) })
 	t.Run("TC-990-20 #1145 a listed password is refused at sign-up", func(t *testing.T) { r.tc20(t) })
@@ -443,10 +442,11 @@ func (r *firstRunRig) tc04(t *testing.T) {
 	}
 }
 
-// TC-990-01: A registers first and stops at "Save your recovery codes"; B
-// registers and saves its codes, so B's callback runs first; then A
-// finishes. One first_admin row names A, one designation (admin, admin,
-// first_admin) is A's, and both sessions hold no role.
+// TC-990-01 (revised by TC-1167-20): A registers first and stops at "Save
+// your recovery codes"; B registers and saves its codes, so B's callback
+// runs first; then A finishes. One first_admin row names A, given once A's
+// callback completes; no designation is written; B's session holds no role
+// and A's holds the administrator's capabilities.
 func (r *firstRunRig) tc01(t *testing.T) (person, person) {
 	if !r.recoveryDefault(t) {
 		t.Error("during first run the recovery codes are not a default action")
@@ -459,21 +459,26 @@ func (r *firstRunRig) tc01(t *testing.T) (person, person) {
 	}
 	bCodes := r.register(t, b, r.openForm(t, b), "")
 	r.atConsole(t, b, r.saveCodes(t, b, bCodes))
-	r.atConsole(t, a, r.saveCodes(t, a, aCodes))
-
 	aID := r.idOf(t, a.name)
 	if c := r.claims(t); !slices.Equal(c, []string{aID}) {
-		t.Errorf("first_admin rows %v, want only A (%s), created first though it finished second", c, aID)
+		t.Errorf("first_admin rows %v after B's callback, want only A (%s), created first", c, aID)
 	}
-	d := r.designated(t)
-	if len(d) != 1 || d[0].Sub != aID || d[0].ConsoleRole != string(authz.Admin) || d[0].AppRole != accounts.AppAdmin || d[0].Reason != accounts.ReasonFirstAdmin {
-		t.Errorf("designations %+v, want A's admin/admin first_admin", d)
+	if roles, _ := r.users.ConsoleRoles(t.Context(), aID); len(roles) != 0 {
+		t.Errorf("A holds %v before its own callback", roles)
 	}
-	for _, x := range []person{a, b} {
-		m := r.me(t, x)
-		if caps := stringList(m["capabilities"]); !slices.Equal(caps, []string{string(authz.Self)}) {
-			t.Errorf("%s: capabilities %v, want self only", x.name, caps)
-		}
+	r.atConsole(t, a, r.saveCodes(t, a, aCodes))
+
+	if d := r.designated(t); len(d) != 0 {
+		t.Errorf("designations %+v, want none", d)
+	}
+	if row, ok, err := r.admins.FirstAdmin(t.Context()); err != nil || !ok || row.Sub != aID || !row.Given {
+		t.Errorf("first account %+v %v %v, want A, given", row, ok, err)
+	}
+	if caps := stringList(r.me(t, b)["capabilities"]); !slices.Equal(caps, []string{string(authz.Self)}) {
+		t.Errorf("B: capabilities %v, want self only", caps)
+	}
+	if caps := stringList(r.me(t, a)["capabilities"]); !slices.Contains(caps, string(authz.IAM)) {
+		t.Errorf("A: capabilities %v, want the administrator's", caps)
 	}
 	if n := len(r.apiRec.Matching(slog.LevelInfo, "First run is over")); n != 1 {
 		t.Errorf("%d firstrun.claimed records, want 1", n)
@@ -560,123 +565,62 @@ func (r *firstRunRig) enrolTOTP(t *testing.T, g *goClient, a doorAnswer) (doorAn
 // consoleSignin is the console's SIGN IN, followed to the door's login page.
 func consoleSignin() string { return "https://" + ConsoleHost + "/api/auth/signin" }
 
-// TC-990-03: with recovery codes alone, A's sign-in submits no grant and a
-// grant run records waiting, with no role and the designation kept. Once A
-// enrols an authenticator app at a sign-in, its callback submits the grant,
-// which runs check, grant and finish: A holds console admin, app admin and
-// the second-step markers, its console sessions are gone and its
-// designation is cleared. Then a password alone gets no code, and a
-// password and an authenticator code mint a session with the administrator
-// capabilities.
+// TC-990-03 (revised by TC-1167-18): the first account A, holding a
+// password and recovery codes and no second step, is administrator from its
+// sign-up's callback: console admin and app admin, with no grant job and no
+// designation; once the drain has passed the give's events its console
+// session still resolves with admin and its identity session is still
+// listed, with no rolechange.ended; it carries no require-a-second-step
+// setting; and a later password-only sign-in reaches the console as
+// administrator.
 func (r *firstRunRig) tc03(t *testing.T, a person) {
 	if a.g == nil {
 		t.Fatal("TC-990-01 did not run")
 	}
+	a.g.t = t // the client was made in TC-990-01, which has ended; its cookie jar holds A's first session
 	aID := r.idOf(t, a.name)
-	api := r.admin(t)
-
-	// Codes only: the sign-in submits nothing; a grant run waits.
-	g, _ := r.next(t)
-	r.atConsole(t, a, g.signIn(consoleSignin(), a.name, a.pw))
+	r.settle(t)
 	r.runner.Wait()
-	if js := r.grantJobs(t); len(js) != 0 {
-		t.Fatalf("a sign-in with recovery codes alone submitted %d grants", len(js))
-	}
-	j, err := r.runner.Submit(t.Context(), accounts.GrantKind, accounts.GrantSpec{AccountID: aID}, "tc990-03")
-	if err != nil {
-		t.Fatal(err)
-	}
-	r.runner.Wait()
-	if o := r.outcomes(t, j.ID); o[accounts.StepCheck] != "waiting" || o[accounts.StepGrantRole] != "not_needed" {
-		t.Errorf("a grant with codes alone: %v", o)
-	}
-	roles, err := r.users.ConsoleRoles(t.Context(), aID)
-	if err != nil {
-		t.Fatal(err)
+	if roles, _ := r.users.ConsoleRoles(t.Context(), aID); !slices.Contains(roles, string(authz.Admin)) {
+		t.Errorf("console roles %v, want admin", roles)
 	}
 	pr, err := r.users.Read(t.Context(), aID)
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || pr.AppRole != accounts.AppAdmin || pr.RequireMFA {
+		t.Errorf("app access %q, require MFA %v (%v), want admin and off", pr.AppRole, pr.RequireMFA, err)
 	}
-	if slices.Contains(roles, string(authz.Admin)) || pr.AppRole != "" || len(r.designated(t)) != 1 {
-		t.Errorf("with codes alone: roles %v, app %q, designations %v", roles, pr.AppRole, r.designated(t))
+	if js := r.grantJobs(t); len(js) != 0 {
+		t.Errorf("%d grant jobs, want none", len(js))
 	}
-
-	// The authenticator app at the next sign-in.
-	_, out := api.must(http.StatusOK, http.MethodGet, "/users/"+aID, nil)
-	var rep map[string]any
-	if err := json.Unmarshal(out, &rep); err != nil {
-		t.Fatal(err)
+	if d := r.designated(t); len(d) != 0 {
+		t.Errorf("designations %v, want none", d)
 	}
-	rep["requiredActions"] = []string{flows.ActionConfigureTOTP}
-	api.must(http.StatusNoContent, http.MethodPut, "/users/"+aID, rep)
-	g2, _ := r.next(t)
-	page := g2.signIn(consoleSignin(), a.name, a.pw)
-	done, secretB32 := r.enrolTOTP(t, g2, page)
-	r.atConsole(t, a, done)
-	r.runner.Wait()
-	js := r.grantJobs(t)
-	if len(js) != 2 {
-		t.Fatalf("%d grants, want the one the completing sign-in submitted besides the test's", len(js))
+	if caps := stringList(r.me(t, a)["capabilities"]); !slices.Contains(caps, string(authz.IAM)) {
+		t.Errorf("A's first session after the drain: capabilities %v", caps)
 	}
-	if o := r.outcomes(t, js[1].ID); o[accounts.StepCheck] != "complete" || o[accounts.StepGrantRole] != "granted" || o[accounts.StepFinish] != "finished" {
-		t.Errorf("the grant: %v (job %s %s)", o, js[1].Status, js[1].Error)
+	if n := r.sessionCount(t, aID); n == 0 {
+		t.Error("A's identity session was ended")
 	}
-	if roles, _ := r.users.ConsoleRoles(t.Context(), aID); !slices.Contains(roles, string(authz.Admin)) {
-		t.Errorf("after the grant: console roles %v", roles)
-	}
-	_, out = api.must(http.StatusOK, http.MethodGet, "/users/"+aID, nil)
-	var after struct {
-		Attributes map[string][]string `json:"attributes"`
-	}
-	_ = json.Unmarshal(out, &after)
-	for _, k := range []string{accounts.AttrAppRole, flows.MarkerSecondStepHome, flows.MarkerSecondStepApp, flows.MarkerSecondStepAny} {
-		if len(after.Attributes[k]) == 0 {
-			t.Errorf("after the grant: no %s", k)
+	for _, rec := range r.apiRec.Records() {
+		if ev, _ := logkittest.Attr(rec, "event"); ev == "rolechange.ended" {
+			if sub, _ := logkittest.Attr(rec, "sub"); sub == aID {
+				t.Error("A's console session was ended by a role change")
+			}
 		}
 	}
-	if v := after.Attributes[accounts.AttrAppRole]; len(v) == 0 || v[0] != "admin" {
-		t.Errorf("app access %v, want admin", v)
-	}
-	if n := r.sessionsOf(t, aID); n != 0 {
-		t.Errorf("%d console sessions of A after the grant, want none", n)
-	}
-	_, out = api.must(http.StatusOK, http.MethodGet, "/users/"+aID+"/sessions", nil)
-	var idSessions []map[string]any
-	if err := json.Unmarshal(out, &idSessions); err != nil || len(idSessions) != 0 {
-		t.Errorf("A's identity sessions after the grant: %d (%v), want none (C23)", len(idSessions), err)
-	}
-	if len(r.designated(t)) != 0 {
-		t.Errorf("the designation was not cleared: %v", r.designated(t))
-	}
 
-	// A password alone gets no code; a password and the app's code do.
-	g3, _ := r.next(t)
-	second := g3.signIn(consoleSignin(), a.name, a.pw)
-	if !isSecondStep(second.pageID()) {
-		t.Fatalf("an administrator's password alone reached %q, want a second step", second.pageID())
+	// A later password-only sign-in reaches the console as administrator.
+	g, _ := r.next(t)
+	done := g.signIn(consoleSignin(), a.name, a.pw)
+	if isSecondStep(done.pageID()) {
+		t.Fatalf("the first account's password was asked for a second step: %q", done.pageID())
 	}
-	if second.loc != nil && second.loc.Query().Get("code") != "" {
-		t.Fatal("a password alone got a code")
-	}
-	if second.pageID() != "login-login-otp" {
-		second = r.otpInstead(t, g3, second)
-	}
-	r.settle(t)
-	r.atConsole(t, a, g3.submit(second, "kc-otp-login-form", map[string]string{"otp": r.otp.next(t, secretB32)}))
-	resp := g3.send(http.MethodGet, "https://"+ConsoleHost+"/api/auth/me", nil, nil)
+	r.atConsole(t, a, done)
+	resp := g.send(http.MethodGet, "https://"+ConsoleHost+"/api/auth/me", nil, nil)
 	var m map[string]any
 	_ = json.Unmarshal(resp.body, &m)
 	if caps := stringList(m["capabilities"]); !slices.Contains(caps, string(authz.IAM)) {
 		t.Errorf("the administrator's capabilities %v", caps)
 	}
-}
-
-// otpInstead picks the authenticator app from a second-step page that
-// offered another method first.
-func (r *firstRunRig) otpInstead(t *testing.T, g *goClient, a doorAnswer) doorAnswer {
-	t.Helper()
-	return otpInstead(t, r.settle, g, a)
 }
 
 // sessionsOf counts sub's console sessions.
@@ -701,6 +645,45 @@ func (r *firstRunRig) tc24(t *testing.T) {
 	}
 	p := r.newPerson(t, "tc990-24")
 	r.atConsole(t, p, r.register(t, p, r.openForm(t, p), ""))
+	// TC-1167-20: a sign-up after the claim holds no role.
+	if roles, _ := r.users.ConsoleRoles(t.Context(), r.idOf(t, p.name)); len(roles) != 0 {
+		t.Errorf("a sign-up after the claim holds %v", roles)
+	}
+}
+
+// tc1167_21 is TC-1167-21 (F-1167-01 end to end): a second administrator
+// the first account made sets the first account to operator; the first
+// account signs in again, and its /api/auth/me shows operator and its
+// mappings hold no console admin: the given fact keeps the give from
+// running again.
+func (r *firstRunRig) tc1167_21(t *testing.T, a person) {
+	if a.g == nil {
+		t.Fatal("TC-990-01 did not run")
+	}
+	aID := r.idOf(t, a.name)
+	second := r.newPerson(t, "tc1167-21-b")
+	// The recovery codes stay a default action until converge's next run
+	// (TC-990-24, after this case), so the sign-up asks for them.
+	r.atConsole(t, second, r.saveCodes(t, second, r.register(t, second, r.openForm(t, second), "")))
+	if err := r.users.SetConsoleRole(t.Context(), r.idOf(t, second.name), string(authz.Admin)); err != nil {
+		t.Fatal(err)
+	}
+	// The second administrator's set_roles writes the role as Users does.
+	if err := r.users.SetConsoleRole(t.Context(), aID, string(authz.Operator)); err != nil {
+		t.Fatal(err)
+	}
+	r.settle(t)
+	g, _ := r.next(t)
+	r.atConsole(t, a, g.signIn(consoleSignin(), a.name, a.pw))
+	resp := g.send(http.MethodGet, "https://"+ConsoleHost+"/api/auth/me", nil, nil)
+	var m map[string]any
+	_ = json.Unmarshal(resp.body, &m)
+	if roles := stringList(m["roles"]); !slices.Equal(roles, []string{string(authz.Operator)}) {
+		t.Errorf("/api/auth/me roles %v, want operator", roles)
+	}
+	if roles, _ := r.users.ConsoleRoles(t.Context(), aID); slices.Contains(roles, string(authz.Admin)) {
+		t.Errorf("the first account's mappings %v hold admin again", roles)
+	}
 }
 
 // TC-990-11: T250, the unfiltered listing's createdTimestamp and no service

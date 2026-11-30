@@ -294,7 +294,7 @@ func (k *fakeKC) Admin(_ context.Context, method, path string, in, out any) (idc
 		case after != before:
 			k.log.add("set-attr:" + after)
 		}
-		for _, a := range []string{AttrNetwork, "rasputin_email"} {
+		for _, a := range []string{AttrNetwork, "rasputin_email", flows.AttrRequireMFA} {
 			if bv, av := attrOf(x.rep["attributes"], a), attrOf(b["attributes"], a); bv != av {
 				k.log.add("set-" + a + ":" + av)
 			}
@@ -515,6 +515,9 @@ type person struct {
 	// network is the network grants; sessions the online sessions.
 	network  []string
 	sessions []string
+	// requireMFA is the "require a second step" setting
+	// (geekdojo/geekdojo-brain#1167).
+	requireMFA bool
 }
 
 func (k *fakeKC) add(p person) {
@@ -523,6 +526,9 @@ func (k *fakeKC) add(p person) {
 	attrs := map[string]any{"rasputin_second_step_any": []any{"true"}}
 	if p.appRole != "" {
 		attrs[AttrAppRole] = []any{p.appRole}
+	}
+	if p.requireMFA {
+		attrs[flows.AttrRequireMFA] = []any{"true"}
 	}
 	if len(p.network) > 0 {
 		var vs []any
@@ -703,7 +709,7 @@ func newHarness(t *testing.T) *harness {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = h.designations.Close() })
-	if h.console, err = auth.NewConsoleSessions(h.auth, time.Now, rand.Reader, h.designations); err != nil {
+	if h.console, err = auth.NewConsoleSessions(h.auth, time.Now, rand.Reader); err != nil {
 		t.Fatal(err)
 	}
 	if h.mac, err = credmac.New(secret.New([]byte(testKey))); err != nil {

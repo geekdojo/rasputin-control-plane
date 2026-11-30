@@ -176,13 +176,17 @@ func TestRepairReset_TC321_40_PartWayFailures(t *testing.T) {
 		notStarted bool
 	}{
 		{clearFacts, failing(http.MethodGet, user+"/role-mappings/clients/"+consoleUUID+"/composite", 1), true},
-		{clearCredentials, failing(http.MethodGet, user+"/credentials", 2), false},
+		// The facts read no credentials since #1167, so the first
+		// credentials read is the delete's.
+		{clearCredentials, failing(http.MethodGet, user+"/credentials", 1), false},
 		{clearCredentials, failing(http.MethodDelete, user+"/credentials/id-webauthn-2", 1), false},
 		{clearMarkers, failing(http.MethodPut, user, 1), false},
 		{clearRequiredAction, failing(http.MethodPut, user, 2), false},
 		{clearDemote, failing(http.MethodDelete, user+"/role-mappings/clients/"+consoleUUID, 1), false},
 		{clearDemote, failing(http.MethodPut, user, 3), false},
 		{clearDemote, failing(http.MethodPut, user, 4), false},
+		// TC-1167-43: the setting goes last.
+		{clearRequireMFA, failing(http.MethodPut, user, 5), false},
 	} {
 		h := newRepairHarness(t)
 		h.kc.fail = c.fail

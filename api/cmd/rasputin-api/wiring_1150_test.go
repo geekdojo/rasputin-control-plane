@@ -58,7 +58,7 @@ func TestWiring_TC1150_14(t *testing.T) {
 		_, err = consoleSignInWiring(t.Context(), consoleSignInDeps{mode: identityModeKeycloak, doorsOn: true, table: table, host: "ci.local",
 			client: idclient.Disabled{Kind: idclient.ErrDisabled}, session: &recordingAdmin{}, ready: readyNow{},
 			sessions: sessions, identity: sessionsEnder(), firstRun: notFirstRun{}, claimer: noClaimer{}, observer: noObserver{},
-			now: time.Now, log: slog.New(slog.DiscardHandler)})
+			accounts: fakeSignInAccounts(), now: time.Now, log: slog.New(slog.DiscardHandler)})
 		if err == nil {
 			t.Error("a nil clock under keycloak with the doors on was accepted")
 		}

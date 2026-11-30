@@ -4,9 +4,10 @@
 // second step only where the account can answer it.
 //
 // Writer sets them from each drained credential event (a user-event sink of
-// the sign-in history drain) and, for the Jobs that make an account
-// privileged (Identity 4.8 and 6.3), from the account's credentials before
-// the role takes effect (BeforePrivilege). Identity 4.12's credential
+// the sign-in history drain) and, for the job that turns on an account's
+// "require a second step" setting (geekdojo/geekdojo-brain#1167), from the
+// account's credentials once the setting is written (BeforeRequire).
+// Identity 4.12's credential
 // removals (geekdojo/geekdojo-brain#994) recompute them from what remains
 // (AfterRemoval), the one path that clears a marker.
 //
@@ -31,7 +32,6 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/geekdojo/rasputin-control-plane/api/internal/authz"
 	idclient "github.com/geekdojo/rasputin-control-plane/api/internal/identity/client"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/events"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/flows"
@@ -41,9 +41,8 @@ import (
 // marker (Corrections).
 const MetricMarkerCorrections = "rasputin_identity_marker_corrections_total"
 
-// ErrNoSecondStep is BeforePrivilege's answer for an account that holds no
-// authenticator app, passkey or security key: it must not be made
-// privileged.
+// ErrNoSecondStep is BeforeRequire's answer for an account that holds no
+// authenticator app, passkey or security key: it must not require one.
 var ErrNoSecondStep = errors.New("markers: the account holds no second step")
 
 // The credential types (Keycloak 26.8.2's credential type names).
@@ -76,7 +75,7 @@ type Deps struct {
 	// serves.
 	DoorOf func(clientID string) (flows.Door, bool)
 	// Lock is the one accounts lock. UserEvent holds it across its read and
-	// write; BeforePrivilege and AfterRemoval never take it, as their
+	// write; BeforeRequire and AfterRemoval never take it, as their
 	// callers hold it (the lock is not re-entrant).
 	Lock sync.Locker
 	Log  *slog.Logger
@@ -117,8 +116,11 @@ var _ events.UserSink = (*Writer)(nil)
 // UserEvent sets the markers a stored credential calls for: a passkey or
 // security key sets its door's webauthn and second-step markers; an
 // authenticator app sets both doors' second-step markers; either sets
-// rasputin_second_step_any. A privileged account's two second-step markers
-// follow rasputin_second_step_any. Recovery codes and passwords set nothing.
+// rasputin_second_step_any. The two second-step markers of an account that
+// requires a second step (flows.AttrRequireMFA) follow
+// rasputin_second_step_any, so each door asks it for one (a recovery code
+// stands in where none it holds works; #1167 J1). Recovery codes and
+// passwords set nothing.
 // Once the markers are written it puts the account's recovery codes after
 // its second step (orderCodesLast). The reads, the write and the move run
 // under the accounts lock.
@@ -157,7 +159,7 @@ var (
 		"An account's recovery codes could not be put after its second step; the next credential event puts them there."}
 )
 
-// locked is apply, following privilege, and then orderCodesLast, under the
+// locked is apply, following the setting, and then orderCodesLast, under the
 // accounts lock. A failed apply moves nothing.
 func (w *Writer) locked(ctx context.Context, userID string, set map[string]bool) (failure, error) {
 	w.d.Lock.Lock()
@@ -168,12 +170,13 @@ func (w *Writer) locked(ctx context.Context, userID string, set map[string]bool)
 	return orderFailed, w.orderCodesLast(ctx, userID)
 }
 
-// BeforePrivilege sets both doors' second-step markers and
-// rasputin_second_step_any from the account's credentials, before a Job
-// makes it privileged. It returns ErrNoSecondStep, writing nothing, when the
-// account holds no authenticator app, passkey or security key. Its caller
-// holds the accounts lock.
-func (w *Writer) BeforePrivilege(ctx context.Context, userID string) error {
+// BeforeRequire sets both doors' second-step markers and
+// rasputin_second_step_any from the account's credentials, once the job that
+// turns on the account's "require a second step" setting has written it. It
+// returns ErrNoSecondStep, writing nothing, when the account holds no
+// authenticator app, passkey or security key. Its caller holds the accounts
+// lock.
+func (w *Writer) BeforeRequire(ctx context.Context, userID string) error {
 	types, err := w.credentialTypes(ctx, userID)
 	if err != nil {
 		return err
@@ -190,8 +193,8 @@ func (w *Writer) BeforePrivilege(ctx context.Context, userID string) error {
 
 // IsSecondStep reports whether a credential of type credType is a second
 // step: an authenticator app, a passkey or a security key. It is the one
-// test BeforePrivilege and the designation facts (accounts.RoleAccounts)
-// share.
+// test BeforeRequire and the require-a-second-step check
+// (accounts.SetupNeeded) share.
 func IsSecondStep(credType string) bool {
 	return credType == typeOTP || credType == typeWebAuthn || credType == typePasswordless
 }
@@ -201,26 +204,24 @@ func (w *Writer) userPath(userID string) string {
 }
 
 // apply reads the account, sets each marker in set to true (and, with
-// follow, a privileged account's two second-step markers once it holds
-// rasputin_second_step_any), and writes the account back, its other
-// attributes as read, only when a marker changed.
+// follow, the two second-step markers of an account that requires a second
+// step), and writes the account back, its other attributes as read, only
+// when a marker changed.
 func (w *Writer) apply(ctx context.Context, userID string, set map[string]bool, follow bool) error {
 	user, attrs, err := w.read(ctx, userID)
 	if err != nil {
 		return err
 	}
-	if follow {
-		privileged, err := w.privileged(ctx, userID, attrs)
-		if err != nil {
-			return err
-		}
-		if privileged {
-			set[flows.MarkerSecondStepHome] = true
-			set[flows.MarkerSecondStepApp] = true
-		}
+	if follow && requiresMFA(attrs) {
+		set[flows.MarkerSecondStepHome] = true
+		set[flows.MarkerSecondStepApp] = true
 	}
 	return w.write(ctx, userID, user, attrs, set)
 }
+
+// requiresMFA reports whether the account turned on its "require a second
+// step" setting.
+func requiresMFA(attrs map[string]any) bool { return holds(attrs, flows.AttrRequireMFA, "true") }
 
 // read is the account's representation and its attributes.
 func (w *Writer) read(ctx context.Context, userID string) (map[string]any, map[string]any, error) {
@@ -280,8 +281,9 @@ func (w *Writer) write(ctx context.Context, userID string, user, attrs map[strin
 //   - a door's second-step marker is true when an authenticator app remains
 //     or that door's webauthn marker is true;
 //   - rasputin_second_step_any is true while any second step remains;
-//   - a privileged account's two second-step markers follow
-//     rasputin_second_step_any, as UserEvent does.
+//   - while the account requires a second step, its two second-step markers
+//     follow rasputin_second_step_any, as UserEvent does. Once the setting
+//     is removed, the markers are those of an account that never had it.
 //
 // It writes only when a marker changes. A failed read writes nothing. Its
 // caller holds the accounts lock.
@@ -302,11 +304,7 @@ func (w *Writer) AfterRemoval(ctx context.Context, userID string) error {
 		want[flows.WebAuthnMarker(door)] = web
 		want[flows.SecondStepMarker(door)] = otp || web
 	}
-	privileged, err := w.privileged(ctx, userID, attrs)
-	if err != nil {
-		return fmt.Errorf("markers: read the account's roles: %w", err)
-	}
-	if privileged {
+	if requiresMFA(attrs) {
 		want[flows.MarkerSecondStepHome] = want[flows.MarkerSecondStepAny]
 		want[flows.MarkerSecondStepApp] = want[flows.MarkerSecondStepAny]
 	}
@@ -329,36 +327,6 @@ func (w *Writer) credentialTypes(ctx context.Context, userID string) ([]string, 
 	return out, nil
 }
 
-// privileged reports whether the account is privileged, by the one rule
-// (authz.HoldsPrivilege, F-994-06) over its console roles, app access and
-// network grants.
-func (w *Writer) privileged(ctx context.Context, userID string, attrs map[string]any) (bool, error) {
-	f := authz.AccountFacts{AppRole: first(attrs, "rasputin_app_role"), Network: values(attrs, "rasputin_network")}
-	if authz.HoldsPrivilege(f) {
-		return true, nil
-	}
-	var clients []struct {
-		ID string `json:"id"`
-	}
-	if _, err := w.d.Admin.Admin(ctx, http.MethodGet, "/admin/realms/"+url.PathEscape(w.d.Realm)+"/clients?clientId="+
-		url.QueryEscape(flows.ConsoleClient), nil, &clients); err != nil {
-		return false, err
-	}
-	if len(clients) != 1 {
-		return false, fmt.Errorf("markers: %d console clients", len(clients))
-	}
-	var roles []struct {
-		Name string `json:"name"`
-	}
-	if _, err := w.d.Admin.Admin(ctx, http.MethodGet, w.userPath(userID)+"/role-mappings/clients/"+url.PathEscape(clients[0].ID)+"/composite", nil, &roles); err != nil {
-		return false, err
-	}
-	for _, r := range roles {
-		f.Roles = append(f.Roles, r.Name)
-	}
-	return authz.HoldsPrivilege(f), nil
-}
-
 // values is the attribute name's string values.
 func values(attrs map[string]any, name string) []string {
 	vs, _ := attrs[name].([]any)
@@ -369,14 +337,6 @@ func values(attrs map[string]any, name string) []string {
 		}
 	}
 	return out
-}
-
-// first is the attribute name's first value, "" when it has none.
-func first(attrs map[string]any, name string) string {
-	if vs := values(attrs, name); len(vs) > 0 {
-		return vs[0]
-	}
-	return ""
 }
 
 // CollapseSingleValued keeps only the first value of each admin-only

@@ -47,11 +47,10 @@ func NewAccess(d AccessDeps) (*Access, error) {
 // to end, never calling the guard. In order:
 //
 //  1. It reads the current level.
-//  2. When the level changes to admin, or an access already held changes
-//     level (raising or lowering), it ends the identity sessions online
-//     and then offline (C23; app-sso.md §7.1), so no session made at the
-//     old level carries on. Giving user access to someone with none ends no
-//     session.
+//  2. When app access is lowered from admin to user, it ends the identity
+//     sessions online and then offline (app-sso.md §7.1), so no token
+//     issued at admin carries on. A raise ends no session
+//     (geekdojo/geekdojo-brain#1167: C23 superseded; nobody signs in twice).
 //  3. It records the app-access fact, before access is given, so a crash
 //     never leaves access without the fact.
 //  4. It writes rasputin_app_role.
@@ -59,7 +58,7 @@ func NewAccess(d AccessDeps) (*Access, error) {
 //
 // Any failure stops the grant there: nothing after a failed session end is
 // written. Adding offline_access is a realm role change, so the console's
-// role-change sink signs the person out of the console once.
+// role-change sink refreshes the person's open console sessions.
 func (a *Access) Grant(ctx context.Context, sub string, level AppLevel) error {
 	a.d.Lock.Lock()
 	defer a.d.Lock.Unlock()
@@ -81,7 +80,7 @@ func (a *Access) grantLocked(ctx context.Context, sub string, level AppLevel) er
 	if err != nil {
 		return fmt.Errorf("accounts: grant access: %w", err)
 	}
-	if p.AppRole != level && (level == AppAdmin || p.AppRole != "") {
+	if p.AppRole == AppAdmin && level == AppUser {
 		if err := a.d.Sessions.EndAll(ctx, sub); err != nil {
 			return fmt.Errorf("accounts: grant access: %w: online: %w", errEndSessions, err)
 		}

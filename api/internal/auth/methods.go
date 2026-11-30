@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 
@@ -89,18 +90,60 @@ const signinMethodCancelled = launcherPath + "?signin=method-cancelled"
 // the pending cookie twice, ErrClockNotSet for an authenticator app while
 // the clock fact does not hold, and an error when no random values could be
 // read.
-func (s *SignIn) PrepareMethod(w http.ResponseWriter, r *http.Request, m Method) (string, error) {
+//
+// With requireMFA, the setup also turns on the account's "require a second
+// step" setting at its successful end (geekdojo/geekdojo-brain#1167): for a
+// second step, the recovery-codes required action is added when the account
+// holds no codes (CodesSetup.Ensure), so the same sign-in saves them; recovery
+// codes asked for by an account holding no second step are refused with a
+// *SetupNeededError, and nothing is held.
+func (s *SignIn) PrepareMethod(w http.ResponseWriter, r *http.Request, m Method, requireMFA bool) (string, error) {
 	spec, ok := methods[m]
 	if !ok {
 		return "", ErrUnknownMethod
 	}
-	if p, ok := PrincipalFrom(r.Context()); !ok || p.Sub == "" {
+	p, ok := PrincipalFrom(r.Context())
+	if !ok || p.Sub == "" {
 		return "", ErrNoAction
 	}
-	if m == MethodAuthenticatorApp && !s.d.Clock.Synced(r.Context()) {
+	ctx := r.Context()
+	if m == MethodAuthenticatorApp && !s.d.Clock.Synced(ctx) {
 		return "", ErrClockNotSet
 	}
-	return s.prepare(w, r, spec.kind, &pendingAction{kind: spec.kind, method: m, kcAction: spec.kcAction})
+	action := &pendingAction{kind: spec.kind, method: m, kcAction: spec.kcAction, requireMFA: requireMFA}
+	if requireMFA {
+		if m == MethodRecoveryCodes {
+			setup, err := s.d.Setup.Check(ctx, p.Sub)
+			switch {
+			case err != nil:
+				return "", fmt.Errorf("auth: read what the account holds: %w", err)
+			case setup.Needs == NeedsSecondStep:
+				return "", &SetupNeededError{Setup: setup}
+			}
+		} else {
+			added, err := s.d.CodesSetup.Ensure(ctx, p.Sub)
+			if err != nil {
+				return "", fmt.Errorf("auth: ask for recovery codes: %w", err)
+			}
+			action.addedCodes = added
+		}
+	}
+	next, err := s.prepare(w, r, spec.kind, action)
+	if err != nil && action.addedCodes {
+		s.takeCodesBack(ctx, p.Sub)
+	}
+	return next, err
+}
+
+// takeCodesBack removes the recovery-codes required action PrepareMethod
+// added, for a setup that won't turn the setting on. A failure is logged and
+// handled: the action asks for codes at the next sign-in, which locks no one
+// out.
+func (s *SignIn) takeCodesBack(ctx context.Context, sub string) {
+	if err := s.d.CodesSetup.Remove(ctx, sub); err != nil {
+		s.log.LogAttrs(ctx, slog.LevelWarn, "The recovery-codes step added for a setup was left on the account; it asks for codes at the next sign-in.",
+			slog.String("event", "require_mfa.codes_action_left"), slog.String("sub", sub), slog.String("kind", kindOf(err)))
+	}
 }
 
 // Issued answers the doors whether this sign-in issued the kc_action in a:
@@ -122,6 +165,12 @@ func (s *SignIn) Issued(ctx context.Context, a policy.ActionRequest) (bool, erro
 // it mints no session, and kc_action_status picks the sentence. The status
 // grants nothing: the facts are re-read by the observer, which Complete
 // tells of every verified return.
+//
+// A setup that turns on "require a second step" (requireMFA) submits the
+// setting's job at a success, as p, and sends the browser to it; the job
+// re-reads what the account holds before it writes anything
+// (geekdojo/geekdojo-brain#1167). A cancelled or failed one takes back the
+// recovery-codes action PrepareMethod added.
 func (s *SignIn) methodReturn(ctx context.Context, rec *pendingSignin, p Principal, q map[string][]string) CallbackResult {
 	outcome, level, loc := "error", slog.LevelWarn, signinActionFailed
 	if st := q["kc_action_status"]; len(st) == 1 {
@@ -132,8 +181,26 @@ func (s *SignIn) methodReturn(ctx context.Context, rec *pendingSignin, p Princip
 			outcome, level, loc = "cancelled", slog.LevelInfo, signinMethodCancelled
 		}
 	}
-	s.log.LogAttrs(ctx, level, "A person came back from adding a sign-in method.",
-		slog.String("event", "signin.method_returned"), slog.String("method", string(rec.action.method)),
-		slog.String("outcome", outcome), slog.String("sub", p.Sub))
-	return CallbackResult{Status: http.StatusSeeOther, Location: loc}
+	attrs := []slog.Attr{slog.String("event", "signin.method_returned"), slog.String("method", string(rec.action.method)),
+		slog.String("outcome", outcome), slog.String("sub", p.Sub)}
+	if rec.action.requireMFA {
+		attrs = append(attrs, slog.Bool("require_mfa", true))
+	}
+	s.log.LogAttrs(ctx, level, "A person came back from adding a sign-in method.", attrs...)
+	if !rec.action.requireMFA {
+		return CallbackResult{Status: http.StatusSeeOther, Location: loc}
+	}
+	if outcome != "success" {
+		if rec.action.addedCodes {
+			s.takeCodesBack(ctx, p.Sub)
+		}
+		return CallbackResult{Status: http.StatusSeeOther, Location: loc}
+	}
+	next, err := s.d.RequireMFA.Enable(ctx, p)
+	if err != nil {
+		s.log.LogAttrs(ctx, slog.LevelError, "Require a second step could not be turned on after its setup.",
+			slog.String("event", "require_mfa.enable_failed"), slog.String("sub", p.Sub), slog.String("kind", kindOf(err)))
+		return CallbackResult{Status: http.StatusSeeOther, Location: signinActionFailed}
+	}
+	return CallbackResult{Status: http.StatusSeeOther, Location: next}
 }

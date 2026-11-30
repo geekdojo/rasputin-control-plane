@@ -109,12 +109,11 @@ func TestAccess_GrantAndRemoveNeverInterleave(t *testing.T) {
 	}
 }
 
-// TC-991-23: Access.Grant(admin) for an account that is not an app
-// administrator ends the online and then the offline sessions before the
-// attribute is written; for an existing app administrator it ends none;
-// when the session end fails, no attribute is written. F-991-05: lowering
-// admin to user ends the sessions; giving user access to someone with none
-// does not.
+// TC-991-23 (revised by TC-1167-45): Access.Grant ends the online and then
+// the offline sessions before any write only when it lowers admin to user;
+// a raise to admin, from none or from user, and giving user to someone with
+// none end none (geekdojo/geekdojo-brain#1167); when the session end fails,
+// nothing is written and the error wraps errEndSessions.
 func TestAccess_C23Order(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -122,8 +121,8 @@ func TestAccess_C23Order(t *testing.T) {
 		to       AppLevel
 		sessions bool
 	}{
-		{"raise user to admin", "user", AppAdmin, true},
-		{"raise none to admin", "", AppAdmin, true},
+		{"raise user to admin", "user", AppAdmin, false},
+		{"raise none to admin", "", AppAdmin, false},
 		{"already admin", "admin", AppAdmin, false},
 		{"lower admin to user", "admin", AppUser, true},
 		{"give user to none", "", AppUser, false},
@@ -153,14 +152,15 @@ func TestAccess_C23Order(t *testing.T) {
 	}
 	for _, failing := range []string{"/logout", "/offline-sessions/"} {
 		h := newHarness(t)
-		h.kc.add(person{sub: target, name: "t", enabled: true, appRole: "user", offlineRole: true})
+		h.kc.add(person{sub: target, name: "t", enabled: true, appRole: "admin", offlineRole: true,
+			offline: map[string][]string{appUUID: {"s1"}}})
 		h.kc.fail = func(_, p string) error {
 			if strings.Contains(p, failing) {
 				return &idclient.Error{Op: "admin", Status: 503, Kind: idclient.ErrUnreachable}
 			}
 			return nil
 		}
-		if err := h.access.Grant(t.Context(), target, AppAdmin); !errors.Is(err, idclient.ErrUnreachable) {
+		if err := h.access.Grant(t.Context(), target, AppUser); !errors.Is(err, idclient.ErrUnreachable) || !errors.Is(err, errEndSessions) {
 			t.Errorf("%s failing: %v", failing, err)
 		}
 		if got := h.log.only("fact", "set-attr", "add-offline"); len(got) != 0 {

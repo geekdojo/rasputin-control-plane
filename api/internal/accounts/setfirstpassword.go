@@ -71,6 +71,9 @@ type FirstPasswordDeps struct {
 	Runner  Submitter
 	// Passwords and Emails hold the two values beside each job, by job id.
 	Passwords, Emails *Held
+	// FirstAdmins names the cluster's first account, whose email is set
+	// confirmed (geekdojo/geekdojo-brain#1167).
+	FirstAdmins FirstAdminReader
 	// Lock is the one accounts lock, held for the step's writes.
 	Lock sync.Locker
 	Log  *slog.Logger
@@ -99,7 +102,7 @@ var _ auth.FirstPassword = (*FirstPassword)(nil)
 // NewFirstPassword checks d and returns a FirstPassword. It does no I/O.
 func NewFirstPassword(d FirstPasswordDeps) (*FirstPassword, error) {
 	if d.Users == nil || d.Checker == nil || d.Removed == nil || d.Facts == nil || d.Runner == nil ||
-		d.Passwords == nil || d.Emails == nil || d.Lock == nil || d.Log == nil {
+		d.Passwords == nil || d.Emails == nil || d.FirstAdmins == nil || d.Lock == nil || d.Log == nil {
 		return nil, errors.New("accounts: NewFirstPassword: a collaborator is nil")
 	}
 	if d.StepTimeout <= 0 {
@@ -247,8 +250,9 @@ func (f *FirstPassword) Workflow() jobs.Workflow {
 
 // set takes the held values and, under the accounts lock: refuses an
 // account that already has a password, writing nothing; refuses a
-// removed-listed email; sets the email unconfirmed (the administrator
-// grant confirms it later); sets the password, not temporary; records the
+// removed-listed email; sets the email, confirmed for the cluster's first
+// account (it is an administrator from import) and unconfirmed otherwise;
+// sets the password, not temporary; records the
 // password fact. A 500 from the password write is re-checked against the
 // policy, as the reset's set_temporary does. No attempt is retried.
 func (f *FirstPassword) set(sc *jobs.StepCtx) (json.RawMessage, error) {
@@ -288,7 +292,11 @@ func (f *FirstPassword) set(sc *jobs.StepCtx) (json.RawMessage, error) {
 	case listed:
 		return nil, refuse(auth.BridgeCodeEmailListed, sentenceEmailListed)
 	}
-	if err := f.d.Users.SetEmail(sc.Ctx, sub, addr, false); err != nil {
+	row, ok, err := f.d.FirstAdmins.FirstAdmin(sc.Ctx)
+	if err != nil {
+		return nil, fail(sentenceFirstSetFailed, err, slog.LevelError, "cause", "first_admin")
+	}
+	if err := f.d.Users.SetEmail(sc.Ctx, sub, addr, ok && row.Sub == sub); err != nil {
 		if errors.Is(err, idclient.ErrConflict) {
 			return nil, refuse(auth.BridgeCodeEmailTaken, sentenceEmailTaken)
 		}

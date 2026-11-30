@@ -1,25 +1,20 @@
 package identitytest
 
-// A sign-in that adds a sign-in method and so completes a designation, with
-// the grant ending the account's identity sessions before the console
-// exchanges the return's code, against the real identity service
-// (F-994-33, bench F-321-58): inside TestConsole_AgainstPinnedKeycloak, on
-// the accounts rig, whose grant is the drain's (the observer as a sink of
-// the sign-in history drain), as main wires it. On the bench the grant
-// wins that race on its own; here the console's exchange is held until the
-// grant has ended the sessions, so the order is the bench's every run.
+// A sign-in that adds a sign-in method and so completes a designation,
+// against the real identity service (F-994-33, bench F-321-58; revised by
+// geekdojo/geekdojo-brain#1167, TC-1167-46): inside
+// TestConsole_AgainstPinnedKeycloak, on the accounts rig, whose grant is the
+// drain's (the observer as a sink of the sign-in history drain), as main
+// wires it. The grant no longer ends the account's identity sessions, so the
+// return completes in its own session, and the exchange gate that held the
+// console's exchange until the grant had ended them is gone.
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"slices"
-	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/accounts"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/auth"
@@ -27,90 +22,15 @@ import (
 	"github.com/geekdojo/rasputin-control-plane/logkit/logkittest"
 )
 
-// endGate holds the console's next code exchange, once armed with an
-// account, until the grant's EndAll for that account has returned.
-type endGate struct {
-	mu  sync.Mutex
-	sub string
-	// exchange is the channel the next exchange waits on, taken by it;
-	// ended is the same channel, closed by the account's EndAll.
-	exchange, ended chan struct{}
-	// opened is whether a held exchange went on because the sessions ended.
-	opened atomic.Bool
-}
-
-func (g *endGate) arm(sub string) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	ch := make(chan struct{})
-	g.sub, g.exchange, g.ended = sub, ch, ch
-}
-
-// wait holds the first exchange after arm until the armed account's
-// sessions have ended. Every other exchange goes straight on.
-func (g *endGate) wait(ctx context.Context) {
-	g.mu.Lock()
-	ch := g.exchange
-	g.exchange = nil
-	g.mu.Unlock()
-	if ch == nil {
-		return
-	}
-	// The bound ends a test that went wrong; it decides nothing else.
-	select {
-	case <-ch:
-		g.opened.Store(true)
-	case <-ctx.Done():
-	case <-time.After(2 * time.Minute):
-	}
-}
-
-// endedAll records that sub's online sessions were ended.
-func (g *endGate) endedAll(sub string) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.ended != nil && sub == g.sub {
-		close(g.ended)
-		g.ended = nil
-	}
-}
-
-// gateEnder is the grant's session ender, telling the gate of each EndAll
-// that succeeded.
-type gateEnder struct {
-	inner accounts.Sessions
-	gate  *endGate
-}
-
-func (e gateEnder) EndAll(ctx context.Context, sub string) error {
-	if err := e.inner.EndAll(ctx, sub); err != nil {
-		return err
-	}
-	e.gate.endedAll(sub)
-	return nil
-}
-
-func (e gateEnder) EndOffline(ctx context.Context, sub string) (int, error) {
-	return e.inner.EndOffline(ctx, sub)
-}
-
-// sessionSet reports whether g was sent a console session cookie.
-func sessionSet(g *goClient) bool {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return slices.ContainsFunc(g.sets, func(s string) bool {
-		return strings.HasPrefix(s, auth.SessionCookieName+"=") && !strings.HasPrefix(s, auth.SessionCookieName+"=;")
-	})
-}
-
-// methodRestart: an account designated administrator holding recovery
-// codes alone adds an authenticator app from its console session. Storing
-// it completes the designation, the drain's grant ends the account's
-// identity sessions, and only then is the return's code exchanged. The
-// person lands on a fresh sign-in at the home door, not the failure
-// sentence, with no console session, and signing in there with the
-// password and an authenticator code (chosen if the service offers the
-// recovery code first) mints a session holding admin.
+// methodRestart (revised by TC-1167-46): an account designated
+// administrator holding recovery codes alone adds an authenticator app from
+// its console session. Storing it completes the designation, and the
+// drain's grant gives admin and ends no identity session
+// (geekdojo/geekdojo-brain#1167), so the return's code is exchanged in the
+// same session: the person lands on the launcher with no restart and no
+// second sign-in, and its identity session is still listed. F-994-33's
+// restart stays in the code for a session something else ends; the grant
+// no longer does.
 func (r *accountsRig) methodRestart(t *testing.T) {
 	const name = "acct-restart"
 	id, pw := r.user(t, name)
@@ -125,7 +45,7 @@ func (r *accountsRig) methodRestart(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "https://"+ConsoleHost+"/api/me/sign-in-methods", nil)
 	req = req.WithContext(auth.WithPrincipal(req.Context(), p))
 	w := httptest.NewRecorder()
-	next, err := r.authSvc.PrepareMethod(w, req, auth.MethodAuthenticatorApp)
+	next, err := r.authSvc.PrepareMethod(w, req, auth.MethodAuthenticatorApp, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +59,6 @@ func (r *accountsRig) methodRestart(t *testing.T) {
 	}
 	g.jar.SetCookies(u, jar)
 
-	r.endGate.arm(id)
 	a := g.follow("https://" + ConsoleHost + next)
 	if a.pageID() != "login-login" {
 		t.Fatalf("the method's fresh sign-in reached %q (%d) %q", a.pageID(), a.status, errorText(a))
@@ -152,52 +71,25 @@ func (r *accountsRig) methodRestart(t *testing.T) {
 	otpSecret := totpSecretOf(t, a)
 	r.settle(t)
 	a = g.submit(a, "kc-totp-settings-form", map[string]string{"totp": r.otpCode(t, otpSecret), "userLabel": "Restart phone"})
-	if !r.endGate.opened.Load() {
-		t.Fatal("the console's exchange was not held until the grant ended the account's sessions")
+	if a.at == nil || a.at.Host != ConsoleHost || a.at.Path != "/login" || a.at.RawQuery != "" {
+		t.Fatalf("the return landed on %q at %v (%d) %q, want the console's launcher", a.pageID(), a.at, a.status, errorText(a))
 	}
-	if a.pageID() != "login-login" || a.at == nil || a.at.Host != r.sites.Table.Home.Host {
-		t.Fatalf("after the grant ended the session the return landed on %q at %v (%d) %q, want a fresh sign-in at the home door",
-			a.pageID(), a.at, a.status, errorText(a))
-	}
-	if a.at.Query().Get("kc_action") != "" {
-		t.Errorf("the fresh sign-in carries kc_action %q", a.at.Query().Get("kc_action"))
-	}
-	if sessionSet(g) {
-		t.Error("the lost return set a console session cookie")
-	}
-	restarts := 0
 	for _, rec := range r.apiRec.Records() {
 		if ev, _ := logkittest.Attr(rec, "event"); ev == "signin.restarted" {
-			restarts++
+			t.Error("the return was restarted")
 		}
 	}
-	if restarts != 1 {
-		t.Errorf("%d signin.restarted records, want 1", restarts)
-	}
 	r.runner.Wait()
+	r.settle(t)
 	if !slices.Contains(r.consoleRoles(t, id), string(authz.Admin)) {
 		t.Fatalf("the grant did not give admin: %v", r.consoleRoles(t, id))
 	}
-
-	r.settle(t)
-	a = g.submit(a, "kc-form-login", map[string]string{"username": name, "password": string(pw.Reveal())})
-	if !isSecondStep(a.pageID()) {
-		t.Fatalf("signing in again reached %q, want a second step", a.pageID())
+	if n := r.sessionCount(t, id); n == 0 {
+		t.Error("the grant ended the account's identity sessions")
 	}
-	// The account holds recovery codes and the new app; the service may
-	// offer either first (F-994-34), so take the app's page either way.
-	a = otpInstead(t, r.settle, g, a)
-	r.settle(t)
-	a = g.submit(a, "kc-otp-login-form", map[string]string{"otp": r.otpCode(t, otpSecret)})
-	if a.pageID() != consoleLoginPage || a.at == nil || a.at.Host != ConsoleHost || a.at.Path != "/login" || a.at.RawQuery != "" {
-		t.Fatalf("signing in again ended on %q at %v (%d) %q, want the console's launcher", a.pageID(), a.at, a.status, errorText(a))
+	// The open console's session now carries admin, refreshed, not ended.
+	pp, ok, err := r.sessions.Resolve(t.Context(), cookie)
+	if err != nil || !ok || !slices.Contains(pp.Roles, string(authz.Admin)) {
+		t.Errorf("the open console after the grant: %v %v %v, want it resolving with admin", pp.Roles, ok, err)
 	}
-	if !sessionSet(g) {
-		t.Error("signing in again set no console session cookie")
-	}
-	status, m := me(t, g.c)
-	if roles, _ := m["roles"].([]any); status != http.StatusOK || !slices.Contains(roles, any(string(authz.Admin))) {
-		t.Errorf("/api/auth/me after signing in again: %d %v, want admin", status, m)
-	}
-	r.settle(t)
 }

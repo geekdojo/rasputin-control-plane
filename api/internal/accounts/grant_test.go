@@ -13,7 +13,6 @@ import (
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/authz"
 	idclient "github.com/geekdojo/rasputin-control-plane/api/internal/identity/client"
-	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/markers"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/jobs"
 	"github.com/geekdojo/rasputin-control-plane/logkit/logkittest"
 )
@@ -27,10 +26,8 @@ type grantRig struct {
 	facts authz.AccountFacts
 	// network is the grants the account holds when the grant reads them.
 	network []string
-	// admins is the enabled administrators' count (C25).
-	admins int
-	g      *Granter
-	rec    *logkittest.Recorder
+	g       *Granter
+	rec     *logkittest.Recorder
 	// lock is the accounts lock; unlocked the calls made while no one held
 	// it.
 	lock     *sync.Mutex
@@ -64,50 +61,10 @@ func (d gDes) Clear(_ context.Context, sub string) error {
 	return nil
 }
 
-func (d gDes) Wait(_ context.Context, sub string) error {
-	if err := d.r.call("Wait"); err != nil {
-		return err
-	}
-	x := d.r.des[sub]
-	x.Reason = ReasonWaiting
-	d.r.des[sub] = x
-	return nil
-}
-
-func (d gDes) WaitMoved(_ context.Context, except string) error {
-	if err := d.r.call("WaitMoved"); err != nil {
-		return err
-	}
-	for sub, x := range d.r.des {
-		if sub != except && x.Reason == ReasonMoved {
-			x.Reason = ReasonWaiting
-			d.r.des[sub] = x
-		}
-	}
-	return nil
-}
-
-type gAdmins struct{ r *grantRig }
-
-func (a gAdmins) EnabledAdmins(context.Context) (int, error) {
-	return a.r.admins, a.r.call("EnabledAdmins")
-}
-
 type gFacts struct{ r *grantRig }
 
 func (f gFacts) Facts(context.Context, string) (authz.AccountFacts, error) {
 	return f.r.facts, f.r.fail["Facts"]
-}
-
-type gMarkers struct{ r *grantRig }
-
-func (m gMarkers) BeforePrivilege(context.Context, string) error { return m.r.call("BeforePrivilege") }
-
-type gSessions struct{ r *grantRig }
-
-func (s gSessions) EndAll(context.Context, string) error { return s.r.call("EndAll") }
-func (s gSessions) EndOffline(context.Context, string) (int, error) {
-	return 0, s.r.call("EndOffline")
 }
 
 type gRoles struct{ r *grantRig }
@@ -132,21 +89,19 @@ func (u gUsers) SetNetwork(_ context.Context, _ string, grants []string) error {
 }
 func (u gUsers) ConfirmEmail(context.Context, string) error { return u.r.call("ConfirmEmail") }
 
-type gConsole struct{ r *grantRig }
-
-func (c gConsole) EndBySub(context.Context, string) (int64, error) { return 0, c.r.call("EndBySub") }
-
 const grantSub = "designee"
 
-var complete = authz.AccountFacts{Sub: grantSub, Enabled: true, HoldsSecondStep: true, HoldsRecoveryCodes: true}
+// complete is an account with nothing pending: a password-only account
+// counts (geekdojo/geekdojo-brain#1167).
+var complete = authz.AccountFacts{Sub: grantSub, Enabled: true}
 
 func newGrantRig(t *testing.T) *grantRig {
 	t.Helper()
 	log, rec := logkittest.New()
 	r := &grantRig{log: &callLog{}, fail: map[string]error{}, rec: rec, facts: complete, lock: &sync.Mutex{},
-		des: map[string]Designation{grantSub: {Sub: grantSub, ConsoleRole: "admin", AppRole: AppAdmin, Reason: ReasonFirstAdmin}}}
-	g, err := NewGranter(GranterDeps{Designations: gDes{r}, Facts: gFacts{r}, Markers: gMarkers{r}, Sessions: gSessions{r},
-		Roles: gRoles{r}, Users: gUsers{r}, Access: gAccess{r}, Console: gConsole{r}, Admins: gAdmins{r}, Lock: r.lock, Log: log, StepTimeout: time.Minute})
+		des: map[string]Designation{grantSub: {Sub: grantSub, ConsoleRole: "admin", AppRole: AppAdmin, Reason: ReasonPrivileged}}}
+	g, err := NewGranter(GranterDeps{Designations: gDes{r}, Facts: gFacts{r}, Roles: gRoles{r}, Users: gUsers{r}, Access: gAccess{r},
+		Lock: r.lock, Log: log, StepTimeout: time.Minute})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +128,10 @@ func (r *grantRig) run(t *testing.T, createdBy string) (map[string]string, error
 	return out, nil
 }
 
-// TC-990-21: the grant's steps.
+// TC-990-21 (revised by TC-1167-05 and -32): the grant's steps. A
+// password-only account with nothing pending is complete; the grant writes
+// no marker and ends no identity or console session, and clears the
+// designation last.
 func TestGranter_TC990_21(t *testing.T) {
 	t.Run("complete: the calls in order", func(t *testing.T) {
 		r := newGrantRig(t)
@@ -181,7 +139,7 @@ func TestGranter_TC990_21(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := []string{"BeforePrivilege", "EndAll", "EndOffline", "AddConsoleRole:admin", "ConfirmEmail", "Access.Grant:admin", "EndBySub", "Clear"}
+		want := []string{"AddConsoleRole:admin", "ConfirmEmail", "Access.Grant:admin", "Clear"}
 		if got := r.log.all(); !slices.Equal(got, want) {
 			t.Errorf("calls %v, want %v", got, want)
 		}
@@ -196,16 +154,15 @@ func TestGranter_TC990_21(t *testing.T) {
 		for _, by := range []string{"", "someone-else", "admin-sub"} {
 			r := newGrantRig(t)
 			out, err := r.run(t, by)
-			if err != nil || out[StepFinish] != outcomeFinished || len(r.log.all()) != 8 {
+			if err != nil || out[StepFinish] != outcomeFinished || len(r.log.all()) != 4 {
 				t.Errorf("CreatedBy %q: %v %v %v", by, out, err, r.log.all())
 			}
 		}
 	})
 	t.Run("incomplete facts: waiting, nothing written", func(t *testing.T) {
 		for name, f := range map[string]authz.AccountFacts{
-			"codes only":       {Sub: grantSub, HoldsRecoveryCodes: true},
-			"second step only": {Sub: grantSub, HoldsSecondStep: true},
-			"action pending":   {Sub: grantSub, HoldsSecondStep: true, HoldsRecoveryCodes: true, RequiredActionPending: true},
+			"action pending":                 {Sub: grantSub, RequiredActionPending: true},
+			"action pending, setting on too": {Sub: grantSub, RequiredActionPending: true, RequireMFA: true},
 		} {
 			r := newGrantRig(t)
 			r.facts = f
@@ -221,17 +178,6 @@ func TestGranter_TC990_21(t *testing.T) {
 			}
 		}
 	})
-	t.Run("no second step at BeforePrivilege: waiting, no role", func(t *testing.T) {
-		r := newGrantRig(t)
-		r.fail["BeforePrivilege"] = markers.ErrNoSecondStep
-		out, err := r.run(t, "")
-		if err != nil || out[StepGrantRole] != outcomeWaiting || out[StepFinish] != outcomeNotNeeded {
-			t.Errorf("%v %v", out, err)
-		}
-		if got := r.log.all(); !slices.Equal(got, []string{"BeforePrivilege"}) {
-			t.Errorf("calls %v", got)
-		}
-	})
 	t.Run("not designated: nothing written", func(t *testing.T) {
 		r := newGrantRig(t)
 		r.des = map[string]Designation{}
@@ -242,7 +188,7 @@ func TestGranter_TC990_21(t *testing.T) {
 	})
 	t.Run("a failure at each step stops the job, keeps the designation, and is one WARN with no account id", func(t *testing.T) {
 		ie := &idclient.Error{Op: "admin", Path: "/admin/realms/rasputin/users/" + grantSub, Status: 503, Kind: idclient.ErrUnreachable}
-		for _, at := range []string{"Facts", "Get", "BeforePrivilege", "EndAll", "EndOffline", "AddConsoleRole:admin", "ConfirmEmail", "Access.Grant:admin", "EndBySub", "Clear"} {
+		for _, at := range []string{"Facts", "Get", "AddConsoleRole:admin", "ConfirmEmail", "Access.Grant:admin", "Clear"} {
 			r := newGrantRig(t)
 			r.fail[at] = ie
 			_, err := r.run(t, "")
@@ -296,8 +242,8 @@ func TestGranter_TC990_21(t *testing.T) {
 }
 
 // TestGrantRace_GrantStepUnderTheLock: every read and write of the grant,
-// the markers, app access, the console sessions' end and the designation's
-// clear included, runs under the accounts lock
+// app access and the designation's clear included, runs under the accounts
+// lock
 // (geekdojo/geekdojo-brain#994, F-994-31).
 func TestGrantRace_GrantStepUnderTheLock(t *testing.T) {
 	r := newGrantRig(t)
@@ -311,8 +257,8 @@ func TestGrantRace_GrantStepUnderTheLock(t *testing.T) {
 	if len(r.unlocked) != 0 {
 		t.Errorf("calls made without the lock: %v, want none", r.unlocked)
 	}
-	if calls := r.log.all(); !slices.Contains(calls, "BeforePrivilege") || !slices.Contains(calls, "Access.Grant:admin") ||
-		!slices.Contains(calls, "EndBySub") || !slices.Contains(calls, "Clear") {
+	if calls := r.log.all(); !slices.Contains(calls, "Access.Grant:admin") || !slices.Contains(calls, "SetNetwork:join,gear-admin") ||
+		!slices.Contains(calls, "Clear") {
 		t.Errorf("calls %v", r.log.all())
 	}
 }
@@ -381,7 +327,7 @@ func TestObserver_TC990_22(t *testing.T) {
 	}
 	o.SignedIn(ctx, "")
 	o.SignedIn(ctx, "not-designated")
-	r.facts = authz.AccountFacts{Sub: grantSub, HoldsRecoveryCodes: true}
+	r.facts = authz.AccountFacts{Sub: grantSub, RequiredActionPending: true}
 	o.SignedIn(ctx, grantSub)
 	if sub.count() != 2 {
 		t.Errorf("an empty sub, no designation or incomplete facts submitted (%d)", sub.count())
@@ -408,7 +354,7 @@ func TestObserver_TC990_22(t *testing.T) {
 	}
 	for i, set := range cases {
 		r.fail = map[string]error{}
-		r.des = map[string]Designation{grantSub: {Sub: grantSub, ConsoleRole: "admin", AppRole: AppAdmin, Reason: ReasonFirstAdmin}}
+		r.des = map[string]Designation{grantSub: {Sub: grantSub, ConsoleRole: "admin", AppRole: AppAdmin, Reason: ReasonPrivileged}}
 		sub.err = nil
 		set()
 		before, w := sub.count(), warns()

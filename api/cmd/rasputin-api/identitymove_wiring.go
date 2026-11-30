@@ -58,16 +58,16 @@ func (h *moveStateHolder) Repair(ctx context.Context) (move.Repair, error) {
 
 // identityMoveDeps is what the wiring takes from main.
 type identityMoveDeps struct {
-	mode         string
-	dbPath       string
-	session      *idclient.Session
-	oldUsers     *auth.Store
-	acct         accountsWiring
-	designations *accounts.Designations
-	monitor      *identitystate.Monitor
-	converger    *converge.Converger
-	ledger       *jobs.Store
-	holder       *moveStateHolder
+	mode        string
+	dbPath      string
+	session     *idclient.Session
+	oldUsers    *auth.Store
+	acct        accountsWiring
+	firstAdmins *auth.FirstAdmins
+	monitor     *identitystate.Monitor
+	converger   *converge.Converger
+	ledger      *jobs.Store
+	holder      *moveStateHolder
 	// auth is the service the bridge is installed on; runner submits the
 	// first password; signInOrigin is the home door's origin, "" while the
 	// doors are off; newCorrelationID and rand are the bridge's (#1005).
@@ -115,7 +115,7 @@ func identityMoveWiring(ctx context.Context, d identityMoveDeps) (identityMove, 
 		return identityMove{}, nil
 	}
 	if d.dbPath == "" || d.session == nil || d.oldUsers == nil || d.acct.users == nil || d.acct.lock == nil || d.acct.facts == nil ||
-		d.acct.removed == nil || d.acct.checker == nil || d.designations == nil || d.monitor == nil || d.converger == nil || d.ledger == nil ||
+		d.acct.removed == nil || d.acct.checker == nil || d.firstAdmins == nil || d.acct.signIn.firstAdmin == nil || d.monitor == nil || d.converger == nil || d.ledger == nil ||
 		d.holder == nil || d.auth == nil || d.runner == nil || d.newCorrelationID == nil || d.rand == nil || d.now == nil || d.log == nil {
 		return identityMove{}, errors.New("identity move: a collaborator is nil under keycloak")
 	}
@@ -137,7 +137,7 @@ func buildMove(d identityMoveDeps, store *move.Store) (identityMove, error) {
 		return identityMove{}, fmt.Errorf("identity move: %w", err)
 	}
 	mover, err := move.New(move.Deps{
-		Admin: d.session, OldUsers: d.oldUsers, Persons: d.acct.users, Designations: d.designations,
+		Admin: d.session, OldUsers: d.oldUsers, Persons: d.acct.users, FirstAdmins: d.firstAdmins, Giver: d.acct.signIn.firstAdmin,
 		Facts: d.acct.facts, Removed: d.acct.removed, Ready: d.monitor, Records: store, Lock: d.acct.lock,
 		Realm: identityRealm, Now: d.now, Log: d.log, StepTimeout: identityRealmStepTimeout,
 	})
@@ -171,13 +171,13 @@ func installBridge(d identityMoveDeps, store *move.Store, state *move.State) (*j
 		d.log.Info("The move's bridge is off: the sign-in doors are off.", "component", "identity.move", "event", "bridge.off")
 		return nil, nil
 	}
-	accts, err := move.NewAccounts(store, state, d.oldUsers, d.designations)
+	accts, err := move.NewAccounts(store, state, d.oldUsers, d.firstAdmins)
 	if err != nil {
 		return nil, fmt.Errorf("identity move: %w", err)
 	}
 	fp, err := accounts.NewFirstPassword(accounts.FirstPasswordDeps{
 		Users: d.acct.users, Checker: d.acct.checker, Removed: d.acct.removed, Facts: store, Runner: d.runner,
-		Passwords: accounts.NewHeld(), Emails: accounts.NewHeld(), Lock: d.acct.lock, Log: d.log, StepTimeout: identityRealmStepTimeout,
+		Passwords: accounts.NewHeld(), Emails: accounts.NewHeld(), FirstAdmins: d.firstAdmins, Lock: d.acct.lock, Log: d.log, StepTimeout: identityRealmStepTimeout,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("identity move: %w", err)

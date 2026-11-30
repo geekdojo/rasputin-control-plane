@@ -39,8 +39,6 @@ func (f *authFixture) claimed(t *testing.T) []string {
 	return out
 }
 
-func (f *authFixture) designated(t *testing.T) int { return f.countRows(t, "test_designations") }
-
 // TC-990-02: C03's predicate, both clauses in one statement: empty tables
 // are first run; a first_admin row, a users row or both are not; either
 // table unreadable is (false, err), never first run.
@@ -96,8 +94,8 @@ func TestComplete_TC990_02_FirstRunUnreadable(t *testing.T) {
 	if sessionFrom(w) == nil || w.Header().Get("Location") != "/login" {
 		t.Fatalf("no session minted: %d %s", w.Code, w.Header().Get("Location"))
 	}
-	if len(r.f.claimed(t)) != 0 || r.f.designated(t) != 0 || r.claimer.calls != 0 {
-		t.Errorf("claimed %v, designated %d, Earliest called %d times", r.f.claimed(t), r.f.designated(t), r.claimer.calls)
+	if len(r.f.claimed(t)) != 0 || len(r.giver.gave()) != 0 || r.claimer.calls != 0 {
+		t.Errorf("claimed %v, gave %v, Earliest called %d times", r.f.claimed(t), r.giver.gave(), r.claimer.calls)
 	}
 	if recs := r.events("firstrun.unreadable"); len(recs) != 1 || recs[0].Level != slog.LevelWarn {
 		t.Errorf("firstrun.unreadable records: %v", recs)
@@ -141,11 +139,11 @@ func TestOpenStore_TC990_31_Upgrade(t *testing.T) {
 	}
 }
 
-// TC-990-07: first run held when the callback read it, then the users
-// table can't be read inside the claim's transaction: nothing commits (no
-// claim, no designation, no session), and the callback answers 500 with
-// ERROR signin.store_failed.
-func TestCreateWithClaim_TC990_07_UsersUnreadableAbortsAll(t *testing.T) {
+// TC-990-07 (run against Claim, TC-1167-13): first run held when the
+// callback read it, then the users table can't be read inside the claim's
+// transaction: nothing commits (no claim, no give, no session), and the
+// callback answers 500 with ERROR signin.store_failed.
+func TestClaim_TC990_07_UsersUnreadableAbortsAll(t *testing.T) {
 	r := newSigninRig(t)
 	r.first.set(true, nil)
 	r.f.exec(t, `DROP TABLE users`)
@@ -153,21 +151,11 @@ func TestCreateWithClaim_TC990_07_UsersUnreadableAbortsAll(t *testing.T) {
 	if w.Code != http.StatusInternalServerError || sessionFrom(w) != nil {
 		t.Errorf("callback answered %d with session %v, want 500 and none", w.Code, sessionFrom(w))
 	}
-	if len(r.f.claimed(t)) != 0 || r.f.designated(t) != 0 || r.f.countRows(t, "console_sessions") != 0 {
-		t.Errorf("claim %v, designations %d, sessions %d: want none", r.f.claimed(t), r.f.designated(t), r.f.countRows(t, "console_sessions"))
+	if len(r.f.claimed(t)) != 0 || len(r.giver.gave()) != 0 || r.f.countRows(t, "console_sessions") != 0 {
+		t.Errorf("claim %v, gave %v, sessions %d: want none", r.f.claimed(t), r.giver.gave(), r.f.countRows(t, "console_sessions"))
 	}
 	if recs := r.events("signin.store_failed"); len(recs) != 1 || recs[0].Level != slog.LevelError {
 		t.Errorf("signin.store_failed records: %v", recs)
-	}
-	// A designation that fails rolls the claim and the session back too.
-	r2 := newSigninRig(t)
-	r2.first.set(true, nil)
-	r2.f.des.err = errTest
-	if w := r2.signIn(t, nil); w.Code != http.StatusInternalServerError {
-		t.Errorf("a failed designation answered %d", w.Code)
-	}
-	if len(r2.f.claimed(t)) != 0 || r2.f.countRows(t, "console_sessions") != 0 {
-		t.Error("a failed designation left a claim or a session")
 	}
 }
 
@@ -183,8 +171,10 @@ func TestComplete_TC990_09_ClaimRules(t *testing.T) {
 		if got := r.f.claimed(t); !slices.Equal(got, []string{"sub-earliest"}) {
 			t.Errorf("first_admin %v, want Earliest's person, not %s", got, rigSub)
 		}
-		if r.f.designated(t) != 1 {
-			t.Errorf("%d designations, want 1", r.f.designated(t))
+		// TC-1167-07: the claim names another account, so the signer is
+		// given nothing.
+		if len(r.giver.gave()) != 0 {
+			t.Errorf("gave %v, want nobody: the row names another account", r.giver.gave())
 		}
 		recs := r.events("firstrun.claimed")
 		if len(recs) != 1 || recs[0].Level != slog.LevelInfo {
@@ -215,7 +205,7 @@ func TestComplete_TC990_09_ClaimRules(t *testing.T) {
 		if sessionFrom(w) == nil {
 			t.Fatal("no session")
 		}
-		if len(r.f.claimed(t)) != 0 || r.f.designated(t) != 0 {
+		if len(r.f.claimed(t)) != 0 || len(r.giver.gave()) != 0 {
 			t.Error("an Earliest error claimed")
 		}
 		recs := r.events("firstrun.claim_aborted")
@@ -333,13 +323,13 @@ func TestNewSignIn_TC990_09_RefusesMissingClaimDeps(t *testing.T) {
 	}
 }
 
-// CreateWithClaim refuses a claim with no subject and a session with none.
-func TestCreateWithClaim_RefusesEmpty(t *testing.T) {
+// Claim refuses a claim with no subject, and Create a session with none.
+func TestClaim_RefusesEmpty(t *testing.T) {
 	f := newAuthFixture(t)
-	if _, _, err := f.sessions.CreateWithClaim(f.ctx, Principal{Sub: "a", Session: SessionRef{SID: "s"}}, &Claim{}); err == nil {
+	if _, err := f.sessions.Claim(f.ctx, ""); err == nil {
 		t.Error("an empty claim was accepted")
 	}
-	if _, _, err := f.sessions.CreateWithClaim(f.ctx, Principal{}, nil); err == nil {
+	if _, err := f.sessions.Create(f.ctx, Principal{}); err == nil {
 		t.Error("a session with no subject was accepted")
 	}
 }

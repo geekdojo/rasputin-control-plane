@@ -24,10 +24,10 @@ const (
 
 // AdminOnlyAttributes are the user attributes only an administrator sees or
 // edits, by name, with whether each holds more than one value: the app role,
-// the network grants, the confirmed email and the five markers. The flows'
-// conditions read them.
+// the network grants, the confirmed email, the require-a-second-step setting
+// and the five markers. The flows' conditions read them.
 var AdminOnlyAttributes = map[string]bool{
-	attrAppRole: false, attrNetwork: true, AttrConfirmedEmail: false,
+	attrAppRole: false, attrNetwork: true, AttrConfirmedEmail: false, AttrRequireMFA: false,
 	MarkerWebAuthnHome: false, MarkerWebAuthnApp: false,
 	MarkerSecondStepHome: false, MarkerSecondStepApp: false, MarkerSecondStepAny: false,
 }
@@ -37,6 +37,12 @@ var AdminOnlyAttributes = map[string]bool{
 // client scope gives app tokens as email. The profile's own email is never
 // given to apps.
 const AttrConfirmedEmail = "rasputin_email"
+
+// AttrRequireMFA is the per-account "require a second step" setting
+// (geekdojo/geekdojo-brain#1167): "true" while on, absent while off. Only
+// the person's own accounts.set_require_mfa job writes it, and being
+// admin-only, no one removes it from the account console.
+const AttrRequireMFA = "rasputin_require_mfa"
 
 // ProfileDiff is one owned part of the user profile that differs.
 type ProfileDiff struct {

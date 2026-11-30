@@ -19,7 +19,7 @@ const (
 	codeUnknownMethod = "unknown_method"
 	codeClockNotSet   = "clock_not_set"
 
-	msgInvalidMethodBody = "The request body must be a JSON object with one string field, method."
+	msgInvalidMethodBody = "The request body must be a JSON object with a string field, method, and optionally a true or false field, requireMFA."
 	msgUnknownMethod     = "Choose a passkey, a security key, an authenticator app or recovery codes."
 	msgClockNotSet       = "Authenticator apps can be added once Rasputin's clock is set. Add a passkey or security key now, or try again later."
 	msgMethodNotReady    = "The sign-in service isn't ready, so nothing was started. Try again."
@@ -29,11 +29,15 @@ const (
 )
 
 // POST /api/me/sign-in-methods
-// Body: {"method": "passkey"|"security_key"|"authenticator_app"|"recovery_codes"}.
-// Answers 200 {"next": "/api/auth/signin?action=…"}.
+// Body: {"method": "passkey"|"security_key"|"authenticator_app"|"recovery_codes", "requireMFA": bool?}.
+// Answers 200 {"next": "/api/auth/signin?action=…"}. With requireMFA, the
+// setup also turns on "require a second step" at its successful end
+// (geekdojo/geekdojo-brain#1167); recovery codes asked for by an account
+// holding no second step answer 409 setup_needed.
 func (s *Server) handleAddSignInMethod(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Method *string `json:"method"`
+		Method     *string `json:"method"`
+		RequireMFA *bool   `json:"requireMFA"`
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, methodBodyLimit))
 	dec.DisallowUnknownFields()
@@ -48,10 +52,14 @@ func (s *Server) handleAddSignInMethod(w http.ResponseWriter, r *http.Request) {
 		s.writeCodedError(w, r, http.StatusBadRequest, codeUnknownMethod, msgUnknownMethod, slog.String("cause", "unknown_method"))
 		return
 	}
-	next, err := s.auth.PrepareMethod(w, r, m)
+	requireMFA := req.RequireMFA != nil && *req.RequireMFA
+	next, err := s.auth.PrepareMethod(w, r, m, requireMFA)
+	setup, needs := auth.IsSetupNeeded(err)
 	switch {
 	case err == nil:
 		writeJSON(w, http.StatusOK, map[string]string{"next": next})
+	case needs:
+		s.writeSetupNeeded(w, r, setup.Setup)
 	case errors.Is(err, auth.ErrClockNotSet):
 		s.writeCodedError(w, r, http.StatusConflict, codeClockNotSet, msgClockNotSet, slog.String("cause", "authenticator_app"))
 	default:

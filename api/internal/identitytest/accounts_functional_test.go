@@ -70,9 +70,8 @@ func newAccountsRig(t *testing.T, c *consoleRig) *accountsRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ender := sessions.Ender{Admin: r.session}
 	fresh := accounts.NewFresh()
-	changes, err := accounts.NewChanges(accounts.ChangesDeps{Guard: r.guard, Users: r.users, Access: r.access, Sessions: ender,
+	changes, err := accounts.NewChanges(accounts.ChangesDeps{Guard: r.guard, Users: r.users, Access: r.access,
 		Markers: mw, Designations: r.designations, Facts: r.ra, Revoker: r.rev, Removed: r.removed, Held: r.held, Fresh: fresh,
 		Lock: r.lock, Log: log, StepTimeout: 2 * time.Minute})
 	if err != nil {
@@ -82,10 +81,20 @@ func newAccountsRig(t *testing.T, c *consoleRig) *accountsRig {
 		r.runner.Register(wf)
 	}
 	r.definitions(t, changes)
-	// The grant's ender tells the exchange gate of each EndAll (F-994-33).
-	grantEnder := gateEnder{inner: ender, gate: c.endGate}
-	granter, err := accounts.NewGranter(accounts.GranterDeps{Designations: r.designations, Facts: r.ra, Markers: mw, Sessions: grantEnder,
-		Roles: r.users, Users: r.users, Access: r.access, Console: r.sessions, Admins: r.ra, Lock: r.race.lock, Log: log, StepTimeout: 2 * time.Minute})
+	// The grant's app-access write reads the account through the race gate
+	// (grantRace), under the lock it holds.
+	gatedUsers, err := accounts.NewUsers(accounts.UsersDeps{Admin: gatedAdmin{inner: r.session, gate: r.race}, Realm: baselineRealm,
+		ConsoleClient: baselineConsole})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gatedAccess, err := accounts.NewAccess(accounts.AccessDeps{Users: gatedUsers, Sessions: sessions.Ender{Admin: r.session},
+		Facts: r.removed.Facts(), Lock: r.race.lock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	granter, err := accounts.NewGranter(accounts.GranterDeps{Designations: r.designations, Facts: r.ra, Roles: r.users, Users: r.users,
+		Access: gatedAccess, Lock: r.race.lock, Log: log, StepTimeout: 2 * time.Minute})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +103,8 @@ func newAccountsRig(t *testing.T, c *consoleRig) *accountsRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.requests, err = accounts.NewRequests(accounts.RequestsDeps{Authorizer: kp, Runner: r.runner, Held: r.held, Facts: r.ra, Log: log}); err != nil {
+	if r.requests, err = accounts.NewRequests(accounts.RequestsDeps{Authorizer: kp, Runner: r.runner, Held: r.held, Facts: r.ra,
+		Credentials: r.users, Clock: c.clock, Log: log}); err != nil {
 		t.Fatal(err)
 	}
 	action, err := accounts.NewFreshAction(r.runner, fresh)
@@ -102,6 +112,17 @@ func newAccountsRig(t *testing.T, c *consoleRig) *accountsRig {
 		t.Fatal(err)
 	}
 	c.fresh.set(action)
+	// The require-a-second-step setup's codes action and turn-on, as main
+	// wires them (geekdojo/geekdojo-brain#1167).
+	codes, err := accounts.NewCodesSetup(r.users, r.race.lock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireMFA, err := accounts.NewRequireMFA(action)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.mfa.setSetup(codes, requireMFA)
 	observer, err := accounts.NewObserver(accounts.ObserverDeps{Designations: r.designations, Facts: r.ra, Runner: r.runner, Log: log})
 	if err != nil {
 		t.Fatal(err)
@@ -315,55 +336,57 @@ func spec(fields ...string) string {
 	return b.String()
 }
 
-// TC-994-36: C29 end to end. An administrator's set_roles operator for a
-// password-only account, through the fresh sign-in, is a designation and
-// gives no role; once the account holds an authenticator app and codes and
-// signs in, it holds operator and its console session carries it.
+// TC-994-36 (revised by TC-1167-36): an administrator's set_roles admin
+// and grant_access admin for a password-only account with nothing pending,
+// each through the fresh sign-in, apply in their own jobs with no
+// designation, and the account's next password-only sign-in reaches the
+// console as administrator.
 func (r *accountsRig) tc36(t *testing.T) {
 	const name = "acct-c29"
 	id, pw := r.user(t, name)
-	_, pending, err := r.ask(t, r.actor, accounts.KindSetRoles, spec("accountId", id, "role", "operator"), "")
+	_, pending, err := r.ask(t, r.actor, accounts.KindSetRoles, spec("accountId", id, "role", "admin"), "")
 	if err != nil || pending == nil {
-		t.Fatalf("set_roles operator did not ask for a fresh sign-in: %v", err)
+		t.Fatalf("set_roles admin did not ask for a fresh sign-in: %v", err)
 	}
 	j := r.freshSignIn(t, r.cookie, pending, accounts.KindSetRoles, r.actor.Name, r.actorPw, r.actorOTP)
-	x, ok, err := r.designations.Get(t.Context(), id)
-	if j.Status != jobs.StatusSucceeded || err != nil || !ok || x.ConsoleRole != "operator" || slices.Contains(r.consoleRoles(t, id), "operator") {
-		t.Fatalf("job %s %q, designation %+v %v, roles %v", j.Status, j.Error, x, ok, r.consoleRoles(t, id))
+	_, designated, _ := r.designations.Get(t.Context(), id)
+	if j.Status != jobs.StatusSucceeded || designated || !slices.Contains(r.consoleRoles(t, id), "admin") {
+		t.Fatalf("set_roles admin: job %s %q, designated %v, roles %v", j.Status, j.Error, designated, r.consoleRoles(t, id))
 	}
-	_, otp := r.enrol(t, id, name, pw, true)
-	r.consoleSignIn(t, name, pw, otp)
-	r.runner.Wait()
-	r.settle(t)
-	if !slices.Contains(r.consoleRoles(t, id), "operator") {
-		t.Fatalf("after setup and a sign-in the account holds %v", r.consoleRoles(t, id))
+	_, pending, err = r.ask(t, r.actor, accounts.KindGrantAccess, spec("accountId", id, "level", "admin"), "")
+	if err != nil || pending == nil {
+		t.Fatalf("grant_access admin did not ask for a fresh sign-in: %v", err)
 	}
-	if _, ok, _ := r.designations.Get(t.Context(), id); ok {
-		t.Error("the designation was not cleared")
+	j = r.freshSignIn(t, r.cookie, pending, accounts.KindGrantAccess, r.actor.Name, r.actorPw, r.actorOTP)
+	p, err := r.users.Read(t.Context(), id)
+	if _, designated, _ = r.designations.Get(t.Context(), id); j.Status != jobs.StatusSucceeded || designated || err != nil || p.AppRole != accounts.AppAdmin {
+		t.Fatalf("grant_access admin: job %s %q, designated %v, app %q (%v)", j.Status, j.Error, designated, p.AppRole, err)
 	}
-	g, _ := r.consoleSignIn(t, name, pw, otp)
+	g, asked := r.consoleSignIn(t, name, pw, "")
 	status, m := me(t, g.c)
 	roles, _ := m["roles"].([]any)
-	if status != http.StatusOK || !slices.Contains(roles, any("operator")) {
-		t.Errorf("/api/auth/me: %d %v", status, m)
+	if asked || status != http.StatusOK || !slices.Contains(roles, any("admin")) {
+		t.Errorf("the next password-only sign-in: asked %v, /api/auth/me %d %v", asked, status, m)
 	}
 }
 
-// TC-994-37: no privileged account removes its recovery codes or its only
-// second step, each through a fresh sign-in; an unprivileged account
-// removes its authenticator app, which is gone (T273), and its next
-// password sign-in at the home door asks for no code.
+// TC-994-37 (revised by TC-1167-40): an account that requires a second
+// step removes neither its recovery codes nor its only second step, each
+// through a fresh sign-in; a privileged account without the setting
+// removes its only second step and signs in with its password alone; an
+// unprivileged account removes its authenticator app, which is gone (T273),
+// and its next password sign-in at the home door asks for no code.
 func (r *accountsRig) tc37(t *testing.T) {
 	const name = "acct-op"
 	id, pw := r.user(t, name)
 	_, otp := r.enrol(t, id, name, pw, true)
-	r.grantRole(t, id, "operator")
-	r.setAttrs(t, id, map[string][]string{flows.MarkerSecondStepHome: {"true"}, flows.MarkerSecondStepApp: {"true"}, flows.MarkerSecondStepAny: {"true"}})
-	p, cookie := r.self(t, id, name, "sid-acct-op", "operator")
+	r.setAttrs(t, id, map[string][]string{flows.AttrRequireMFA: {"true"}, flows.MarkerSecondStepHome: {"true"},
+		flows.MarkerSecondStepApp: {"true"}, flows.MarkerSecondStepAny: {"true"}})
+	p, cookie := r.self(t, id, name, "sid-acct-op")
 	before := len(r.creds(t, id))
 	for _, c := range []struct{ typ, sentence string }{
-		{"recovery-authn-codes", "An account with a privileged role keeps its recovery codes, so they weren't removed."},
-		{"otp", "An account with a privileged role keeps at least one passkey, security key or authenticator app, so this one wasn't removed."},
+		{"recovery-authn-codes", "This account requires a second step, so it keeps its recovery codes. Turn that setting off first to remove them."},
+		{"otp", "This account requires a second step, so it keeps at least one passkey, security key or authenticator app. Turn that setting off first to remove this one."},
 	} {
 		_, pending, err := r.ask(t, p, accounts.KindRemoveCredential, spec("accountId", id, "credentialId", r.credID(t, id, c.typ)), "")
 		if err != nil || pending == nil {
@@ -377,13 +400,34 @@ func (r *accountsRig) tc37(t *testing.T) {
 		t.Errorf("the credential list went from %d to %d", before, n)
 	}
 
+	// TC-1167-40: an operator without the setting removes its only second
+	// step and signs in with its password alone.
+	const op = "acct-op-free"
+	oid, opw := r.user(t, op)
+	_, ootp := r.enrol(t, oid, op, opw, true)
+	r.grantRole(t, oid, "operator")
+	r.setAttrs(t, oid, map[string][]string{flows.MarkerSecondStepHome: {"true"}, flows.MarkerSecondStepApp: {"true"}, flows.MarkerSecondStepAny: {"true"}})
+	op2, ocookie := r.self(t, oid, op, "sid-acct-op-free", "operator")
+	_, pending, err := r.ask(t, op2, accounts.KindRemoveCredential, spec("accountId", oid, "credentialId", r.credID(t, oid, "otp")), "")
+	if err != nil || pending == nil {
+		t.Fatalf("the operator: no fresh sign-in asked for: %v", err)
+	}
+	if j := r.freshSignIn(t, ocookie, pending, accounts.KindRemoveCredential, op, opw, ootp); j.Status != jobs.StatusSucceeded {
+		t.Fatalf("the operator's removal: job %s %q", j.Status, j.Error)
+	}
+	if g, asked := r.consoleSignIn(t, op, opw, ""); asked {
+		t.Error("the operator's next password sign-in asked for a code")
+	} else if status, m := me(t, g.c); status != http.StatusOK || !slices.Contains(rolesOf(m), any("operator")) {
+		t.Errorf("the operator's password-only console: %d %v", status, m)
+	}
+
 	const plain = "acct-plain"
 	pid, ppw := r.household(t, plain)
 	_, potp := r.enrol(t, pid, plain, ppw, true)
 	r.setAttrs(t, pid, map[string][]string{flows.MarkerSecondStepHome: {"true"}, flows.MarkerSecondStepApp: {"true"}, flows.MarkerSecondStepAny: {"true"}})
 	pp, pcookie := r.self(t, pid, plain, "sid-acct-plain")
 	app := r.credID(t, pid, "otp")
-	_, pending, err := r.ask(t, pp, accounts.KindRemoveCredential, spec("accountId", pid, "credentialId", app), "")
+	_, pending, err = r.ask(t, pp, accounts.KindRemoveCredential, spec("accountId", pid, "credentialId", app), "")
 	if err != nil || pending == nil {
 		t.Fatalf("the control: no fresh sign-in asked for: %v", err)
 	}
@@ -492,7 +536,8 @@ func (r *accountsRig) appClaims(t *testing.T, name string, pw secret.Value) (map
 
 // TC-994-39: C24 and TS-21. Without a fresh sign-in, set_roles admin and
 // remove_second_steps submit nothing, and through POST /api/jobs fail at
-// their first step; following next through a fresh sign-in applies both.
+// their first step; following next through a fresh sign-in applies both,
+// and the administrator keeps its role (TC-1167-40).
 func (r *accountsRig) tc39(t *testing.T) {
 	const name = "acct-c24"
 	id, pw := r.user(t, name)
@@ -544,9 +589,14 @@ func (r *accountsRig) tc39(t *testing.T) {
 			t.Errorf("a second step is left: %s", c.Type)
 		}
 	}
-	x, _, _ := r.designations.Get(t.Context(), id)
-	if j.Status != jobs.StatusSucceeded || slices.Contains(r.consoleRoles(t, id), "admin") || x.ConsoleRole != "admin" || x.Reason != accounts.ReasonReset {
-		t.Errorf("remove_second_steps: %s %q, roles %v, designation %+v", j.Status, j.Error, r.consoleRoles(t, id), x)
+	// TC-1167-40: the target keeps console admin, gets no designation, and
+	// its next password-only sign-in reaches the console.
+	_, designated, _ := r.designations.Get(t.Context(), id)
+	if j.Status != jobs.StatusSucceeded || !slices.Contains(r.consoleRoles(t, id), "admin") || designated {
+		t.Errorf("remove_second_steps: %s %q, roles %v, designated %v", j.Status, j.Error, r.consoleRoles(t, id), designated)
+	}
+	if _, asked := r.consoleSignIn(t, name, pw, ""); asked {
+		t.Error("after its second steps were removed, the administrator's password sign-in asked for a code")
 	}
 }
 
@@ -671,10 +721,14 @@ func (r *accountsRig) sessionIDs(t *testing.T, id string) []string {
 }
 
 // TC-994-41: an app-only designation completes at an app-door sign-in with
-// no console sign-in in between (F-994-01).
+// no console sign-in in between (F-994-01). The account starts with its
+// recovery codes pending, so the grant is a designation: since
+// geekdojo/geekdojo-brain#1167 a grant waits only on a pending required
+// action, and one to an account with nothing pending applies at once
+// (TC-994-36).
 func (r *accountsRig) tc41(t *testing.T) {
 	const name = "acct-appadm"
-	id, pw := r.user(t, name)
+	id, pw := r.user(t, name, flows.ActionRecoveryCodes)
 	_, pending, err := r.ask(t, r.actor, accounts.KindGrantAccess, spec("accountId", id, "level", "admin"), "")
 	if err != nil || pending == nil {
 		t.Fatalf("grant_access admin: %v", err)
@@ -709,8 +763,8 @@ func (r *accountsRig) tc41(t *testing.T) {
 // accountsCases runs Identity 4.12's CI cases on the console rig.
 func accountsCases(t *testing.T, c *consoleRig) {
 	r := newAccountsRig(t, c)
-	t.Run("TC-994-36 C29 end to end", r.tc36)
-	t.Run("TC-994-37 privileged accounts keep their codes and last second step", r.tc37)
+	t.Run("TC-994-36 TC-1167-36 privileged grants apply at once", r.tc36)
+	t.Run("TC-994-37 TC-1167-40 keep-last follows the setting, not privilege", r.tc37)
 	t.Run("TC-994-38 T274 only a confirmed email reaches apps", r.tc38)
 	t.Run("TC-994-39 C24 TS-21 privileged changes need a fresh sign-in", r.tc39)
 	t.Run("TC-994-40 T270 to T275", r.tc40)
@@ -718,5 +772,11 @@ func accountsCases(t *testing.T, c *consoleRig) {
 	t.Run("TC-994-44 a defined claim is admin-only", r.tc44)
 	t.Run("T279 T280 group definitions and membership", r.groups)
 	t.Run("GrantRace two overlapping grants for one account", r.grantRace)
-	t.Run("F-994-33 a method's sign-in whose session the grant ended signs in again", r.methodRestart)
+	t.Run("F-994-33 TC-1167-46 a method's sign-in that completes a designation ends no session", r.methodRestart)
+}
+
+// rolesOf is a /api/auth/me body's roles.
+func rolesOf(m map[string]any) []any {
+	roles, _ := m["roles"].([]any)
+	return roles
 }

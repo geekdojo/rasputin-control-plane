@@ -249,7 +249,11 @@ func (rp *repairs) consoleClientID() string {
 }
 
 // tc54Reset is TC-321-54: the fixture administrator can no longer sign in;
-// a repair session lists it, confirms it by name, and resets it.
+// a repair session lists it, confirms it by name, and resets it. Since
+// geekdojo/geekdojo-brain#1167 an administrator's password alone signs in,
+// so the lock-out is the one the require-a-second-step deny names: the
+// setting on, and no second step left (SentenceRequireMFA points a sole
+// administrator to the repair code).
 func (rp *repairs) tc54Reset() {
 	t := rp.t
 	// The fixture holds app admin, so TC-321-55 proves the reset lowers it
@@ -268,6 +272,20 @@ func (rp *repairs) tc54Reset() {
 		if _, err := rp.admin.Admin(rp.ctx, http.MethodDelete, realmPath("/users/"+a.id+"/credentials/"+c.ID), nil, nil); err != nil {
 			t.Fatalf("delete the fixture's %s: %v", c.Type, err)
 		}
+	}
+	userPath := realmPath("/users/" + a.id)
+	var rep map[string]any
+	if _, err := rp.admin.Admin(rp.ctx, http.MethodGet, userPath, nil, &rep); err != nil {
+		t.Fatal(err)
+	}
+	attrs, _ := rep["attributes"].(map[string]any)
+	if attrs == nil {
+		attrs = map[string]any{}
+	}
+	attrs[flows.AttrRequireMFA] = []string{"true"}
+	rep["attributes"] = attrs
+	if _, err := rp.admin.Admin(rp.ctx, http.MethodPut, userPath, rep, nil); err != nil {
+		t.Fatalf("turn on the fixture's require-a-second-step setting: %v", err)
 	}
 	// With no Steps, any page after the password is an error: the sign-in
 	// must not be offered a way to set up a second step on its own.
@@ -540,9 +558,11 @@ func (rp *repairs) tc59BroughtBack(removed string) {
 		if len(creds) != 0 {
 			t.Errorf("TC-321-59: %s holds %d credentials", name, len(creds))
 		}
-		var reason string
-		if err := rp.rdb().QueryRowContext(rp.ctx, `SELECT reason FROM designations WHERE sub = ?`, rp.opID(name)).Scan(&reason); err != nil || reason != "moved" {
-			t.Errorf("TC-321-59: %s designation %q (%v)", name, reason, err)
+		// geekdojo/geekdojo-brain#1167: the move designates nobody. The
+		// first account (the removed operator here) is the only one given a
+		// role, so those brought back hold none.
+		if n := rp.count(`SELECT COUNT(*) FROM designations WHERE sub = ?`, rp.opID(name)); n != 0 {
+			t.Errorf("TC-321-59: %s has %d designation rows, want none", name, n)
 		}
 	}
 	if rp.blankAlert() {

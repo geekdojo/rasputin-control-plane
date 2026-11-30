@@ -59,11 +59,12 @@ func TestTC994_07_OwnAccount(t *testing.T) {
 }
 
 // TC-994-08: the only enabled administrator can't lose admin by a role
-// change, a disable, a delete or removing the second steps; app access and
-// network changes are not last-administrator changes.
+// change, a disable or a delete; app access and network changes are not
+// last-administrator changes, and since #1167 (TC-1167-31) neither is
+// removing the second steps, which keeps the role.
 func TestTC994_08_LastAdmin(t *testing.T) {
 	one := 1
-	for _, ch := range []RoleChange{{Op: OpSetRole, Role: "operator"}, {Op: OpDisable}, {Op: OpDelete}, {Op: OpRemoveSecondSteps}} {
+	for _, ch := range []RoleChange{{Op: OpSetRole, Role: "operator"}, {Op: OpDisable}, {Op: OpDelete}} {
 		f := newFake(complete("a", "admin"), complete("t", "admin"))
 		f.admins = &one
 		ch.Target, ch.Fresh = "t", true
@@ -208,15 +209,16 @@ func TestTC994_11_RaisesPrivilege(t *testing.T) {
 	}
 }
 
-// TC-994-11 (designation): a raise of app access or the network to an
-// account that is not complete is a designation, with Raises.
+// TC-994-11 (designation; revised by TC-1167-31): a raise of app access or
+// the network to an account with a required action pending is a
+// designation, with Raises.
 func TestTC994_11_RaiseDesignates(t *testing.T) {
 	for _, ch := range []RoleChange{
 		{Op: OpSetAppAccess, AppRole: AppRoleAdmin},
 		{Op: OpSetNetwork, Network: []string{NetworkGearAdmin}},
 		{Op: OpSetRole, Role: "operator"},
 	} {
-		f := newFake(complete("a", "admin"), AccountFacts{Sub: "t", Username: "maya", Enabled: true})
+		f := newFake(complete("a", "admin"), AccountFacts{Sub: "t", Username: "maya", Enabled: true, RequiredActionPending: true})
 		ch.Target, ch.Fresh = "t", true
 		var rec recorder
 		d, err := guard(t, f).Change(t.Context(), "a", ch, rec.apply)

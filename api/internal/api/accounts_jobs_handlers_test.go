@@ -46,7 +46,7 @@ func (s *submitted) SubmitFor(_ context.Context, by authz.Submitter, kind string
 type targetFacts struct{ err error }
 
 func (f targetFacts) Facts(_ context.Context, sub string) (authz.AccountFacts, error) {
-	return authz.AccountFacts{Sub: sub, Roles: []string{"viewer"}, Enabled: true, HoldsSecondStep: true, HoldsRecoveryCodes: true}, f.err
+	return authz.AccountFacts{Sub: sub, Roles: []string{"viewer"}, Enabled: true}, f.err
 }
 
 func accountJobsRoute(t *testing.T, signIn bool) (*apiFixture, *submitted) {
@@ -64,6 +64,7 @@ func accountJobsRoute(t *testing.T, signIn bool) (*apiFixture, *submitted) {
 		si, err := auth.NewSignIn(auth.SignInDeps{Door: table.Home, ConsoleHost: "ci.local", ClientID: flows.ConsoleClient, Realm: "rasputin",
 			Exchanger: unusedExchange{}, Verifier: unusedTokens{}, Ender: unusedEnder{}, Ready: readyNow{}, Sessions: f.sessions,
 			FirstRun: f.authSvc, Claimer: unusedClaimer{}, Observer: unusedObserver{},
+			FirstAdmins: unusedFirstAdmins{}, FirstAdmin: unusedGive{}, Setup: &fakeSetup{}, CodesSetup: &fakeCodes{}, RequireMFA: unusedRequire{},
 			Actions: actions, Clock: syncedClock{}, Now: time.Now, Rand: rand.Reader, Log: slog.New(slog.DiscardHandler)})
 		if err != nil {
 			t.Fatal(err)
@@ -76,7 +77,7 @@ func accountJobsRoute(t *testing.T, signIn bool) (*apiFixture, *submitted) {
 	}
 	sub := &submitted{}
 	rq, err := accounts.NewRequests(accounts.RequestsDeps{Authorizer: kp, Runner: sub, Held: accounts.NewHeld(), Facts: targetFacts{},
-		Log: slog.New(slog.DiscardHandler)})
+		Credentials: allCreds{}, Clock: syncedClock{}, Log: slog.New(slog.DiscardHandler)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,6 +194,7 @@ func TestAccountJobs_TC994_21_DependencyDown(t *testing.T) {
 	}
 	kp, _ := authz.NewKindPolicy(noAppFacts{})
 	rq, err := accounts.NewRequests(accounts.RequestsDeps{Authorizer: kp, Runner: failingRunner{}, Held: accounts.NewHeld(), Facts: targetFacts{},
+		Credentials: allCreds{}, Clock: syncedClock{},
 		Log: slog.New(slog.DiscardHandler)})
 	if err != nil {
 		t.Fatal(err)

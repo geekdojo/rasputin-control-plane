@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/authz"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/jobs"
@@ -19,23 +20,28 @@ import (
 // grant, on the real Users, guard, designations and grant over the fake
 // Admin API.
 
-// addMoved seeds a moved operator as identity.move leaves it: enabled, app
-// access user, the recovery-codes action, no second step, designated
-// admin/admin moved.
+// addMoved seeds a moved operator as identity.move left it before #1167:
+// enabled, app access user, the recovery-codes action, no second step,
+// designated admin/admin moved. Nothing writes such a row now; a cluster
+// moved before the change still holds it.
 func (c *changeHarness) addMoved(t *testing.T, sub string) {
+	t.Helper()
+	c.addRow(t, sub, ReasonMoved)
+}
+
+// addWaiting seeds a moved operator whose designation C25 set waiting
+// before #1167.
+func (c *changeHarness) addWaiting(t *testing.T, sub string) {
+	t.Helper()
+	c.addRow(t, sub, ReasonWaiting)
+}
+
+func (c *changeHarness) addRow(t *testing.T, sub string, reason Reason) {
 	t.Helper()
 	c.kc.add(person{sub: sub, name: sub, enabled: true, appRole: "user", offlineRole: true,
 		creds: []string{"password"}, actions: []any{"CONFIGURE_RECOVERY_AUTHN_CODES"}})
-	if err := c.designations.DesignateMoved(t.Context(), sub); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// addWaiting seeds a moved operator whose designation is waiting.
-func (c *changeHarness) addWaiting(t *testing.T, sub string) {
-	t.Helper()
-	c.addMoved(t, sub)
-	if err := c.designations.Wait(t.Context(), sub); err != nil {
+	x := Designation{Sub: sub, ConsoleRole: "admin", AppRole: AppAdmin, Reason: reason}
+	if err := put(t.Context(), c.designations.db, x, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -54,67 +60,22 @@ func (c *changeHarness) grantWaiting(t *testing.T, sub string, fresh bool) resul
 	return c.run(t, adminSubmitter, KindGrantWaiting, AccountSpec{AccountID: sub}, fresh, "")
 }
 
-// TC-1004-05 (unit): C25. Two moved accounts completing at once: exactly
-// one becomes administrator, the other's designation is waiting and it gets
-// no role. A moved account completing while an administrator exists is
-// waiting with no role. A waiting account that completes is granted
-// nothing, and the Observer submits nothing for it.
+// TC-1004-05 (unit; revised for the one pre-update operator,
+// geekdojo/geekdojo-brain#1167): C25 is gone. A moved designation stored
+// before the change is granted once its setup completes, whether or not an
+// administrator exists, with no administrator count read; a waiting row
+// still grants nothing, and the Observer submits nothing for it.
 func TestGrant_TC1004_05_C25(t *testing.T) {
-	t.Run("concurrent: exactly one administrator", func(t *testing.T) {
-		c := newChangeHarness(t)
-		c.noAdmins()
-		c.addMoved(t, "m1")
-		c.addMoved(t, "m2")
-		c.complete("m1")
-		c.complete("m2")
-		var ids []string
-		for _, sub := range []string{"m1", "m2"} {
-			j, err := c.runner.Submit(t.Context(), GrantKind, GrantSpec{AccountID: sub}, grantSubmitter)
-			if err != nil {
-				t.Fatal(err)
-			}
-			ids = append(ids, j.ID)
-		}
-		c.runner.Wait()
-		admins, waiting := 0, 0
-		for i, sub := range []string{"m1", "m2"} {
-			r := c.result(t, ids[i])
-			if r.job.Status != jobs.StatusSucceeded {
-				t.Fatalf("%s: job %s %q", sub, r.job.Status, r.job.Error)
-			}
-			x, found := c.designation(t, sub)
-			switch {
-			case slices.Contains(c.consoleOf(sub), "admin"):
-				admins++
-				if found {
-					t.Errorf("%s: administrator and still designated %+v", sub, x)
-				}
-				if c.attr(sub, AttrAppRole) != "admin" {
-					t.Errorf("%s: administrator with app access %q", sub, c.attr(sub, AttrAppRole))
-				}
-			case found && x.Reason == ReasonWaiting:
-				waiting++
-				if len(c.consoleOf(sub)) != 0 || c.attr(sub, AttrAppRole) != "user" {
-					t.Errorf("%s: waiting with console %v, app %q", sub, c.consoleOf(sub), c.attr(sub, AttrAppRole))
-				}
-			default:
-				t.Errorf("%s: neither administrator nor waiting: %+v %v", sub, x, found)
-			}
-		}
-		if admins != 1 || waiting != 1 || len(c.kc.log.only("add-console")) != 1 {
-			t.Errorf("admins %d, waiting %d, role writes %v; want one of each and one write", admins, waiting, c.kc.log.only("add-console"))
-		}
-	})
-	t.Run("an administrator exists: waiting, no role", func(t *testing.T) {
+	t.Run("a stored moved row is granted, an administrator existing", func(t *testing.T) {
 		c := newChangeHarness(t)
 		c.addMoved(t, "m1")
 		c.complete("m1")
 		r := c.grant(t, "m1")
-		if r.job.Status != jobs.StatusSucceeded || r.outcome(t, StepGrantRole) != outcomeWaitingForAdmin {
+		if r.job.Status != jobs.StatusSucceeded || r.outcome(t, StepGrantRole) != outcomeGranted {
 			t.Fatalf("job %s %q, grant %q", r.job.Status, r.job.Error, r.outcome(t, StepGrantRole))
 		}
-		if x, _ := c.designation(t, "m1"); x.Reason != ReasonWaiting || len(c.consoleOf("m1")) != 0 {
-			t.Errorf("designation %+v, console %v; want waiting and none", x, c.consoleOf("m1"))
+		if _, found := c.designation(t, "m1"); found || !slices.Contains(c.consoleOf("m1"), "admin") || c.attr("m1", AttrAppRole) != "admin" {
+			t.Errorf("designation %v, console %v, app %q", found, c.consoleOf("m1"), c.attr("m1", AttrAppRole))
 		}
 	})
 	t.Run("a waiting account gets nothing", func(t *testing.T) {
@@ -154,40 +115,6 @@ func (s *countSubmit) Submit(context.Context, string, any, string) (*jobs.Job, e
 	defer s.mu.Unlock()
 	s.n++
 	return &jobs.Job{}, nil
-}
-
-// TC-1004-05 (unit): an EnabledAdmins read error fails the grant, grants
-// nothing and keeps the moved designation.
-func TestGrant_TC1004_05_AdminCountError(t *testing.T) {
-	r := newGrantRig(t)
-	r.des[grantSub] = Designation{Sub: grantSub, ConsoleRole: "admin", AppRole: AppAdmin, Reason: ReasonMoved}
-	r.fail["EnabledAdmins"] = errors.New("admin api down")
-	_, err := r.run(t, grantSubmitter)
-	if err == nil {
-		t.Fatal("the grant succeeded with the administrators unread")
-	}
-	for _, c := range r.log.all() {
-		if strings.HasPrefix(c, "AddConsoleRole") || strings.HasPrefix(c, "Access.Grant") || c == "Wait" || c == "WaitMoved" || c == "Clear" {
-			t.Errorf("a failed count still called %s", c)
-		}
-	}
-	if x := r.des[grantSub]; x.Reason != ReasonMoved {
-		t.Errorf("designation %+v, want moved kept", x)
-	}
-	// With no administrator, the others are set waiting before the grant.
-	r = newGrantRig(t)
-	r.des[grantSub] = Designation{Sub: grantSub, ConsoleRole: "admin", AppRole: AppAdmin, Reason: ReasonMoved}
-	r.des["other"] = Designation{Sub: "other", ConsoleRole: "admin", AppRole: AppAdmin, Reason: ReasonMoved}
-	if _, err := r.run(t, grantSubmitter); err != nil {
-		t.Fatal(err)
-	}
-	calls := r.log.all()
-	if i, j := slices.Index(calls, "WaitMoved"), slices.Index(calls, "AddConsoleRole:admin"); i < 0 || j < 0 || i > j {
-		t.Errorf("calls %v: want WaitMoved before the role", calls)
-	}
-	if r.des["other"].Reason != ReasonWaiting {
-		t.Errorf("the other moved account is %q, want waiting", r.des["other"].Reason)
-	}
 }
 
 // TC-1004-14: the one-action grant of a waiting entry (F-1004-01). A

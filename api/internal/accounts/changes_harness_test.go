@@ -31,9 +31,9 @@ type recMarkers struct {
 	log   *callLog
 }
 
-func (m recMarkers) BeforePrivilege(ctx context.Context, sub string) error {
-	m.log.add("before-privilege")
-	return m.inner.BeforePrivilege(ctx, sub)
+func (m recMarkers) BeforeRequire(ctx context.Context, sub string) error {
+	m.log.add("before-require")
+	return m.inner.BeforeRequire(ctx, sub)
 }
 
 func (m recMarkers) AfterRemoval(ctx context.Context, sub string) error {
@@ -105,7 +105,14 @@ type changeHarness struct {
 	clog     *logkittest.Recorder
 	// mw is the one marker writer, the drain's sink in main.
 	mw *markers.Writer
+	// clock is the clock-sync fact Requests reads (F-1167-33).
+	clock *switchClock
 }
+
+// switchClock is the clock-sync fact, switchable.
+type switchClock struct{ synced bool }
+
+func (c *switchClock) Synced(context.Context) bool { return c.synced }
 
 func newChangeHarness(t *testing.T) *changeHarness {
 	t.Helper()
@@ -128,7 +135,7 @@ func newChangeHarness(t *testing.T) *changeHarness {
 		t.Fatal(err)
 	}
 	if c.changes, err = NewChanges(ChangesDeps{Guard: recGuard{inner: h.guard, log: h.log}, Users: h.users, Access: h.access,
-		Sessions: h.sessions, Markers: recMarkers{inner: mw, log: h.log}, Designations: recDes{inner: h.designations, log: h.log},
+		Markers: recMarkers{inner: mw, log: h.log}, Designations: recDes{inner: h.designations, log: h.log},
 		Facts: h.ra, Revoker: h.rev, Removed: c.removedC, Held: c.held, Fresh: c.fresh, Lock: h.lock, Log: slogger,
 		StepTimeout: time.Minute}); err != nil {
 		t.Fatal(err)
@@ -148,13 +155,14 @@ func newChangeHarness(t *testing.T) *changeHarness {
 		t.Fatal(err)
 	}
 	c.runner.Register(gw)
-	if c.granter, err = NewGranter(GranterDeps{Designations: h.designations, Facts: h.ra, Markers: recMarkers{inner: mw, log: h.log},
-		Sessions: h.sessions, Roles: h.users, Users: h.users, Access: h.access, Console: h.console, Admins: h.ra, Lock: h.lock, Log: slogger,
-		StepTimeout: time.Minute}); err != nil {
+	if c.granter, err = NewGranter(GranterDeps{Designations: h.designations, Facts: h.ra, Roles: h.users, Users: h.users,
+		Access: h.access, Lock: h.lock, Log: slogger, StepTimeout: time.Minute}); err != nil {
 		t.Fatal(err)
 	}
 	c.runner.Register(c.granter.Workflow())
-	if c.requests, err = NewRequests(RequestsDeps{Authorizer: kp, Runner: c.runner, Held: c.held, Facts: c.factsC, Log: slogger}); err != nil {
+	c.clock = &switchClock{synced: true}
+	if c.requests, err = NewRequests(RequestsDeps{Authorizer: kp, Runner: c.runner, Held: c.held, Facts: c.factsC,
+		Credentials: h.users, Clock: c.clock, Log: slogger}); err != nil {
 		t.Fatal(err)
 	}
 	return c

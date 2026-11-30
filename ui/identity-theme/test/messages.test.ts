@@ -28,7 +28,7 @@ const SAMPLES: [string, string, string[]?][] = [
   ['accountTemporarilyDisabledMessage', 'This account is locked after too many failed sign-ins. Ask an administrator to unlock it.'],
   ['accountPermanentlyDisabledMessage', 'This account is locked after too many failed sign-ins. Ask an administrator to unlock it.'],
   ['rasputinDenyNoAppAccess', "Your account doesn't have access to apps yet. Ask an administrator."],
-  ['rasputinDenyNoSecondStepHere', 'This account signs in with two steps, and none of its second steps works here. Ask another administrator to reset your sign-in.'],
+  ['rasputinDenyRequireSecondStep', 'This account requires a second step, and none that it holds works here. Ask an administrator to reset your second steps, or, if you are the only administrator, use the repair code on the control plane.'],
   ['rasputinDenyOutsideServerSecondStep', 'Signing in to this app needs a second step. Add a passkey, security key or authenticator app in Your account, then try again.'],
   ['rasputinDenyAdminsFirst', 'This app is waiting for an administrator to sign in to it first. Try again later.'],
   ['rasputinDenyNoNetworkGrant', "Your account doesn't have access to network devices. Ask an administrator."],
