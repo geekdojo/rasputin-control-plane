@@ -18,7 +18,7 @@ func validTarget(k Kind, rt Route) string {
 	path := rt.Pattern
 	switch rt.Kind {
 	case policy.RouteTheme:
-		file := "css/signin.css"
+		file := testThemeFile
 		if strings.Contains(path, "/common/") {
 			file = "vendor/rfc4648/rfc4648.js"
 		}
@@ -126,6 +126,19 @@ func TestDoor_NotFoundSurface(t *testing.T) {
 				t.Errorf("%s %s: the 404 page names the console = %v, want %v", k, p, names, k == Home)
 			}
 		}
+	}
+}
+
+// TC-988-62: under the content-addressed layout the door relays a file of
+// ours at its <H>/ path, and answers the 404 door page, reaching nothing,
+// for the same file at the old unprefixed path.
+func TestDoor_ThemeFileUnderAssetsDir(t *testing.T) {
+	f := newFixture(t)
+	for _, k := range []Kind{Home, App} {
+		before := f.up.count()
+		f.wantForwarded(f.do(k, req{target: testLoginPath + testAssetsDir + "/css/signin.css"}), before, k.String()+" <H>/css/signin.css")
+		before = f.up.count()
+		f.wantRefused(f.do(k, req{target: testLoginPath + "css/signin.css"}), http.StatusNotFound, before, k.String()+" css/signin.css")
 	}
 }
 

@@ -39,7 +39,8 @@ import (
 const (
 	// identityTheme is the built login theme the api tarball installs beside
 	// identityBaseline (scripts/build-release.sh): resource-allowlist.json and
-	// login/resources, whose css/ and img/ the doors serve at /_signin/.
+	// login/resources/<assets>, whose css/ and img/ the doors serve at
+	// /_signin/.
 	identityTheme = "/usr/share/rasputin/identity/theme"
 	// identityDenylists is the password deny list's directory in the api
 	// tarball, the source rasputin-os stages Keycloak's copy from (#992's
@@ -141,6 +142,10 @@ func buildDoors(d doorMountDeps) (home, app *door.Handler, err error) {
 	if err != nil {
 		return nil, nil, fmt.Errorf("the theme's allowlist: %w", err)
 	}
+	assets, err := door.ThemeAssets(d.themeDir, allow)
+	if err != nil {
+		return nil, nil, fmt.Errorf("the theme's files: %w", err)
+	}
 	// The door's own client leaf (CN rasputin-door, never the api's), read
 	// from disk at each handshake, so one the sweep mints or renews later is
 	// presented with no rebuild.
@@ -164,7 +169,7 @@ func buildDoors(d doorMountDeps) (home, app *door.Handler, err error) {
 	return door.Build(d.table, door.Shared{
 		ConsoleOrigin: d.consoleOrigin, Policy: pol, Throttle: d.throttle,
 		Transport: idclient.NewTransport(tlsCfg), Upstream: d.upstream,
-		Theme: allow, Assets: os.DirFS(filepath.Join(d.themeDir, "login", "resources")),
+		Theme: allow, Assets: assets,
 		Version: d.version, InstallName: d.installName, Dirty: d.dirty, IDs: d.ids, Breach: breach, ResetDone: d.resetDone, Log: d.log,
 	})
 }

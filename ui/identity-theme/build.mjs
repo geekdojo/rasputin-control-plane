@@ -5,21 +5,33 @@
 //   node ui/identity-theme/build.mjs <OUT>      (npm run identity-theme:build -- <OUT>)
 //
 // <OUT> must not exist, or be an empty directory. It receives:
-//   login/                      src/login, as written
-//   login/resources/css/        plus ui/styles/tokens.css and the fonts it names
+//   login/                      src/login, as written, except resources/
+//   login/theme.properties      plus rasputinAssets=<H>
+//   login/resources/<H>/        src/login/resources, plus ui/styles/tokens.css
+//                               (css/) and the fonts it names (css/fonts/)
 //   resource-allowlist.json     the files the door proxy (Identity 4.3,
 //                               geekdojo/geekdojo-brain#985) may serve:
 //     keycloak  the pinned release the theme was reviewed at (coverage.json)
+//     assets    <H>
 //     login     paths under /resources/<v>/login/rasputin/: every file we
-//               ship under login/resources/, and each parent-base resource a
-//               template or module references
+//               ship, as <H>/..., and each parent-base resource a template
+//               or module references, unprefixed
 //     common    paths under /resources/<v>/common/keycloak/ that a module imports
+//
+// <H> content-addresses our files (F-988-53): the first 16 hex characters of
+// the sha256 over each shipped file's "relpath NUL sha256(bytes) LF", in
+// sorted path order. Keycloak keys its gzip cache, and browsers their 30-day
+// cache, by URL; a theme change gives every file of ours a new URL, so no
+// stale copy is ever served after an update or a rollback.
 //
 // It refuses, with exit status 1 and one sentence naming the file:
 //   - a missing source, token file or font;
 //   - a reference (a template's ${url.resourcesPath}/..., a style sheet's url(),
 //     a module's import) that resolves neither to our files nor to a base file
 //     the snapshot lists (upstream/<v>/resources-sha256.json);
+//   - a template reference to a file of ours without the
+//     ${properties.rasputinAssets}/ segment, or one with it to a file that is
+//     not ours;
 //   - a bare import specifier in a module we ship, or in a parent-base module
 //     we reference (judged by upstream/<v>/module-imports.json, which the base
 //     snapshot test holds current): a browser resolves a bare name only through
@@ -27,6 +39,7 @@
 //   - a failed write.
 // A wrong argument count exits 2 with a usage sentence.
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -41,6 +54,9 @@ class Refusal extends Error {}
 function refuse(sentence) {
   throw new Refusal(sentence);
 }
+
+// The template segment that names the content-addressed assets directory.
+const ASSETS_PREFIX = '${properties.rasputinAssets}/';
 
 function readText(file, what) {
   try {
@@ -74,10 +90,11 @@ function isBare(spec) {
 }
 
 /**
- * Where a relative specifier in the module at login-resources path `from`
- * (e.g. "js/webauthnRegister.js") lands: { area: 'login' | 'common', path }.
- * The theme's resources are served at /resources/<v>/login/rasputin/, common
- * at /resources/<v>/common/keycloak/.
+ * Where a relative specifier in the file served at login/rasputin/`from`
+ * (e.g. "<H>/js/webauthnRegister.js", or base's "js/passkeysConditionalAuth.js")
+ * lands: { area: 'login' | 'common' | 'elsewhere', path }. The theme's
+ * resources are served at /resources/<v>/login/rasputin/, common at
+ * /resources/<v>/common/keycloak/.
  */
 function resolveSpecifier(from, spec) {
   const url = new URL(spec, `https://door.invalid/resources/v/login/rasputin/${from}`);
@@ -103,19 +120,31 @@ function build(out) {
   for (const f of fonts) {
     if (!existsSync(path.join(FONTS, f))) refuse(`The font ${path.join(FONTS, f)} that tokens.css names is missing, so the theme cannot be built.`);
   }
-  const ours = new Set(walk(path.join(SRC, 'resources')));
-  ours.add('css/tokens.css');
-  for (const f of fonts) ours.add(`css/fonts/${f}`);
-  ours.add('css/fonts/OFL.txt');
+  // Each file of ours, by its path under the assets directory, and where it is copied from.
+  const sources = new Map(walk(path.join(SRC, 'resources')).map((f) => [f, path.join(SRC, 'resources', f)]));
+  sources.set('css/tokens.css', TOKENS);
+  for (const f of [...fonts, 'OFL.txt']) sources.set(`css/fonts/${f}`, path.join(FONTS, f));
+  const ours = new Set(sources.keys());
+
+  // The assets directory: a pure function of every file we ship.
+  const sum = (b) => createHash('sha256').update(b).digest('hex');
+  const index = [...ours].sort().map((f) => `${f}\0${sum(readFileSync(sources.get(f)))}\n`).join('');
+  const assets = sum(index).slice(0, 16);
+  const inAssets = (p) => p.startsWith(`${assets}/`);
+  const shown = (p) => (inAssets(p) ? p.slice(assets.length + 1) : p);
 
   const baseLogin = new Set(baseFiles.filter((k) => k.startsWith('login/resources/')).map((k) => k.slice('login/resources/'.length)));
   const baseCommon = new Set(baseFiles.filter((k) => k.startsWith('common/keycloak/')).map((k) => k.slice('common/keycloak/'.length)));
   const loginRefs = new Set();
   const commonRefs = new Set();
 
-  // A login-resources path a file of ours references: ours, or base's.
+  // A path under login/rasputin/ a file of ours references: one of ours
+  // under the assets directory, or a base file outside it.
   const needLogin = (p, who) => {
-    if (ours.has(p)) return;
+    if (inAssets(p)) {
+      if (ours.has(shown(p))) return;
+      refuse(`${who} references ${ASSETS_PREFIX}${shown(p)}, which is not a theme file, so the page would load nothing there.`);
+    }
     if (baseLogin.has(p)) {
       loginRefs.add(p);
       return;
@@ -126,32 +155,40 @@ function build(out) {
   // Templates: ${url.resourcesPath}/... and ${url.resourcesCommonPath}/...
   for (const t of walk(SRC).filter((f) => f.endsWith('.ftl'))) {
     const src = readText(path.join(SRC, t), 'template');
-    // A path built from a variable (template.ftl's ${style}) is checked
-    // where its value is written: theme.properties, below.
     for (const m of src.matchAll(/\$\{url\.resourcesPath\}\/([^"'\s<>]+)/g)) {
-      if (!m[1].includes('${')) needLogin(m[1], `The template ${t}`);
+      const prefixed = m[1].startsWith(ASSETS_PREFIX);
+      const p = prefixed ? m[1].slice(ASSETS_PREFIX.length) : m[1];
+      // A path built from a variable (template.ftl's ${style}) is checked
+      // where its value is written: theme.properties, below.
+      if (p.includes('${')) continue;
+      if (prefixed) {
+        needLogin(`${assets}/${p}`, `The template ${t}`);
+      } else {
+        if (ours.has(p)) refuse(`The template ${t} references the theme file ${p} without ${ASSETS_PREFIX}, so the page would load a stale or missing copy.`);
+        needLogin(p, `The template ${t}`);
+      }
     }
     for (const m of src.matchAll(/\$\{url\.resourcesCommonPath\}\/([^"'\s<>]+)/g)) {
       if (!baseCommon.has(m[1])) refuse(`The template ${t} references common ${m[1]}, which is not a base file at ${version}.`);
       commonRefs.add(m[1]);
     }
   }
-  // theme.properties' style sheets.
+  // theme.properties' style sheets, which template.ftl loads from the assets directory.
   const props = readText(path.join(SRC, 'theme.properties'), 'theme source');
   const styles = /^styles=(.*)$/m.exec(props);
-  for (const s of (styles ? styles[1] : '').split(/\s+/).filter(Boolean)) needLogin(s, 'theme.properties');
-  // Style sheets' url()s, relative to the sheet.
+  for (const s of (styles ? styles[1] : '').split(/\s+/).filter(Boolean)) needLogin(`${assets}/${s}`, 'theme.properties');
+  // Style sheets' url()s, relative to the sheet where it is served.
   for (const css of [...ours].filter((f) => f.endsWith('.css'))) {
     const text = css === 'css/tokens.css' ? tokens : readText(path.join(SRC, 'resources', css), 'style sheet');
     for (const m of text.matchAll(/url\(\s*['"]?([^'")]+)['"]?\s*\)/g)) {
       if (m[1].startsWith('data:')) continue;
-      const r = resolveSpecifier(css, m[1]);
+      const r = resolveSpecifier(`${assets}/${css}`, m[1]);
       if (r.area !== 'login') refuse(`The style sheet ${css} references ${m[1]}, outside the theme.`);
       needLogin(r.path, `The style sheet ${css}`);
     }
   }
-  // Modules: ours, then every parent-base module they reach.
-  const queue = [...ours].filter((f) => f.endsWith('.js'));
+  // Modules, by where they are served: ours, then every parent-base module they reach.
+  const queue = [...ours].filter((f) => f.endsWith('.js')).map((f) => `${assets}/${f}`);
   queue.push(...[...loginRefs].filter((f) => f.endsWith('.js')));
   const seen = new Set();
   while (queue.length) {
@@ -159,13 +196,13 @@ function build(out) {
     if (seen.has(mod)) continue;
     seen.add(mod);
     let specs;
-    if (ours.has(mod)) {
-      specs = importSpecifiers(readText(path.join(SRC, 'resources', mod), 'module'));
+    if (inAssets(mod)) {
+      specs = importSpecifiers(readText(sources.get(shown(mod)), 'module'));
     } else {
       specs = baseImports[path.basename(mod)];
       if (!specs) refuse(`The base module ${mod} has no entry in upstream/${version}/module-imports.json, so its imports cannot be checked.`);
     }
-    const who = ours.has(mod) ? `The module ${mod}` : `The base module ${mod}, which the theme loads,`;
+    const who = inAssets(mod) ? `The module ${shown(mod)}` : `The base module ${mod}, which the theme loads,`;
     for (const spec of specs) {
       if (isBare(spec)) refuse(`${who} imports the bare specifier "${spec}", which a browser resolves only through an import map, and the sign-in pages carry none.`);
       const r = resolveSpecifier(mod, spec);
@@ -186,18 +223,21 @@ function build(out) {
     refuse(`The output ${out} already exists and is not an empty directory, so the build will not write into it.`);
   }
   try {
-    for (const f of walk(SRC)) {
+    for (const f of walk(SRC).filter((f) => !f.startsWith('resources/'))) {
       const dst = path.join(out, 'login', f);
       mkdirSync(path.dirname(dst), { recursive: true });
       copyFileSync(path.join(SRC, f), dst);
     }
-    const css = path.join(out, 'login', 'resources', 'css');
-    mkdirSync(path.join(css, 'fonts'), { recursive: true });
-    copyFileSync(TOKENS, path.join(css, 'tokens.css'));
-    for (const f of [...fonts, 'OFL.txt']) copyFileSync(path.join(FONTS, f), path.join(css, 'fonts', f));
+    writeFileSync(path.join(out, 'login', 'theme.properties'), props.replace(/\n?$/, '\n') + `rasputinAssets=${assets}\n`);
+    for (const [f, from] of sources) {
+      const dst = path.join(out, 'login', 'resources', assets, f);
+      mkdirSync(path.dirname(dst), { recursive: true });
+      copyFileSync(from, dst);
+    }
     const allowlist = {
       keycloak: version,
-      login: [...new Set([...ours, ...loginRefs])].sort(),
+      assets,
+      login: [...[...ours].map((f) => `${assets}/${f}`), ...loginRefs].sort(),
       common: [...commonRefs].sort(),
     };
     writeFileSync(path.join(out, 'resource-allowlist.json'), JSON.stringify(allowlist, null, 2) + '\n');

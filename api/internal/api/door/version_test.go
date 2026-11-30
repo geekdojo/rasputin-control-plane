@@ -15,7 +15,7 @@ import (
 // version v.
 func themeTargets(v string) []string {
 	login, common := themePaths(v)
-	return []string{login + "css/signin.css", common + "vendor/rfc4648/rfc4648.js"}
+	return []string{login + testThemeFile, common + "vendor/rfc4648/rfc4648.js"}
 }
 
 // relayedCSP is the script policy on a relayed answer at door k.
@@ -141,6 +141,25 @@ func TestDoor_ResourceVersionChanged(t *testing.T) {
 	}
 }
 
+// TC-988-63: the version is read with base's menu-button-links.js, which
+// has no content-addressed directory, never with a file of ours.
+func TestResourceVersion_ProbeFile(t *testing.T) {
+	f := newFixture(t)
+	reads := make(chan string, 1)
+	log, _ := logkittest.New()
+	rv, err := NewResourceVersion(&signalSource{inner: f.vsrc, reads: reads}, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rv.Learn(context.Background())
+	if got := <-reads; got != "login/rasputin/js/menu-button-links.js" {
+		t.Errorf("the version was read with %q, want login/rasputin/js/menu-button-links.js", got)
+	}
+	if v, ok := rv.Current(); !ok || v != testVersion {
+		t.Errorf("Current() = %q, %v; want %q", v, ok, testVersion)
+	}
+}
+
 // signalSource reports each read it begins.
 type signalSource struct {
 	inner VersionSource
@@ -216,7 +235,7 @@ func TestDoor_ResourceVersionRedirectIsAFact(t *testing.T) {
 		w.WriteHeader(http.StatusTemporaryRedirect)
 	})
 	for _, k := range []Kind{Home, App} {
-		w := f.do(k, req{target: testLoginPath + "css/signin.css"})
+		w := f.do(k, req{target: testLoginPath + testThemeFile})
 		if w.Code != http.StatusNotFound || !isDoorPage(w) || w.Header().Get("Location") != "" {
 			t.Fatalf("%s: a redirected theme file answered %d (door page %v, Location %q), want the 404 door page",
 				k, w.Code, isDoorPage(w), w.Header().Get("Location"))

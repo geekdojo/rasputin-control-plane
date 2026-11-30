@@ -7,7 +7,7 @@
 // relative path, because base resolves the bare name through an inline import
 // map, which the sign-in pages' script policy forbids; the label is the
 // in-page NAME field (initLabel), not a window.prompt.
-import { base64url } from "../../../common/keycloak/vendor/rfc4648/rfc4648.js";
+import { base64url } from "../../../../common/keycloak/vendor/rfc4648/rfc4648.js";
 
 export async function registerByWebAuthn(input) {
 

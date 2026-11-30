@@ -65,6 +65,6 @@
             </#if>
         </form>
     </div>
-    <script type="module" src="${url.resourcesPath}/js/rasputin-recovery-codes.js"></script>
+    <script type="module" src="${url.resourcesPath}/${properties.rasputinAssets}/js/rasputin-recovery-codes.js"></script>
 </#if>
 </@layout.registrationLayout>

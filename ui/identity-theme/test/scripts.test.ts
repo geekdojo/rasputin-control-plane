@@ -3,18 +3,19 @@
 // (geekdojo/geekdojo-brain#988).
 //
 // They are browser ES modules. Each test copies them into a scratch tree laid
-// out as the door serves them (login/rasputin/js/ beside
+// out as the door serves them (login/rasputin/<H>/js/ beside
 // common/keycloak/vendor/rfc4648/), with a package.json that makes .js ESM,
-// a small rfc4648 stand-in (no upstream code is copied into the repo) and a
-// stand-in for base's passkeysConditionalAuth.js that records its calls.
+// a small rfc4648 stand-in and a stand-in for passkeysConditionalAuth.js
+// that records its calls.
 import { win } from '../../test/dom-globals';
 import assert from 'node:assert/strict';
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { after, beforeEach, test } from 'node:test';
-import { SRC } from './theme-files';
+import { sha256 } from './checks';
+import { loadCoverage, SRC, THEME } from './theme-files';
 
 // tsc emits CommonJS here, which would turn import() into require(); a module
 // needs the real dynamic import.
@@ -22,7 +23,8 @@ const importModule = new Function('url', 'return import(url)') as (url: string) 
 
 const root = mkdtempSync(path.join(tmpdir(), 'identity-theme-js-'));
 after(() => rmSync(root, { recursive: true, force: true }));
-const JS = path.join(root, 'login', 'rasputin', 'js');
+// The build's content-addressed assets directory; any name serves here.
+const JS = path.join(root, 'login', 'rasputin', '0123456789abcdef', 'js');
 cpSync(path.join(SRC, 'resources', 'js'), JS, { recursive: true });
 writeFileSync(path.join(root, 'package.json'), '{"type":"module"}\n');
 mkdirSync(path.join(root, 'common', 'keycloak', 'vendor', 'rfc4648'), { recursive: true });
@@ -310,11 +312,31 @@ test('TC-988-13: the front-channel sign-out follows its Continue link once the d
   assert.deepEqual(followed, ['https://bench.local/signed-out']);
 });
 
-test('TC-988-13 (F-988-02): the forked modules import rfc4648 by its relative path', () => {
+/** A module's static import specifiers. */
+function importsOf(f: string): string[] {
+  return [...readFileSync(path.join(SRC, 'resources', 'js', f), 'utf8').matchAll(/^import .* from ['"]([^'"]+)['"];$/gm)].map((m) => m[1]);
+}
+
+// TC-988-60: from login/rasputin/<H>/js/, common is four levels up.
+test('TC-988-13 (F-988-02), TC-988-60: the forked modules import rfc4648 by its relative path from the assets directory', () => {
   for (const f of ['webauthnAuthenticate.js', 'webauthnRegister.js']) {
-    const imports = [...readFileSync(path.join(SRC, 'resources', 'js', f), 'utf8').matchAll(/^import .* from "([^"]+)";$/gm)].map((m) => m[1]);
-    assert.deepEqual(imports, ['../../../common/keycloak/vendor/rfc4648/rfc4648.js'], f);
+    assert.deepEqual(importsOf(f), ['../../../../common/keycloak/vendor/rfc4648/rfc4648.js'], f);
   }
+});
+
+test("TC-988-60: passkeysConditionalAuth.js is base's file, unchanged, recorded as a fork, and shares the one webauthnAuthenticate.js", () => {
+  const cov = loadCoverage(path.join(THEME, 'coverage.json'));
+  const src = readFileSync(path.join(SRC, 'resources', 'js', 'passkeysConditionalAuth.js'), 'utf8');
+  const lines = src.split('\n');
+  const header = lines.findIndex((l) => !l.startsWith('//'));
+  assert.ok(header > 0, 'the copy carries no header');
+  assert.match(lines.slice(0, header).join('\n'), /Copied from Keycloak 26\.8\.2[\s\S]*Apache License, Version 2\.0[\s\S]*Copied for Rasputin/);
+  assert.equal(sha256(lines.slice(header).join('\n')), cov.forkedScripts['passkeysConditionalAuth.js'],
+    "without its header the copy is not byte-equal to the base file coverage.json records");
+  assert.equal(cov.forkedScripts['passkeysConditionalAuth.js'], '287afb27bf56157243159ea7098cc04ee1db52f9410aff0409e4a869bb371810');
+  assert.deepEqual(importsOf('passkeysConditionalAuth.js'), ['./webauthnAuthenticate.js']);
+  assert.deepEqual(importsOf('rasputin-passkeys.js'), ['./webauthnAuthenticate.js', './passkeysConditionalAuth.js']);
+  assert.ok(readdirSync(path.join(SRC, 'resources', 'js')).includes('webauthnAuthenticate.js'), 'the fork it imports is not beside it');
 });
 
 // rasputin-page.js listens on document, so it is loaded once per file.

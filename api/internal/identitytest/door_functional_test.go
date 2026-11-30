@@ -110,6 +110,9 @@ type doorRig struct {
 	th      *policy.Throttle
 	drainer *events.Drainer
 	version *door.ResourceVersion
+	// assets is the built theme's content-addressed directory,
+	// login/resources/<assets>/ (#988, F-988-53).
+	assets  string
 	sink    *eventSink
 	passes  *passWatch
 	actions *doorActions
@@ -308,6 +311,11 @@ func newDoorRig(t *testing.T, env *Env) *doorRig {
 	if err != nil {
 		t.Fatal(err)
 	}
+	assets, err := door.ThemeAssets(theme, allow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.assets = allow.Assets()
 	// The resource version, learned from the running service as the doors
 	// learn it in production (Identity 4.4 wires BecameReady to Stale).
 	if r.version, err = door.NewResourceVersion(client, env.log); err != nil {
@@ -324,7 +332,7 @@ func newDoorRig(t *testing.T, env *Env) *doorRig {
 	t.Cleanup(relay.CloseIdleConnections)
 	r.home, r.app, err = door.Build(table, door.Shared{
 		ConsoleOrigin: "https://" + ConsoleHost, Policy: pol, Throttle: r.th, Transport: countingTransport{inner: relay, n: &r.upstream},
-		Upstream: env.KeycloakUpstream(), Theme: allow, Assets: os.DirFS(filepath.Join(theme, "login", "resources")), Version: r.version,
+		Upstream: env.KeycloakUpstream(), Theme: allow, Assets: assets, Version: r.version,
 		InstallName: func(context.Context) (string, error) { return doorInstall, nil }, Dirty: r.drainer,
 		IDs: func() string { return fmt.Sprintf("door-%d", r.ids.Add(1)) }, Breach: neverListed{}, ResetDone: noResetReturn{}, Log: env.log,
 	})
@@ -1364,6 +1372,18 @@ func (r *doorRig) so11(t *testing.T, browserCtx context.Context) {
 			t.Errorf("%s: %d policy violations in the walk: %q", d.host, len(violations), violations)
 		}
 		vmu.Unlock()
+	}
+	// TC-988-68: each door's /_signin/ files are the built theme's, from its
+	// content-addressed directory.
+	want, err := os.ReadFile(filepath.Join(r.env.h.cfg.ThemeDir, "login", "resources", r.assets, "css", "signin.css"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := r.client(t, "127.0.0.34")
+	for _, d := range []doors.Door{r.sites.Table.Home, r.sites.Table.App} {
+		if a := g.send(http.MethodGet, "https://"+d.Host+"/_signin/css/signin.css", nil, nil); a.status != http.StatusOK || !bytes.Equal(a.body, want) {
+			t.Errorf("%s: /_signin/css/signin.css answered %d with %d bytes, want 200 with login/resources/%s/css/signin.css (%d bytes)", d.Host, a.status, len(a.body), r.assets, len(want))
+		}
 	}
 	r.themeWalks(t, browserCtx)
 }

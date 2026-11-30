@@ -60,7 +60,7 @@
                         class="${properties.kcButtonClass!} ${properties.kcButtonDefaultClass!} ${properties.kcButtonBlockClass!}">${msg("rasputinPasskeySecurityKey")}</button>
             </div>
         </div>
-        <script type="module" src="${url.resourcesPath}/js/rasputin-webauthn.js"></script>
+        <script type="module" src="${url.resourcesPath}/${properties.rasputinAssets}/js/rasputin-webauthn.js"></script>
 
         <#if !isSetRetry?has_content && isAppInitiatedAction?has_content>
             <form action="${url.loginAction}" class="${properties.kcFormClass!}" id="kc-webauthn-settings-form"

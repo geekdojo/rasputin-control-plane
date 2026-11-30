@@ -74,6 +74,13 @@ func (u *mountUpstream) seen() []string {
 	return slices.Clone(u.cns)
 }
 
+// mountAssetsDir is the fixture theme's content-addressed assets directory,
+// and mountSigninCSS its signin.css.
+const (
+	mountAssetsDir = "0123456789abcdef"
+	mountSigninCSS = ".rasp-card{}"
+)
+
 // mountFixture is everything mountDoors takes, built for cluster ci.
 type mountFixture struct {
 	deps  doorMountDeps
@@ -92,11 +99,11 @@ func newMountFixture(t *testing.T) *mountFixture {
 	}
 	theme := filepath.Join(dir, "theme")
 	for name, body := range map[string]string{
-		"resource-allowlist.json":            `{"keycloak":"26.8.2","login":["css/signin.css"],"common":[]}`,
-		"login/resources/css/tokens.css":     ":root{}",
-		"login/resources/css/components.css": ".rasp-btn{}",
-		"login/resources/css/signin.css":     ".rasp-card{}",
-		"login/resources/img/favicon.svg":    "<svg/>",
+		"resource-allowlist.json":                                   `{"keycloak":"26.8.2","assets":"` + mountAssetsDir + `","login":["` + mountAssetsDir + `/css/signin.css"],"common":[]}`,
+		"login/resources/" + mountAssetsDir + "/css/tokens.css":     ":root{}",
+		"login/resources/" + mountAssetsDir + "/css/components.css": ".rasp-btn{}",
+		"login/resources/" + mountAssetsDir + "/css/signin.css":     mountSigninCSS,
+		"login/resources/" + mountAssetsDir + "/img/favicon.svg":    "<svg/>",
 	} {
 		p := filepath.Join(theme, name)
 		if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
@@ -211,6 +218,14 @@ func TestMountDoors_BuildsBothOrNone(t *testing.T) {
 		t.Errorf("doors off: built %v %v, records %s", h, a, f.rec.Text())
 	}
 
+	// The sentence each failure's record names.
+	causes := map[string]string{
+		"a missing allowlist":                     "the theme's allowlist",
+		"a malformed allowlist":                   "the theme's allowlist",
+		"missing theme files":                     "assets directory",
+		"an allowlist with no assets directory":   "assets directory",
+		"an assets directory that does not exist": "fedcba9876543210 is missing",
+	}
 	for name, break_ := range map[string]func(*testing.T, *mountFixture){
 		"a missing allowlist": func(t *testing.T, f *mountFixture) {
 			if err := os.Remove(filepath.Join(f.deps.themeDir, "resource-allowlist.json")); err != nil {
@@ -224,6 +239,20 @@ func TestMountDoors_BuildsBothOrNone(t *testing.T) {
 		},
 		"missing theme files": func(t *testing.T, f *mountFixture) {
 			if err := os.RemoveAll(filepath.Join(f.deps.themeDir, "login")); err != nil {
+				t.Fatal(err)
+			}
+		},
+		// TC-988-64 (a): an allowlist with no assets directory.
+		"an allowlist with no assets directory": func(t *testing.T, f *mountFixture) {
+			if err := os.WriteFile(filepath.Join(f.deps.themeDir, "resource-allowlist.json"),
+				[]byte(`{"keycloak":"26.8.2","login":["`+mountAssetsDir+`/css/signin.css"],"common":[]}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		},
+		// TC-988-64 (b): a well-formed assets directory that is not there.
+		"an assets directory that does not exist": func(t *testing.T, f *mountFixture) {
+			if err := os.WriteFile(filepath.Join(f.deps.themeDir, "resource-allowlist.json"),
+				[]byte(`{"keycloak":"26.8.2","assets":"fedcba9876543210","login":["fedcba9876543210/css/signin.css"],"common":[]}`), 0o600); err != nil {
 				t.Fatal(err)
 			}
 		},
@@ -243,8 +272,8 @@ func TestMountDoors_BuildsBothOrNone(t *testing.T) {
 					t.Errorf("%s = %q, want %q", k, v, want)
 				}
 			}
-			if v, _ := logkittest.Attr(got[0], "err"); v == "" {
-				t.Error("the record names no error")
+			if v, _ := logkittest.Attr(got[0], "err"); v == "" || !strings.Contains(v, causes[name]) {
+				t.Errorf("the record's error %q does not name the cause %q", v, causes[name])
 			}
 		})
 	}
@@ -269,6 +298,23 @@ func TestMountDoors_BuildsBothOrNone(t *testing.T) {
 	home, app := mountDoors(ctx, f.deps)
 	if home == nil || app == nil || home.Kind() != door.Home || app.Kind() != door.App {
 		t.Fatalf("the full set built %v %v:\n%s", home, app, f.rec.Text())
+	}
+}
+
+// TC-988-64: the doors serve /_signin/ from the allowlist's content-addressed
+// assets directory, login/resources/<H>/.
+func TestMountDoors_ServesSigninFromAssetsDir(t *testing.T) {
+	f := newMountFixture(t)
+	home, app := mountDoors(context.Background(), f.deps)
+	if home == nil || app == nil {
+		t.Fatalf("no doors:\n%s", f.rec.Text())
+	}
+	for _, h := range []http.Handler{home, app} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/_signin/css/signin.css", nil))
+		if w.Code != http.StatusOK || w.Body.String() != mountSigninCSS {
+			t.Errorf("/_signin/css/signin.css: %d %q, want 200 %q", w.Code, w.Body.String(), mountSigninCSS)
+		}
 	}
 }
 

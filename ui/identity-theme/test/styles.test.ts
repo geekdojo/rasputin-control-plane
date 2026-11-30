@@ -69,7 +69,7 @@ test("F-988-12: no template or script sets or reads data-theme or the console's 
   assert.ok(storageKey, 'lib/theme.tsx names no STORAGE_KEY');
   const files = [...templates(SRC).entries()];
   for (const f of ['rasputin-page.js', 'rasputin-passkeys.js', 'rasputin-webauthn.js', 'rasputin-webauthn-authenticate.js',
-    'rasputin-recovery-codes.js', 'rasputin-frontchannel-logout.js', 'rasputin-autosubmit.js', 'webauthnRegister.js', 'webauthnAuthenticate.js']) {
+    'rasputin-recovery-codes.js', 'rasputin-frontchannel-logout.js', 'rasputin-autosubmit.js', 'webauthnRegister.js', 'webauthnAuthenticate.js', 'passkeysConditionalAuth.js']) {
     files.push([f, read(path.join(SRC, 'resources', 'js', f))]);
   }
   for (const [name, src] of files) {

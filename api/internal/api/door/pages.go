@@ -105,7 +105,7 @@ var assetTypes = map[string]string{
 // requiredAssets are the files every door page links.
 var requiredAssets = []string{"css/tokens.css", "css/components.css", "css/signin.css"}
 
-// loadAssets reads the built theme's login/resources css/ and img/ trees
+// loadAssets reads the built theme's login/resources/<assets> css/ and img/ trees
 // from fsys into memory. It refuses a tree missing a file the pages link, or
 // a file of a type the door does not serve.
 func loadAssets(fsys fs.FS) (map[string]asset, error) {

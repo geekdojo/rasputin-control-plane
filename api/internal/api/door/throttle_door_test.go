@@ -132,7 +132,7 @@ func TestDoor_BurstBound(t *testing.T) {
 // a theme file, discovery and the door's own files do not.
 func TestDoor_DirtyFacts(t *testing.T) {
 	f := newFixture(t)
-	for _, target := range []string{testLoginPath + "css/signin.css", realmPrefix + ".well-known/openid-configuration", signinPrefix + "css/tokens.css", "/nothing"} {
+	for _, target := range []string{testLoginPath + testThemeFile, realmPrefix + ".well-known/openid-configuration", signinPrefix + "css/tokens.css", "/nothing"} {
 		f.do(Home, req{target: target})
 	}
 	if n := f.dirty.n.Load(); n != 0 {

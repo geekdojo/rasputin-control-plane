@@ -2,8 +2,9 @@
 // login-passkeys-conditional-authenticate.ftl (geekdojo/geekdojo-brain#988).
 // It reads Keycloak's arguments from the [data-rasputin-passkeys] button's
 // data attributes and calls the forked webauthnAuthenticate.js;
-// passkeysConditionalAuth.js is base's, and its own import of
-// ./webauthnAuthenticate.js resolves to the same fork.
+// passkeysConditionalAuth.js is an unchanged copy of base's, served beside
+// the fork, so its own import of ./webauthnAuthenticate.js resolves to the
+// same fork: one module instance, one pending request to abort.
 //
 // data-rasputin-passkeys="sign-in": the button on the sign-in page.
 // data-rasputin-passkeys="conditional": the passkey-first page, which shows

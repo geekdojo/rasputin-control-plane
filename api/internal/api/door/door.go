@@ -86,8 +86,9 @@ type Config struct {
 	Transport http.RoundTripper
 	// Upstream is the identity service's https listener on loopback.
 	Upstream *url.URL
-	// Theme is the built theme's allowlist, and Assets its login/resources
-	// tree, whose css/ and img/ the door serves at /_signin/.
+	// Theme is the built theme's allowlist, and Assets its
+	// login/resources/<assets> tree (ThemeAssets), whose css/ and img/ the door
+	// serves at /_signin/.
 	Theme  Allowlist
 	Assets fs.FS
 	// Version is the learned resource version the theme files are served
