@@ -22,8 +22,10 @@ import (
 
 // The pre-update session (geekdojo/geekdojo-brain#1005; register row E3)
 // over a real rasputin.db: the auth store's old tables, the move's record
-// and the real Designations, read through move.Accounts, as main wires
-// them. TC-1005-17 to -22.
+// and the real first account's row, read through move.Accounts, as main
+// wires them. TC-1005-17 to -22, revised by TC-1167-24 and -27 to the one
+// pre-update operator, the cluster's first account
+// (geekdojo/geekdojo-brain#1167).
 
 type clock struct {
 	mu sync.Mutex
@@ -70,7 +72,7 @@ type preRig struct {
 	clock    *clock
 	store    *auth.Store
 	moves    *move.Store
-	des      *accounts.Designations
+	admins   *auth.FirstAdmins
 	sessions *auth.ConsoleSessions
 	svc      *auth.Service
 	h        http.Handler
@@ -81,8 +83,8 @@ type preRig struct {
 const oldToken = "old-session-token"
 
 // newPreRig is one pre-update operator "b", moved to "b-1", with an old
-// session begun an hour ago that expires in a day. The account holds no
-// designation until a test gives it one.
+// session begun an hour ago that expires in a day. The account is not the
+// first account until a test records it, as the move's import does.
 func newPreRig(t *testing.T) *preRig {
 	t.Helper()
 	ctx := t.Context()
@@ -97,11 +99,10 @@ func newPreRig(t *testing.T) *preRig {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = r.moves.Close() })
-	if r.des, err = accounts.OpenDesignations(ctx, path, r.clock.Now); err != nil {
+	if r.admins, err = auth.NewFirstAdmins(r.store, r.clock.Now); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = r.des.Close() })
-	if r.sessions, err = auth.NewConsoleSessions(r.store, r.clock.Now, rand.Reader, r.des); err != nil {
+	if r.sessions, err = auth.NewConsoleSessions(r.store, r.clock.Now, rand.Reader); err != nil {
 		t.Fatal(err)
 	}
 	if r.svc, err = auth.NewService(r.store, auth.Config{RPID: "ci.local", RPOrigins: []string{"https://ci.local"}, Sessions: r.sessions}); err != nil {
@@ -121,7 +122,7 @@ func newPreRig(t *testing.T) *preRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ma, err := move.NewAccounts(r.moves, state, r.store, r.des)
+	ma, err := move.NewAccounts(r.moves, state, r.store, r.admins)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,11 +198,13 @@ func (r *preRig) console(t *testing.T, sub string) *http.Cookie {
 	return &http.Cookie{Name: auth.SessionCookieName, Value: string(v.Reveal())}
 }
 
-// TC-1005-17 (issue TC-05, unit): the moved administrator's old session
-// is an administrator session that needs a password, and is never touched.
+// TC-1005-17 (issue TC-05, unit; revised by TC-1167-24): the first
+// account's old session is an administrator session that needs a password,
+// and is never touched; once its first password is set, the old cookie no
+// longer resolves (E3).
 func TestPreUpdate_TC1005_17_AdminSession(t *testing.T) {
 	r := newPreRig(t)
-	if err := r.des.DesignateMoved(t.Context(), r.sub); err != nil {
+	if err := r.admins.RecordFirstAdmin(t.Context(), r.sub); err != nil {
 		t.Fatal(err)
 	}
 	code, m := r.me(t, old(oldToken))
@@ -218,34 +221,24 @@ func TestPreUpdate_TC1005_17_AdminSession(t *testing.T) {
 	if err := r.moves.RecordPasswordSet(t.Context(), r.sub); err != nil {
 		t.Fatal(err)
 	}
-	if _, m := r.me(t, old(oldToken)); m.PreUpdate == nil || m.PreUpdate.NeedsPassword {
-		t.Errorf("needsPassword once the password is set: %+v", m.PreUpdate)
+	if code, _ := r.me(t, old(oldToken)); code != http.StatusUnauthorized {
+		t.Errorf("the old cookie once the password is set: %d", code)
 	}
 }
 
-// TC-1005-18 (issue TC-06, unit): a waiting account's old session carries
-// no console role and needs a password; with no designation (the walk
-// finished) the old cookie answers 401 (F-1005-06).
-func TestPreUpdate_TC1005_18_Waiting(t *testing.T) {
+// TC-1005-18 (revised by TC-1167-27, one pre-update operator): an old
+// session of a moved account that is not the cluster's first account
+// resolves no session (401).
+func TestPreUpdate_TC1005_18_NotFirst(t *testing.T) {
 	r := newPreRig(t)
-	if err := r.des.DesignateMoved(t.Context(), r.sub); err != nil {
-		t.Fatal(err)
-	}
-	if err := r.des.Wait(t.Context(), r.sub); err != nil {
-		t.Fatal(err)
-	}
-	code, m := r.me(t, old(oldToken))
-	if code != http.StatusOK || m.Roles == nil || len(m.Roles) != 0 || m.PreUpdate == nil || !m.PreUpdate.NeedsPassword {
-		t.Errorf("waiting: %d %+v", code, m)
-	}
-	if w := r.do(http.MethodGet, "/admin-only", old(oldToken)); w.Code != http.StatusForbidden {
-		t.Errorf("an admin-gated route: %d", w.Code)
-	}
-	if err := r.des.Clear(t.Context(), r.sub); err != nil {
+	if err := r.admins.RecordFirstAdmin(t.Context(), "someone-else"); err != nil {
 		t.Fatal(err)
 	}
 	if code, _ := r.me(t, old(oldToken)); code != http.StatusUnauthorized {
-		t.Errorf("no designation: %d", code)
+		t.Errorf("not the first account: %d", code)
+	}
+	if w := r.do(http.MethodGet, "/admin-only", old(oldToken)); w.Code != http.StatusUnauthorized {
+		t.Errorf("an admin-gated route: %d", w.Code)
 	}
 }
 
@@ -253,7 +246,7 @@ func TestPreUpdate_TC1005_18_Waiting(t *testing.T) {
 // seven days, each answer 401; a read error answers 500.
 func TestPreUpdate_TC1005_19_WhichRowsCount(t *testing.T) {
 	r := newPreRig(t)
-	if err := r.des.DesignateMoved(t.Context(), r.sub); err != nil {
+	if err := r.admins.RecordFirstAdmin(t.Context(), r.sub); err != nil {
 		t.Fatal(err)
 	}
 	// created_at + 7 days passes before expires_at.
@@ -286,7 +279,7 @@ func TestPreUpdate_TC1005_19_WhichRowsCount(t *testing.T) {
 	if code, _ := pre.me(t, old("pre-move")); code != http.StatusUnauthorized {
 		t.Errorf("no move row: %d", code)
 	}
-	if err := pre.des.Close(); err != nil {
+	if err := pre.store.Close(); err != nil {
 		t.Fatal(err)
 	}
 	if code, _ := pre.me(t, old(oldToken)); code != http.StatusInternalServerError {
@@ -301,7 +294,7 @@ func TestPreUpdate_TC1005_19_WhichRowsCount(t *testing.T) {
 // cookie never falls back; two old cookies answer 400.
 func TestPreUpdate_TC1005_20_Precedence(t *testing.T) {
 	r := newPreRig(t)
-	if err := r.des.DesignateMoved(t.Context(), r.sub); err != nil {
+	if err := r.admins.RecordFirstAdmin(t.Context(), r.sub); err != nil {
 		t.Fatal(err)
 	}
 	c := r.console(t, "sub-new")
@@ -335,7 +328,7 @@ func cleared(w *httptest.ResponseRecorder, name string) bool {
 // clearing is TestCallback_TC1005_21_ClearsPreUpdateCookie.)
 func TestPreUpdate_TC1005_21_SignOut(t *testing.T) {
 	r := newPreRig(t)
-	if err := r.des.DesignateMoved(t.Context(), r.sub); err != nil {
+	if err := r.admins.RecordFirstAdmin(t.Context(), r.sub); err != nil {
 		t.Fatal(err)
 	}
 	w := r.do(http.MethodPost, "/api/auth/logout", old(oldToken))
@@ -367,7 +360,7 @@ func TestPreUpdate_TC1005_21_SignOut(t *testing.T) {
 // session.
 func TestPreUpdate_TC1005_22_RemovalEndsIt(t *testing.T) {
 	r := newPreRig(t)
-	if err := r.des.DesignateMoved(t.Context(), r.sub); err != nil {
+	if err := r.admins.RecordFirstAdmin(t.Context(), r.sub); err != nil {
 		t.Fatal(err)
 	}
 	if code, _ := r.me(t, old(oldToken)); code != http.StatusOK {

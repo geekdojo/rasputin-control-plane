@@ -85,7 +85,7 @@ func (c *Changes) grantWaiting(des WaitingDesignations) changeDo {
 				out = designated(d)
 				return nil
 			}
-			return c.applyWaiting(ctx, sub, now, d.Raises)
+			return c.applyWaiting(ctx, sub, now)
 		})
 		switch {
 		case err != nil:
@@ -98,19 +98,9 @@ func (c *Changes) grantWaiting(des WaitingDesignations) changeDo {
 }
 
 // applyWaiting gives a complete account its waiting row's roles and clears
-// the row, under the lock the guard holds.
-func (c *Changes) applyWaiting(ctx context.Context, sub string, x Designation, raises bool) error {
-	switch {
-	case raises:
-		if err := c.raise(ctx, sub); err != nil {
-			return err
-		}
-	case x.AppRole == AppAdmin:
-		// As grant_access: app admin sets the markers first (F-987-08).
-		if err := c.d.Markers.BeforePrivilege(ctx, sub); err != nil {
-			return failStep(StepChange, sentenceMarkers, err)
-		}
-	}
+// the row, under the lock the guard holds. It ends no session and writes no
+// marker (geekdojo/geekdojo-brain#1167).
+func (c *Changes) applyWaiting(ctx context.Context, sub string, x Designation) error {
 	if x.ConsoleRole != "" {
 		if err := c.d.Users.SetConsoleRole(ctx, sub, x.ConsoleRole); err != nil {
 			return written(err)

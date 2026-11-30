@@ -1,7 +1,5 @@
 package flows
 
-import "github.com/geekdojo/rasputin-control-plane/api/internal/authz"
-
 // Requirement is an execution's requirement, as Keycloak names it.
 type Requirement string
 
@@ -37,9 +35,6 @@ const (
 	appAccessPattern          = "^(user|admin)$"
 	appAdminPattern           = "^admin$"
 	networkAccessPattern      = "^(gear-read|gear-admin)$"
-	networkAdminPattern       = "^gear-admin$"
-	consoleRoleAdmin          = string(authz.Admin)
-	consoleRoleOperator       = string(authz.Operator)
 	subFlowNotExecutedSetting = "not-executed"
 )
 
@@ -78,17 +73,22 @@ func SecondStepMarker(d Door) string {
 // the English sentence itself, never a theme key: another theme would print
 // a bare key.
 const (
-	SentenceNoAppAccess     = "Your account doesn't have access to apps yet. Ask an administrator."
-	SentencePrivileged      = "This account signs in with two steps, and none of its second steps works here. Ask another administrator to reset your sign-in."
+	SentenceNoAppAccess = "Your account doesn't have access to apps yet. Ask an administrator."
+	// SentenceRequireMFA is the sign-in's answer to an account that turned
+	// on "require a second step" and gave none (geekdojo/geekdojo-brain#1167
+	// P4). The deny is reached only when neither second-step sub-flow ran,
+	// the codes sub-flow included, so it names no recovery code.
+	SentenceRequireMFA      = "This account requires a second step, and none that it holds works here. Ask an administrator to reset your second steps, or, if you are the only administrator, use the repair code on the control plane."
 	SentenceAdministering   = "Signing in to this app needs a second step. Add a passkey, security key or authenticator app in Your account, then try again."
 	SentenceAdminsFirst     = "This app is waiting for an administrator to sign in to it first. Try again later."
 	SentenceNoNetworkAccess = "Your account doesn't have access to network devices. Ask an administrator."
 	// SentenceResetNoCodes is the reset flow's answer to an account with no
 	// recovery codes, and to a name no account has, alike (Identity 4.10).
 	SentenceResetNoCodes = "Recovery codes can't be used for this account. Sign in with a passkey, or ask an administrator to reset your password."
-	// SentenceResetPrivileged is the reset flow's answer to a privileged
-	// account that gave no second step besides its recovery code.
-	SentenceResetPrivileged = "An administrator who has lost their password also needs their passkey, security key or authenticator app. Otherwise ask another administrator, or use the repair code on the control plane."
+	// SentenceResetRequireMFA is the reset flow's answer to an account that
+	// requires a second step and gave none besides its recovery code
+	// (geekdojo/geekdojo-brain#1167 P7, F-1167-31).
+	SentenceResetRequireMFA = "This account requires a second step, so resetting its password needs one too. Use your passkey, security key or authenticator app with a recovery code, or ask an administrator. If you are the only administrator, use the repair code on the control plane."
 )
 
 // Node is one execution: an authenticator or condition (Provider set), or a
@@ -184,7 +184,7 @@ func secondStepMarker(v Variant) string {
 }
 
 // signIn is the password form, then the two second-step sub-flows (at most
-// one of which runs), then the privileged deny branches.
+// one of which runs), then the deny branches.
 func (b builder) signIn(v Variant) []Node {
 	door := v.Door()
 	webauthnFlow, codesFlow := b.name("second-step-webauthn"), b.name("second-step-codes")
@@ -224,48 +224,32 @@ func (b builder) signIn(v Variant) []Node {
 	return nodes
 }
 
-// branch is one privileged deny branch: its name, its account condition
-// (nil for every account) and its sentence.
+// branch is one deny branch: its name, its account condition (nil for
+// every account) and its sentence.
 type branch struct {
 	part      string
 	condition func(builder) Node
 	sentence  string
 }
 
-// branches are v's privileged deny branches (C3): console admin and
-// operator, the app administrator at the app door, and gear-admin; or, at
-// Administering, one branch over every account (C22).
+// branches are v's deny branches: at Administering one branch over every
+// account (C22); at every other variant the one branch over an account that
+// requires a second step (geekdojo/geekdojo-brain#1167 P4). No branch is
+// keyed on a role or grant.
 func branches(v Variant) []branch {
 	if v == Administering {
 		return []branch{{part: "every-account", sentence: SentenceAdministering}}
 	}
-	return privilegedBranches(v.Door() == DoorApp)
+	return []branch{requireMFABranch()}
 }
 
-// privilegedBranches are the privileged accounts' conditions (C3), each with
-// SentencePrivileged: console admin and operator, the app administrator when
-// appAdmin, and gear-admin. The sign-in flows and the reset flow
-// (ResetFlow) both build from them.
-func privilegedBranches(appAdmin bool) []branch {
-	role := func(name string) func(builder) Node {
-		return func(b builder) Node {
-			return b.cond(ConditionUserRole, "privileged-"+name+"-role", map[string]string{
-				"condUserRole": consoleClient + "." + name, "negate": "false",
-			})
-		}
-	}
-	out := []branch{
-		{part: "privileged-admin", condition: role(consoleRoleAdmin), sentence: SentencePrivileged},
-		{part: "privileged-operator", condition: role(consoleRoleOperator), sentence: SentencePrivileged},
-	}
-	if appAdmin {
-		out = append(out, branch{part: "privileged-app-admin", sentence: SentencePrivileged, condition: func(b builder) Node {
-			return b.attribute("privileged-app-admin-role", attrAppRole, appAdminPattern, false, true)
-		}})
-	}
-	return append(out, branch{part: "privileged-gear-admin", sentence: SentencePrivileged, condition: func(b builder) Node {
-		return b.attribute("privileged-gear-admin-grant", attrNetwork, networkAdminPattern, false, true)
-	}})
+// requireMFABranch is the condition an account that requires a second step
+// meets (AttrRequireMFA is "true"), with the sign-in's sentence. The sign-in
+// flows and the reset flow (ResetFlow) both build from it.
+func requireMFABranch() branch {
+	return branch{part: "require-mfa", sentence: SentenceRequireMFA, condition: func(b builder) Node {
+		return b.attribute("require-mfa-attribute", AttrRequireMFA, "true", false, false)
+	}}
 }
 
 // gate is the access gate (Identity 7.4) on the gated variants: it denies

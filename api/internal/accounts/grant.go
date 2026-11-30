@@ -13,7 +13,6 @@ import (
 	"github.com/geekdojo/rasputin-control-plane/api/internal/authz"
 	idclient "github.com/geekdojo/rasputin-control-plane/api/internal/identity/client"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/events"
-	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/markers"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/jobs"
 )
 
@@ -36,6 +35,8 @@ const (
 	outcomeWaiting       = "waiting"
 	// outcomeWaitingForAdmin is a waiting designation (C25): it grants
 	// nothing until an administrator grants it (accounts.grant_waiting).
+	// Nothing makes one since geekdojo/geekdojo-brain#1167; a row already
+	// stored still reads so.
 	outcomeWaitingForAdmin = "waiting_for_admin"
 	outcomeComplete        = "complete"
 	outcomeGranted         = "granted"
@@ -55,12 +56,10 @@ type GrantSpec struct {
 }
 
 // DesignationStore is the designations the grant reads and clears
-// (*Designations), and sets waiting for a moved account (C25).
+// (*Designations).
 type DesignationStore interface {
 	Get(ctx context.Context, sub string) (Designation, bool, error)
 	Clear(ctx context.Context, sub string) error
-	Wait(ctx context.Context, sub string) error
-	WaitMoved(ctx context.Context, except string) error
 }
 
 // DesignationReader reads a designation (*Designations): what the Observer
@@ -69,21 +68,9 @@ type DesignationReader interface {
 	Get(ctx context.Context, sub string) (Designation, bool, error)
 }
 
-// AdminCounter counts the enabled administrators (RoleAccounts): C25
-// reads it before a moved account becomes administrator.
-type AdminCounter interface {
-	EnabledAdmins(ctx context.Context) (int, error)
-}
-
 // FactsReader reads an account's facts (RoleAccounts).
 type FactsReader interface {
 	Facts(ctx context.Context, sub string) (authz.AccountFacts, error)
-}
-
-// MarkerWriter writes the second-step markers before a privileged grant
-// (*markers.Writer; F-987-08), under the accounts lock the grant holds.
-type MarkerWriter interface {
-	BeforePrivilege(ctx context.Context, userID string) error
 }
 
 // RoleAdder gives an account a console role (*Users).
@@ -105,15 +92,10 @@ type GrantUsers interface {
 type GranterDeps struct {
 	Designations DesignationStore
 	Facts        FactsReader
-	Markers      MarkerWriter
-	Sessions     Sessions
 	Roles        RoleAdder
 	Users        GrantUsers
 	// Access gives app access under the lock the grant holds.
-	Access  LockedGranter
-	Console ConsoleSessions
-	// Admins counts the enabled administrators under the lock (C25).
-	Admins AdminCounter
+	Access LockedGranter
 	// Lock is the one accounts lock, held across the whole grant step.
 	Lock sync.Locker
 	Log  *slog.Logger
@@ -130,8 +112,8 @@ type Granter struct {
 
 // NewGranter checks d and returns a Granter. It does no I/O.
 func NewGranter(d GranterDeps) (*Granter, error) {
-	if d.Designations == nil || d.Facts == nil || d.Markers == nil || d.Sessions == nil || d.Roles == nil ||
-		d.Users == nil || d.Access == nil || d.Console == nil || d.Admins == nil || d.Lock == nil || d.Log == nil {
+	if d.Designations == nil || d.Facts == nil || d.Roles == nil || d.Users == nil || d.Access == nil ||
+		d.Lock == nil || d.Log == nil {
 		return nil, errors.New("accounts: NewGranter: a collaborator is nil")
 	}
 	if d.StepTimeout <= 0 {
@@ -210,7 +192,7 @@ func (g *Granter) failed(sc *jobs.StepCtx, name string, err error) error {
 
 // designated reads sub's designation and facts: not_designated,
 // waiting_for_admin (a waiting designation, C25, which grants nothing),
-// waiting (incomplete, C29) or complete.
+// waiting (a required action pending) or complete.
 func (g *Granter) designated(ctx context.Context, sub string) (Designation, string, error) {
 	x, found, err := g.d.Designations.Get(ctx, sub)
 	switch {
@@ -244,17 +226,13 @@ func (g *Granter) check(ctx context.Context, _ *jobs.StepCtx, sub string) (strin
 // grant is step 2, wholly under the accounts lock, so no other account
 // change reads and writes the account meanwhile (geekdojo/geekdojo-brain#994:
 // two grants for one account run at once, one per qualifying sign-in
-// event). In order: the designation and facts read again; the second-step
-// markers (F-987-08; an account with no second step is waiting and gets
-// nothing); the identity sessions ended (C23); the console role given
-// (with the confirmed email for an administrator); gear-admin added to the
-// network grants held now (F-994-03); app access; then the console
-// sessions made before the role ended and the designation cleared. The
-// clear is the last write before the lock is released, so a grant queued on
-// the lock reads no designation and ends not_designated instead of granting
-// again (F-994-31). It follows the console sessions' end, so a failure
-// before it keeps the designation and the next sign-in tries again. An
-// empty field grants nothing.
+// event). In order: the designation and facts read again; the roles given
+// (giveRolesLocked); then the designation cleared. No identity or console
+// session is ended: the role-mapping events refresh an open console
+// (geekdojo/geekdojo-brain#1167). The clear is the last write before the
+// lock is released, so a grant queued on the lock reads no designation and
+// ends not_designated instead of granting again (F-994-31); a failure before
+// it keeps the designation and the next sign-in tries again.
 func (g *Granter) grant(ctx context.Context, _ *jobs.StepCtx, sub string) (string, error) {
 	g.d.Lock.Lock()
 	defer g.d.Lock.Unlock()
@@ -262,23 +240,8 @@ func (g *Granter) grant(ctx context.Context, _ *jobs.StepCtx, sub string) (strin
 	if err != nil || out != outcomeComplete {
 		return out, err
 	}
-	err = g.d.Markers.BeforePrivilege(ctx, sub)
-	switch {
-	case errors.Is(err, markers.ErrNoSecondStep):
-		return outcomeWaiting, nil
-	case err != nil:
+	if err := giveRolesLocked(ctx, g.d.Roles, g.d.Users, g.d.Access, sub, x); err != nil {
 		return "", err
-	}
-	if out, err := g.lockedRole(ctx, sub, x); err != nil || out != outcomeComplete {
-		return out, err
-	}
-	if x.AppRole != "" {
-		if err := g.d.Access.grantLocked(ctx, sub, x.AppRole); err != nil {
-			return "", err
-		}
-	}
-	if _, err := g.d.Console.EndBySub(ctx, sub); err != nil {
-		return "", fmt.Errorf("end console sessions: %w", err)
 	}
 	if err := g.d.Designations.Clear(ctx, sub); err != nil {
 		return "", fmt.Errorf("clear the designation: %w", err)
@@ -286,55 +249,40 @@ func (g *Granter) grant(ctx context.Context, _ *jobs.StepCtx, sub string) (strin
 	return outcomeGranted, nil
 }
 
-// lockedRole is the grant's roles, under the lock grant holds. A moved
-// account (C25) becomes administrator only while no enabled administrator
-// exists: then every other moved designation is set waiting first. With
-// one, its own designation is set waiting and nothing is granted. An unread
-// count fails the step with the designation kept.
-func (g *Granter) lockedRole(ctx context.Context, sub string, x Designation) (string, error) {
-	if x.Reason == ReasonMoved {
-		n, err := g.d.Admins.EnabledAdmins(ctx)
-		if err != nil {
-			return "", fmt.Errorf("count the administrators: %w", err)
-		}
-		if n > 0 {
-			if err := g.d.Designations.Wait(ctx, sub); err != nil {
-				return "", err
-			}
-			return outcomeWaitingForAdmin, nil
-		}
-		if err := g.d.Designations.WaitMoved(ctx, sub); err != nil {
-			return "", err
-		}
-	}
-	if err := g.d.Sessions.EndAll(ctx, sub); err != nil {
-		return "", fmt.Errorf("end online sessions: %w", err)
-	}
-	if _, err := g.d.Sessions.EndOffline(ctx, sub); err != nil {
-		return "", fmt.Errorf("end offline sessions: %w", err)
-	}
+// giveRolesLocked gives sub the roles x names, under the accounts lock its
+// caller holds: the console role (with the confirmed email for an
+// administrator, ErrNoEmail accepted), gear-admin added to the network
+// grants held now (F-994-03), then app access. It ends no session. The
+// designated-role grant and the first account's give share it. An empty
+// field gives nothing.
+func giveRolesLocked(ctx context.Context, roles RoleAdder, users GrantUsers, access LockedGranter, sub string, x Designation) error {
 	if x.ConsoleRole != "" {
-		if err := g.d.Roles.AddConsoleRole(ctx, sub, x.ConsoleRole); err != nil {
-			return "", err
+		if err := roles.AddConsoleRole(ctx, sub, x.ConsoleRole); err != nil {
+			return err
 		}
 		if x.ConsoleRole == string(authz.Admin) {
-			if err := g.d.Users.ConfirmEmail(ctx, sub); err != nil && !errors.Is(err, ErrNoEmail) {
-				return "", err
+			if err := users.ConfirmEmail(ctx, sub); err != nil && !errors.Is(err, ErrNoEmail) {
+				return err
 			}
 		}
 	}
 	if x.Network != "" {
-		p, err := g.d.Users.Read(ctx, sub)
+		p, err := users.Read(ctx, sub)
 		if err != nil {
-			return "", err
+			return err
 		}
 		if !slices.Contains(p.Network, x.Network) {
-			if err := g.d.Users.SetNetwork(ctx, sub, append(slices.Clone(p.Network), x.Network)); err != nil {
-				return "", err
+			if err := users.SetNetwork(ctx, sub, append(slices.Clone(p.Network), x.Network)); err != nil {
+				return err
 			}
 		}
 	}
-	return outcomeComplete, nil
+	if x.AppRole != "" {
+		if err := access.grantLocked(ctx, sub, x.AppRole); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // finish is step 3, and does nothing: the console sessions' end and the

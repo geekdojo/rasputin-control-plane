@@ -54,7 +54,7 @@ func find(nodes []Node, suffix string) (Node, bool) {
 	return Node{}, false
 }
 
-// branchesOf are the sign-in sub-flow's privileged branches, by suffix.
+// branchesOf are the sign-in sub-flow's deny branches, by suffix.
 func branchesOf(t *testing.T, v Variant) map[string]Node {
 	t.Helper()
 	signIn, ok := find(Flow(v), "-sign-in")
@@ -106,9 +106,10 @@ func denies(nodes []Node) []string {
 	return out
 }
 
-// TC-987-24: each variant's flow equals its golden file; Administering has
-// no cookie and one all-account branch; the gates' patterns and the branch
-// sets per door are as specified; each Deny holds its own sentence; and no
+// TC-987-24 (revised by TC-1167-29): each variant's flow equals its golden
+// file; Administering has no cookie and one all-account branch; every other
+// variant has the one require-mfa branch; the gates' patterns are as
+// specified; each Deny holds its own sentence; and no
 // level mixes ALTERNATIVE with REQUIRED or CONDITIONAL.
 func TestFlow_VariantsAndStructure(t *testing.T) {
 	gates := map[Variant][2]string{
@@ -151,10 +152,8 @@ func TestFlow_VariantsAndStructure(t *testing.T) {
 			switch {
 			case v == Administering:
 				want = []string{"every-account"}
-			case v.Door() == DoorHome:
-				want = []string{"privileged-admin", "privileged-gear-admin", "privileged-operator"}
 			default:
-				want = []string{"privileged-admin", "privileged-app-admin", "privileged-gear-admin", "privileged-operator"}
+				want = []string{"require-mfa"}
 			}
 			got := branchesOf(t, v)
 			names := slices.Sorted(func(yield func(string) bool) {
@@ -168,7 +167,7 @@ func TestFlow_VariantsAndStructure(t *testing.T) {
 				t.Errorf("branches %v, want %v", names, want)
 			}
 			for name, b := range got {
-				wantSentence := SentencePrivileged
+				wantSentence := SentenceRequireMFA
 				if v == Administering {
 					wantSentence = SentenceAdministering
 					if b.Children[0].Provider != ConditionCredential {
@@ -471,5 +470,75 @@ func TestRequiredActions_TC990_23_DefaultDuringFirstRunOnly(t *testing.T) {
 		if got := Render(Inputs{FirstRun: first}).DefaultActions; !slices.Equal(got, want) {
 			t.Errorf("first run %v: Render's DefaultActions %v, want %v", first, got, want)
 		}
+	}
+}
+
+// TC-1167-29: the six sign-in variants other than Administering each hold
+// exactly one require-mfa deny branch, conditioned on the admin-only
+// rasputin_require_mfa attribute being "true", with no role or grant
+// condition anywhere; Administering keeps every-account; SentenceRequireMFA
+// is the sentence the record pins, names no recovery code, and has its theme
+// key; and the attribute is admin-only and single-valued.
+func TestFlow_TC1167_29_RequireMFABranch(t *testing.T) {
+	const sentence = "This account requires a second step, and none that it holds works here. Ask an administrator to reset your second steps, or, if you are the only administrator, use the repair code on the control plane."
+	if SentenceRequireMFA != sentence {
+		t.Fatalf("SentenceRequireMFA = %q", SentenceRequireMFA)
+	}
+	if strings.Contains(strings.ToLower(SentenceRequireMFA), "recovery code") {
+		t.Error("SentenceRequireMFA names a recovery code the deny screen can't take")
+	}
+	for _, v := range Variants {
+		got := branchesOf(t, v)
+		if v == Administering {
+			if _, ok := got["every-account"]; !ok || len(got) != 1 {
+				t.Errorf("administering branches %v, want every-account only", got)
+			}
+			continue
+		}
+		br, ok := got["require-mfa"]
+		if !ok || len(got) != 1 {
+			t.Fatalf("%s branches %v, want require-mfa only", v.Alias(), got)
+		}
+		c := br.Children[0]
+		if c.Provider != ConditionUserAttribute || c.Config["attribute_name"] != AttrRequireMFA ||
+			c.Config["attribute_expected_value"] != "true" || c.Config["not"] != "false" || c.Config["regex"] != "false" {
+			t.Errorf("%s require-mfa condition %+v", v.Alias(), c)
+		}
+		for _, s := range Flatten(v.Alias(), Flow(v)) {
+			if s.Provider == ConditionUserRole || strings.Contains(s.Alias, "privileged") || strings.Contains(s.ConfigAlias, "privileged") {
+				t.Errorf("%s still holds %+v", v.Alias(), s)
+			}
+			if s.Config["attribute_name"] == attrNetwork && !strings.Contains(s.ConfigAlias, "access-gate") {
+				t.Errorf("%s keys a branch on a network grant: %+v", v.Alias(), s)
+			}
+		}
+	}
+	if multi, ok := AdminOnlyAttributes[AttrRequireMFA]; !ok || multi {
+		t.Errorf("AdminOnlyAttributes[%s] = %v, %v; want single-valued", AttrRequireMFA, multi, ok)
+	}
+	p, _, err := ApplyProfile([]byte(`{"attributes":[]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, a := range p["attributes"].([]any) {
+		m := a.(map[string]any)
+		if m["name"] == AttrRequireMFA {
+			found = true
+			if !SameJSON(m["permissions"], AdminOnlyPermissions()) || m["multivalued"] != false {
+				t.Errorf("the profile gives %s %v", AttrRequireMFA, m)
+			}
+		}
+	}
+	if !found {
+		t.Error("the profile does not create the require-mfa attribute")
+	}
+	theme := filepath.Join("..", "..", "..", "..", "ui", "identity-theme", "src", "login", "messages", "messages_en.properties")
+	b, err := os.ReadFile(theme)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), "rasputinDenyRequireSecondStep="+strings.ReplaceAll(sentence, "'", "''")+"\n") {
+		t.Error("the theme has no rasputinDenyRequireSecondStep key holding SentenceRequireMFA")
 	}
 }

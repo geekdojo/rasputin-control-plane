@@ -172,12 +172,12 @@ func (s *Service) PrepareAction(w http.ResponseWriter, r *http.Request, kind str
 // PrepareMethod is SignIn.PrepareMethod on the installed sign-in; with no
 // sign-in installed it refuses with ErrNoAction
 // (geekdojo/geekdojo-brain#1150).
-func (s *Service) PrepareMethod(w http.ResponseWriter, r *http.Request, m Method) (string, error) {
+func (s *Service) PrepareMethod(w http.ResponseWriter, r *http.Request, m Method, requireMFA bool) (string, error) {
 	si := s.signin()
 	if si == nil {
 		return "", ErrNoAction
 	}
-	return si.PrepareMethod(w, r, m)
+	return si.PrepareMethod(w, r, m, requireMFA)
 }
 
 // signin is the installed sign-in, or nil.

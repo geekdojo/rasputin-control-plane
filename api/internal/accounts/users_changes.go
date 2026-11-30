@@ -218,6 +218,47 @@ func (u *Users) AddRequiredAction(ctx context.Context, sub, action string) error
 	return u.readBack(ctx, sub, func(p Person) bool { return slices.Contains(p.RequiredActions, action) })
 }
 
+// RemoveRequiredAction takes action off the account's pending required
+// actions, and reads it back. An action not pending writes nothing. The
+// caller holds the accounts lock: the write is the whole account's.
+func (u *Users) RemoveRequiredAction(ctx context.Context, sub, action string) error {
+	if action == "" {
+		return errors.New("accounts: no required action")
+	}
+	p, err := u.Read(ctx, sub)
+	switch {
+	case err != nil:
+		return err
+	case !slices.Contains(p.RequiredActions, action):
+		return nil
+	}
+	err = u.writeFrom(ctx, sub, func(rep, body, _ map[string]any) {
+		held, _ := rep["requiredActions"].([]any)
+		body["requiredActions"] = slices.DeleteFunc(slices.Clone(held), func(a any) bool { return a == any(action) })
+	})
+	if err != nil {
+		return err
+	}
+	return u.readBack(ctx, sub, func(p Person) bool { return !slices.Contains(p.RequiredActions, action) })
+}
+
+// SetRequireMFA turns the account's "require a second step" setting on
+// ("true") or off (no attribute), and reads it back
+// (geekdojo/geekdojo-brain#1167). The caller holds the accounts lock.
+func (u *Users) SetRequireMFA(ctx context.Context, sub string, on bool) error {
+	err := u.write(ctx, sub, func(_, attrs map[string]any) {
+		if on {
+			attrs[flows.AttrRequireMFA] = []any{"true"}
+			return
+		}
+		delete(attrs, flows.AttrRequireMFA)
+	})
+	if err != nil {
+		return err
+	}
+	return u.readBack(ctx, sub, func(p Person) bool { return p.RequireMFA == on })
+}
+
 // DeleteCredential removes one of the account's credentials (register row
 // T273).
 func (u *Users) DeleteCredential(ctx context.Context, sub, credID string) error {

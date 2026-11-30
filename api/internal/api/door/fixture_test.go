@@ -197,7 +197,7 @@ type fakeResetDone struct {
 	queries []url.Values
 }
 
-const fakeResetSentence = "Your password is changed. Sign in with it and your second step."
+const fakeResetSentence = "Your password is changed. Sign in with it."
 
 func (r *fakeResetDone) Finish(_ context.Context, q url.Values) (string, string) {
 	r.mu.Lock()

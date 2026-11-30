@@ -65,9 +65,25 @@ type firstHarness struct {
 	runner    *jobs.Runner
 	listDir   string
 	rlog      *logkittest.Recorder
+	// admins is the first account's row (geekdojo/geekdojo-brain#1167),
+	// or a read that fails.
+	admins *failingAdmins
 	// heldAtPrepare is what Held held for the job when prepare returned.
 	heldPw, heldEmail string
 	heldJob           string
+}
+
+// failingAdmins is the first account's row, or a read that fails.
+type failingAdmins struct {
+	inner *auth.FirstAdmins
+	err   error
+}
+
+func (f *failingAdmins) FirstAdmin(ctx context.Context) (auth.FirstAdminRow, bool, error) {
+	if f.err != nil {
+		return auth.FirstAdminRow{}, false, f.err
+	}
+	return f.inner.FirstAdmin(ctx)
 }
 
 func newFirstHarness(t *testing.T) *firstHarness {
@@ -107,8 +123,13 @@ func newFirstHarness(t *testing.T) *firstHarness {
 	})
 	slogger, rec := logkittest.New()
 	h.rlog = rec
+	admins, err := auth.NewFirstAdmins(h.auth, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.admins = &failingAdmins{inner: admins}
 	if h.fp, err = NewFirstPassword(FirstPasswordDeps{Users: h.users, Checker: checker, Removed: h.removed, Facts: h.facts,
-		Runner: sub, Passwords: h.pws, Emails: h.mail, Lock: h.lock, Log: slogger, StepTimeout: time.Minute}); err != nil {
+		Runner: sub, Passwords: h.pws, Emails: h.mail, FirstAdmins: h.admins, Lock: h.lock, Log: slogger, StepTimeout: time.Minute}); err != nil {
 		t.Fatal(err)
 	}
 	h.runner.Register(h.fp.Workflow())
@@ -455,5 +476,46 @@ func TestFirstPassword_TC1005_11_Check(t *testing.T) {
 	}
 	if _, err := h3.fp.HasPassword(t.Context(), "nobody"); err == nil {
 		t.Error("HasPassword of no account")
+	}
+}
+
+// TC-1167-33: set_first_password confirms the email of the account
+// first_admin names, and not another moved account's; a first_admin read
+// failure fails the job before any write, with no password set.
+func TestFirstPassword_TC1167_33_FirstAccountEmail(t *testing.T) {
+	h := newFirstHarness(t)
+	if err := h.admins.inner.RecordFirstAdmin(t.Context(), movedSub); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.set(t, goodPw, movedEmail); err != nil {
+		t.Fatal(err)
+	}
+	if got := attrOf(h.rep(movedSub)["attributes"], "rasputin_email"); got != movedEmail {
+		t.Errorf("the first account's confirmed email %q, want %q", got, movedEmail)
+	}
+
+	h = newFirstHarness(t)
+	if err := h.admins.inner.RecordFirstAdmin(t.Context(), "someone-else"); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.set(t, goodPw, movedEmail); err != nil {
+		t.Fatal(err)
+	}
+	if got := attrOf(h.rep(movedSub)["attributes"], "rasputin_email"); got != "" {
+		t.Errorf("another account's email was confirmed: %q", got)
+	}
+
+	h = newFirstHarness(t)
+	h.admins.err = errors.New("unreadable")
+	if err := h.set(t, goodPw, movedEmail); err == nil {
+		t.Error("Set succeeded with the first account unreadable")
+	}
+	if r := h.lastJob(t); r.job.Status != jobs.StatusFailed {
+		t.Errorf("job %s", r.job.Status)
+	}
+	for _, c := range h.log.all() {
+		if c == "set-email" || c == "reset-password" {
+			t.Errorf("a write ran: %v", h.log.all())
+		}
 	}
 }

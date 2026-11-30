@@ -19,28 +19,39 @@ import (
 	"github.com/geekdojo/rasputin-control-plane/secret"
 )
 
-// TC-994-01: a fresh set_roles operator on an account that is not complete
-// is a designation: the guard answers Designate, a grant-reason row with
-// operator is stored, the console role is unchanged, and the step outcome
-// carries the sentence naming "this person" and what is missing.
+// TC-994-01 (revised by TC-1167-31 and -32): a fresh set_roles operator
+// on an account with a required action pending is a designation: the guard
+// answers Designate, a grant-reason row with operator is stored, the
+// console role is unchanged, and the step outcome carries the sentence
+// naming "this person". An account with nothing pending gets the role at
+// once, whatever it holds: a password alone counts.
 func TestChanges_TC994_01_Designation(t *testing.T) {
-	const start = "This role starts after this person "
+	const want = "This role starts after this person finishes setting up their account at the next sign-in."
 	for _, c := range []struct {
 		name    string
 		creds   []string
 		actions []any
-		want    string
+		applied bool
 	}{
-		{"nothing", []string{"password"}, []any{}, start + "adds a passkey, security key or authenticator app and saves recovery codes at the next sign-in."},
-		{"second step only", []string{"password", "otp"}, []any{}, start + "saves recovery codes at the next sign-in."},
-		{"codes only", []string{"password", "recovery-authn-codes"}, []any{}, start + "adds a passkey, security key or authenticator app at the next sign-in."},
-		{"action pending", completeCreds, []any{"CONFIGURE_TOTP"}, start + "finishes setting up their account at the next sign-in."},
+		{"nothing pending, password only", []string{"password"}, []any{}, true},
+		{"nothing pending, second step only", []string{"password", "otp"}, []any{}, true},
+		{"nothing pending, codes only", []string{"password", "recovery-authn-codes"}, []any{}, true},
+		{"action pending", completeCreds, []any{"CONFIGURE_TOTP"}, false},
 	} {
 		h := newChangeHarness(t)
 		h.kc.add(person{sub: "maya", name: "maya", email: "maya@example.invalid", enabled: true, creds: c.creds, actions: c.actions})
 		r := h.run(t, adminSubmitter, KindSetRoles, RoleSpec{AccountID: "maya", Role: "operator"}, true, "")
 		out := r.out(StepChange)
-		if r.job.Status != jobs.StatusSucceeded || out["outcome"] != outcomeDesignated || out["sentence"] != c.want {
+		if c.applied {
+			_, designated := h.designation(t, "maya")
+			if r.job.Status != jobs.StatusSucceeded || out["outcome"] != outcomeApplied || designated ||
+				!slices.Equal(h.consoleOf("maya"), []string{"operator"}) || len(h.log.only("logout")) != 0 {
+				t.Errorf("%s: job %s %q, outcome %v, designated %v, console %v, logouts %v", c.name, r.job.Status, r.job.Error, out,
+					designated, h.consoleOf("maya"), h.log.only("logout"))
+			}
+			continue
+		}
+		if r.job.Status != jobs.StatusSucceeded || out["outcome"] != outcomeDesignated || out["sentence"] != want {
 			t.Errorf("%s: job %s %q, outcome %v", c.name, r.job.Status, r.job.Error, out)
 		}
 		if strings.Contains(string(r.step(StepChange).Result), "maya") {
@@ -56,44 +67,49 @@ func TestChanges_TC994_01_Designation(t *testing.T) {
 	}
 }
 
-// TC-994-02: removing an operator's second steps re-designates every
-// privileged level first, deletes each second step (codes and password
-// kept), clears the markers, demotes, then ends the sessions.
+// TC-994-02 (revised by TC-1167-41): removing an operator's second steps
+// deletes each second step (codes and password kept), recomputes the
+// markers, and turns the "require a second step" setting off as its last
+// write; it writes no designation and takes no role. #991's
+// second_steps_removed steps follow.
 func TestChanges_TC994_02_RemoveSecondSteps(t *testing.T) {
 	h := newChangeHarness(t)
 	h.kc.add(person{sub: "op", name: "op", email: "op@example.invalid", enabled: true, console: []string{"operator"}, roles: []string{"operator"},
-		appRole: "admin", network: []string{"join", "gear-admin"}, actions: []any{},
+		appRole: "admin", network: []string{"join", "gear-admin"}, actions: []any{}, requireMFA: true,
 		creds: []string{"password", "otp", "webauthn", "recovery-authn-codes"}, offline: map[string][]string{appUUID: {"so"}}})
 	r := h.run(t, adminSubmitter, KindRemoveSecondSteps, AccountSpec{AccountID: "op"}, true, "")
 	if r.job.Status != jobs.StatusSucceeded {
 		t.Fatalf("job %s: %s", r.job.Status, r.job.Error)
 	}
 	calls := h.log.all()
-	d, first := index(calls, "designate"), index(calls, "delete-credential")
-	if d < 0 || first < 0 || d > first {
-		t.Errorf("the designation (%d) is not written before the first credential delete (%d): %v", d, first, calls)
+	if index(calls, "designate") >= 0 {
+		t.Errorf("a designation was written: %v", calls)
 	}
 	if got := h.log.only("delete-credential"); !slices.Equal(got, []string{"delete-credential:otp", "delete-credential:webauthn"}) {
 		t.Errorf("deleted %v", got)
 	}
-	x, _ := h.designation(t, "op")
-	if x.ConsoleRole != "operator" || x.AppRole != AppAdmin || x.Network != "gear-admin" || x.Reason != ReasonReset {
-		t.Errorf("designation %+v", x)
+	if _, found := h.designation(t, "op"); found {
+		t.Error("a designation is stored")
 	}
-	if h.attr("op", "rasputin_second_step_any") != "" {
-		t.Error("the markers were not cleared")
+	if h.attr("op", "rasputin_second_step_any") != "" || h.attr("op", "rasputin_require_mfa") != "" {
+		t.Error("the markers or the setting were not cleared")
 	}
-	if len(h.consoleOf("op")) != 0 || h.attr("op", AttrAppRole) != "user" || h.attr("op", AttrNetwork) != "join" {
-		t.Errorf("not demoted: console %v, app %q, network %q", h.consoleOf("op"), h.attr("op", AttrAppRole), h.attr("op", AttrNetwork))
+	if !slices.Equal(h.consoleOf("op"), []string{"operator"}) || h.attr("op", AttrAppRole) != "admin" || h.attr("op", AttrNetwork) != "gear-admin,join" &&
+		h.attr("op", AttrNetwork) != "join,gear-admin" {
+		t.Errorf("demoted: console %v, app %q, network %q", h.consoleOf("op"), h.attr("op", AttrAppRole), h.attr("op", AttrNetwork))
+	}
+	if len(h.log.only("remove-console")) != 0 {
+		t.Errorf("a role was removed: %v", h.log.only("remove-console"))
 	}
 	after := calls[index(calls, "after-removal"):]
-	for _, want := range []string{"remove-console:operator", "set-attr:user", "logout", "offline-delete:so", "console", "moved", StepApps} {
+	setting := index(after, "set-rasputin_require_mfa:")
+	if setting < 0 || index(after, "logout") < setting {
+		t.Errorf("the setting's removal is not the change's last write: %v", after)
+	}
+	for _, want := range []string{"logout", "offline-delete:so", "console", "moved", StepApps} {
 		if index(after, want) < 0 {
 			t.Errorf("%s did not follow the removal: %v", want, after)
 		}
-	}
-	if index(after, "logout") < index(after, "set-attr:user") {
-		t.Errorf("the sessions ended before the demotion: %v", after)
 	}
 }
 
@@ -138,46 +154,59 @@ func TestChanges_TC994_03_SpecCarriesNoAddress(t *testing.T) {
 	}
 }
 
-// TC-994-04: a privileged account keeps its recovery codes and its last
-// second step, and nobody removes a password; with a second second step
-// the app goes.
+// TC-994-04 (revised by TC-1167-39): an account that requires a second
+// step keeps its recovery codes and its last second step, and nobody
+// removes a password; with a second second step one goes. A privileged
+// account without the setting removes both.
 func TestChanges_TC994_04_KeepsCodesAndLastStep(t *testing.T) {
-	cases := []struct {
-		name string
-		p    person
-	}{
-		{"operator", person{console: []string{"operator"}}},
-		{"app administrator", person{appRole: "admin"}},
-		{"gear administrator", person{network: []string{"gear-admin"}}},
-	}
-	for _, c := range cases {
-		h := newChangeHarness(t)
-		p := c.p
-		p.sub, p.name, p.email, p.enabled, p.actions = "self", "self", "self@example.invalid", true, []any{}
-		p.creds = []string{"password", "otp", "recovery-authn-codes"}
-		h.kc.add(p)
-		me := who("self", p.console...)
-		for _, cred := range []struct{ id, sentence string }{
-			{"id-recovery-authn-codes-2", sentenceKeepCodes},
-			{"id-otp-1", sentenceKeepLast},
-			{"id-password-0", sentencePassword},
-		} {
-			r := h.run(t, me, KindRemoveCredential, CredentialSpec{AccountID: "self", CredentialID: cred.id}, true, "")
-			if r.job.Status != jobs.StatusFailed || r.job.Error != cred.sentence {
-				t.Errorf("%s %s: job %s %q, want %q", c.name, cred.id, r.job.Status, r.job.Error, cred.sentence)
-			}
-		}
-		if got := h.log.only("delete-credential"); len(got) != 0 {
-			t.Errorf("%s: refused removals deleted %v", c.name, got)
-		}
-	}
 	h := newChangeHarness(t)
-	h.kc.add(person{sub: "self", name: "self", email: "s@example.invalid", enabled: true, console: []string{"operator"}, actions: []any{},
+	h.kc.add(person{sub: "self", name: "self", email: "self@example.invalid", enabled: true, actions: []any{}, requireMFA: true,
+		creds: []string{"password", "otp", "recovery-authn-codes"}})
+	me := who("self")
+	for _, cred := range []struct{ id, sentence, code string }{
+		{"id-recovery-authn-codes-2", sentenceKeepCodes, "keep_codes"},
+		{"id-otp-1", sentenceKeepLast, "keep_last_second_step"},
+		{"id-password-0", sentencePassword, "password"},
+	} {
+		r := h.run(t, me, KindRemoveCredential, CredentialSpec{AccountID: "self", CredentialID: cred.id}, true, "")
+		if r.job.Status != jobs.StatusFailed || r.job.Error != cred.sentence {
+			t.Errorf("%s: job %s %q, want %q", cred.id, r.job.Status, r.job.Error, cred.sentence)
+		}
+	}
+	if got := h.log.only("delete-credential"); len(got) != 0 {
+		t.Errorf("refused removals deleted %v", got)
+	}
+	h = newChangeHarness(t)
+	h.kc.add(person{sub: "self", name: "self", email: "s@example.invalid", enabled: true, actions: []any{}, requireMFA: true,
 		creds: []string{"password", "otp", "webauthn", "recovery-authn-codes"}})
-	r := h.run(t, who("self", "operator"), KindRemoveCredential, CredentialSpec{AccountID: "self", CredentialID: "id-otp-1"}, true, "")
+	r := h.run(t, who("self"), KindRemoveCredential, CredentialSpec{AccountID: "self", CredentialID: "id-otp-1"}, true, "")
 	if r.job.Status != jobs.StatusSucceeded || !slices.Equal(h.log.only("delete-credential"), []string{"delete-credential:otp"}) ||
 		index(h.log.all(), "after-removal") < 0 {
 		t.Errorf("with a second second step: job %s %q, deletes %v", r.job.Status, r.job.Error, h.log.only("delete-credential"))
+	}
+}
+
+// TC-1167-39: a console administrator without the setting, holding one
+// passkey and codes, removes its passkey and then its codes, each followed
+// by AfterRemoval; the password stays refused.
+func TestChanges_TC1167_39_PrivilegedWithoutTheSetting(t *testing.T) {
+	h := newChangeHarness(t)
+	h.kc.add(person{sub: "self", name: "self", email: "s@example.invalid", enabled: true, console: []string{"admin"}, directAdmin: true,
+		actions: []any{}, creds: []string{"password", "webauthn", "recovery-authn-codes"}})
+	me := who("self", "admin")
+	for _, id := range []string{"id-webauthn-1", "id-recovery-authn-codes-2"} {
+		before := len(h.log.only("after-removal"))
+		r := h.run(t, me, KindRemoveCredential, CredentialSpec{AccountID: "self", CredentialID: id}, true, "")
+		if r.job.Status != jobs.StatusSucceeded || len(h.log.only("after-removal")) != before+1 {
+			t.Errorf("%s: job %s %q", id, r.job.Status, r.job.Error)
+		}
+	}
+	if got := h.log.only("delete-credential"); !slices.Equal(got, []string{"delete-credential:webauthn", "delete-credential:recovery-authn-codes"}) {
+		t.Errorf("deleted %v", got)
+	}
+	r := h.run(t, me, KindRemoveCredential, CredentialSpec{AccountID: "self", CredentialID: "id-password-0"}, true, "")
+	if r.job.Status != jobs.StatusFailed || r.job.Error != sentencePassword {
+		t.Errorf("the password: job %s %q", r.job.Status, r.job.Error)
 	}
 }
 
@@ -245,9 +274,12 @@ func TestChanges_TC994_06_EveryPrivilegedGrantIsFresh(t *testing.T) {
 	for _, completeTarget := range []bool{true, false} {
 		for _, g := range grants {
 			h := newChangeHarness(t)
-			p := person{sub: "t", name: "t", email: "t@example.invalid", enabled: true, console: []string{"viewer"}, creds: []string{"password"}, actions: []any{}}
+			// Revised by TC-1167-31: an incomplete target has a required
+			// action pending; holding no second step is complete.
+			p := person{sub: "t", name: "t", email: "t@example.invalid", enabled: true, console: []string{"viewer"}, creds: []string{"password"},
+				actions: []any{"CONFIGURE_TOTP"}}
 			if completeTarget {
-				p.creds = completeCreds
+				p.actions = []any{}
 			}
 			h.kc.add(p)
 			raw := `{"accountId":"t",` + g.spec + `}`
@@ -337,15 +369,16 @@ func TestChanges_TC994_12_LockSerializes(t *testing.T) {
 			t.Errorf("job %s %q", r.job.Status, r.job.Error)
 		}
 	}
-	if r := h.result(t, second); r.out(StepChange)["outcome"] != outcomeApplied || len(h.log.only("logout")) != 1 || len(seq.only("write-again")) != 0 {
+	if r := h.result(t, second); r.out(StepChange)["outcome"] != outcomeApplied || len(h.log.only("logout")) != 0 || len(seq.only("write-again")) != 0 {
 		t.Errorf("the second job did not decide on the first's result: logouts %v, writes %v", h.log.only("logout"), seq.all())
 	}
 }
 
-// TC-994-13: a fresh raise on a complete account sets the markers, then
-// ends the online and offline identity sessions, then writes (C23); when
-// the sessions can't be ended nothing is written.
-func TestChanges_TC994_13_SessionsEndBeforeTheRaise(t *testing.T) {
+// TC-994-13 (revised by TC-1167-32, B6): a fresh raise on a complete
+// account writes no marker and ends no identity session: the role-mapping
+// event refreshes an open console instead (geekdojo/geekdojo-brain#1167);
+// so the identity service's session end being down changes nothing.
+func TestChanges_TC994_13_RaiseEndsNoSession(t *testing.T) {
 	cases := []struct {
 		kind  string
 		spec  any
@@ -358,26 +391,18 @@ func TestChanges_TC994_13_SessionsEndBeforeTheRaise(t *testing.T) {
 	for _, c := range cases {
 		h := newChangeHarness(t)
 		h.kc.add(person{sub: "t", name: "t", email: "t@example.invalid", enabled: true, console: []string{"viewer"}, appRole: "user",
-			creds: completeCreds, actions: []any{}, offline: map[string][]string{appUUID: {"off"}}})
-		r := h.run(t, adminSubmitter, c.kind, c.spec, true, "")
-		calls := h.log.all()
-		b, l, o, w := index(calls, "before-privilege"), index(calls, "logout"), index(calls, "offline-delete:off"), index(calls, c.write)
-		if r.job.Status != jobs.StatusSucceeded || b < 0 || !(b < l && l < o && o < w) {
-			t.Errorf("%s: job %s %q, order %v", c.kind, r.job.Status, r.job.Error, calls)
-		}
-
-		h = newChangeHarness(t)
-		h.kc.add(person{sub: "t", name: "t", email: "t@example.invalid", enabled: true, console: []string{"viewer"}, appRole: "user",
-			creds: completeCreds, actions: []any{}})
+			creds: []string{"password"}, actions: []any{}, offline: map[string][]string{appUUID: {"off"}}})
 		h.kc.fail = func(method, path string) error {
 			if method == "POST" && path == "/users/t/logout" {
 				return &idclient.Error{Op: "admin", Status: 503, Kind: idclient.ErrUnreachable}
 			}
 			return nil
 		}
-		r = h.run(t, adminSubmitter, c.kind, c.spec, true, "")
-		if r.job.Status != jobs.StatusFailed || r.job.Error != SentenceSessions || len(h.writes()) != 0 {
-			t.Errorf("%s: sessions down: job %s %q, writes %v", c.kind, r.job.Status, r.job.Error, h.writes())
+		r := h.run(t, adminSubmitter, c.kind, c.spec, true, "")
+		calls := h.log.all()
+		if r.job.Status != jobs.StatusSucceeded || index(calls, c.write) < 0 || index(calls, "before-require") >= 0 ||
+			index(calls, "logout") >= 0 || index(calls, "offline-delete:off") >= 0 {
+			t.Errorf("%s: job %s %q, calls %v", c.kind, r.job.Status, r.job.Error, calls)
 		}
 	}
 }
@@ -452,9 +477,13 @@ func TestChanges_TC994_15_LatestChoiceWins(t *testing.T) {
 	if err := h.designations.Choose(t.Context(), "adm", LevelConsole, "operator"); err != nil {
 		t.Fatal(err)
 	}
-	r := h.run(t, adminSubmitter, KindRemoveSecondSteps, AccountSpec{AccountID: "adm"}, true, "")
-	if x, _ := h.designation(t, "adm"); r.job.Status != jobs.StatusSucceeded || x.ConsoleRole != "admin" || x.Reason != ReasonReset {
-		t.Errorf("a re-designation: job %s %q, %+v", r.job.Status, r.job.Error, x)
+	// A reset's re-designation (removing second steps re-designates nothing
+	// since #1167).
+	if err := h.designations.Designate(t.Context(), Designation{Sub: "adm", ConsoleRole: "admin", Reason: ReasonReset}); err != nil {
+		t.Fatal(err)
+	}
+	if x, _ := h.designation(t, "adm"); x.ConsoleRole != "admin" || x.Reason != ReasonReset {
+		t.Errorf("a re-designation: %+v", x)
 	}
 }
 
@@ -463,7 +492,8 @@ func TestChanges_TC994_15_LatestChoiceWins(t *testing.T) {
 // then (F-994-03).
 func TestChanges_TC994_16_DesignatedGearAdmin(t *testing.T) {
 	h := newChangeHarness(t)
-	h.kc.add(person{sub: "g", name: "g", email: "g@example.invalid", enabled: true, network: []string{"gear-read"}, creds: []string{"password"}, actions: []any{}})
+	h.kc.add(person{sub: "g", name: "g", email: "g@example.invalid", enabled: true, network: []string{"gear-read"}, creds: []string{"password"},
+		actions: []any{"CONFIGURE_TOTP"}})
 	r := h.run(t, adminSubmitter, KindSetNetwork, NetworkSpec{AccountID: "g", Grants: []string{"join", "gear-admin"}}, true, "")
 	if r.job.Status != jobs.StatusSucceeded || h.attr("g", AttrNetwork) != "join" || r.out(StepChange)["outcome"] != outcomeDesignated {
 		t.Fatalf("job %s %q, network %q", r.job.Status, r.job.Error, h.attr("g", AttrNetwork))
@@ -740,14 +770,16 @@ func TestChanges_TC994_32_Granter(t *testing.T) {
 	}
 }
 
-// TC-994-33: removing a moved administrator's second steps deletes its
-// pre-update credentials and sessions rows, and keeps the users row (C15,
-// F-994-04).
+// TC-994-33 (revised for #1167): removing a moved operator's second steps
+// deletes its pre-update credentials and sessions rows once it holds no
+// admin, and keeps the users row (C15, F-994-04). Removing second steps no
+// longer demotes (TC-1167-41), so a moved administrator keeps admin and
+// #991's step, unchanged, keeps its rows (not_needed).
 func TestChanges_TC994_33_MovedAdministrator(t *testing.T) {
 	h := newChangeHarness(t)
 	handle := bytes.Repeat([]byte{0x43}, 16)
 	moved := auth.MovedAccountID(handle)
-	h.kc.add(person{sub: moved, name: "moved", email: "m@example.invalid", enabled: true, console: []string{"admin"}, directAdmin: true,
+	h.kc.add(person{sub: moved, name: "moved", email: "m@example.invalid", enabled: true, console: []string{"operator"}, roles: []string{"operator"},
 		creds: completeCreds, actions: []any{}})
 	if err := h.auth.CreateUser(t.Context(), &auth.User{ID: handle, Name: "moved", DisplayName: "Moved", CreatedAt: time.Now()}); err != nil {
 		t.Fatal(err)
@@ -764,6 +796,13 @@ func TestChanges_TC994_33_MovedAdministrator(t *testing.T) {
 	}
 	if u, err := h.auth.GetUserByID(t.Context(), handle); err != nil || u == nil {
 		t.Errorf("the users row went: %v", err)
+	}
+	h = newChangeHarness(t)
+	h.kc.add(person{sub: moved, name: "moved", email: "m@example.invalid", enabled: true, console: []string{"admin"}, directAdmin: true,
+		creds: completeCreds, actions: []any{}})
+	r = h.run(t, adminSubmitter, KindRemoveSecondSteps, AccountSpec{AccountID: moved}, true, "")
+	if r.job.Status != jobs.StatusSucceeded || r.outcome(t, StepMovedRows) != outcomeNotNeeded || !slices.Contains(h.consoleOf(moved), "admin") {
+		t.Errorf("an administrator: job %s %q, moved rows %s, console %v", r.job.Status, r.job.Error, r.step(StepMovedRows).Result, h.consoleOf(moved))
 	}
 }
 
@@ -859,10 +898,12 @@ func TestChanges_F994_18_AdminConfirmsTheAddress(t *testing.T) {
 }
 
 // F-994-18 (F-994-09): grant_access admin, designated for a person with no
-// app access, gives app access user at once and records admin.
+// app access (a required action pending, TC-1167-31), gives app access user
+// at once and records admin.
 func TestChanges_F994_18_DesignatedAppAdminGetsUser(t *testing.T) {
 	h := newChangeHarness(t)
-	h.kc.add(person{sub: "new", name: "new", email: "new@example.invalid", enabled: true, creds: []string{"password"}, actions: []any{}})
+	h.kc.add(person{sub: "new", name: "new", email: "new@example.invalid", enabled: true, creds: []string{"password"},
+		actions: []any{"CONFIGURE_TOTP"}})
 	r := h.run(t, adminSubmitter, KindGrantAccess, AccessSpec{AccountID: "new", Level: string(AppAdmin)}, true, "")
 	if r.job.Status != jobs.StatusSucceeded || r.out(StepChange)["outcome"] != outcomeDesignated {
 		t.Fatalf("job %s %q, outcome %v", r.job.Status, r.job.Error, r.out(StepChange))

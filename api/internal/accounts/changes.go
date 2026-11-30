@@ -68,6 +68,7 @@ type ChangeUsers interface {
 	CredentialList(ctx context.Context, sub string) ([]Credential, error)
 	DeleteCredential(ctx context.Context, sub, credID string) error
 	RenameCredential(ctx context.Context, sub, credID string, label secret.Value) error
+	SetRequireMFA(ctx context.Context, sub string, on bool) error
 }
 
 // LockedGranter gives app access to a caller holding the accounts lock
@@ -78,7 +79,7 @@ type LockedGranter interface {
 
 // ChangeMarkers writes the second-step markers (*markers.Writer).
 type ChangeMarkers interface {
-	BeforePrivilege(ctx context.Context, userID string) error
+	BeforeRequire(ctx context.Context, userID string) error
 	AfterRemoval(ctx context.Context, userID string) error
 }
 
@@ -102,7 +103,6 @@ type ChangesDeps struct {
 	Guard        Guard
 	Users        ChangeUsers
 	Access       LockedGranter
-	Sessions     Sessions
 	Markers      ChangeMarkers
 	Designations ChangeDesignations
 	// Facts reads an account's facts for the credential removals.
@@ -128,7 +128,7 @@ type Changes struct {
 
 // NewChanges checks d and returns a Changes. It does no I/O.
 func NewChanges(d ChangesDeps) (*Changes, error) {
-	if d.Guard == nil || d.Users == nil || d.Access == nil || d.Sessions == nil || d.Markers == nil || d.Designations == nil ||
+	if d.Guard == nil || d.Users == nil || d.Access == nil || d.Markers == nil || d.Designations == nil ||
 		d.Facts == nil || d.Revoker == nil || d.Removed == nil || d.Held == nil || d.Fresh == nil || d.Lock == nil || d.Log == nil {
 		return nil, errors.New("accounts: NewChanges: a collaborator is nil")
 	}
@@ -177,6 +177,9 @@ func (c *Changes) Workflows() []jobs.Workflow {
 				c.step(KindRemoveCredential, StepChange, c.locked(c.removeCredential))), rev(SignOut))},
 		{Kind: KindRenameCredential, OnTerminal: c.terminal,
 			Steps: one(c.step(KindRenameCredential, StepChange, c.locked(c.renameCredential)))},
+		{Kind: KindSetRequireMFA, OnTerminal: c.terminal,
+			Steps: one(c.step(KindSetRequireMFA, StepAuthorize, c.authorize),
+				c.step(KindSetRequireMFA, StepChange, c.locked(c.setRequireMFA)))},
 	}
 }
 
@@ -194,6 +197,8 @@ type changeSpec struct {
 	Level        string   `json:"level"`
 	Grants       []string `json:"grants"`
 	CredentialID string   `json:"credentialId"`
+	// On is set_require_mfa's: whether the setting is turned on.
+	On bool `json:"on"`
 }
 
 // changeDo is one step's work. It returns the outcome to record, and
@@ -308,21 +313,6 @@ func (c *Changes) authorize(_ context.Context, sc *jobs.StepCtx, _ changeSpec) (
 	return map[string]any{"outcome": outcomeAllowed}, nil
 }
 
-// raise is C23 before a privileged write: the second-step markers
-// (F-987-08), then every identity session, online and offline, ended.
-func (c *Changes) raise(ctx context.Context, sub string) error {
-	if err := c.d.Markers.BeforePrivilege(ctx, sub); err != nil {
-		return failStep(StepChange, sentenceMarkers, err)
-	}
-	if err := c.d.Sessions.EndAll(ctx, sub); err != nil {
-		return failStep(StepChange, SentenceSessions, fmt.Errorf("end online sessions: %w", err))
-	}
-	if _, err := c.d.Sessions.EndOffline(ctx, sub); err != nil {
-		return failStep(StepChange, SentenceSessions, fmt.Errorf("end offline sessions: %w", err))
-	}
-	return nil
-}
-
 // designated is a Designate decision's outcome: the sentence that names
 // "this person".
 func designated(d authz.Decision) map[string]any {
@@ -347,10 +337,10 @@ func (c *Changes) withdrawField(ctx context.Context, sub string, level Level) er
 }
 
 // setRoles is set_roles' change: through the guard, at a fresh sign-in
-// for a raise. A designation records the choice and ends the job. Applied,
-// a raise first ends the identity sessions (C23); then the role, the
-// confirmed email for an administrator, and the console field withdrawn.
-// #991's role_change steps follow.
+// for a raise. A designation records the choice and ends the job. Applied:
+// the role, the confirmed email for an administrator, and the console field
+// withdrawn. No identity session is ended on a raise
+// (geekdojo/geekdojo-brain#1167). #991's role_change steps follow.
 func (c *Changes) setRoles(ctx context.Context, sc *jobs.StepCtx, spec changeSpec) (map[string]any, error) {
 	sub := spec.AccountID
 	var out map[string]any
@@ -359,11 +349,6 @@ func (c *Changes) setRoles(ctx context.Context, sc *jobs.StepCtx, spec changeSpe
 		if d.Kind == authz.Designate {
 			out = designated(d)
 			return c.choose(ctx, sub, LevelConsole, d.Role)
-		}
-		if d.Raises {
-			if err := c.raise(ctx, sub); err != nil {
-				return err
-			}
 		}
 		if err := c.d.Users.SetConsoleRole(ctx, sub, spec.Role); err != nil {
 			return written(err)
@@ -387,8 +372,8 @@ func (c *Changes) setRoles(ctx context.Context, sc *jobs.StepCtx, spec changeSpe
 
 // grantAccess is grant_access' change. A designated app administrator who
 // holds no app access gets user at once (F-994-09) and admin is recorded.
-// Applied, admin first sets the markers, and the grant ends the identity
-// sessions on a level change (C10, C23); the app field is withdrawn.
+// Applied, the grant ends the identity sessions only on a lowering from
+// admin (Access); the app field is withdrawn.
 func (c *Changes) grantAccess(ctx context.Context, sc *jobs.StepCtx, spec changeSpec) (map[string]any, error) {
 	sub := spec.AccountID
 	var out map[string]any
@@ -406,11 +391,6 @@ func (c *Changes) grantAccess(ctx context.Context, sc *jobs.StepCtx, spec change
 			}
 			out = designated(d)
 			return c.choose(ctx, sub, LevelApp, string(AppAdmin))
-		}
-		if AppLevel(spec.Level) == AppAdmin {
-			if err := c.d.Markers.BeforePrivilege(ctx, sub); err != nil {
-				return failStep(StepChange, sentenceMarkers, err)
-			}
 		}
 		if err := c.grant(ctx, sub, AppLevel(spec.Level)); err != nil {
 			return err
@@ -438,8 +418,8 @@ func (c *Changes) grant(ctx context.Context, sub string, level AppLevel) error {
 
 // setNetwork is set_network's change. A designated gear administrator gets
 // the requested set without gear-admin, its additions and removals
-// applied, and gear-admin is recorded (F-994-03). Applied, a raise first
-// ends the identity sessions (C23), and the network field is withdrawn.
+// applied, and gear-admin is recorded (F-994-03). Applied, the network
+// field is withdrawn; a raise ends no session (geekdojo/geekdojo-brain#1167).
 // The set is read back. The job ends there unless a grant was removed,
 // which #991's network_change steps follow.
 func (c *Changes) setNetwork(ctx context.Context, sc *jobs.StepCtx, spec changeSpec) (map[string]any, error) {
@@ -455,10 +435,6 @@ func (c *Changes) setNetwork(ctx context.Context, sc *jobs.StepCtx, spec changeS
 		want := slices.Compact(slices.Sorted(slices.Values(spec.Grants)))
 		if d.Kind == authz.Designate {
 			want = slices.DeleteFunc(want, func(g string) bool { return g == authz.NetworkGearAdmin })
-		} else if d.Raises {
-			if err := c.raise(ctx, sub); err != nil {
-				return err
-			}
 		}
 		removed = slices.ContainsFunc(p.Network, func(g string) bool { return !slices.Contains(want, g) })
 		if err := c.d.Users.SetNetwork(ctx, sub, want); err != nil {
@@ -592,24 +568,17 @@ func (c *Changes) setDisplayName(ctx context.Context, sc *jobs.StepCtx, spec cha
 }
 
 // removeSecondSteps is remove_second_steps' change, through the guard
-// (one's own account and the last administrator refused): every
-// privileged level held is designated again first (reason reset, keeping
-// the higher), then each authenticator app, passkey and security key is
-// deleted, the markers recomputed, and the account demoted. A run that
-// stops part way leaves a privileged account locked out, never open.
-// #991's second_steps_removed steps follow.
+// (one's own account refused): each authenticator app, passkey and security
+// key is deleted, the markers recomputed, and the account's "require a
+// second step" setting turned off, last, so a run that stops part way
+// leaves it on and a re-run completes (geekdojo/geekdojo-brain#1167 P6). No
+// role is taken and nothing is designated: an administrator keeps their
+// role and signs in with their password. #991's second_steps_removed steps
+// follow.
 func (c *Changes) removeSecondSteps(ctx context.Context, sc *jobs.StepCtx, spec changeSpec) (map[string]any, error) {
 	sub := spec.AccountID
 	var out map[string]any
 	err := c.guarded(ctx, sc, authz.RoleChange{Target: sub, Op: authz.OpRemoveSecondSteps, Fresh: true}, func(ctx context.Context, _ authz.Decision) error {
-		f, err := c.d.Facts.Facts(ctx, sub)
-		if err != nil {
-			return failStep(StepChange, sentenceCheck, err)
-		}
-		lv := authz.PrivilegedLevels(f)
-		if err := designateLevels(ctx, c.d.Designations, sub, lv, ReasonReset); err != nil {
-			return failStep(StepChange, sentenceDesignation, err)
-		}
 		n, err := deleteCredentials(ctx, c.d.Users, sub, markers.IsSecondStep)
 		if err != nil {
 			return failStep(StepChange, sentenceChange, err)
@@ -617,8 +586,8 @@ func (c *Changes) removeSecondSteps(ctx context.Context, sc *jobs.StepCtx, spec 
 		if err := c.d.Markers.AfterRemoval(ctx, sub); err != nil {
 			return failStep(StepChange, sentenceMarkers, err)
 		}
-		if err := c.demote(ctx, sub, lv); err != nil {
-			return err
+		if err := c.d.Users.SetRequireMFA(ctx, sub, false); err != nil {
+			return written(err)
 		}
 		out = map[string]any{"outcome": outcomeRemoved, "credentials": n}
 		return nil
@@ -654,12 +623,4 @@ func deleteCredentials(ctx context.Context, users CredentialDeleter, sub string,
 		n++
 	}
 	return n, nil
-}
-
-// demote takes the privileged levels lv away (demoteLevels).
-func (c *Changes) demote(ctx context.Context, sub string, lv authz.Levels) error {
-	if err := demoteLevels(ctx, c.d.Users, sub, lv); err != nil {
-		return written(err)
-	}
-	return nil
 }

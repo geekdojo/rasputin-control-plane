@@ -101,11 +101,12 @@ type MovedAccount struct {
 	// Sub is the moved account's id; Name its sign-in name, OldName the
 	// pre-update one.
 	Sub, Name, OldName string
-	// Designated is that the account holds a designation: only then does a
-	// pre-update session resolve (F-1005-06).
+	// Designated is that a pre-update session of the account resolves: the
+	// cluster's first account, until it sets its first password
+	// (F-1005-06; geekdojo/geekdojo-brain#1167).
 	Designated bool
-	// Roles are the console roles a pre-update session carries: admin
-	// while the moved designation stands, otherwise none (C25).
+	// Roles are the console roles a pre-update session carries: admin for
+	// the first account, otherwise none.
 	Roles []string
 	// NeedsPassword is that the account has not set its first password.
 	NeedsPassword bool

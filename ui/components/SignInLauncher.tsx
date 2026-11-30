@@ -35,7 +35,7 @@ export const SIGN_IN_SENTENCES: Record<SignInReturn, string> = {
   unavailable: 'Sign-in is not available right now. Try again once Rasputin has finished starting.',
   'wrong-host': "Sign in from this cluster's own address, the name ending in .local, not an IP address or another name.",
   // A password reset's return (geekdojo/geekdojo-brain#992).
-  'reset-done': 'Your password is changed. Sign in with it and your second step.',
+  'reset-done': 'Your password is changed. Sign in with it.',
   'reset-incomplete':
     "Your password is changed, but Rasputin couldn't end your other sign-ins. Ask an administrator to sign you out everywhere.",
   'reset-failed':

@@ -86,6 +86,19 @@
       }
     },
     {
+      "displayName": "rasputin_require_mfa",
+      "multivalued": false,
+      "name": "rasputin_require_mfa",
+      "permissions": {
+        "edit": [
+          "admin"
+        ],
+        "view": [
+          "admin"
+        ]
+      }
+    },
+    {
       "displayName": "rasputin_second_step_any",
       "multivalued": false,
       "name": "rasputin_second_step_any",

@@ -151,7 +151,7 @@ func TestObserver_F994_01_UserEvent(t *testing.T) {
 			events.UserEvent{Type: "UPDATE_TOTP", UserID: "u"}, true, false},
 		{"complete, credential stored", &Designation{Sub: "u", ConsoleRole: "operator", Reason: ReasonPrivileged}, complete, nil,
 			events.UserEvent{Type: "UPDATE_CREDENTIAL", UserID: "u"}, true, false},
-		{"incomplete", &Designation{Sub: "u", AppRole: AppAdmin, Reason: ReasonPrivileged}, authz.AccountFacts{Sub: "u"}, nil,
+		{"incomplete", &Designation{Sub: "u", AppRole: AppAdmin, Reason: ReasonPrivileged}, authz.AccountFacts{Sub: "u", RequiredActionPending: true}, nil,
 			events.UserEvent{Type: "LOGIN", UserID: "u"}, false, false},
 		{"absent", nil, complete, nil, events.UserEvent{Type: "LOGIN", UserID: "u"}, false, false},
 		{"another event", &Designation{Sub: "u", AppRole: AppAdmin, Reason: ReasonPrivileged}, complete, nil,

@@ -12,12 +12,12 @@ import (
 	"github.com/geekdojo/rasputin-control-plane/secret"
 )
 
-// TC-990-08: two concurrent callbacks in first run, each claiming the same
-// account, over one real SQLite file and the real accounts.Designations:
-// exactly one first_admin row and one designation, both sessions stored,
-// and exactly one call reports claimed. 100 iterations, each on a fresh
+// TC-990-08 (run against Claim, TC-1167-13): two concurrent claims of the
+// same account in first run, over one real SQLite file: exactly one
+// first_admin row, exactly one call reports claimed, no designation is
+// written, and both sessions are stored. 100 iterations, each on a fresh
 // database.
-func TestCreateWithClaim_TC990_08_Concurrent(t *testing.T) {
+func TestClaim_TC990_08_Concurrent(t *testing.T) {
 	for i := range 100 {
 		path := filepath.Join(t.TempDir(), "rasputin.db")
 		store, err := auth.OpenStore(t.Context(), path)
@@ -28,7 +28,11 @@ func TestCreateWithClaim_TC990_08_Concurrent(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		sessions, err := auth.NewConsoleSessions(store, time.Now, rand.Reader, des)
+		sessions, err := auth.NewConsoleSessions(store, time.Now, rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		admins, err := auth.NewFirstAdmins(store, time.Now)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -43,7 +47,11 @@ func TestCreateWithClaim_TC990_08_Concurrent(t *testing.T) {
 			go func() {
 				defer wg.Done()
 				p := auth.Principal{Sub: []string{"sub-a", "sub-b"}[j], Session: auth.SessionRef{SID: []string{"sid-a", "sid-b"}[j]}}
-				c, ok, err := sessions.CreateWithClaim(t.Context(), p, &auth.Claim{Sub: "sub-a"})
+				ok, err := sessions.Claim(t.Context(), "sub-a")
+				var c secret.Value
+				if err == nil {
+					c, err = sessions.Create(t.Context(), p)
+				}
 				mu.Lock()
 				defer mu.Unlock()
 				if err != nil {
@@ -60,9 +68,10 @@ func TestCreateWithClaim_TC990_08_Concurrent(t *testing.T) {
 		if claimed != 1 {
 			t.Fatalf("iteration %d: %d calls claimed, want 1", i, claimed)
 		}
-		ds, err := des.List(t.Context())
-		if err != nil || len(ds) != 1 || ds[0].Sub != "sub-a" || ds[0].Reason != accounts.ReasonFirstAdmin ||
-			ds[0].ConsoleRole != "admin" || ds[0].AppRole != accounts.AppAdmin {
+		if row, ok, err := admins.FirstAdmin(t.Context()); err != nil || !ok || row.Sub != "sub-a" || row.Given {
+			t.Fatalf("iteration %d: first account %+v, %v, %v", i, row, ok, err)
+		}
+		if ds, err := des.List(t.Context()); err != nil || len(ds) != 0 {
 			t.Fatalf("iteration %d: designations %+v, %v", i, ds, err)
 		}
 		if first, err := store.FirstRun(t.Context()); first || err != nil {

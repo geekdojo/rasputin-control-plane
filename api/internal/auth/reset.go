@@ -38,7 +38,7 @@ const (
 // resetSentences are the outcomes' sentences, for the app door's page
 // (the console's launcher holds the same three).
 var resetSentences = map[string]string{
-	ResetOutcomeDone:       "Your password is changed. Sign in with it and your second step.",
+	ResetOutcomeDone:       "Your password is changed. Sign in with it.",
 	ResetOutcomeIncomplete: "Your password is changed, but Rasputin couldn't end your other sign-ins. Ask an administrator to sign you out everywhere.",
 	ResetOutcomeFailed:     "Rasputin couldn't confirm the password reset. If you chose a new password, sign in with it. Otherwise start the reset again.",
 }

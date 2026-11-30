@@ -7,15 +7,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/geekdojo/rasputin-control-plane/api/internal/accounts"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/auth"
 )
 
-// failingDes is a designation read that fails.
-type failingDes struct{}
+// failingAdmins is a first account read that fails.
+type failingAdmins struct{}
 
-func (failingDes) Get(context.Context, string) (accounts.Designation, bool, error) {
-	return accounts.Designation{}, false, errDown
+func (failingAdmins) FirstAdmin(context.Context) (auth.FirstAdminRow, bool, error) {
+	return auth.FirstAdminRow{}, false, errDown
 }
 
 // fixedPending answers the move's pending state.
@@ -26,17 +25,11 @@ type fixedPending struct {
 
 func (p fixedPending) Pending(context.Context) (bool, error) { return p.p, p.err }
 
-// accountsWorld is Accounts over the world's real stores and a real
-// Designations on the same rasputin.db.
-func accountsWorld(t *testing.T) (*world, *accounts.Designations) {
+// accountsWorld is the world, whose first account's row Accounts reads.
+func accountsWorld(t *testing.T) (*world, *auth.FirstAdmins) {
 	t.Helper()
 	w := newWorld(t)
-	des, err := accounts.OpenDesignations(t.Context(), w.dbPath, time.Now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = des.Close() })
-	return w, des
+	return w, w.admins
 }
 
 // moveOne records a move row for an old user with a passkey.
@@ -54,47 +47,43 @@ func moveOne(t *testing.T, w *world, h byte, oldName, newName string) ([]byte, s
 	return handle, sub
 }
 
-// The role rule (F-1005-06, C25): the moved administrator designation is
-// admin; a waiting one carries no role; no designation is not Designated;
-// no move row is no account; NeedsPassword follows the fact.
+// TC-1167-27 (F-1167-04, E3): the move row of the account first_admin
+// names resolves Designated with roles [admin] and NeedsPassword while it
+// has no password fact, and Designated false once it has one; any other
+// moved account is not Designated and carries no role; no move row is no
+// account; a first_admin read error is returned.
 func TestAccounts_Account(t *testing.T) {
-	w, des := accountsWorld(t)
+	w, admins := accountsWorld(t)
 	ctx := t.Context()
 	h, sub := moveOne(t, w, 1, "b", "b-1")
-	a, err := NewAccounts(w.store, w.state(t), w.old, des)
+	a, err := NewAccounts(w.store, w.state(t), w.old, admins)
 	if err != nil {
 		t.Fatal(err)
 	}
 	m, ok, err := a.Account(ctx, h)
-	if err != nil || !ok || m.Designated || len(m.Roles) != 0 || m.Sub != sub || m.Name != "b-1" || m.OldName != "b" || !m.NeedsPassword {
-		t.Errorf("no designation: %+v %v %v", m, ok, err)
+	if err != nil || !ok || m.Designated || len(m.Roles) != 0 || m.Roles == nil || m.Sub != sub || m.Name != "b-1" || m.OldName != "b" || !m.NeedsPassword {
+		t.Errorf("not the first account: %+v %v %v", m, ok, err)
 	}
-	if err := des.DesignateMoved(ctx, sub); err != nil {
+	if err := admins.RecordFirstAdmin(ctx, sub); err != nil {
 		t.Fatal(err)
 	}
-	if m, _, _ := a.Account(ctx, h); !m.Designated || !slices.Equal(m.Roles, []string{"admin"}) {
-		t.Errorf("moved: %+v", m)
-	}
-	if err := des.Wait(ctx, sub); err != nil {
-		t.Fatal(err)
-	}
-	if m, _, _ := a.Account(ctx, h); !m.Designated || len(m.Roles) != 0 || m.Roles == nil {
-		t.Errorf("waiting: %+v", m)
+	if m, _, _ := a.Account(ctx, h); !m.Designated || !slices.Equal(m.Roles, []string{"admin"}) || !m.NeedsPassword {
+		t.Errorf("the first account: %+v", m)
 	}
 	if err := w.store.RecordPasswordSet(ctx, sub); err != nil {
 		t.Fatal(err)
 	}
-	if m, _, _ := a.Account(ctx, h); m.NeedsPassword {
-		t.Error("NeedsPassword with the fact recorded")
+	if m, _, _ := a.Account(ctx, h); m.Designated || m.NeedsPassword || len(m.Roles) != 0 {
+		t.Errorf("the first account with its password: %+v", m)
 	}
 	if _, ok, err := a.Account(ctx, []byte("0000000000000009")); ok || err != nil {
 		t.Errorf("no move row: %v %v", ok, err)
 	}
-	bad, _ := NewAccounts(w.store, w.state(t), w.old, failingDes{})
+	bad, _ := NewAccounts(w.store, w.state(t), w.old, failingAdmins{})
 	if _, _, err := bad.Account(ctx, h); !errors.Is(err, errDown) {
-		t.Errorf("a designation read error: %v", err)
+		t.Errorf("a first account read error: %v", err)
 	}
-	if _, err := NewAccounts(nil, w.state(t), w.old, des); err == nil {
+	if _, err := NewAccounts(nil, w.state(t), w.old, admins); err == nil {
 		t.Error("NewAccounts accepted a nil collaborator")
 	}
 }
@@ -104,7 +93,7 @@ func TestAccounts_Account(t *testing.T) {
 // passkey; false once every row has its fact, or its passkeys are gone
 // (C15); a read error is returned.
 func TestAccounts_TC1005_23_Offered(t *testing.T) {
-	w, des := accountsWorld(t)
+	w, admins := accountsWorld(t)
 	ctx := t.Context()
 	offered := func(a *Accounts) bool {
 		t.Helper()
@@ -114,7 +103,7 @@ func TestAccounts_TC1005_23_Offered(t *testing.T) {
 		}
 		return ok
 	}
-	empty, _ := NewAccounts(w.store, w.state(t), w.old, des)
+	empty, _ := NewAccounts(w.store, w.state(t), w.old, admins)
 	if offered(empty) {
 		t.Error("offered with no old users")
 	}
@@ -124,7 +113,7 @@ func TestAccounts_TC1005_23_Offered(t *testing.T) {
 	}
 	_, subA := moveOne(t, w, 1, "a", "a")
 	_, subB := moveOne(t, w, 2, "b", "b-1")
-	a, _ := NewAccounts(w.store, fixedPending{}, w.old, des)
+	a, _ := NewAccounts(w.store, fixedPending{}, w.old, admins)
 	if !offered(a) {
 		t.Error("not offered with two accounts lacking a password")
 	}
@@ -146,7 +135,7 @@ func TestAccounts_TC1005_23_Offered(t *testing.T) {
 	if offered(a) {
 		t.Error("offered with every fact recorded")
 	}
-	failing, _ := NewAccounts(w.store, fixedPending{err: errDown}, w.old, des)
+	failing, _ := NewAccounts(w.store, fixedPending{err: errDown}, w.old, admins)
 	if _, err := failing.Offered(ctx); !errors.Is(err, errDown) {
 		t.Errorf("a pending read error: %v", err)
 	}

@@ -76,8 +76,8 @@ const (
 	sentenceRepairMoveUnread   = "The accounts from before the update couldn't be read. Try again."
 	// sentenceRepairResetNext follows the account's name in the reset's
 	// confirmation.
-	sentenceRepairResetNext = "They sign in with it, choose a new password, add a passkey, security key or authenticator app " +
-		"and save new recovery codes, then they are an administrator again. This is recorded and raises an alert."
+	sentenceRepairResetNext = "They sign in with it, choose a new password and save new recovery codes, then they are an " +
+		"administrator again, and their account no longer requires a second step. This is recorded and raises an alert."
 )
 
 // maxRepairActionBody bounds the reset's and the move's bodies.

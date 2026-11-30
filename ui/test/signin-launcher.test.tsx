@@ -73,7 +73,7 @@ describe('TC-989-31 the launcher', () => {
 
   // TC-992-23: the reset and action returns' exact sentences.
   test('the password reset and action sentences, word for word', () => {
-    assert.equal(SIGN_IN_SENTENCES['reset-done'], 'Your password is changed. Sign in with it and your second step.');
+    assert.equal(SIGN_IN_SENTENCES['reset-done'], 'Your password is changed. Sign in with it.');
     assert.equal(
       SIGN_IN_SENTENCES['reset-incomplete'],
       "Your password is changed, but Rasputin couldn't end your other sign-ins. Ask an administrator to sign you out everywhere.",

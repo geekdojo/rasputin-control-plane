@@ -87,13 +87,19 @@ func (c *changeHarness) submitGrant(t *testing.T) string {
 	return j.ID
 }
 
-// healthy fails the test unless raceSub ended app admin with each marker
-// stored once, no write was refused, and the designation is cleared.
-func (c *changeHarness) healthy(t *testing.T) {
+// healthy fails the test unless raceSub ended app admin, no write was
+// refused, and the designation is cleared; with markers, each second-step
+// marker (the drain's) is stored once, and without, none is: a grant
+// writes no marker (geekdojo/geekdojo-brain#1167).
+func (c *changeHarness) healthy(t *testing.T, markers bool) {
 	t.Helper()
+	want := ""
+	if markers {
+		want = "true"
+	}
 	for _, m := range secondSteps {
-		if got := c.attr(raceSub, m); got != "true" {
-			t.Errorf("%s holds %q, want one value true", m, got)
+		if got := c.attr(raceSub, m); got != want {
+			t.Errorf("%s holds %q, want %q", m, got, want)
 		}
 	}
 	if got := c.attr(raceSub, AttrAppRole); got != string(AppAdmin) {
@@ -112,8 +118,8 @@ func (c *changeHarness) healthy(t *testing.T) {
 
 // TestGrantRace_TwoGrants: two designated-role grants for one account, one
 // per qualifying sign-in event, run at once. The second waits for the
-// accounts lock while the first writes the markers, so no marker is stored
-// twice, both succeed and the account ends app admin.
+// accounts lock while the first writes, so no attribute is stored twice,
+// both succeed and the account ends app admin.
 func TestGrantRace_TwoGrants(t *testing.T) {
 	h, o := raceHarness(t)
 	ids := []string{h.submitGrant(t), h.submitGrant(t)}
@@ -126,7 +132,7 @@ func TestGrantRace_TwoGrants(t *testing.T) {
 			t.Errorf("grant %s %q", r.job.Status, r.job.Error)
 		}
 	}
-	h.healthy(t)
+	h.healthy(t, false)
 }
 
 // TestGrantRace_GrantAndDrainWriter: the drain's marker writer handles a
@@ -151,7 +157,7 @@ func TestGrantRace_GrantAndDrainWriter(t *testing.T) {
 	if r := h.result(t, id); r.job.Status != jobs.StatusSucceeded {
 		t.Errorf("grant %s %q", r.job.Status, r.job.Error)
 	}
-	h.healthy(t)
+	h.healthy(t, true)
 }
 
 // TestGrantRace_DoubledAccountRepaired: an account the race already
@@ -211,8 +217,8 @@ func TestGrantRace_DoubledAccountRepaired(t *testing.T) {
 	t.Run("the marker writer, with every marker already set", func(t *testing.T) {
 		h, _ := raceHarness(t)
 		doubled(h)
-		if err := h.mw.BeforePrivilege(context.WithoutCancel(t.Context()), raceSub); err != nil {
-			t.Fatalf("BeforePrivilege on a doubled account: %v", err)
+		if err := h.mw.BeforeRequire(context.WithoutCancel(t.Context()), raceSub); err != nil {
+			t.Fatalf("BeforeRequire on a doubled account: %v", err)
 		}
 		check(t, h, "user")
 		if err := h.users.SetAppRole(t.Context(), raceSub, AppAdmin); err != nil {
@@ -263,38 +269,13 @@ func (l *releaseGate) Unlock() {
 	}
 }
 
-// countingSessions and countingConsole count the session ends a grant
-// makes.
-type countingSessions struct {
-	inner  Sessions
-	endAll atomic.Int32
-}
-
-func (s *countingSessions) EndAll(ctx context.Context, sub string) error {
-	s.endAll.Add(1)
-	return s.inner.EndAll(ctx, sub)
-}
-
-func (s *countingSessions) EndOffline(ctx context.Context, sub string) (int, error) {
-	return s.inner.EndOffline(ctx, sub)
-}
-
-type countingConsole struct {
-	inner    ConsoleSessions
-	endBySub atomic.Int32
-}
-
-func (c *countingConsole) EndBySub(ctx context.Context, sub string) (int64, error) {
-	c.endBySub.Add(1)
-	return c.inner.EndBySub(ctx, sub)
-}
-
 // TestGrantRace_SecondGrantCoalesces (F-994-31, bench F-1150-12): one
 // sign-in submits up to three grants for one account. The second waits for
 // the accounts lock while the first grants; the first releases the lock and
 // is then held until the second has run its grant step. The first cleared
 // the designation before it released the lock, so the second reads none
-// and ends not_designated: the person's sessions end once.
+// and ends not_designated: the person is given the role once, and no
+// session is ended (geekdojo/geekdojo-brain#1167).
 func TestGrantRace_SecondGrantCoalesces(t *testing.T) {
 	h, _ := raceHarness(t)
 	h.kc.mu.Lock()
@@ -302,11 +283,8 @@ func TestGrantRace_SecondGrantCoalesces(t *testing.T) {
 	h.kc.mu.Unlock()
 	log, _ := logkittest.New()
 	lock := &releaseGate{}
-	ses := &countingSessions{inner: h.sessions}
-	con := &countingConsole{inner: h.console}
-	g, err := NewGranter(GranterDeps{Designations: h.designations, Facts: h.ra, Markers: h.mw, Sessions: ses,
-		Roles: h.users, Users: h.users, Access: h.access, Console: con, Admins: h.ra, Lock: lock, Log: log,
-		StepTimeout: time.Minute})
+	g, err := NewGranter(GranterDeps{Designations: h.designations, Facts: h.ra, Roles: h.users, Users: h.users,
+		Access: h.access, Lock: lock, Log: log, StepTimeout: time.Minute})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -327,11 +305,11 @@ func TestGrantRace_SecondGrantCoalesces(t *testing.T) {
 	if outcomes[outcomeGranted] != 1 || outcomes[outcomeNotDesignated] != 1 {
 		t.Errorf("grant step outcomes %v, want one granted and one not_designated", outcomes)
 	}
-	if n := ses.endAll.Load(); n != 1 {
-		t.Errorf("EndAll ran %d times, want once", n)
+	if n := len(h.log.only("set-attr:admin")); n != 1 {
+		t.Errorf("app admin was given %d times, want once", n)
 	}
-	if n := con.endBySub.Load(); n != 1 {
-		t.Errorf("EndBySub ran %d times, want once", n)
+	if n := len(h.log.only("logout")); n != 0 {
+		t.Errorf("sessions were ended %d times, want none", n)
 	}
-	h.healthy(t)
+	h.healthy(t, false)
 }

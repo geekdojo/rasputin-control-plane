@@ -925,9 +925,7 @@ func main() {
 	// ceremony gets its secure context without any tunnel.
 	ignored, why := secureCookies()
 	warnSecureCookiesNotHonoured(logger, ignored, why)
-	// The designations (geekdojo/geekdojo-brain#990): opened here, in every
-	// identity mode, because the console sessions record the first-run
-	// claim's designation in the claim's own transaction.
+	// The designations (geekdojo/geekdojo-brain#990), in every identity mode.
 	designations, err := accounts.OpenDesignations(ctx, dbPath, time.Now)
 	if err != nil {
 		log.Fatalf("rasputin-api: designations: %v", err)
@@ -935,9 +933,15 @@ func main() {
 	defer designations.Close()
 	// The console's sessions (geekdojo/geekdojo-brain#989): rows in this
 	// same database, minted only by a sign-in through the home door.
-	consoleSessions, err := auth.NewConsoleSessions(authStore, time.Now, cryptorand.Reader, designations)
+	consoleSessions, err := auth.NewConsoleSessions(authStore, time.Now, cryptorand.Reader)
 	if err != nil {
 		log.Fatalf("rasputin-api: console sessions: %v", err)
+	}
+	// The cluster's first account (geekdojo/geekdojo-brain#1167): its row,
+	// in the same database, stamped by this clock.
+	firstAdmins, err := auth.NewFirstAdmins(authStore, time.Now)
+	if err != nil {
+		log.Fatalf("rasputin-api: first account: %v", err)
 	}
 	authCfg := auth.Config{
 		RPDisplayName: envOr("RASPUTIN_RP_NAME", "Rasputin"),
@@ -1309,9 +1313,13 @@ func main() {
 	// writes it back (#994).
 	accountsLock := &sync.Mutex{}
 	markersW := markerWriter(ctx, identityW, doorTable, doorErr, accountsLock, logger)
+	// The one clock-sync fact: converge's authenticator-app input, the
+	// console sign-in's (#1150) and the require-a-second-step request's
+	// (#1167) read the same outage state.
+	clockFact := &clockSyncFact{read: readClockSync, log: logger}
 	acct, err := wireAccounts(ctx, accountsDeps{mode: identityW.mode, admin: identityW.session, dbPath: dbPath, mac: mac,
 		console: consoleSessions, moved: authStore, kinds: kindPolicy, runner: runner, listDir: identityDenylists,
-		designations: designations, markers: markersW, lock: accountsLock, log: logger})
+		designations: designations, markers: markersW, firstAdmins: firstAdmins, clock: clockFact, lock: accountsLock, log: logger})
 	if err != nil {
 		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: accounts", "err", err.Error())
 		os.Exit(1)
@@ -1342,9 +1350,6 @@ func main() {
 	if identityRestart != nil {
 		runner.Register(identityRestart.Workflow())
 	}
-	// The one clock-sync fact: converge's authenticator-app input and the
-	// console sign-in's (#1150) read the same outage state.
-	clockFact := &clockSyncFact{read: readClockSync, log: logger}
 	// identity.converge, identity.migrate and identity.arm (#981), under keycloak only.
 	identityConv, err := identityConvergeWiring(identityConvergeDeps{mode: identityW.mode, session: identityW.session, monitor: identityState.monitor,
 		ledger: jobStore, settings: setupStore, createArmed: atrest.CreateSecretFile, stat: os.Stat,
@@ -1363,7 +1368,7 @@ func main() {
 		bridgeOrigin = "https://" + doorTable.Home.Host
 	}
 	identityMv, err := identityMoveWiring(ctx, identityMoveDeps{mode: identityW.mode, dbPath: dbPath, session: identityW.session,
-		oldUsers: authStore, acct: acct, designations: designations, monitor: identityState.monitor,
+		oldUsers: authStore, acct: acct, firstAdmins: firstAdmins, monitor: identityState.monitor,
 		converger: identityConv.converger, ledger: jobStore, holder: moveHolder,
 		auth: authSvc, runner: runner, signInOrigin: bridgeOrigin, newCorrelationID: cryptorand.Text, rand: cryptorand.Reader,
 		now: time.Now, log: logger})
@@ -1383,7 +1388,8 @@ func main() {
 	consoleSI, err := consoleSignInWiring(ctx, consoleSignInDeps{mode: identityW.mode, doorsOn: doorsOn, table: doorTable,
 		host: consoleHost(), client: identityW.client, session: identityW.session, ready: consoleReady,
 		sessions: consoleSessions, identity: acct.sessions, actions: acct.actions(),
-		firstRun: authStore, claimer: acct.claimer(), observer: acct.signInObserver(), clock: clockFact, now: time.Now, log: logger})
+		firstRun: authStore, claimer: acct.claimer(), observer: acct.signInObserver(), accounts: acct.signIn, clock: clockFact,
+		now: time.Now, log: logger})
 	if err != nil {
 		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: console sign-in", "err", err.Error())
 		os.Exit(1)

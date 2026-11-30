@@ -56,10 +56,10 @@ func TestDesignations_TC990_33(t *testing.T) {
 	}
 	tx, err = d.db.BeginTx(ctx, nil)
 	must(err)
-	must(d.DesignateFirstAdmin(ctx, tx, "first"))
+	must(d.DesignateTx(ctx, tx, Designation{Sub: "first", ConsoleRole: "admin", AppRole: AppAdmin, Reason: ReasonFirstAdmin}))
 	must(tx.Commit())
 	if got, ok, _ := d.Get(ctx, "first"); !ok || got.ConsoleRole != "admin" || got.AppRole != AppAdmin || got.Reason != ReasonFirstAdmin {
-		t.Errorf("the first-run designation: %+v", got)
+		t.Errorf("a stored first-run designation: %+v", got)
 	}
 	if err := d.DesignateTx(ctx, nil, Designation{Sub: "x", ConsoleRole: "admin", Reason: ReasonPrivileged}); err == nil {
 		t.Error("DesignateTx with no transaction succeeded")
@@ -237,13 +237,13 @@ INSERT INTO designations VALUES ('old', 'admin', 'admin', 'first_admin', 1);`, "
 	}
 }
 
-// TC-1004-13: the designation store's Identity 5.1 changes. waiting is a
-// valid reason; WaitMoved(except) changes only the other moved rows;
-// Wait(sub) sets one row waiting; DesignateMoved writes admin/admin moved
-// over a waiting row; Confirm turns a waiting row into grant and keeps its
-// fields and refuses any other; Choose on a waiting row leaves only the
-// chosen field, reason grant, with a fresh created_at (F-1004-02); Withdraw
-// on a waiting row deletes it.
+// TC-1004-13 (revised for geekdojo/geekdojo-brain#1167: nothing writes a
+// moved or waiting row any more, so the rows are stored directly, as a
+// cluster that moved before the change holds them): waiting is a valid
+// reason; Confirm turns a waiting row into grant and keeps its fields and
+// refuses any other; Choose on a waiting row leaves only the chosen field,
+// reason grant, with a fresh created_at (F-1004-02); Withdraw on a waiting
+// row deletes it.
 func TestDesignations_TC1004_13(t *testing.T) {
 	ctx := t.Context()
 	clock := time.UnixMilli(1_000_000).UTC()
@@ -266,36 +266,18 @@ func TestDesignations_TC1004_13(t *testing.T) {
 		}
 		return x
 	}
+	// stored writes a moved operator's admin/admin row with reason, as the
+	// move and C25 wrote them before #1167.
+	stored := func(sub string, reason Reason) {
+		t.Helper()
+		must(put(ctx, d.db, Designation{Sub: sub, ConsoleRole: "admin", AppRole: AppAdmin, Reason: reason}, clock))
+	}
 	if err := (Designation{Sub: "w", ConsoleRole: "admin", Reason: ReasonWaiting}).Valid(); err != nil {
 		t.Errorf("waiting is not a valid reason: %v", err)
 	}
-	for _, sub := range []string{"m1", "m2", "m3"} {
-		must(d.DesignateMoved(ctx, sub))
-	}
+	stored("m1", ReasonMoved)
+	stored("m3", ReasonWaiting)
 	must(d.Designate(ctx, Designation{Sub: "fa", ConsoleRole: "admin", AppRole: AppAdmin, Reason: ReasonFirstAdmin}))
-	must(d.Designate(ctx, Designation{Sub: "rs", ConsoleRole: "operator", Reason: ReasonReset}))
-	must(d.Designate(ctx, Designation{Sub: "gr", AppRole: AppAdmin, Reason: ReasonPrivileged}))
-	if x := get("m1"); x.ConsoleRole != "admin" || x.AppRole != AppAdmin || x.Reason != ReasonMoved {
-		t.Errorf("DesignateMoved wrote %+v, want admin/admin moved", x)
-	}
-
-	must(d.Wait(ctx, "m3"))
-	if x := get("m3"); x.Reason != ReasonWaiting || x.ConsoleRole != "admin" || x.AppRole != AppAdmin {
-		t.Errorf("Wait: %+v, want waiting with the fields kept", x)
-	}
-	must(d.WaitMoved(ctx, "m1"))
-	want := map[string]Reason{"m1": ReasonMoved, "m2": ReasonWaiting, "m3": ReasonWaiting,
-		"fa": ReasonFirstAdmin, "rs": ReasonReset, "gr": ReasonPrivileged}
-	for sub, r := range want {
-		if got := get(sub).Reason; got != r {
-			t.Errorf("after WaitMoved(m1): %s is %q, want %q", sub, got, r)
-		}
-	}
-
-	must(d.DesignateMoved(ctx, "m2"))
-	if x := get("m2"); x.Reason != ReasonMoved || x.ConsoleRole != "admin" || x.AppRole != AppAdmin {
-		t.Errorf("DesignateMoved over waiting: %+v, want admin/admin moved", x)
-	}
 
 	// Confirm: a waiting row becomes grant with its pre-fill; others refuse.
 	created := get("m3").CreatedAt
@@ -323,8 +305,7 @@ func TestDesignations_TC1004_13(t *testing.T) {
 		{LevelNetwork, "gear-admin", Designation{Network: "gear-admin"}},
 		{LevelConsole, "operator", Designation{ConsoleRole: "operator"}},
 	} {
-		must(d.DesignateMoved(ctx, "c"))
-		must(d.Wait(ctx, "c"))
+		stored("c", ReasonWaiting)
 		clock = clock.Add(time.Minute)
 		must(d.Choose(ctx, "c", c.level, c.value))
 		x := get("c")
@@ -341,13 +322,9 @@ func TestDesignations_TC1004_13(t *testing.T) {
 	}
 
 	// Withdraw on a waiting row deletes it.
-	must(d.DesignateMoved(ctx, "wd"))
-	must(d.Wait(ctx, "wd"))
+	stored("wd", ReasonWaiting)
 	must(d.Withdraw(ctx, "wd", LevelApp))
 	if _, ok, err := d.Get(ctx, "wd"); ok || err != nil {
 		t.Errorf("Withdraw on a waiting row left it: %v %v", ok, err)
-	}
-	if err := d.Wait(ctx, ""); err == nil {
-		t.Error("Wait with no account succeeded")
 	}
 }

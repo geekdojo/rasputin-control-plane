@@ -77,6 +77,7 @@ func resetRoute(t *testing.T, listed bool) (*apiFixture, string) {
 	si, err := auth.NewSignIn(auth.SignInDeps{Door: table.Home, ConsoleHost: "ci.local", ClientID: flows.ConsoleClient, Realm: "rasputin",
 		Exchanger: unusedExchange{}, Verifier: unusedTokens{}, Ender: unusedEnder{}, Ready: readyNow{}, Sessions: f.sessions,
 		FirstRun: f.authSvc, Claimer: unusedClaimer{}, Observer: unusedObserver{},
+		FirstAdmins: unusedFirstAdmins{}, FirstAdmin: unusedGive{}, Setup: &fakeSetup{}, CodesSetup: &fakeCodes{}, RequireMFA: unusedRequire{},
 		Actions: map[string]auth.Action{accounts.ResetKind: noopAction{}}, Clock: syncedClock{}, Now: time.Now, Rand: rand.Reader, Log: slog.New(slog.DiscardHandler)})
 	if err != nil {
 		t.Fatal(err)
@@ -211,3 +212,40 @@ func (syncedClock) Synced(context.Context) bool { return true }
 type unusedObserver struct{}
 
 func (unusedObserver) SignedIn(context.Context, string) {}
+
+// The first account's and the require-a-second-step setup's collaborators
+// (geekdojo/geekdojo-brain#1167): no first account; a give, a turn-on that
+// no case reaches; a setup and a codes action a case sets.
+type unusedFirstAdmins struct{}
+
+func (unusedFirstAdmins) FirstAdmin(context.Context) (auth.FirstAdminRow, bool, error) {
+	return auth.FirstAdminRow{}, false, nil
+}
+
+type unusedGive struct{}
+
+func (unusedGive) Give(context.Context, string) error { return errors.New("unused") }
+
+type unusedRequire struct{}
+
+func (unusedRequire) Enable(context.Context, auth.Principal) (string, error) {
+	return "", errors.New("unused")
+}
+
+// fakeSetup answers what an account lacks.
+type fakeSetup struct{ setup auth.Setup }
+
+func (s *fakeSetup) Check(context.Context, string) (auth.Setup, error) { return s.setup, nil }
+
+// fakeCodes records the codes action asked for.
+type fakeCodes struct{ ensured int }
+
+func (c *fakeCodes) Ensure(context.Context, string) (bool, error) { c.ensured++; return true, nil }
+func (c *fakeCodes) Remove(context.Context, string) error         { return nil }
+
+// allCreds is an account holding a second step and recovery codes.
+type allCreds struct{}
+
+func (allCreds) Credentials(context.Context, string) ([]string, error) {
+	return []string{"password", "otp", "recovery-authn-codes"}, nil
+}

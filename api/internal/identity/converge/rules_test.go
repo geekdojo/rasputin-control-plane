@@ -16,10 +16,10 @@ import (
 	"github.com/geekdojo/rasputin-control-plane/proto"
 )
 
-const appClientsDeny = "rasputin-signin-app-clients-privileged-admin"
+const appClientsDeny = "rasputin-signin-app-clients-require-mfa"
 
-// disableDeny disables the app-clients variant's privileged Deny, as an
-// Admin API edit would.
+// disableDeny disables the app-clients variant's require-a-second-step Deny
+// (geekdojo/geekdojo-brain#1167), as an Admin API edit would.
 func (r *rig) disableDeny() {
 	r.kc.mu.Lock()
 	defer r.kc.mu.Unlock()

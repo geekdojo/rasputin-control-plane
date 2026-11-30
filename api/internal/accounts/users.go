@@ -88,6 +88,9 @@ type Person struct {
 	Network []string
 	// RequiredActions are the account's pending required actions.
 	RequiredActions []string
+	// RequireMFA is the account's "require a second step" setting
+	// (flows.AttrRequireMFA, geekdojo/geekdojo-brain#1167).
+	RequireMFA bool
 }
 
 func (u *Users) realmPath() string { return "/admin/realms/" + url.PathEscape(u.d.Realm) }
@@ -124,6 +127,7 @@ func (u *Users) Read(ctx context.Context, sub string) (Person, error) {
 	if vs := attrValues(rep, flows.AttrConfirmedEmail); len(vs) > 0 {
 		p.ConfirmedEmail = vs[0]
 	}
+	p.RequireMFA = slices.Contains(attrValues(rep, flows.AttrRequireMFA), "true")
 	ras, _ := rep["requiredActions"].([]any)
 	for _, a := range ras {
 		if s, ok := a.(string); ok && s != "" {

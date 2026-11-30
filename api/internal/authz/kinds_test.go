@@ -340,7 +340,7 @@ func TestKindTable_TC1001_16_AppendixE(t *testing.T) {
 			"accounts.grant_waiting"},
 		selfOrOthers: {"accounts.sign_out", "accounts.set_display_name", "accounts.revoke_device_certificate", "accounts.remove_mesh_device"},
 		self: {"accounts.remove_credential", "accounts.rename_credential", "accounts.set_network_password",
-			"accounts.enrol_gear_code", "accounts.issue_device_certificate"},
+			"accounts.enrol_gear_code", "accounts.issue_device_certificate", "accounts.set_require_mfa"},
 		control: {"accounts.define_group", "accounts.delete_group", "accounts.define_claim", "accounts.delete_claim",
 			"identity.converge", "identity.clients.add", "identity.clients.edit", "identity.clients.remove",
 			"identity.rotate_signing_key", "radius.enable", "radius.disable", "radius.device_add", "radius.device_edit",
@@ -570,5 +570,25 @@ func TestAuthorize_TC1004_GrantWaiting(t *testing.T) {
 	}
 	if got := code(p.Authorize(t.Context(), "accounts.grant_waiting", acct("s-x"), operatorSub)); got != CodeNotPermitted {
 		t.Errorf("operator: %q, want not_permitted", got)
+	}
+}
+
+// TC-1167-50: accounts.set_require_mfa is a self kind. A person turns it on
+// for their own account; an administrator can't for another account; the
+// system and a bridge submitter are refused.
+func TestAuthorize_TC1167_50_SetRequireMFA(t *testing.T) {
+	p := newPolicy(t, &fakeApps{})
+	const kind = "accounts.set_require_mfa"
+	if err := p.Authorize(t.Context(), kind, acct("s-A"), viewerSub); err != nil {
+		t.Errorf("s-A for itself: %v, want allowed", err)
+	}
+	if got := code(p.Authorize(t.Context(), kind, acct("s-B"), adminSub)); got != CodeNotYourAccount {
+		t.Errorf("an administrator for s-B: %q, want not_your_account", got)
+	}
+	if err := p.Authorize(t.Context(), kind, acct("s-B"), sysSub); err == nil {
+		t.Error("the system was allowed")
+	}
+	if err := p.Authorize(t.Context(), kind, acct("s-A"), BridgeGrant("s-A")); err == nil {
+		t.Error("a bridge submitter was allowed")
 	}
 }

@@ -98,7 +98,7 @@ func TestKeycloakPin_IsTheHarnessPin(t *testing.T) {
 func TestInfoPage(t *testing.T) {
 	f := newFixture(t)
 	w := httptest.NewRecorder()
-	f.app.InfoPage(w, "Password changed", "Your password is changed. Sign in with it and your second step.", "c9")
+	f.app.InfoPage(w, "Password changed", "Your password is changed. Sign in with it.", "c9")
 	if !strings.Contains(w.Body.String(), "Your password is changed.") || !strings.Contains(w.Body.String(), "c9") {
 		t.Errorf("info page: %s", w.Body.String())
 	}

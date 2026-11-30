@@ -201,33 +201,30 @@ func TestEmailInUse_TC990_34(t *testing.T) {
 	}
 }
 
-// TC-990-35: the designation facts. otp, webauthn and
-// webauthn-passwordless are a second step; recovery-authn-codes is
-// recovery codes; a pending required action is pending; a credential read
-// error is an error.
+// TC-990-35 (revised by TC-1167-31): the designation facts. A pending
+// required action is pending; the "require a second step" setting is read
+// from its attribute; the credentials are not read, so holding no second
+// step or no codes changes nothing.
 func TestFacts_TC990_35(t *testing.T) {
 	kc, users := harnessUsers(t)
 	ra, _ := NewRoleAccounts(users)
 	for _, c := range []struct {
 		creds   []string
 		actions []any
-		second  bool
-		codes   bool
+		require bool
 		pending bool
 	}{
-		{[]string{"password"}, []any{}, false, false, false},
-		{[]string{"password", "otp"}, []any{}, true, false, false},
-		{[]string{"webauthn"}, []any{}, true, false, false},
-		{[]string{"webauthn-passwordless", "recovery-authn-codes"}, []any{}, true, true, false},
-		{[]string{"recovery-authn-codes"}, []any{"CONFIGURE_TOTP"}, false, true, true},
+		{[]string{"password"}, []any{}, false, false},
+		{[]string{"password", "otp", "recovery-authn-codes"}, []any{}, true, false},
+		{[]string{"recovery-authn-codes"}, []any{"CONFIGURE_TOTP"}, false, true},
 	} {
 		kc.users = map[string]*kcUser{}
-		kc.add(person{sub: "s", name: "n", email: "e@x.invalid", enabled: true, creds: c.creds, actions: c.actions})
+		kc.add(person{sub: "s", name: "n", email: "e@x.invalid", enabled: true, creds: c.creds, actions: c.actions, requireMFA: c.require})
 		f, err := ra.Facts(t.Context(), "s")
 		if err != nil {
 			t.Fatal(err)
 		}
-		if f.HoldsSecondStep != c.second || f.HoldsRecoveryCodes != c.codes || f.RequiredActionPending != c.pending || f.Username != "n" {
+		if f.RequireMFA != c.require || f.RequiredActionPending != c.pending || f.Username != "n" {
 			t.Errorf("%v %v: facts %+v", c.creds, c.actions, f)
 		}
 	}
@@ -237,8 +234,8 @@ func TestFacts_TC990_35(t *testing.T) {
 		}
 		return nil
 	}
-	if _, err := ra.Facts(t.Context(), "s"); err == nil {
-		t.Error("a credential read error was not an error")
+	if _, err := ra.Facts(t.Context(), "s"); err != nil {
+		t.Errorf("a credential read error reached the facts, which read no credentials: %v", err)
 	}
 }
 

@@ -67,6 +67,7 @@ const (
 	clearMarkers        = "markers"
 	clearRequiredAction = "required_action"
 	clearDemote         = "demote"
+	clearRequireMFA     = "require_mfa"
 )
 
 // RepairTarget is an account a repair session may reset: its id and its
@@ -262,7 +263,8 @@ func repairSetSentence(se *StepError) string {
 // lock: the account's privileged levels recorded as its designation (reason
 // repair, keeping the higher), every second step and the recovery codes
 // deleted (the password kept), the markers recomputed, recovery codes made
-// a required action, then the levels taken away. A run that stops part way
+// a required action, the levels taken away, then the account's "require a
+// second step" setting turned off. A run that stops part way
 // leaves the account locked out, never open, with every level not yet taken
 // still recorded, and never reaches set_temporary.
 func (c *Changes) clearSecondSteps(users RepairResetUsers) jobs.DoFn {
@@ -307,6 +309,11 @@ func (c *Changes) clearAccount(ctx context.Context, users RepairResetUsers, sub 
 	}
 	if err := demoteLevels(ctx, c.d.Users, sub, lv); err != nil {
 		return n, clearDemote, err
+	}
+	// The "require a second step" setting goes last, so a run that stops
+	// part way leaves it on (geekdojo/geekdojo-brain#1167 P6).
+	if err := c.d.Users.SetRequireMFA(ctx, sub, false); err != nil {
+		return n, clearRequireMFA, err
 	}
 	return n, "", nil
 }
