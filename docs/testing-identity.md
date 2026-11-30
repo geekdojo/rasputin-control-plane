@@ -468,6 +468,24 @@ What it proves at the pin:
   - the authenticator app's `otpauth` issuer, decoded from the QR code;
   - the recovery-code download's name;
   - the SAML auto-post with no click.
+- The walk's theme-cache subtest (TC-988-65, TC-988-66; geekdojo/geekdojo-brain#988, capability
+  row T285) proves that an update's theme files reach every browser. `build.mjs` puts our files
+  under a content-addressed directory, `login/resources/<H>/`, where `<H>` is the allowlist's
+  `assets` value. The subtest:
+  - seeds a stale gzip copy where the old layout's `css/signin.css` is cached in the Env's
+    Keycloak (`<kc home>/data/tmp/kc-gzip-cache/<v>/login/rasputin/`);
+  - fetches every stylesheet the sign-in page links, with `Accept-Encoding: gzip`, and checks
+    each one is under `<H>/` and decodes byte-equal to the built file;
+  - as a must-fail control, fetches the old path directly and gets the stale copy, which is what
+    a page from before the fix received;
+  - seeds a copy at the exact `<H>` path the page links and gets it, so the seed location is
+    live, then deletes it and gets the built file.
+
+  It writes into the running Keycloak's cache, so it never runs in parallel. Its log prints one
+  line for the control and one for the negative control. To run only the walk, use
+  `-run 'ThemeWalk'`. The subtest's name is `TC-988-65_and_TC-988-66_the_theme_cache`.
+- On every walked page, the passkey modules load only from `<H>/`, never from base's unprefixed
+  path, and `webauthnAuthenticate.js` loads at most once (TC-988-67).
 - The walk prints its page table: each page id as walked, deferred to the issue that builds its
   flow, or never rendered, with the reason. A page the realm renders that is not in the table
   fails it.

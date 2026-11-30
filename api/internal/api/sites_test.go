@@ -235,7 +235,7 @@ func (r *sitesRig) buildDoors(log *slog.Logger) (http.Handler, http.Handler) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	allow, err := door.ParseAllowlist([]byte(`{"keycloak":"26.8.2","login":["css/signin.css"],"common":[]}`))
+	allow, err := door.ParseAllowlist([]byte(`{"keycloak":"26.8.2","assets":"0123456789abcdef","login":["0123456789abcdef/css/signin.css"],"common":[]}`))
 	if err != nil {
 		t.Fatal(err)
 	}

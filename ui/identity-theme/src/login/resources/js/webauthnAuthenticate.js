@@ -6,7 +6,7 @@
 // Changed for Rasputin (geekdojo/geekdojo-brain#988): rfc4648 is imported by its
 // relative path, because base resolves the bare name through an inline import
 // map, which the sign-in pages' script policy forbids.
-import { base64url } from "../../../common/keycloak/vendor/rfc4648/rfc4648.js";
+import { base64url } from "../../../../common/keycloak/vendor/rfc4648/rfc4648.js";
 
 // singleton
 let abortController = undefined;

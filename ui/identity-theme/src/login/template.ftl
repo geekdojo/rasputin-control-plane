@@ -24,10 +24,10 @@
         </#list>
     </#if>
     <title>${msg("rasputinPageTitle", installName)}</title>
-    <link rel="icon" href="${url.resourcesPath}/img/favicon.svg" type="image/svg+xml" />
+    <link rel="icon" href="${url.resourcesPath}/${properties.rasputinAssets}/img/favicon.svg" type="image/svg+xml" />
     <#if properties.styles?has_content>
         <#list properties.styles?split(' ') as style>
-            <link href="${url.resourcesPath}/${style}" rel="stylesheet" />
+            <link href="${url.resourcesPath}/${properties.rasputinAssets}/${style}" rel="stylesheet" />
         </#list>
     </#if>
     <#if properties.scripts?has_content>
@@ -36,7 +36,7 @@
         </#list>
     </#if>
     <script src="${url.resourcesPath}/js/menu-button-links.js" type="module"></script>
-    <script src="${url.resourcesPath}/js/rasputin-page.js" type="module"></script>
+    <script src="${url.resourcesPath}/${properties.rasputinAssets}/js/rasputin-page.js" type="module"></script>
     <#if scripts??>
         <#list scripts as script>
             <script src="${script}" type="text/javascript"></script>

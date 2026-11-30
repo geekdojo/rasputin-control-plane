@@ -64,6 +64,6 @@
                 </div>
             </div>
         </div>
-        <script type="module" src="${url.resourcesPath}/js/rasputin-webauthn-authenticate.js"></script>
+        <script type="module" src="${url.resourcesPath}/${properties.rasputinAssets}/js/rasputin-webauthn-authenticate.js"></script>
     </#if>
 </@layout.registrationLayout>

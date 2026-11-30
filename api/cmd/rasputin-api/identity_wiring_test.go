@@ -635,8 +635,9 @@ func TestStartEvents_KeycloakMarksOnceAndBinds(t *testing.T) {
 	if n := d.Pass(); n != 1 {
 		t.Fatalf("%d passes after start, want exactly 1", n)
 	}
-	// The start reads the doors' resource version once.
-	if got := <-versions.reads; got != "login/rasputin/css/tokens.css" {
+	// The start reads the doors' resource version once, with base's
+	// menu-button-links.js (TC-988-63).
+	if got := <-versions.reads; got != "login/rasputin/js/menu-button-links.js" {
 		t.Fatalf("the start read the version with %q", got)
 	}
 	if st.events.version.Load() == nil {

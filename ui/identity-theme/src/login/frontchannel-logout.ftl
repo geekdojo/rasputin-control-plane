@@ -22,7 +22,7 @@
         </ul>
         <#if logout.logoutRedirectUri?has_content>
             <a id="continue" class="${properties.kcButtonClass!} ${properties.kcButtonPrimaryClass!}" href="${logout.logoutRedirectUri}" data-rasputin-logout-redirect>${msg("doContinue")}</a>
-            <script type="module" src="${url.resourcesPath}/js/rasputin-frontchannel-logout.js"></script>
+            <script type="module" src="${url.resourcesPath}/${properties.rasputinAssets}/js/rasputin-frontchannel-logout.js"></script>
         </#if>
     </#if>
 </@layout.registrationLayout>

@@ -70,20 +70,54 @@ func TestParseAllowlist_Refuses(t *testing.T) {
 	for name, b := range map[string]string{
 		"empty":       ``,
 		"malformed":   `{"keycloak":`,
-		"wrong pin":   `{"keycloak":"26.9.0","login":["css/signin.css"]}`,
-		"no login":    `{"keycloak":"26.8.2","login":[]}`,
-		"climbs":      `{"keycloak":"26.8.2","login":["../admin/x.js"]}`,
-		"absolute":    `{"keycloak":"26.8.2","login":["/etc/passwd"]}`,
-		"empty entry": `{"keycloak":"26.8.2","login":[""]}`,
-		"escaped":     `{"keycloak":"26.8.2","login":["css%2Fx"]}`,
+		"wrong pin":   `{"keycloak":"26.9.0","assets":"0123456789abcdef","login":["css/signin.css"]}`,
+		"no login":    `{"keycloak":"26.8.2","assets":"0123456789abcdef","login":[]}`,
+		"climbs":      `{"keycloak":"26.8.2","assets":"0123456789abcdef","login":["../admin/x.js"]}`,
+		"absolute":    `{"keycloak":"26.8.2","assets":"0123456789abcdef","login":["/etc/passwd"]}`,
+		"empty entry": `{"keycloak":"26.8.2","assets":"0123456789abcdef","login":[""]}`,
+		"escaped":     `{"keycloak":"26.8.2","assets":"0123456789abcdef","login":["css%2Fx"]}`,
 	} {
 		if _, err := ParseAllowlist([]byte(b)); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
 	}
 	a, err := ParseAllowlist([]byte(testAllowlist))
-	if err != nil || !a.allows(false, "css/signin.css") || !a.allows(true, "vendor/rfc4648/rfc4648.js") || a.allows(true, "css/signin.css") {
+	if err != nil || !a.allows(false, testThemeFile) || !a.allows(true, "vendor/rfc4648/rfc4648.js") || a.allows(true, "css/signin.css") {
 		t.Fatalf("the good allowlist: %v", err)
+	}
+}
+
+// TC-988-61: ParseAllowlist refuses an allowlist whose assets directory is
+// missing or not 16 lowercase hex characters, with the zero Allowlist, and
+// returns a valid one from Assets.
+func TestParseAllowlist_AssetsDir(t *testing.T) {
+	doc := func(assets string) string {
+		return `{"keycloak":"26.8.2",` + assets + `"login":["x/css/signin.css"],"common":[]}`
+	}
+	for name, field := range map[string]string{
+		"absent":      ``,
+		"empty":       `"assets":"",`,
+		"upper case":  `"assets":"0123456789ABCDEF",`,
+		"15 hex":      `"assets":"0123456789abcde",`,
+		"17 hex":      `"assets":"0123456789abcdef0",`,
+		"not hex":     `"assets":"0123456789abcdeg",`,
+		"climbs":      `"assets":"../../../etc/xx",`,
+		"a separator": `"assets":"0123456789abcde/",`,
+	} {
+		a, err := ParseAllowlist([]byte(doc(field)))
+		if err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+		if a.assets != "" || a.login != nil || a.common != nil {
+			t.Errorf("%s: returned %+v, want the zero Allowlist", name, a)
+		}
+	}
+	a, err := ParseAllowlist([]byte(doc(`"assets":"0123456789abcdef",`)))
+	if err != nil {
+		t.Fatalf("a valid assets directory: %v", err)
+	}
+	if got := a.Assets(); got != "0123456789abcdef" {
+		t.Errorf("Assets() = %q, want 0123456789abcdef", got)
 	}
 }
 

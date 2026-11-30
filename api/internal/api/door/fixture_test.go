@@ -158,7 +158,15 @@ var testAssets = fstest.MapFS{
 	"js/rasputin-page.js":           {Data: []byte("never served from here")},
 }
 
-const testAllowlist = `{"keycloak":"26.8.2","login":["css/signin.css","js/rasputin-page.js","img/brand.svg"],"common":["vendor/rfc4648/rfc4648.js"]}`
+// testAssetsDir is the built theme's content-addressed assets directory, and
+// testThemeFile one of our files in it, as the door serves it under the
+// login theme path.
+const (
+	testAssetsDir = "0123456789abcdef"
+	testThemeFile = testAssetsDir + "/css/signin.css"
+)
+
+const testAllowlist = `{"keycloak":"26.8.2","assets":"` + testAssetsDir + `","login":["` + testThemeFile + `","` + testAssetsDir + `/js/rasputin-page.js","` + testAssetsDir + `/img/brand.svg"],"common":["vendor/rfc4648/rfc4648.js"]}`
 
 const consoleOrigin = "https://ci.local"
 

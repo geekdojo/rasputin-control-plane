@@ -220,7 +220,7 @@ func noHSTSAtSigninDoors(t *testing.T) {
 			{"HTML page", d.host, d.host, authQuery(d.kind, ""), r, http.StatusOK},
 			{"redirect", d.host, d.host, authQueryState(d.kind, "redirect"), r, http.StatusFound},
 			{"JSON", d.host, d.host, "/realms/rasputin/.well-known/openid-configuration", r, http.StatusOK},
-			{"theme file", d.host, d.host, sitesLoginTheme + "css/signin.css", r, http.StatusOK},
+			{"theme file", d.host, d.host, sitesLoginTheme + "0123456789abcdef/css/signin.css", r, http.StatusOK},
 			{"door file", d.host, d.host, "/_signin/css/signin.css", r, http.StatusOK},
 			{"door 404", d.host, d.host, "/nothing", r, http.StatusNotFound},
 			{"421", d.host, sitesConsole, "/", r, http.StatusMisdirectedRequest},

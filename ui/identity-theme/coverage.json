@@ -433,6 +433,10 @@
   },
   "forkedScripts": [
     {
+      "upstreamSha256": "287afb27bf56157243159ea7098cc04ee1db52f9410aff0409e4a869bb371810",
+      "script": "passkeysConditionalAuth.js"
+    },
+    {
       "upstreamSha256": "0889bb492f6a0848f3c38e21ddb9dbf26e6f161d9cabe958767284c2fc5dfd88",
       "script": "webauthnAuthenticate.js"
     },

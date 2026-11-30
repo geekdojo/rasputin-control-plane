@@ -335,8 +335,8 @@ func loadThemeChecks(t *testing.T, env *Env) (map[string]pageEntry, resourceAllo
 	}
 	var allow resourceAllowlist
 	b, err := os.ReadFile(filepath.Join(env.h.cfg.ThemeDir, "resource-allowlist.json"))
-	if err != nil || json.Unmarshal(b, &allow) != nil || len(allow.Login) == 0 {
-		t.Fatalf("the built theme's resource-allowlist.json is missing or empty: %v", err)
+	if err != nil || json.Unmarshal(b, &allow) != nil || len(allow.Login) == 0 || allow.Assets == "" {
+		t.Fatalf("the built theme's resource-allowlist.json is missing, empty or names no assets directory: %v", err)
 	}
 	return table, allow, loadForbiddenWords(t)
 }
@@ -344,9 +344,12 @@ func loadThemeChecks(t *testing.T, env *Env) (map[string]pageEntry, resourceAllo
 // ---- the resource allowlist ------------------------------------------------
 
 type resourceAllowlist struct {
-	Keycloak string   `json:"keycloak"`
-	Login    []string `json:"login"`
-	Common   []string `json:"common"`
+	Keycloak string `json:"keycloak"`
+	// Assets is the theme's content-addressed directory, under which every
+	// file of ours is served (#988, F-988-53).
+	Assets string   `json:"assets"`
+	Login  []string `json:"login"`
+	Common []string `json:"common"`
 }
 
 var (
@@ -363,6 +366,46 @@ func (a resourceAllowlist) allows(path string) bool {
 		return contains(a.Common, m[1])
 	}
 	return false
+}
+
+// passkeyModuleProblems is TC-988-67's check on one page's request paths:
+// the passkey modules load only from the assets directory, never from
+// base's unprefixed path, and webauthnAuthenticate.js, which holds the one
+// pending request's abort controller, loads at most once (exactly once
+// when wantOne).
+func passkeyModuleProblems(paths []string, assets string, wantOne bool) []string {
+	var out []string
+	var auth []string
+	for _, p := range paths {
+		m := loginResourceRE.FindStringSubmatch(p)
+		if m == nil {
+			continue
+		}
+		if m[1] == "js/webauthnAuthenticate.js" || m[1] == "js/passkeysConditionalAuth.js" {
+			out = append(out, "base's unprefixed "+p+" was requested")
+		}
+		if strings.HasSuffix(m[1], "/js/webauthnAuthenticate.js") || m[1] == "js/webauthnAuthenticate.js" {
+			auth = append(auth, p)
+			if m[1] != assets+"/js/webauthnAuthenticate.js" {
+				out = append(out, p+" is not under the assets directory "+assets)
+			}
+		}
+	}
+	if len(auth) > 1 || (wantOne && len(auth) != 1) {
+		out = append(out, fmt.Sprintf("webauthnAuthenticate.js was requested %d times (%q), want %s", len(auth), auth, map[bool]string{true: "exactly once", false: "at most once"}[wantOne]))
+	}
+	return out
+}
+
+// requestPaths are the URL paths of reqs.
+func requestPaths(reqs []request) []string {
+	var out []string
+	for _, r := range reqs {
+		if u, err := url.Parse(r.url); err == nil {
+			out = append(out, u.Path)
+		}
+	}
+	return out
 }
 
 func contains(list []string, s string) bool {
@@ -793,6 +836,11 @@ func (w *walk) checkPage(tb *tab, m mark, want string) {
 		if strings.HasPrefix(u.Path, "/resources/") && !w.allow.allows(u.Path) {
 			t.Errorf("%s%s is not in resource-allowlist.json", where, u.Path)
 		}
+	}
+	// TC-988-67: one passkey module instance, from the assets directory; the
+	// passkey second step loads it.
+	for _, p := range passkeyModuleProblems(requestPaths(reqs), w.allow.Assets, f.PageID == "login-webauthn-authenticate") {
+		t.Errorf("%sTC-988-67: %s", where, p)
 	}
 	for _, e := range errs {
 		if slices.ContainsFunc(errorDocs, func(u string) bool { return strings.HasSuffix(e, " "+u) && strings.Contains(e, "status of 4") }) {

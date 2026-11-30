@@ -28,6 +28,6 @@
                 <input type="submit" class="${properties.kcButtonClass!} ${properties.kcButtonPrimaryClass!}" value="${msg("doContinue")}"/>
             </noscript>
         </form>
-        <script type="module" src="${url.resourcesPath}/js/rasputin-autosubmit.js"></script>
+        <script type="module" src="${url.resourcesPath}/${properties.rasputinAssets}/js/rasputin-autosubmit.js"></script>
     </#if>
 </@layout.registrationLayout>

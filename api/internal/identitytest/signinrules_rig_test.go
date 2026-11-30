@@ -219,6 +219,10 @@ func newRulesRig(t *testing.T, env *Env) *rulesRig {
 	if err != nil {
 		t.Fatal(err)
 	}
+	assets, err := door.ThemeAssets(theme, allow)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if r.version, err = door.NewResourceVersion(client, env.log); err != nil {
 		t.Fatal(err)
 	}
@@ -230,7 +234,7 @@ func newRulesRig(t *testing.T, env *Env) *rulesRig {
 	t.Cleanup(relay.CloseIdleConnections)
 	r.home, r.app, err = door.Build(table, door.Shared{
 		ConsoleOrigin: "https://" + ConsoleHost, Policy: pol, Throttle: r.th, Transport: recordingTransport{inner: relay, r: r},
-		Upstream: env.KeycloakUpstream(), Theme: allow, Assets: os.DirFS(filepath.Join(theme, "login", "resources")), Version: r.version,
+		Upstream: env.KeycloakUpstream(), Theme: allow, Assets: assets, Version: r.version,
 		InstallName: func(context.Context) (string, error) { return rulesInstall, nil }, Dirty: r.drainer,
 		IDs: func() string { return fmt.Sprintf("rules-%d", r.ids.Add(1)) }, Breach: r.breach.checker(t), ResetDone: noResetReturn{}, Log: log,
 	})

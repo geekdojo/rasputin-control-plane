@@ -35,6 +35,6 @@
                 data-authenticator-attachment="${authenticatorAttachment}"
                 data-errmsg="${msg("webauthn-unsupported-browser-text")}"
                 data-conditional-errmsg="${msg("passkey-unsupported-browser-text")}">${msg("webauthn-doAuthenticate")}</button>
-        <script type="module" src="${url.resourcesPath}/js/rasputin-passkeys.js"></script>
+        <script type="module" src="${url.resourcesPath}/${properties.rasputinAssets}/js/rasputin-passkeys.js"></script>
     </#if>
 </#macro>

@@ -149,6 +149,7 @@ func TestIdentity_ThemeWalk(t *testing.T) {
 	t.Run("update profile and front-channel sign-out", func(t *testing.T) { w.profileAndFrontChannel(t, browserCtx) })
 	t.Run("TC-988-20 and TC-988-21 passkeys", func(t *testing.T) { w.passkeys(t, browserCtx) })
 	t.Run("TC-988-25 SAML auto-post", func(t *testing.T) { w.saml(t, browserCtx) })
+	t.Run("TC-988-65 and TC-988-66 the theme cache", func(t *testing.T) { w.themeCache(t) })
 
 	// TC-988-19: every page marked walked was walked, and nothing else.
 	var missed []string
@@ -936,6 +937,7 @@ func (w *walk) passkeys(t *testing.T, browserCtx context.Context) {
 	// rasputin-passkeys.js and the forked webauthnAuthenticate.js.
 	tb := last
 	m := tb.mark()
+	start := m
 	id := openForPasskey(t, tb, lastAuth, w.authURL(w.via.signInClient, url.Values{"prompt": {"login"}}))
 	if id == "login-login" {
 		w.checkPage(tb, m, "login-login")
@@ -948,6 +950,12 @@ func (w *walk) passkeys(t *testing.T, browserCtx context.Context) {
 	_, errs := tb.since(m)
 	for _, e := range errs {
 		t.Errorf("TC-988-21: the passkey sign-in logged %s", e)
+	}
+	// TC-988-67: the sign-in page's conditional passkey code and the button
+	// share one webauthnAuthenticate.js, from the assets directory.
+	reqs, _ := tb.since(start)
+	for _, p := range passkeyModuleProblems(requestPaths(reqs), w.allow.Assets, true) {
+		t.Errorf("TC-988-67: the passkey sign-in: %s", p)
 	}
 }
 

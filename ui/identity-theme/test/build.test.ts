@@ -1,9 +1,10 @@
 // TC-988-09: build.mjs and the resource allowlist the door proxy reads
 // (Identity 4.3, geekdojo/geekdojo-brain#985), including the bare-specifier
-// refusal (F-988-02) (geekdojo/geekdojo-brain#988).
+// refusal (F-988-02) (geekdojo/geekdojo-brain#988). TC-988-57 to TC-988-59:
+// the content-addressed assets directory (F-988-53).
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
@@ -31,29 +32,97 @@ function run(ui: string, ...args: string[]) {
   return { status: r.status, stderr: r.stderr.trim() };
 }
 
-test('TC-988-09: the build writes the tree, the tokens, the fonts and the allowlist', () => {
+interface Allow {
+  keycloak: string;
+  assets: string;
+  login: string[];
+  common: string[];
+}
+
+/** Builds the tree under ui into a fresh directory; the output and its allowlist. */
+function built(ui: string): { out: string; allow: Allow } {
   const out = path.join(tmp(), 'theme');
-  const r = run(UI, out);
+  const r = run(ui, out);
   assert.equal(r.status, 0, r.stderr);
-  for (const f of ['login/theme.properties', 'login/template.ftl', 'login/messages/messages_en.properties',
-    'login/resources/css/tokens.css', 'login/resources/css/signin.css', 'login/resources/css/components.css',
-    'login/resources/css/fonts/JetBrainsMono-Regular.woff2', 'login/resources/css/fonts/OFL.txt']) {
+  return { out, allow: readJSON<Allow>(path.join(out, 'resource-allowlist.json')) };
+}
+
+/** Every file under dir, relative to it, with forward slashes. */
+function files(dir: string): string[] {
+  return readdirSync(dir, { recursive: true, withFileTypes: true })
+    .filter((e) => e.isFile())
+    .map((e) => path.relative(dir, path.join(e.parentPath, e.name)).split(path.sep).join('/'))
+    .sort();
+}
+
+// Our files, as the build places them under login/resources/<H>/.
+const OURS = ['css/tokens.css', 'css/signin.css', 'css/components.css', 'css/fonts/JetBrainsMono-Regular.woff2',
+  'css/fonts/JetBrainsMono-Medium.woff2', 'css/fonts/JetBrainsMono-SemiBold.woff2', 'css/fonts/OFL.txt',
+  'js/rasputin-page.js', 'js/webauthnRegister.js', 'js/webauthnAuthenticate.js', 'js/passkeysConditionalAuth.js', 'img/key.svg'];
+
+test('TC-988-09: the build writes the tree, the tokens, the fonts and the allowlist', () => {
+  const { out, allow } = built(UI);
+  for (const f of ['login/theme.properties', 'login/template.ftl', 'login/messages/messages_en.properties']) {
     assert.ok(existsSync(path.join(out, f)), f);
   }
+  const res = path.join(out, 'login/resources', allow.assets);
+  for (const f of OURS) assert.ok(existsSync(path.join(res, f)), f);
   // tokens.css names its fonts by ./fonts/, which is where they are.
-  const tokens = readFileSync(path.join(out, 'login/resources/css/tokens.css'), 'utf8');
+  const tokens = readFileSync(path.join(res, 'css/tokens.css'), 'utf8');
   for (const m of tokens.matchAll(/url\('\.\/fonts\/([^']+)'\)/g)) {
-    assert.ok(existsSync(path.join(out, 'login/resources/css/fonts', m[1])), m[1]);
+    assert.ok(existsSync(path.join(res, 'css/fonts', m[1])), m[1]);
   }
-  const allow = readJSON<{ keycloak: string; login: string[]; common: string[] }>(path.join(out, 'resource-allowlist.json'));
   assert.equal(allow.keycloak, '26.8.2');
   assert.deepEqual(allow.common, ['vendor/rfc4648/rfc4648.js']);
-  for (const f of ['css/signin.css', 'css/tokens.css', 'js/rasputin-page.js', 'js/webauthnRegister.js', 'img/key.svg',
-    // parent-base resources a template or module references
-    'js/passwordVisibility.js', 'js/menu-button-links.js', 'js/passkeysConditionalAuth.js']) {
-    assert.ok(allow.login.includes(f), f);
+  for (const f of ['css/signin.css', 'css/tokens.css', 'js/rasputin-page.js', 'js/webauthnRegister.js', 'img/key.svg', 'js/passkeysConditionalAuth.js']) {
+    assert.ok(allow.login.includes(`${allow.assets}/${f}`), f);
   }
+  // parent-base resources a template or module references
+  for (const f of ['js/passwordVisibility.js', 'js/menu-button-links.js']) assert.ok(allow.login.includes(f), f);
   assert.ok(!allow.login.includes('js/authChecker.js'), 'a base module nothing references is not allowed');
+});
+
+// TC-988-57: <H> is a pure function of every served file, and of nothing else.
+test('TC-988-57: the assets directory changes with every served byte, and only with those', () => {
+  const edits: [string, (ui: string) => void, boolean][] = [
+    ['identical', () => {}, false],
+    ['signin.css', (ui) => appendTo(path.join(ui, 'identity-theme/src/login/resources/css/signin.css'), ' '), true],
+    ['tokens.css', (ui) => appendTo(path.join(ui, 'styles/tokens.css'), ' '), true],
+    ['a woff2 font', (ui) => appendTo(path.join(ui, 'styles/fonts/JetBrainsMono-Regular.woff2'), '\0'), true],
+    ['a template only', (ui) => appendTo(path.join(ui, 'identity-theme/src/login/error.ftl'), ' '), false],
+  ];
+  const base = built(copyTree()).allow.assets;
+  assert.match(base, /^[0-9a-f]{16}$/);
+  for (const [what, edit, changes] of edits) {
+    const ui = copyTree();
+    edit(ui);
+    const h = built(ui).allow.assets;
+    assert.match(h, /^[0-9a-f]{16}$/, what);
+    if (changes) assert.notEqual(h, base, `${what}: a one-byte change keeps the assets directory`);
+    else assert.equal(h, base, `${what}: the assets directory changed`);
+  }
+});
+
+function appendTo(file: string, text: string) {
+  writeFileSync(file, Buffer.concat([readFileSync(file), Buffer.from(text)]));
+}
+
+// TC-988-58: the output layout, theme.properties and the allowlist.
+test('TC-988-58: our files live only under login/resources/<H>/, which theme.properties and the allowlist name', () => {
+  const { out, allow } = built(UI);
+  const H = allow.assets;
+  assert.match(H, /^[0-9a-f]{16}$/);
+  assert.deepEqual(readdirSync(path.join(out, 'login/resources')), [H]);
+  const shipped = files(path.join(out, 'login/resources', H));
+  for (const f of OURS) assert.ok(shipped.includes(f), f);
+  const props = readFileSync(path.join(out, 'login/theme.properties'), 'utf8');
+  assert.deepEqual([...props.matchAll(/^rasputinAssets=(.*)$/gm)].map((m) => m[1]), [H]);
+  const ours = allow.login.filter((f) => f.startsWith(`${H}/`)).map((f) => f.slice(H.length + 1));
+  assert.deepEqual(ours.sort(), shipped, 'every shipped file is allowlisted under <H>/, and nothing else is');
+  const unprefixed = allow.login.filter((f) => !f.startsWith(`${H}/`));
+  assert.deepEqual(unprefixed, ['js/menu-button-links.js', 'js/passwordVisibility.js']);
+  for (const f of unprefixed) assert.ok(!shipped.includes(f), `${f} is one of ours, listed unprefixed`);
+  assert.deepEqual(allow.common, ['vendor/rfc4648/rfc4648.js']);
 });
 
 test('TC-988-09: a wrong argument count exits 2 with a usage sentence', () => {
@@ -68,6 +137,27 @@ const refusals: [string, (ui: string) => void, RegExp][] = [
   ['a missing source', (ui) => unlinkSync(path.join(ui, 'identity-theme/src/login/theme.properties')), /theme source .*theme\.properties is missing/],
   ['a missing token file', (ui) => unlinkSync(path.join(ui, 'styles/tokens.css')), /token file .*tokens\.css is missing/],
   ['a missing font', (ui) => unlinkSync(path.join(ui, 'styles/fonts/JetBrainsMono-Medium.woff2')), /font .*JetBrainsMono-Medium\.woff2 that tokens\.css names is missing/],
+  // TC-988-59 (F-988-56): the reference checks under the assets directory.
+  ['a template naming a file of ours without the assets segment', (ui) => {
+    const f = path.join(ui, 'identity-theme/src/login/error.ftl');
+    writeFileSync(f, readFileSync(f, 'utf8') + '<script type="module" src="${url.resourcesPath}/js/rasputin-page.js"></script>\n');
+  }, /^The template error\.ftl references the theme file js\/rasputin-page\.js without \$\{properties\.rasputinAssets\}\//],
+  ['a prefixed template reference to no file', (ui) => {
+    const f = path.join(ui, 'identity-theme/src/login/error.ftl');
+    writeFileSync(f, readFileSync(f, 'utf8') + '<script type="module" src="${url.resourcesPath}/${properties.rasputinAssets}/js/nope.js"></script>\n');
+  }, /^The template error\.ftl references \$\{properties\.rasputinAssets\}\/js\/nope\.js, which is not a theme file/],
+  ['a prefixed template reference to a base file', (ui) => {
+    const f = path.join(ui, 'identity-theme/src/login/error.ftl');
+    writeFileSync(f, readFileSync(f, 'utf8') + '<script type="module" src="${url.resourcesPath}/${properties.rasputinAssets}/js/passwordVisibility.js"></script>\n');
+  }, /^The template error\.ftl references \$\{properties\.rasputinAssets\}\/js\/passwordVisibility\.js, which is not a theme file/],
+  ['a fork importing rfc4648 three levels up', (ui) => {
+    const f = path.join(ui, 'identity-theme/src/login/resources/js/webauthnAuthenticate.js');
+    writeFileSync(f, readFileSync(f, 'utf8').replace('"../../../../common/', '"../../../common/'));
+  }, /^The module js\/webauthnAuthenticate\.js imports \.\.\/\.\.\/\.\.\/common\/keycloak\/vendor\/rfc4648\/rfc4648\.js, outside the theme's resources\./],
+  ['a style sheet naming a missing image', (ui) => {
+    const f = path.join(ui, 'identity-theme/src/login/resources/css/signin.css');
+    writeFileSync(f, readFileSync(f, 'utf8') + ".x { background: url('../img/missing.svg'); }\n");
+  }, /^The style sheet css\/signin\.css references \$\{properties\.rasputinAssets\}\/img\/missing\.svg, which is not a theme file/],
   ['a dangling template reference', (ui) => {
     const f = path.join(ui, 'identity-theme/src/login/error.ftl');
     writeFileSync(f, readFileSync(f, 'utf8') + '<script type="module" src="${url.resourcesPath}/js/nowhere.js"></script>\n');
@@ -77,18 +167,25 @@ const refusals: [string, (ui: string) => void, RegExp][] = [
     writeFileSync(f, 'import { base64url } from "rfc4648";\n' + readFileSync(f, 'utf8'));
   }, /The module js\/rasputin-page\.js imports the bare specifier "rfc4648"/],
   ['a referenced base module with a bare import', (ui) => {
-    // Load base's own webauthnRegister.js instead of our fork.
-    unlinkSync(path.join(ui, 'identity-theme/src/login/resources/js/webauthnRegister.js'));
+    // Load base's own webauthnRegister.js, outside the assets directory, instead of our fork.
+    const f = path.join(ui, 'identity-theme/src/login/resources/js/rasputin-webauthn.js');
+    writeFileSync(f, readFileSync(f, 'utf8').replace("from './webauthnRegister.js'", "from '../../js/webauthnRegister.js'"));
   }, /The base module js\/webauthnRegister\.js, which the theme loads, imports the bare specifier "rfc4648"/],
 ];
 
 for (const [what, breakIt, want] of refusals) {
-  test(`TC-988-09: ${what} exits 1 with one sentence naming the file`, () => {
+  test(`TC-988-09/TC-988-59: ${what} exits 1 with one sentence naming the file, and writes nothing`, () => {
     const ui = copyTree();
     breakIt(ui);
-    const r = run(ui, path.join(tmp(), 'theme'));
+    const out = path.join(tmp(), 'theme');
+    const r = run(ui, out);
     assert.equal(r.status, 1, r.stderr);
     assert.match(r.stderr, want);
     assert.equal(r.stderr.split('\n').length, 1, r.stderr);
+    assert.ok(!existsSync(out), 'a refused build wrote its output');
   });
 }
+
+test('TC-988-59: the real tree builds with exit 0', () => {
+  assert.equal(run(copyTree(), path.join(tmp(), 'theme')).status, 0);
+});

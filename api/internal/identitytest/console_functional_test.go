@@ -604,6 +604,10 @@ func newConsoleRig(t *testing.T, env *Env) *consoleRig {
 	if err != nil {
 		t.Fatal(err)
 	}
+	assets, err := door.ThemeAssets(theme, allow)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if r.version, err = door.NewResourceVersion(client, log); err != nil {
 		t.Fatal(err)
 	}
@@ -615,7 +619,7 @@ func newConsoleRig(t *testing.T, env *Env) *consoleRig {
 	t.Cleanup(relay.CloseIdleConnections)
 	r.home, r.app, err = door.Build(table, door.Shared{
 		ConsoleOrigin: "https://" + ConsoleHost, Policy: pol, Throttle: r.th, Transport: countingTransport{inner: relay, n: &r.upstream},
-		Upstream: env.KeycloakUpstream(), Theme: allow, Assets: os.DirFS(filepath.Join(theme, "login", "resources")), Version: r.version,
+		Upstream: env.KeycloakUpstream(), Theme: allow, Assets: assets, Version: r.version,
 		InstallName: func(context.Context) (string, error) { return consoleInstall, nil }, Dirty: r.drainer,
 		IDs: func() string { return fmt.Sprintf("console-%d", r.ids.Add(1)) }, Breach: neverListed{}, ResetDone: appReset, Log: log,
 	})

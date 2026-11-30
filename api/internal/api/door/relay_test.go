@@ -97,7 +97,7 @@ func TestDoor_ResponseHeaders(t *testing.T) {
 		for _, k := range []Kind{Home, App} {
 			target := realmPrefix + ".well-known/openid-configuration"
 			if name == "css" {
-				target = testLoginPath + "css/signin.css"
+				target = testLoginPath + testThemeFile
 			}
 			w := f.do(k, req{target: target})
 			h := w.Header()
@@ -286,7 +286,7 @@ func TestDoor_NotReady(t *testing.T) {
 			}
 		}
 		if f.ready.err != nil {
-			for _, p := range []string{testLoginPath + "css/signin.css", realmPrefix + ".well-known/openid-configuration", oidc("certs"), oidc("userinfo")} {
+			for _, p := range []string{testLoginPath + testThemeFile, realmPrefix + ".well-known/openid-configuration", oidc("certs"), oidc("userinfo")} {
 				f.wantPass(Home, req{target: p}, string(st)+": "+p+" is not gated on readiness")
 			}
 		}

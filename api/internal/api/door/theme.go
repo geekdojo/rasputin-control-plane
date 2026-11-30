@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 )
@@ -42,10 +45,14 @@ func themePaths(v string) (login, common string) {
 	return "/resources/" + v + "/login/rasputin/", "/resources/" + v + "/common/keycloak/"
 }
 
-// versionProbeFile is the theme file the version is read with: one the
-// Rasputin login theme always serves (theme.properties' styles), with no
-// content hash, so the identity service redirects it to the current version.
-const versionProbeFile = "login/rasputin/css/tokens.css"
+// versionProbeFile is the theme file the version is read with: base's
+// menu-button-links.js, which the Rasputin login theme's template.ftl loads
+// on every page (so build.mjs refuses a Keycloak bump that drops it) and
+// which has no content hash, so the identity service redirects it to the
+// current version. Our own files sit under a content-addressed directory
+// whose name changes with each theme change (geekdojo/geekdojo-brain#988,
+// F-988-53), so none of them can be the probe.
+const versionProbeFile = "login/rasputin/js/menu-button-links.js"
 
 // VersionSource reads the running identity service's resource version:
 // *idclient.Client's ResourceVersion.
@@ -135,9 +142,47 @@ func (r *ResourceVersion) Learn(ctx context.Context) {
 
 // Allowlist is the built theme's resource-allowlist.json
 // (ui/identity-theme/build.mjs, geekdojo/geekdojo-brain#988): the files under
-// each theme path the doors may serve.
+// each theme path the doors may serve, and the theme's content-addressed
+// assets directory.
 type Allowlist struct {
 	login, common map[string]bool
+	assets        string
+}
+
+// Assets is the content-addressed directory the theme's own files are built
+// into, login/resources/<Assets>/: 16 lowercase hex characters.
+func (a Allowlist) Assets() string { return a.assets }
+
+// assetsDirLength is the length of build.mjs' assets directory name.
+const assetsDirLength = 16
+
+// validAssetsDir reports whether d has the assets directory's shape, 16
+// characters of [0-9a-f]. The shape is what keeps it a single path segment.
+func validAssetsDir(d string) bool {
+	if len(d) != assetsDirLength {
+		return false
+	}
+	for i := range len(d) {
+		if !strings.ContainsRune("0123456789abcdef", rune(d[i])) {
+			return false
+		}
+	}
+	return true
+}
+
+// ThemeAssets is the built theme under themeDir's own files,
+// login/resources/<a.Assets()>, whose css/ and img/ the doors serve at
+// /_signin/. It refuses an allowlist with no assets directory and a
+// directory that does not exist.
+func ThemeAssets(themeDir string, a Allowlist) (fs.FS, error) {
+	if !validAssetsDir(a.assets) {
+		return nil, errors.New("door: the theme allowlist names no assets directory")
+	}
+	dir := filepath.Join(themeDir, "login", "resources", a.assets)
+	if st, err := os.Stat(dir); err != nil || !st.IsDir() {
+		return nil, fmt.Errorf("door: the theme's assets directory %s is missing", dir)
+	}
+	return os.DirFS(dir), nil
 }
 
 // allows reports whether the door serves file under the login or the common
@@ -151,10 +196,12 @@ func (a Allowlist) allows(common bool, file string) bool {
 
 // ParseAllowlist reads resource-allowlist.json. It refuses a file that does
 // not parse, one built for another identity service release, one whose
+// assets directory is missing or not 16 lowercase hex characters, one whose
 // login list is empty, and any entry that is empty, absolute or climbs.
 func ParseAllowlist(b []byte) (Allowlist, error) {
 	var raw struct {
 		Keycloak string   `json:"keycloak"`
+		Assets   string   `json:"assets"`
 		Login    []string `json:"login"`
 		Common   []string `json:"common"`
 	}
@@ -164,10 +211,13 @@ func ParseAllowlist(b []byte) (Allowlist, error) {
 	if raw.Keycloak != KeycloakPin {
 		return Allowlist{}, fmt.Errorf("door: the theme allowlist is built for identity service %q, not %q", raw.Keycloak, KeycloakPin)
 	}
+	if !validAssetsDir(raw.Assets) {
+		return Allowlist{}, fmt.Errorf("door: the theme allowlist's assets directory %q is not %d lowercase hex characters", raw.Assets, assetsDirLength)
+	}
 	if len(raw.Login) == 0 {
 		return Allowlist{}, errors.New("door: the theme allowlist lists no login file")
 	}
-	a := Allowlist{login: map[string]bool{}, common: map[string]bool{}}
+	a := Allowlist{login: map[string]bool{}, common: map[string]bool{}, assets: raw.Assets}
 	for _, l := range []struct {
 		files []string
 		into  map[string]bool
