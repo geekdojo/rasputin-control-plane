@@ -14,6 +14,7 @@ import {
   refusalField,
 } from '../components/profile/ChooseAPassword';
 import { BRIDGE_OFFER, CEREMONY_CANCELLED } from '../lib/bridge';
+import { SignInLauncher } from '../components/SignInLauncher';
 import { spyNavigation, stubPasskey } from './passkey-stub';
 
 // geekdojo/geekdojo-brain#1005: the /login offer and CHOOSE A PASSWORD.
@@ -74,6 +75,31 @@ describe('TC-1005-25 the /login offer', () => {
     pk.fail();
     await click(button(r.container, BRIDGE_OFFER));
     assert.ok((r.container.textContent ?? '').includes(CEREMONY_CANCELLED));
+  });
+});
+
+describe('F-1005-22 the /login offer fits the card', () => {
+  test('a full-width, wrapping, uppercase launcher button like SIGN IN', async () => {
+    const api = stubFetch(({ url }) => (url.endsWith('/api/auth/bridge') ? json(200, { offered: true }) : undefined));
+    cleanups.push(api.restore);
+    const r = await render(
+      <div>
+        <SignInLauncher ready firstRun={false} returned={null} />
+        <BridgeOffer />
+      </div>,
+    );
+    cleanups.push(r.unmount);
+    const offer = button(r.container, BRIDGE_OFFER).style;
+    // The shared Btn is nowrap and inline-flex: the sentence ran out of the card.
+    assert.equal(offer.whiteSpace, 'normal');
+    assert.equal(offer.display, 'block');
+    assert.equal(offer.width, '100%');
+    assert.equal(offer.textTransform, 'uppercase');
+    const signIn = Array.from(r.container.querySelectorAll('a')).find((a) => (a.textContent ?? '').trim() === 'SIGN IN');
+    assert.ok(signIn, 'no SIGN IN');
+    for (const k of ['fontSize', 'letterSpacing', 'padding', 'textAlign', 'fontFamily'] as const) {
+      assert.equal(offer[k], signIn.style[k], k);
+    }
   });
 });
 

@@ -60,6 +60,7 @@ import type {
   UpdateCheckResult,
 } from './types';
 import { parseComposeResponse, type ComposeChangeBody, type ComposeOutcome } from './compose-change';
+import { reportStatus } from './session-end';
 
 // In dev, next.config.mjs sets NEXT_PUBLIC_API_BASE to http://localhost:8080
 // so the browser hits the api directly (cross-origin same-site, cookies sent
@@ -104,11 +105,18 @@ export function isNotFound(e: unknown): boolean {
   return e instanceof ApiError && e.status === 404;
 }
 
+// apiFetch is every api call in this module: the session cookie rides along,
+// and a 401 is reported to lib/session-end.ts, so a signed-in page whose
+// session the api ended goes to /login (geekdojo/geekdojo-brain#1005). Off a
+// page (the node lib tests) there is no window to tell and no page to leave.
+async function apiFetch(input: string, init?: RequestInit): Promise<Response> {
+  const res = await fetch(`${BASE}${input}`, { credentials: 'include', ...init });
+  if (typeof window !== 'undefined') reportStatus(res.status, window);
+  return res;
+}
+
 async function jsonFetch<T>(input: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${BASE}${input}`, {
-    credentials: 'include',
-    ...init,
-  });
+  const res = await apiFetch(input, init);
   if (!res.ok) {
     const sentence = await readErrorSentence(res);
     const detail = sentence ? `: ${sentence}` : '';
@@ -276,7 +284,7 @@ export async function getNodeImage(arch: string): Promise<FlashableImage | null>
 // token authenticated; DELETE returns 200 with {id, disconnected} (the count of
 // connections closed), which this caller does not need.
 export async function revokeBusToken(id: string): Promise<void> {
-  const res = await fetch(`${BASE}/api/bus/tokens/${encodeURIComponent(id)}`, {
+  const res = await apiFetch(`/api/bus/tokens/${encodeURIComponent(id)}`, {
     method: 'DELETE',
     credentials: 'include',
   });
@@ -506,7 +514,7 @@ export function updateIntent(
 }
 
 export async function deleteIntent(id: string): Promise<void> {
-  const res = await fetch(`${BASE}/api/firewall/intents/${id}`, {
+  const res = await apiFetch(`/api/firewall/intents/${id}`, {
     method: 'DELETE',
     credentials: 'include',
   });
@@ -630,7 +638,7 @@ export async function listAppSecrets(appId: string): Promise<OperatorSecretStatu
 // refusal throws an ApiError whose message is the api's sentence, never the
 // request URL. It starts no deploy; the caller decides that.
 export async function setAppSecret(appId: string, name: string, value: string): Promise<void> {
-  const res = await fetch(`${BASE}/api/apps/${encodeURIComponent(appId)}/secrets/${encodeURIComponent(name)}`, {
+  const res = await apiFetch(`/api/apps/${encodeURIComponent(appId)}/secrets/${encodeURIComponent(name)}`, {
     method: 'PUT',
     credentials: 'include',
     headers: { 'Content-Type': 'application/json' },
@@ -651,7 +659,7 @@ export async function setAppSecret(appId: string, name: string, value: string): 
 // custom compose, which may inline secrets: it is sent and nothing else — not
 // logged, not kept.
 export async function putAppCompose(id: string, body: ComposeChangeBody): Promise<ComposeOutcome> {
-  const res = await fetch(`${BASE}/api/apps/${encodeURIComponent(id)}/compose`, {
+  const res = await apiFetch(`/api/apps/${encodeURIComponent(id)}/compose`, {
     method: 'PUT',
     credentials: 'include',
     headers: { 'Content-Type': 'application/json' },
@@ -719,7 +727,7 @@ export function getCatalogStatus(): Promise<CatalogStatus> {
 // of them execute a response. Same shape as revokeBusToken and the other
 // no-body callers.
 export async function refreshCatalog(): Promise<void> {
-  const res = await fetch(`${BASE}/api/catalog/_refresh`, {
+  const res = await apiFetch(`/api/catalog/_refresh`, {
     method: 'POST',
     credentials: 'include',
   });
@@ -781,7 +789,7 @@ export async function uploadBundle(input: UploadBundleInput): Promise<Bundle> {
   form.append('compatible', input.compatible);
   if (input.description) form.append('description', input.description);
   form.append('artifact', input.artifact);
-  const res = await fetch(`${BASE}/api/bundles`, {
+  const res = await apiFetch(`/api/bundles`, {
     method: 'POST',
     credentials: 'include',
     // No explicit Content-Type: the browser sets multipart/form-data with the
@@ -802,7 +810,7 @@ export async function uploadBundle(input: UploadBundleInput): Promise<Bundle> {
 }
 
 export async function deleteBundle(sha256: string): Promise<void> {
-  const res = await fetch(`${BASE}/api/bundles/${sha256}`, {
+  const res = await apiFetch(`/api/bundles/${sha256}`, {
     method: 'DELETE',
     credentials: 'include',
   });
@@ -950,7 +958,7 @@ export async function listMeshDevices(): Promise<MeshDevice[]> {
 }
 
 export async function deleteMeshDevice(hsId: string): Promise<void> {
-  const res = await fetch(`${BASE}/api/mesh/devices/${encodeURIComponent(hsId)}`, {
+  const res = await apiFetch(`/api/mesh/devices/${encodeURIComponent(hsId)}`, {
     method: 'DELETE',
     credentials: 'include',
   });
@@ -979,7 +987,7 @@ export function createMeshKey(input: {
 }
 
 export async function deleteMeshKey(id: string): Promise<void> {
-  const res = await fetch(`${BASE}/api/mesh/keys/${encodeURIComponent(id)}`, {
+  const res = await apiFetch(`/api/mesh/keys/${encodeURIComponent(id)}`, {
     method: 'DELETE',
     credentials: 'include',
   });
@@ -1029,7 +1037,7 @@ export function updateMeshRoute(
 }
 
 export async function deleteMeshRoute(id: string): Promise<void> {
-  const res = await fetch(`${BASE}/api/mesh/routes/${encodeURIComponent(id)}`, {
+  const res = await apiFetch(`/api/mesh/routes/${encodeURIComponent(id)}`, {
     method: 'DELETE',
     credentials: 'include',
   });

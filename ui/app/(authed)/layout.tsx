@@ -13,6 +13,7 @@ import {
 } from '../../lib/api';
 import { getMe, logout, type CurrentUser } from '../../lib/auth';
 import { countOnLan } from '../../lib/node-presence';
+import { watchSessionEnd } from '../../lib/session-end';
 import type { Alert, Node, SetupState } from '../../lib/types';
 import { HudBackground } from '../../components/HudBackground';
 import { SideNav } from '../../components/SideNav';
@@ -36,6 +37,12 @@ export default function AuthedLayout({ children }: { children: React.ReactNode }
       })
       .catch(() => router.replace('/login'));
   }, [router]);
+
+  // A session the api ends while a page is open (a role grant's
+  // rolechange.ended, a sign-out elsewhere) answers 401 on the next call:
+  // this layout's 15s poll at the latest. Go to /login once, rather than
+  // keep the stale page up (geekdojo/geekdojo-brain#1005, F-1005-24).
+  useEffect(() => watchSessionEnd(window, () => window.location.pathname, (to) => router.replace(to)), [router]);
 
   // Re-fetched on every route change, not just layout mount: the App
   // Router keeps this layout alive across client-side navigations, so a

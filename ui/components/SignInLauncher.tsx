@@ -13,8 +13,8 @@
 // It is a component of its own, apart from app/login/page.tsx, so the page's
 // router and fetches stay out of what the DOM tests render.
 
-import { DIM, FG, HAIR, HAIR_SOFT, PANEL } from './kit';
-import { ACCENT, MONO } from './ui-theme';
+import { DIM, FG, HAIR, HAIR_SOFT, launcherButton, PANEL } from './kit';
+import { ACCENT } from './ui-theme';
 
 /** The reasons the api sends a sign-in back to the launcher for. */
 export type SignInReturn =
@@ -79,18 +79,7 @@ export function SignInLauncher({
       {ready ? (
         <a
           href="/api/auth/signin"
-          style={{
-            display: 'block',
-            textAlign: 'center',
-            padding: '10px 14px',
-            border: `1px solid ${ACCENT}`,
-            background: PANEL,
-            color: FG,
-            fontFamily: MONO,
-            fontSize: 11,
-            letterSpacing: '0.12em',
-            textDecoration: 'none',
-          }}
+          style={{ ...launcherButton(ACCENT), background: PANEL }}
         >
           SIGN IN
         </a>
@@ -100,17 +89,7 @@ export function SignInLauncher({
       {ready && (
         <a
           href="/api/auth/signup"
-          style={{
-            display: 'block',
-            textAlign: 'center',
-            padding: '10px 14px',
-            border: `1px solid ${HAIR}`,
-            color: FG,
-            fontFamily: MONO,
-            fontSize: 11,
-            letterSpacing: '0.12em',
-            textDecoration: 'none',
-          }}
+          style={launcherButton(HAIR)}
         >
           {createAccountLabel(firstRun)}
         </a>
