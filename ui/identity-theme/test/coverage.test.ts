@@ -93,3 +93,21 @@ test('TC-988-03: a reviewed base template with an inline script fails, naming it
     'the reviewed base template terms.ftl carries an inline script or handler; override it and move that code to a file',
   ]);
 });
+
+// TC-988-46 (F-988-42): the chooser is our override, tied to the upstream
+// file it was copied from, and no longer only reviewed.
+test('TC-988-46: select-authenticator.ftl is overridden at its upstream sha256, not reviewed', () => {
+  const c = input();
+  assert.ok(c.ourTemplates.has('select-authenticator.ftl'), 'the theme has no select-authenticator.ftl');
+  assert.equal(c.coverage.overriddenTemplates['select-authenticator.ftl'], 'ec3d0709501eaeca57b13411d818b851098564087db9da2da5facd52fa67b752');
+  assert.ok(!('select-authenticator.ftl' in c.coverage.reviewedTemplates), 'select-authenticator.ftl is still under reviewedTemplates');
+});
+
+test('TC-988-46: a changed sha256 for select-authenticator.ftl fails, naming it', () => {
+  const c = input();
+  c.coverage.overriddenTemplates['select-authenticator.ftl'] = '0'.repeat(64);
+  const src = c.baseTemplates.get('select-authenticator.ftl') ?? '';
+  assert.deepEqual(coverageProblems(c), [
+    `the base template select-authenticator.ftl changed upstream since our override was copied (sha256 ${sha256(src)}, coverage.json records ${'0'.repeat(64)}); re-review the override`,
+  ]);
+});

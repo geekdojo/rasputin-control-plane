@@ -21,6 +21,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"html"
 	"log/slog"
 	"net/http"
@@ -36,6 +37,8 @@ import (
 	"unicode/utf16"
 	"unicode/utf8"
 
+	"github.com/chromedp/cdproto/cdp"
+	"github.com/chromedp/cdproto/emulation"
 	"github.com/chromedp/chromedp"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/accounts"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/auth"
@@ -1559,23 +1562,174 @@ func (r *rulesRig) tc1160app(t *testing.T) {
 // saved its recovery codes before it registered a passkey at the home door
 // is offered the passkey first at a password sign-in there, and "Try
 // another way" still offers the recovery code.
+//
+// TC-988-52 and TC-988-53 (geekdojo/geekdojo-brain#988, F-988-42, F-988-43):
+// the passkey step, the chooser and the recovery-code page each pass
+// TC-988-18's checks with this install's name; the chooser is headed "Choose
+// your second step" and its options are full width, readable and keep their
+// text inside them at the default viewport and at 375 px; pressing the
+// recovery-code option opens its page.
 func (r *rulesRig) tc1160passkey(t *testing.T) {
 	bctx := r.browser(t)
 	if bctx == nil {
 		return
 	}
+	table, allow, words := loadThemeChecks(t, r.env)
+	home := "https://" + r.sites.Table.Home.Host
+	w := &walk{env: r.env, front: home, install: rulesInstall, words: words, allow: allow, table: table, seen: map[string]bool{}}
 	a := r.account(t, "tc1160-codes-then-passkey", nil)
 	r.enrol(t, a, false, true)
-	k := r.keyTab(t, bctx, "https://"+r.sites.Table.Home.Host)
+	k := r.keyTab(t, bctx, home)
 	r.registerKey(t, k, a, r.homeConsole(), false)
+	m := k.mark()
 	if got := r.passwordThenKey(t, k, a, r.homeConsole(), false); got != "login-webauthn-authenticate" {
 		t.Fatalf("home door: the password led to %q, want the passkey step", got)
 	}
+	w.checkPage(k.tab, m, "login-webauthn-authenticate")
 	r.settle(t)
+	m = k.mark()
 	if got := k.submit(chromedp.Click(chromedp.ID("try-another-way")), "try another way"); got != "login-select-authenticator" {
 		t.Fatalf("try another way opened %q, want the chooser", got)
 	}
-	if !evalT[bool](k.tab, `Array.from(document.querySelectorAll('button[name="authenticationExecution"]')).some(b => b.textContent.toLowerCase().includes('recovery'))`) {
-		t.Errorf("the chooser offers no recovery code")
+	w.checkPage(k.tab, m, "login-select-authenticator")
+	checkChooser(t, k.tab)
+	recovery := evalT[int](k.tab, `Array.from(document.querySelectorAll('#kc-select-credential-form button[name="authenticationExecution"]')).findIndex(b => b.textContent.toLowerCase().includes('recovery'))`)
+	if recovery < 0 {
+		t.Fatalf("the chooser offers no recovery code")
+	}
+	r.settle(t)
+	m = k.mark()
+	option := fmt.Sprintf(`#kc-select-credential-form button[name="authenticationExecution"]:nth-of-type(%d)`, recovery+1)
+	if got := k.submit(chromedp.Click(chromedp.CSS(option)), "press the recovery-code option"); got != "login-login-recovery-authn-code-input" {
+		t.Fatalf("the recovery-code option opened %q, want the recovery-code page", got)
+	}
+	w.checkPage(k.tab, m, "login-login-recovery-authn-code-input")
+	var missed []string
+	for id := range rulesPages {
+		if !w.seen[id] {
+			missed = append(missed, id)
+		}
+	}
+	if len(missed) > 0 {
+		slices.Sort(missed)
+		t.Errorf("TC-988-53: the page table marks %v walked by this test, but it never checked them", missed)
+	}
+}
+
+// chooserHeading is the chooser's h1, as the bundle writes it
+// (rasputinChooseSecondStep); the frame shows it in capitals.
+const chooserHeading = "Choose your second step"
+
+// chooserFacts is what chooserJS reports about the chooser at one width.
+type chooserFacts struct {
+	Heading   string `json:"heading"`
+	FormWidth int    `json:"formWidth"`
+	Options   []struct {
+		Text        string    `json:"text"`
+		Width       int       `json:"width"`
+		ScrollWidth int       `json:"scrollWidth"`
+		ClientWidth int       `json:"clientWidth"`
+		ArrowInside bool      `json:"arrowInside"`
+		Contrast    []float64 `json:"contrast"`
+	} `json:"options"`
+}
+
+// chooserJS measures the chooser: each option's width against the form's,
+// its overflow, whether its arrow lies inside it, and the WCAG contrast of
+// its heading and description against the background composited through
+// their ancestors (the canvas is white under them all).
+const chooserJS = `(() => {
+  const rgba = (c) => { const m = /rgba?\(([^)]+)\)/.exec(c); if (!m) return [0, 0, 0, 0];
+    const p = m[1].split(/[\s,\/]+/).filter(Boolean).map(Number); return [p[0], p[1], p[2], p.length > 3 ? p[3] : 1]; };
+  const over = (top, base) => [0, 1, 2].map((i) => top[i] * top[3] + base[i] * (1 - top[3])).concat([1]);
+  const background = (el) => { const chain = []; for (let e = el; e; e = e.parentElement) chain.unshift(e);
+    return chain.reduce((bg, e) => over(rgba(getComputedStyle(e).backgroundColor), bg), [255, 255, 255, 1]); };
+  const lum = (c) => { const l = c.slice(0, 3).map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); });
+    return 0.2126 * l[0] + 0.7152 * l[1] + 0.0722 * l[2]; };
+  const contrast = (el) => { const bg = background(el); const fg = over(rgba(getComputedStyle(el).color), bg);
+    const [a, b] = [lum(fg), lum(bg)].sort((x, y) => y - x); return (a + 0.05) / (b + 0.05); };
+  const form = document.getElementById('kc-select-credential-form');
+  const h1 = document.querySelector('h1');
+  const inside = (i, o) => i.width > 0 && i.left >= o.left - 0.5 && i.right <= o.right + 0.5 && i.top >= o.top - 0.5 && i.bottom <= o.bottom + 0.5;
+  const options = form ? [...form.querySelectorAll('button[name="authenticationExecution"]')].map((b) => {
+    const arrow = b.querySelector('.rasp-choice-arrow');
+    return { text: b.textContent.replace(/\s+/g, ' ').trim(), width: b.offsetWidth, scrollWidth: b.scrollWidth, clientWidth: b.clientWidth,
+      arrowInside: !!arrow && inside(arrow.getBoundingClientRect(), b.getBoundingClientRect()),
+      contrast: [b.querySelector('.rasp-choice-heading'), b.querySelector('.rasp-hint')].map((e) => e ? contrast(e) : 0) };
+  }) : [];
+  return { heading: h1 ? h1.textContent.replace(/\s+/g, ' ').trim() : '', formWidth: form ? form.clientWidth : 0, options };
+})()`
+
+// checkChooser holds the chooser the tab shows to TC-988-52's checks at the
+// tab's default viewport, then at 375 px wide, and clears the override.
+func checkChooser(t *testing.T, tb *tab) {
+	t.Helper()
+	check := func(width string) {
+		f := evalT[chooserFacts](tb, chooserJS)
+		if !strings.EqualFold(f.Heading, chooserHeading) {
+			t.Errorf("TC-988-52 (%s): the chooser's heading is %q, want %q", width, f.Heading, chooserHeading)
+		}
+		if len(f.Options) < 2 {
+			t.Errorf("TC-988-52 (%s): the chooser shows %d options, want at least 2", width, len(f.Options))
+		}
+		for _, o := range f.Options {
+			where := fmt.Sprintf("TC-988-52 (%s): the option %q", width, o.Text)
+			if d := o.Width - f.FormWidth; d < -1 || d > 1 {
+				t.Errorf("%s is %d px wide in a %d px form, want full width", where, o.Width, f.FormWidth)
+			}
+			if o.ScrollWidth > o.ClientWidth {
+				t.Errorf("%s overflows: scrollWidth %d, clientWidth %d", where, o.ScrollWidth, o.ClientWidth)
+			}
+			if !o.ArrowInside {
+				t.Errorf("%s: its arrow is missing or lies outside it", where)
+			}
+			for i, what := range []string{"heading", "description"} {
+				if i >= len(o.Contrast) || o.Contrast[i] < 4.5 {
+					t.Errorf("%s: its %s's contrast is %v, want 4.5:1 or better", where, what, o.Contrast)
+				}
+			}
+		}
+		t.Logf("TC-988-52 (%s): heading %q, %d options in a %d px form; width, overflow, arrow and contrast checked", width, f.Heading, len(f.Options), f.FormWidth)
+	}
+	check("default viewport")
+	width := evalT[int](tb, `innerWidth`)
+	ctx, cancel := context.WithTimeout(tb.ctx, stepTimeout)
+	defer cancel()
+	if _, err := chromedp.Call(ctx, emulation.SetDeviceMetricsOverride, emulation.SetDeviceMetricsOverrideParams{Width: 375, Height: 812, DeviceScaleFactor: 1, Mobile: true}); err != nil {
+		t.Fatalf("set a 375 px viewport: %v", err)
+	}
+	defer func() {
+		if _, err := chromedp.Call(ctx, emulation.ClearDeviceMetricsOverride, cdp.Empty{}); err != nil {
+			t.Errorf("clear the 375 px viewport: %v", err)
+			return
+		}
+		awaitViewport(tb, width, "clear the 375 px viewport")
+	}()
+	awaitViewport(tb, 375, "set a 375 px viewport")
+	check("375 px")
+}
+
+// awaitViewportJS resolves once the page lays out %d CSS px wide: at once, or
+// at the resize event that brings it there.
+const awaitViewportJS = `new Promise((resolve) => {
+  const want = %d;
+  if (innerWidth === want) { resolve(innerWidth); return; }
+  const f = () => { if (innerWidth === want) { removeEventListener('resize', f); resolve(innerWidth); } };
+  addEventListener('resize', f);
+})`
+
+// awaitViewport waits until the page in tb lays out width CSS px wide.
+// Emulation.setDeviceMetricsOverride and clearDeviceMetricsOverride answer
+// before the renderer applies the new size, which lands at some later
+// command: a click whose coordinates were read at one width can then be
+// pressed or released at the other, outside the button, and nothing submits
+// (F-988-51, geekdojo/geekdojo-brain#988). The wait is on that fact, the
+// page's own width, bounded by stepTimeout as one step.
+func awaitViewport(tb *tab, width int, what string) {
+	tb.t.Helper()
+	ctx, cancel := context.WithTimeout(tb.ctx, stepTimeout)
+	defer cancel()
+	if _, err := chromedp.Run(ctx, chromedp.Evaluate[int](fmt.Sprintf(awaitViewportJS, width), chromedp.EvalAwaitPromise)); err != nil {
+		tb.t.Fatalf("%s: the page never laid out %d px wide: %v", what, width, err)
 	}
 }

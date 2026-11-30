@@ -255,6 +255,43 @@ body.rasp-body {
   color: var(--rasp-fg);
 }
 
+/* The "Try another way" chooser (select-authenticator.ftl, F-988-42): each
+   option is one of the kit's default block buttons. Every rule is scoped to
+   its form, since the bare .rasp-choice-* rules above also style the passkey
+   step's key list, the conditional passkey page and login-otp's app list
+   (F-988-44). The option's text wraps inside it at any width (F-988-43). The
+   bottom border restores the kit's .rasp-btn-default border, which the bare
+   .rasp-choice-item divider would otherwise replace (styles.test.ts holds the
+   two equal). */
+#kc-select-credential-form .rasp-choices {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+#kc-select-credential-form .rasp-choice-item {
+  justify-content: flex-start;
+  gap: 12px;
+  padding: 12px;
+  border-bottom: 1px solid rgba(var(--rasp-fg-rgb),0.22);
+  text-align: left;
+  text-transform: none;
+  white-space: normal;
+}
+
+#kc-select-credential-form .rasp-choice-body {
+  flex: 1;
+  min-width: 0;
+}
+
+#kc-select-credential-form .rasp-choice-fill {
+  display: none;
+}
+
+#kc-select-credential-form .rasp-choice-arrow {
+  flex: none;
+}
+
 .rasp-hidden,
 .rasp-signin [hidden] {
   display: none;

@@ -39,6 +39,10 @@ const SAMPLES: [string, string, string[]?][] = [
   ['rasputinDenyAppSignInPaused', "Signing in to this app is paused while the cluster's secret store is unavailable."],
   ['rasputinNoEmail', 'Some apps need this address to sign you in, but Rasputin, itself, does not currently send email.'],
   ['rasputinCreateAtHome', 'No account yet? Create one on your home network at https://bench.local.', ['https://bench.local']],
+  // TC-988-47: the "Try another way" chooser's heading, and login-otp's app
+  // list legend, which keeps base's key.
+  ['rasputinChooseSecondStep', 'Choose your second step'],
+  ['loginChooseAuthenticator', 'Choose the app to use'],
 ];
 
 for (const [key, want, args] of SAMPLES) {

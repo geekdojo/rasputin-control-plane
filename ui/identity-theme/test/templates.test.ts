@@ -43,3 +43,32 @@ test('TC-988-01: the frame writes no head end tag, so Keycloak injects no inline
   assert.doesNotMatch(frame, /<\/head\s*>/i);
   assert.match(frame, /<body /);
 });
+
+// TC-988-46 (F-988-42): the chooser override reads our heading, keeps the
+// form and button contract the flows and the rigs post, and passes the
+// template rules.
+test('TC-988-46: select-authenticator.ftl keeps the form contract and reads our heading', () => {
+  const src = read(path.join(SRC, 'select-authenticator.ftl'));
+  assert.deepEqual(templateProblems('select-authenticator.ftl', src, vars), []);
+  const s = src.replace(/<#--[\s\S]*?-->/g, '');
+  assert.match(s, /<#if section = "header">\s*\$\{msg\("rasputinChooseSecondStep"\)\}\s*<\/#if>/);
+  assert.doesNotMatch(s, /loginChooseAuthenticator/);
+  assert.match(s, /<form id="kc-select-credential-form"[^>]*action="\$\{url\.loginAction\}" method="post">/);
+  const buttons = [...s.matchAll(/<button\b[^>]*>/g)].map((m) => m[0]);
+  assert.equal(buttons.length, 1);
+  assert.ok(buttons[0].includes('type="submit" name="authenticationExecution" value="${authenticationSelection.authExecId}"'), buttons[0]);
+  for (const hook of ['kcButtonClass', 'kcButtonDefaultClass', 'kcButtonBlockClass', 'kcSelectAuthListItemClass']) {
+    assert.ok(buttons[0].includes(`\${properties.${hook}!}`), `the option button has no ${hook}`);
+  }
+});
+
+test('TC-988-46: template-variables.json lists the chooser fields, and dropping one fails', () => {
+  for (const f of ['authenticationSelections', 'authenticationSelections.authExecId', 'authenticationSelections.displayName',
+    'authenticationSelections.helpText', 'authenticationSelections.iconCssClass']) {
+    assert.ok(vars.roots.auth.includes(f), `auth.${f} is not listed`);
+  }
+  const without: TemplateVariables = { roots: { ...vars.roots, auth: vars.roots.auth.filter((f) => f !== 'authenticationSelections') } };
+  assert.deepEqual(templateProblems('select-authenticator.ftl', read(path.join(SRC, 'select-authenticator.ftl')), without), [
+    'select-authenticator.ftl: reads auth.authenticationSelections, which template-variables.json does not list',
+  ]);
+});

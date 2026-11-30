@@ -505,6 +505,14 @@ func (a doorAnswer) pageID() string {
 	return ""
 }
 
+// theme is the page's data-rasputin-theme marker, "" where it has none.
+func (a doorAnswer) theme() string {
+	if m := themeRE.FindSubmatch(a.body); m != nil {
+		return string(m[1])
+	}
+	return ""
+}
+
 // sentence is a door page's alert text, unescaped.
 func (a doorAnswer) sentence() string {
 	if m := alertRE.FindSubmatch(a.body); m != nil {
@@ -515,6 +523,7 @@ func (a doorAnswer) sentence() string {
 
 var (
 	pageIDRE = regexp.MustCompile(`data-page-id="([^"]+)"`)
+	themeRE  = regexp.MustCompile(`data-rasputin-theme="([^"]+)"`)
 	alertRE  = regexp.MustCompile(`<span class="rasp-alert-text">([^<]*)</span>`)
 )
 
@@ -555,6 +564,7 @@ func (g *goClient) send(method, target string, form url.Values, hdr http.Header)
 	if l, err := resp.Location(); err == nil {
 		a.loc = l
 	}
+	renderRule(g.t, a.theme(), a.pageID())
 	return a
 }
 
@@ -1366,17 +1376,8 @@ func (r *doorRig) so11(t *testing.T, browserCtx context.Context) {
 // front, but delete-credential, which a door refuses outright
 // (signin-origin.md §5.2).
 func (r *doorRig) themeWalks(t *testing.T, browserCtx context.Context) {
-	table, err := buildPageTable(coverageTemplates(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var allow resourceAllowlist
-	b, err := os.ReadFile(filepath.Join(r.env.h.cfg.ThemeDir, "resource-allowlist.json"))
-	if err != nil || json.Unmarshal(b, &allow) != nil {
-		t.Fatalf("the built theme's resource-allowlist.json: %v", err)
-	}
+	table, allow, words := loadThemeChecks(t, r.env)
 	seen := map[string]bool{}
-	words := loadForbiddenWords(t)
 	console := "https://" + ConsoleHost
 	for _, d := range []struct {
 		name string
@@ -1398,7 +1399,7 @@ func (r *doorRig) themeWalks(t *testing.T, browserCtx context.Context) {
 		d.via.frontChannel = front + callbackPath
 		d.via.beforeSubmit = r.settle
 		w := &walk{
-			env: r.env, front: front, words: words, allow: allow, table: table, seen: seen,
+			env: r.env, front: front, install: installName, words: words, allow: allow, table: table, seen: seen,
 			admin: func(t *testing.T) adminAPI { a, _ := baselineAdmin(t, r.env); a.t = t; return a },
 			attrs: map[string]string{
 				"rasputin.console-url":    console,
