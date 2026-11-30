@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -205,17 +206,25 @@ func (m *mfaRig) requireMFAOf(t *testing.T, id string) string {
 }
 
 // passwordAlone is a password sign-in at the home console and the app door:
-// whether each got a code.
+// whether each got a code. The home sign-in returns to the console's own
+// callback, which the client follows into (follow stops only at the door
+// rig's callbackPath), so its code is read from the callback the rig
+// recorded; the app door's is the redirect's.
 func (m *mfaRig) passwordAlone(t *testing.T, name string, pw secret.Value) (home, app bool) {
 	t.Helper()
-	got := func(target string) bool {
-		g, _ := m.next(t)
-		m.settle(t)
-		a := g.signIn(target, name, pw)
-		return a.loc != nil && a.loc.Query().Get("code") != ""
-	}
-	return got(m.homeAuth(baselineConsole, map[string]string{"redirect_uri": "https://" + ConsoleHost + consoleCallback})),
-		got(m.appAuth("rasputin-account", nil))
+	g, _ := m.next(t)
+	m.settle(t)
+	m.mu.Lock()
+	seen := len(m.callbackQueries)
+	m.mu.Unlock()
+	g.signIn(m.homeAuth(baselineConsole, map[string]string{"redirect_uri": "https://" + ConsoleHost + consoleCallback}), name, pw)
+	m.mu.Lock()
+	home = slices.ContainsFunc(m.callbackQueries[seen:], func(q url.Values) bool { return q.Get("code") != "" })
+	m.mu.Unlock()
+	g2, _ := m.next(t)
+	m.settle(t)
+	a := g2.signIn(m.appAuth("rasputin-account", nil), name, pw)
+	return home, a.loc != nil && a.loc.Query().Get("code") != ""
 }
 
 // tc55 is TC-1167-55: the guided setup.
