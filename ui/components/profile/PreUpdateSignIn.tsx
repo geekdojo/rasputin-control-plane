@@ -7,8 +7,10 @@
 // anyone out.
 
 import { useEffect, useState } from 'react';
-import { Btn, DIM, FG } from '../kit';
+import type { CSSProperties } from 'react';
+import { Btn, DIM, FG, HAIR } from '../kit';
 import { MONO } from '../ui-theme';
+import { launcherButton } from '../SignInLauncher';
 import { getMe } from '../../lib/auth';
 import {
   BRIDGE_CHOOSER,
@@ -54,6 +56,25 @@ function useCeremony() {
   return { busy, refusal, run };
 }
 
+/**
+ * The offer's look: the launcher's button beside SIGN IN and CREATE ACCOUNT,
+ * full width and uppercase like them, and wrapping, so the sentence stays
+ * inside the card (F-1005-22). The shared Btn is nowrap for short labels.
+ */
+export function offerStyle(busy: boolean): CSSProperties {
+  return {
+    ...launcherButton(HAIR),
+    width: '100%',
+    background: 'transparent',
+    lineHeight: 1.6,
+    whiteSpace: 'normal',
+    overflowWrap: 'anywhere',
+    textTransform: 'uppercase',
+    cursor: busy ? 'not-allowed' : 'pointer',
+    opacity: busy ? 0.4 : 1,
+  };
+}
+
 /** /login's offer, shown only while GET /api/auth/bridge says offered. */
 export function BridgeOffer() {
   const [offered, setOffered] = useState(false);
@@ -66,9 +87,9 @@ export function BridgeOffer() {
   if (!offered) return null;
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-      <Btn onClick={run} disabled={busy}>
+      <button type="button" onClick={run} disabled={busy} style={offerStyle(busy)}>
         {BRIDGE_OFFER}
-      </Btn>
+      </button>
       {refusal && <RefusalLine refusal={refusal} />}
     </div>
   );
