@@ -662,7 +662,9 @@ func (r *firstRunRig) tc1167_21(t *testing.T, a person) {
 	}
 	aID := r.idOf(t, a.name)
 	second := r.newPerson(t, "tc1167-21-b")
-	r.atConsole(t, second, r.register(t, second, r.openForm(t, second), ""))
+	// The recovery codes stay a default action until converge's next run
+	// (TC-990-24, after this case), so the sign-up asks for them.
+	r.atConsole(t, second, r.saveCodes(t, second, r.register(t, second, r.openForm(t, second), "")))
 	if err := r.users.SetConsoleRole(t.Context(), r.idOf(t, second.name), string(authz.Admin)); err != nil {
 		t.Fatal(err)
 	}

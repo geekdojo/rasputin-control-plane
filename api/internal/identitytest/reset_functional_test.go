@@ -462,7 +462,10 @@ func (r *resetRig) tc25(t *testing.T) {
 	if !strings.Contains(pageText(got), flows.SentenceResetRequireMFA) {
 		t.Errorf("an opted-in account with no second step reached %q, want the require-a-second-step sentence", got.pageID())
 	}
-	if r.passwordCreated(t, oid) != prior || !r.signsIn(t, "reset-optin-nostep", string(opw.Reveal())) {
+	// The old password is not tried: the account requires a second step it
+	// does not hold, so its password alone is refused at sign-in by design
+	// (TC-1167-55 step 5). The credential's creation time is the proof.
+	if r.passwordCreated(t, oid) != prior {
 		t.Error("a refused reset changed the password")
 	}
 }

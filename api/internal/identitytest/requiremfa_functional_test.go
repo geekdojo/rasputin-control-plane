@@ -4,8 +4,10 @@ package identitytest
 // (geekdojo/geekdojo-brain#1167; TC-1167-55 to -58): inside
 // TestSignInMethods_AgainstPinnedKeycloak, on the methods rig, with the
 // setting's request, job, codes action and turn-on wired as main wires them
-// (accounts_wiring.go) over the rig's runner, and the one marker writer as
-// a sink of the sign-in history drain.
+// (accounts_wiring.go) over an authorized runner of its own, as main's
+// runner is, and the one marker writer as a sink of the sign-in history
+// drain. The first-run rig's runner is system-only (jobs.NewRunner), and it
+// refuses a person's submission.
 //
 // TC-1167-55 measures K-AIA-WITH-REQUIRED at the pin: whether Keycloak
 // 26.8.2 runs a sign-in's kc_action and the account's pending
@@ -25,6 +27,8 @@ import (
 
 	"github.com/chromedp/cdproto/webauthn"
 	"github.com/chromedp/chromedp"
+	natsserver "github.com/nats-io/nats-server/v2/test"
+	"github.com/nats-io/nats.go"
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/accounts"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/auth"
@@ -42,15 +46,34 @@ type mfaRig struct {
 	*methodsRig
 	requests *accounts.Requests
 	fresh    *accounts.Fresh
+	// mfaRunner is the setting's runner: authorized by the kind policy, so a
+	// person's own submission runs as it does in the api.
+	mfaRunner *jobs.Runner
 }
 
 // newMFARig wires the setting on the methods rig: accounts.Changes' jobs
 // (set_require_mfa, remove_credential and remove_second_steps among them)
-// on the rig's runner, the fresh-sign-in action and the turn-on, the codes
-// action, the request, and the marker writer as a drain sink.
+// on an authorized runner over the rig's ledger, the fresh-sign-in action
+// and the turn-on, the codes action, the request, and the marker writer as
+// a drain sink.
 func newMFARig(t *testing.T, r *methodsRig) *mfaRig {
 	t.Helper()
 	log, _ := logkittest.New()
+	kp, err := authz.NewKindPolicy(resetApps{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := natsserver.RunRandClientPortServer()
+	t.Cleanup(srv.Shutdown)
+	nc, err := nats.Connect(srv.ClientURL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(nc.Close)
+	runner, err := jobs.NewAuthorizedRunner(r.ledger, nc, kp)
+	if err != nil {
+		t.Fatal(err)
+	}
 	ra, err := accounts.NewRoleAccounts(r.users)
 	if err != nil {
 		t.Fatal(err)
@@ -87,8 +110,8 @@ func newMFARig(t *testing.T, r *methodsRig) *mfaRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.runner.Register(rev.Workflow())
-	m := &mfaRig{methodsRig: r, fresh: accounts.NewFresh()}
+	runner.Register(rev.Workflow())
+	m := &mfaRig{methodsRig: r, fresh: accounts.NewFresh(), mfaRunner: runner}
 	changes, err := accounts.NewChanges(accounts.ChangesDeps{Guard: guard, Users: r.users, Access: access, Markers: mw,
 		Designations: r.designations, Facts: ra, Revoker: rev, Removed: r.removed, Held: accounts.NewHeld(), Fresh: m.fresh,
 		Lock: r.lock, Log: log, StepTimeout: 2 * time.Minute})
@@ -96,9 +119,9 @@ func newMFARig(t *testing.T, r *methodsRig) *mfaRig {
 		t.Fatal(err)
 	}
 	for _, wf := range changes.Workflows() {
-		r.runner.Register(wf)
+		runner.Register(wf)
 	}
-	action, err := accounts.NewFreshAction(r.runner, m.fresh)
+	action, err := accounts.NewFreshAction(runner, m.fresh)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,11 +135,7 @@ func newMFARig(t *testing.T, r *methodsRig) *mfaRig {
 		t.Fatal(err)
 	}
 	r.mfa.setSetup(codes, enable)
-	kp, err := authz.NewKindPolicy(resetApps{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if m.requests, err = accounts.NewRequests(accounts.RequestsDeps{Authorizer: kp, Runner: r.runner, Held: accounts.NewHeld(),
+	if m.requests, err = accounts.NewRequests(accounts.RequestsDeps{Authorizer: kp, Runner: runner, Held: accounts.NewHeld(),
 		Facts: ra, Credentials: r.users, Clock: r.clock, Log: log}); err != nil {
 		t.Fatal(err)
 	}
@@ -139,11 +158,11 @@ func (m *mfaRig) turnOn(t *testing.T, p auth.Principal, on bool) accounts.Answer
 // does after the fresh sign-in, and returns the finished job.
 func (m *mfaRig) runFresh(t *testing.T, by authz.Submitter, kind string, spec any) *jobs.Job {
 	t.Helper()
-	j, err := m.runner.SubmitFor(t.Context(), by, kind, spec, func(id string) error { m.fresh.Mark(id); return nil })
+	j, err := m.mfaRunner.SubmitFor(t.Context(), by, kind, spec, func(id string) error { m.fresh.Mark(id); return nil })
 	if err != nil {
 		t.Fatal(err)
 	}
-	m.runner.Wait()
+	m.mfaRunner.Wait()
 	j, err = m.ledger.GetJob(t.Context(), j.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -219,8 +238,10 @@ func (m *mfaRig) tc55(t *testing.T) {
 		t.Fatalf("the setup added no recovery-codes action: %v", actions)
 	}
 
-	// 3. One fresh sign-in: the passkey (kc_action), then, if Keycloak runs
-	// it in the same sign-in, the pending codes action (K-AIA-WITH-REQUIRED).
+	// 3. One fresh sign-in: the passkey (kc_action) and, if Keycloak runs it
+	// in the same sign-in, the pending codes action (K-AIA-WITH-REQUIRED).
+	// The order is Keycloak's, and the case records it: each page is
+	// answered as it comes, the codes page before or after the passkey.
 	m.mu.Lock()
 	callbacks := len(m.callbackQueries)
 	m.mu.Unlock()
@@ -229,18 +250,20 @@ func (m *mfaRig) tc55(t *testing.T) {
 		t.Fatalf("the setup's fresh sign-in opened %q", got)
 	}
 	pages := []string{signIn(tb, name, pw)}
-	if pages[0] != "login-webauthn-register" {
-		t.Fatalf("the page right after the password is %q, want login-webauthn-register", pages[0])
+	for range 2 {
+		switch pages[len(pages)-1] {
+		case "login-webauthn-register":
+			tb.step(chromedp.SetValue(chromedp.ID("rasputin-passkey-name"), "1167 key"), "type the NAME")
+			m.settle(t)
+			pages = append(pages, tb.submit(chromedp.Click(chromedp.ID("rasputin-passkey-this-device")), "register"))
+		case "login-login-recovery-authn-code-config":
+			tb.step(chromedp.Click(chromedp.ID("kcRecoveryCodesConfirmationCheck")), "tick the box")
+			m.settle(t)
+			pages = append(pages, tb.submit(chromedp.Click(chromedp.ID("saveRecoveryAuthnCodesBtn")), "save the recovery codes"))
+		}
 	}
-	tb.step(chromedp.SetValue(chromedp.ID("rasputin-passkey-name"), "1167 key"), "type the NAME")
-	m.settle(t)
-	pages = append(pages, tb.submit(chromedp.Click(chromedp.ID("rasputin-passkey-this-device")), "register"))
-	bothRan := pages[1] == "login-login-recovery-authn-code-config"
-	if bothRan {
-		tb.step(chromedp.Click(chromedp.ID("kcRecoveryCodesConfirmationCheck")), "tick the box")
-		m.settle(t)
-		pages = append(pages, tb.submit(chromedp.Click(chromedp.ID("saveRecoveryAuthnCodesBtn")), "save the recovery codes"))
-	}
+	passkeyRan := slices.Contains(pages, "login-webauthn-register")
+	bothRan := passkeyRan && slices.Contains(pages, "login-login-recovery-authn-code-config")
 	landing := evalT[string](tb, `location.pathname + location.search`)
 	m.mu.Lock()
 	var status string
@@ -250,12 +273,15 @@ func (m *mfaRig) tc55(t *testing.T) {
 	m.mu.Unlock()
 	t.Logf("K-AIA-WITH-REQUIRED measured at Keycloak 26.8.2: pages after the password %v; both actions in one sign-in: %v; "+
 		"kc_action_status %q; landed on %s", pages, bothRan, status, landing)
+	if !passkeyRan {
+		t.Fatalf("the setup's sign-in never showed the passkey registration: pages %v", pages)
+	}
 	if status != "success" {
 		t.Fatalf("kc_action_status %q, want success", status)
 	}
 
 	// 4. The browser lands on the job's Tasks page, the job turns it on.
-	m.runner.Wait()
+	m.mfaRunner.Wait()
 	j := m.latest(t, accounts.KindSetRequireMFA)
 	if !strings.HasPrefix(landing, "/tasks?id=") || !strings.HasSuffix(landing, j.ID) {
 		t.Errorf("the setup landed on %s, want /tasks?id=%s", landing, j.ID)
@@ -378,7 +404,7 @@ func (m *mfaRig) tc56(t *testing.T) {
 	}
 	m.settle(t)
 	done := g2.submit(step, "kc-otp-login-form", map[string]string{"otp": m.otp.next(t, secretB32)})
-	m.runner.Wait()
+	m.mfaRunner.Wait()
 	j := m.latest(t, accounts.KindSetRequireMFA)
 	if done.at == nil || done.at.Path != "/tasks" || done.at.Query().Get("id") != j.ID || j.Status != jobs.StatusSucceeded {
 		t.Fatalf("the fresh sign-in landed on %v; job %s %s %q", done.at, j.ID, j.Status, j.Error)
@@ -410,12 +436,20 @@ func (m *mfaRig) tc57(t *testing.T) {
 	}
 	g := m.goWith(t, l)
 	page := m.passwordStep(t, g, l, name, pw)
+	// Keycloak 26.8.2 asks for the account's pending codes action before the
+	// kc_action (TC-1167-55's K-AIA-WITH-REQUIRED log), so the codes page
+	// may come first; it is saved, and the passkey registration is the one
+	// cancelled.
+	if page.pageID() == "login-login-recovery-authn-code-config" {
+		m.settle(t)
+		page = g.submit(page, "kc-recovery-codes-settings-form", nil)
+	}
 	if page.pageID() != "login-webauthn-register" {
 		t.Fatalf("the page right after the password is %q, want login-webauthn-register", page.pageID())
 	}
 	m.settle(t)
 	landed(t, g, g.submit(page, "kc-webauthn-settings-form", map[string]string{"cancel-aia": "true"}), "method-cancelled")
-	m.runner.Wait()
+	m.mfaRunner.Wait()
 	if _, actions := m.rep(t, id); slices.Contains(actions, flows.ActionRecoveryCodes) || m.requireMFAOf(t, id) != "" {
 		t.Errorf("after the cancel: actions %v, setting %q", actions, m.requireMFAOf(t, id))
 	}
@@ -430,7 +464,7 @@ func (m *mfaRig) tc57(t *testing.T) {
 	if a := g2.follow(l2.next); a.pageID() != "login-login" {
 		t.Fatalf("the second attempt opened %q", a.pageID())
 	}
-	m.runner.Wait()
+	m.mfaRunner.Wait()
 	if m.requireMFAOf(t, id) != "" {
 		t.Error("an abandoned setup turned the setting on")
 	}
