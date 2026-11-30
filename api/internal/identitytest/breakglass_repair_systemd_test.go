@@ -8,11 +8,11 @@ package identitytest
 //     through the Admin API, so it can no longer sign in, a repair session
 //     resets its sign-in once, the alert is raised, and the account gets
 //     its admin role back after it sets up again (C29).
-//   - C9: old operators seeded in rasputin.db before the api starts are
-//     imported by the api's own identity.move. While the realm holds
+//   - C9: the one old operator seeded in rasputin.db before the api starts
+//     is imported by the api's own identity.move. While the realm holds
 //     accounts the repair re-run is refused; once every realm user is gone
 //     the lost-accounts alert shows, the repair session confirms the count
-//     and brings them back, and the state closes again.
+//     and brings it back, and the state closes again.
 //
 // It needs what the console stack needs, plus util-linux's script. Without
 // them it skips, and under RASPUTIN_IDENTITY_SYSTEMD_FUNCTIONAL=required it
@@ -41,8 +41,10 @@ import (
 	"github.com/geekdojo/rasputin-control-plane/secret"
 )
 
-// repairOps are the seeded pre-update operators' names.
-var repairOps = []string{"ciopone", "cioptwo", "ciopthree"}
+// repairOp is the seeded pre-update operator's name. A pre-update cluster
+// has one operator (geekdojo/geekdojo-brain#1167; Bryce, 2026-11-30: "Plan
+// around there only ever being one account").
+const repairOp = "ciopone"
 
 // repairAdminName is the C1 fixture administrator.
 const repairAdminName = "repair-admin-fixture"
@@ -51,8 +53,8 @@ const repairAdminName = "repair-admin-fixture"
 type repairs struct {
 	*breakGlass
 	origin string
-	// handles are the seeded operators' handles, by name.
-	handles map[string][]byte
+	// handle is the seeded operator's handle.
+	handle []byte
 	// fixture is the C1 administrator; its session after C29 is the
 	// console administrator's kept session for C9.
 	fixture *adminFixture
@@ -64,7 +66,7 @@ func TestIdentitySystemd_BreakGlassRepairs(t *testing.T) {
 		functest.SkipOrFail(t, systemdSwitchEnv, "the break-glass repairs test needs util-linux's script: %v", err)
 		return
 	}
-	rp := &repairs{origin: "https://" + consoleCID + ".local", handles: map[string][]byte{}}
+	rp := &repairs{origin: "https://" + consoleCID + ".local"}
 	s, ctx, admin := startConsoleStack(t, consoleStackOpts{allAddrs: true, clockSynced: true, seedDB: rp.seed})
 	if s == nil {
 		return
@@ -85,40 +87,32 @@ func TestIdentitySystemd_BreakGlassRepairs(t *testing.T) {
 	rp.tc54Reset()
 	rp.tc55OnceAndState()
 	rp.tc56RoleBack()
-	removed := rp.tc57Refused()
+	rp.tc57Refused()
 	rp.tc58AlertAndConfirm()
-	rp.tc59BroughtBack(removed)
+	rp.tc59BroughtBack()
 	rp.tc60OtherSessions()
 }
 
-// seed writes the pre-update operators into rasputin.db (seedDB), each a
-// second after the one before it, so repairOps[0] is the move's first
-// account. The move orders old users by created_at, held to the
-// millisecond, then by handle (move.mapKeeping); seeded back to back they
-// mostly share a millisecond, and the random handles would then pick the
-// first account, which TC-321-57 removes and TC-321-59 expects to stay
-// gone.
+// seed writes the pre-update operator into rasputin.db (seedDB); the move
+// imports it as the cluster's first account.
 func (rp *repairs) seed(t *testing.T, dbPath string) {
 	st, err := auth.OpenStore(t.Context(), dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = st.Close() }()
-	start := time.Now().UTC().Add(-time.Duration(len(repairOps)) * time.Second)
-	for i, name := range repairOps {
-		h := make([]byte, 16)
-		if _, err := rand.Read(h); err != nil {
-			t.Fatal(err)
-		}
-		rp.handles[name] = h
-		if err := st.CreateUser(t.Context(), &auth.User{ID: h, Name: name, DisplayName: name, CreatedAt: start.Add(time.Duration(i) * time.Second)}); err != nil {
-			t.Fatalf("seed %s: %v", name, err)
-		}
+	h := make([]byte, 16)
+	if _, err := rand.Read(h); err != nil {
+		t.Fatal(err)
+	}
+	rp.handle = h
+	if err := st.CreateUser(t.Context(), &auth.User{ID: h, Name: repairOp, DisplayName: repairOp, CreatedAt: time.Now().UTC()}); err != nil {
+		t.Fatalf("seed %s: %v", repairOp, err)
 	}
 }
 
-// opID is a seeded operator's account id in the realm.
-func (rp *repairs) opID(name string) string { return auth.MovedAccountID(rp.handles[name]) }
+// opID is the seeded operator's account id in the realm.
+func (rp *repairs) opID() string { return auth.MovedAccountID(rp.handle) }
 
 // realm is the Admin API's path for the realm.
 func realmPath(rest string) string { return "/admin/realms/" + baselineRealm + rest }
@@ -151,7 +145,7 @@ func (rp *repairs) jobStatus(id string) (status, by string) {
 }
 
 // awaitSystemMove waits on the fact that the api's own identity.move has
-// imported the seeded operators.
+// imported the seeded operator.
 func (rp *repairs) awaitSystemMove() {
 	t := rp.t
 	var id string
@@ -170,16 +164,14 @@ func (rp *repairs) awaitSystemMove() {
 		return status == "succeeded", "identity.move is " + status, nil
 	}, func(last string) { rp.s.cfg.Logger.Info("repairs: waiting for the system move", "last", last) })
 	if err != nil {
-		t.Fatal(errNamed("the api's identity.move imported the seeded operators", err))
+		t.Fatal(errNamed("the api's identity.move imported the seeded operator", err))
 	}
-	for _, name := range repairOps {
-		var u struct {
-			Username string `json:"username"`
-		}
-		rp.get("/users/"+rp.opID(name), &u)
-		if u.Username != name {
-			t.Fatalf("the moved %s holds the name %q", name, u.Username)
-		}
+	var u struct {
+		Username string `json:"username"`
+	}
+	rp.get("/users/"+rp.opID(), &u)
+	if u.Username != repairOp {
+		t.Fatalf("the moved %s holds the name %q", repairOp, u.Username)
 	}
 }
 
@@ -439,23 +431,15 @@ func (rp *repairs) tc56RoleBack() {
 	}
 }
 
-// tc57Refused is TC-321-57: the console administrator removes one moved
-// operator; while the realm holds accounts, the repair re-run is refused,
-// not listed, and no alert shows. It returns the removed operator's name.
-func (rp *repairs) tc57Refused() string {
+// tc57Refused is TC-321-57: while the realm holds accounts, the repair
+// re-run is refused, not listed, and no alert shows.
+func (rp *repairs) tc57Refused() {
 	t := rp.t
-	removed := repairOps[0]
-	status, body := rp.post("/api/accounts/jobs", `{"kind":"accounts.delete","spec":{"accountId":"`+rp.opID(removed)+`"}}`, rp.fixture.session)
-	id, _ := body["job"].(string)
-	if status != http.StatusAccepted || id == "" {
-		t.Fatalf("TC-321-57: accounts.delete: %d %v", status, body)
-	}
-	if st, _ := rp.jobStatus(id); st != "succeeded" {
-		t.Fatalf("TC-321-57: accounts.delete %s", st)
-	}
-	rp.firstRunFalse("after the removal")
+	// #321's "leaving out one removed after the move" is moot under the
+	// one-account ruling (Bryce, 2026-11-30: "Plan around there only ever
+	// being one account"), so no operator is removed first.
 	sess := rp.open()
-	status, body = rp.post("/api/repair/move", `{}`, sess)
+	status, body := rp.post("/api/repair/move", `{}`, sess)
 	if status != http.StatusForbidden || body["code"] != "job_move_state" {
 		t.Errorf("TC-321-57: the re-run while the realm holds accounts: %d %v, want 403 job_move_state", status, body)
 	}
@@ -468,7 +452,6 @@ func (rp *repairs) tc57Refused() string {
 	if n := rp.count(`SELECT COUNT(*) FROM jobs WHERE kind = 'identity.move' AND created_by = 'break-glass'`); n != 0 {
 		t.Errorf("TC-321-57: %d identity.move jobs by break-glass", n)
 	}
-	return removed
 }
 
 // blankAlert reports whether GET /api/alerts, read with the console
@@ -520,8 +503,8 @@ func (rp *repairs) tc58AlertAndConfirm() {
 	}
 	status, body := rp.post("/api/repair/move", `{}`, sess)
 	token, _ := body["stateToken"].(string)
-	if n, _ := body["accounts"].(float64); status != http.StatusConflict || int(n) != len(repairOps)-1 || token == "" {
-		t.Fatalf("TC-321-58: no token: %d %v, want 409 with accounts %d", status, body, len(repairOps)-1)
+	if n, _ := body["accounts"].(float64); status != http.StatusConflict || int(n) != 1 || token == "" {
+		t.Fatalf("TC-321-58: no token: %d %v, want 409 with accounts 1", status, body)
 	}
 	if status, body = rp.post("/api/repair/move", `{"stateToken":"stale"}`, sess); status != http.StatusConflict || body["stateToken"] != token {
 		t.Errorf("TC-321-58: a stale token: %d %v, want 409 with the current token", status, body)
@@ -539,38 +522,30 @@ func (rp *repairs) tc58AlertAndConfirm() {
 }
 
 // tc59BroughtBack is TC-321-59: what came back, and the state closing.
-func (rp *repairs) tc59BroughtBack(removed string) {
+// The "removed one stays absent" leg is moot under the one-account ruling
+// (Bryce, 2026-11-30: "Plan around there only ever being one account").
+func (rp *repairs) tc59BroughtBack() {
 	t := rp.t
-	for _, name := range repairOps {
-		var u struct {
-			Username   string              `json:"username"`
-			Attributes map[string][]string `json:"attributes"`
-		}
-		_, err := rp.admin.Admin(rp.ctx, http.MethodGet, realmPath("/users/"+rp.opID(name)), nil, &u)
-		if name == removed {
-			if err == nil {
-				t.Errorf("TC-321-59: the removed %s came back", name)
-			}
-			continue
-		}
-		if err != nil || u.Username != name {
-			t.Errorf("TC-321-59: %s: %+v %v", name, u, err)
-			continue
-		}
-		if v := u.Attributes["rasputin_app_role"]; len(v) != 1 || v[0] != "user" {
-			t.Errorf("TC-321-59: %s app access %v", name, v)
-		}
-		var creds []map[string]any
-		rp.get("/users/"+rp.opID(name)+"/credentials", &creds)
-		if len(creds) != 0 {
-			t.Errorf("TC-321-59: %s holds %d credentials", name, len(creds))
-		}
-		// geekdojo/geekdojo-brain#1167: the move designates nobody. The
-		// first account (the removed operator here) is the only one given a
-		// role, so those brought back hold none.
-		if n := rp.count(`SELECT COUNT(*) FROM designations WHERE sub = ?`, rp.opID(name)); n != 0 {
-			t.Errorf("TC-321-59: %s has %d designation rows, want none", name, n)
-		}
+	var u struct {
+		Username   string              `json:"username"`
+		Attributes map[string][]string `json:"attributes"`
+	}
+	_, err := rp.admin.Admin(rp.ctx, http.MethodGet, realmPath("/users/"+rp.opID()), nil, &u)
+	if err != nil || u.Username != repairOp {
+		t.Errorf("TC-321-59: %s: %+v %v", repairOp, u, err)
+	} else if v := u.Attributes["rasputin_app_role"]; len(v) != 1 || v[0] != "admin" {
+		// The operator is the cluster's first account; imported afresh by
+		// the repair re-run, it is given administrator again (TC-1167-15).
+		t.Errorf("TC-321-59: %s app access %v, want admin", repairOp, v)
+	}
+	var creds []map[string]any
+	rp.get("/users/"+rp.opID()+"/credentials", &creds)
+	if len(creds) != 0 {
+		t.Errorf("TC-321-59: %s holds %d credentials", repairOp, len(creds))
+	}
+	// geekdojo/geekdojo-brain#1167: the move designates nobody.
+	if n := rp.count(`SELECT COUNT(*) FROM designations WHERE sub = ?`, rp.opID()); n != 0 {
+		t.Errorf("TC-321-59: %s has %d designation rows, want none", repairOp, n)
 	}
 	if rp.blankAlert() {
 		t.Error("TC-321-59: identity:blank still shows")

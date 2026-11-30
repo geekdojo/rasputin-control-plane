@@ -1,10 +1,12 @@
 // Package move is Identity 5.1's identity.move (geekdojo/geekdojo-brain#1004):
-// at the first start after the update, each pre-update operator is imported
-// into the identity service under auth.MovedAccountID(handle), enabled, with
-// app access user, the recovery-codes required action and no credential,
-// and designated console admin and app admin (reason moved). The first to
-// finish their setup becomes administrator unattended (C25); the rest wait
-// for an administrator's grant. The same job runs again from a repair
+// at the first start after the update, the cluster's one pre-update operator
+// is imported into the identity service under auth.MovedAccountID(handle),
+// enabled, with the recovery-codes required action and no credential, as
+// the cluster's first account, administrator from import
+// (geekdojo/geekdojo-brain#1167; Bryce, 2026-11-30: "Plan around there only
+// ever being one account"). The created_at/handle ordering and the
+// held-names guard are kept so any legacy rows written before v2026.09.4
+// still move without a stuck import. The same job runs again from a repair
 // session in C9's state.
 package move
 
