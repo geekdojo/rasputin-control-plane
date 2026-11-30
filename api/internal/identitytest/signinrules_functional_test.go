@@ -1692,6 +1692,7 @@ func checkChooser(t *testing.T, tb *tab) {
 		t.Logf("TC-988-52 (%s): heading %q, %d options in a %d px form; width, overflow, arrow and contrast checked", width, f.Heading, len(f.Options), f.FormWidth)
 	}
 	check("default viewport")
+	width := evalT[int](tb, `innerWidth`)
 	ctx, cancel := context.WithTimeout(tb.ctx, stepTimeout)
 	defer cancel()
 	if _, err := chromedp.Call(ctx, emulation.SetDeviceMetricsOverride, emulation.SetDeviceMetricsOverrideParams{Width: 375, Height: 812, DeviceScaleFactor: 1, Mobile: true}); err != nil {
@@ -1700,7 +1701,35 @@ func checkChooser(t *testing.T, tb *tab) {
 	defer func() {
 		if _, err := chromedp.Call(ctx, emulation.ClearDeviceMetricsOverride, cdp.Empty{}); err != nil {
 			t.Errorf("clear the 375 px viewport: %v", err)
+			return
 		}
+		awaitViewport(tb, width, "clear the 375 px viewport")
 	}()
+	awaitViewport(tb, 375, "set a 375 px viewport")
 	check("375 px")
+}
+
+// awaitViewportJS resolves once the page lays out %d CSS px wide: at once, or
+// at the resize event that brings it there.
+const awaitViewportJS = `new Promise((resolve) => {
+  const want = %d;
+  if (innerWidth === want) { resolve(innerWidth); return; }
+  const f = () => { if (innerWidth === want) { removeEventListener('resize', f); resolve(innerWidth); } };
+  addEventListener('resize', f);
+})`
+
+// awaitViewport waits until the page in tb lays out width CSS px wide.
+// Emulation.setDeviceMetricsOverride and clearDeviceMetricsOverride answer
+// before the renderer applies the new size, which lands at some later
+// command: a click whose coordinates were read at one width can then be
+// pressed or released at the other, outside the button, and nothing submits
+// (F-988-51, geekdojo/geekdojo-brain#988). The wait is on that fact, the
+// page's own width, bounded by stepTimeout as one step.
+func awaitViewport(tb *tab, width int, what string) {
+	tb.t.Helper()
+	ctx, cancel := context.WithTimeout(tb.ctx, stepTimeout)
+	defer cancel()
+	if _, err := chromedp.Run(ctx, chromedp.Evaluate[int](fmt.Sprintf(awaitViewportJS, width), chromedp.EvalAwaitPromise)); err != nil {
+		tb.t.Fatalf("%s: the page never laid out %d px wide: %v", what, width, err)
+	}
 }
