@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/geekdojo/rasputin-control-plane/api/internal/auth"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/authz"
 	idclient "github.com/geekdojo/rasputin-control-plane/api/internal/identity/client"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/jobs"
@@ -96,6 +97,7 @@ const (
 	outcomeDisabled       = "disabled"
 	outcomeDeleted        = "deleted"
 	outcomeRemoved        = "removed"
+	outcomeRefreshed      = "refreshed"
 )
 
 // The failure sentences a person reads on the job (ERR-MESSAGE).
@@ -107,6 +109,7 @@ const (
 	sentenceAccess    = "Rasputin couldn't check whether this person had app access, so the account wasn't deleted. Try again."
 	sentenceList      = "Rasputin couldn't put this person's name on the removed-name list, so the account wasn't deleted. Try again."
 	sentenceConsole   = "Rasputin couldn't end this person's console sessions. Try again."
+	sentenceRefresh   = "Rasputin couldn't update this person's open consoles. Try again."
 	sentenceMovedRows = "Rasputin couldn't remove this person's old sign-in records. Try again."
 )
 
@@ -161,10 +164,12 @@ type ConsoleSessions interface {
 }
 
 // RevokeConsole is ConsoleSessions with ending every console session of an
-// account but the request's own (*auth.ConsoleSessions).
+// account but the request's own, and rewriting an account's sessions to
+// new roles (*auth.ConsoleSessions).
 type RevokeConsole interface {
 	ConsoleSessions
 	EndBySubExcept(ctx context.Context, sub, sid string) (int64, error)
+	SetRolesBySub(ctx context.Context, sub string, roles []string) (int64, error)
 }
 
 // MovedRows removes a moved person's pre-update rows (*auth.Store).
@@ -499,8 +504,11 @@ func (r *Revoker) deleteAccount(ctx context.Context, sub string) (bool, error) {
 }
 
 // console is step 5: the api's console sessions end, but the request's own
-// when the spec keeps it.
+// when the spec keeps it. A role change refreshes them instead.
 func (r *Revoker) console(ctx context.Context, sc *jobs.StepCtx, spec Spec) (map[string]any, error) {
+	if spec.Kind == RoleChange {
+		return r.refreshConsole(ctx, sc, spec)
+	}
 	var n int64
 	var err error
 	if k := keep(sc, spec); k != "" {
@@ -512,6 +520,32 @@ func (r *Revoker) console(ctx context.Context, sc *jobs.StepCtx, spec Spec) (map
 		return nil, failStep(StepConsoleSessions, sentenceConsole, err)
 	}
 	return map[string]any{"outcome": outcomeEnded, "sessions": n}, nil
+}
+
+// refreshConsole is step 5 for a role change (geekdojo/geekdojo-brain#1167,
+// A10): the account's open console sessions are rewritten to the console
+// roles it holds after the change, so a raise or a lowering reaches an open
+// console without a second sign-in. When that can't be done they are ended
+// (ERR-CLOSED): a handled failure, so one WARN naming no person. Only
+// sessions left neither rewritten nor ended fail the step.
+func (r *Revoker) refreshConsole(ctx context.Context, sc *jobs.StepCtx, spec Spec) (map[string]any, error) {
+	rr, err := auth.RefreshRoles(ctx, r.d.Console, r.d.Users, spec.AccountID)
+	if err != nil {
+		return nil, failStep(StepConsoleSessions, sentenceRefresh, err)
+	}
+	if !rr.Ended {
+		return map[string]any{"outcome": outcomeRefreshed, "sessions": rr.Sessions}, nil
+	}
+	if rr.Err != nil {
+		attrs := []any{"event", "accounts.revoke.refresh_failed", "step", StepConsoleSessions, "cause", rr.Cause}
+		var ie *idclient.Error
+		if errors.As(rr.Err, &ie) {
+			attrs = append(attrs, "kind", fmt.Sprint(ie.Kind))
+		}
+		attrs = append(attrs, "sessions", rr.Sessions)
+		jobs.LogStep(r.log, sc, slog.LevelWarn, StepConsoleSessions+": refresh failed, sessions ended", attrs...)
+	}
+	return map[string]any{"outcome": outcomeEnded, "sessions": rr.Sessions, "cause": rr.Cause}, nil
 }
 
 // movedRows is step 6 (C15): a moved person's pre-update credentials and
