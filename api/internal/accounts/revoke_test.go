@@ -25,9 +25,11 @@ var sessionCalls = []string{"logout", "offline-delete:s1", "offline-delete:s2"}
 
 func cat(parts ...[]string) []string { return slices.Concat(parts...) }
 
-// TC-991-01: each kind runs its steps in the plan's order, every step
-// records one outcome, and a step the kind doesn't need records
-// not_needed.
+// TC-991-01 (revised by TC-1167-60): each kind runs its steps in the plan's
+// order, every step records one outcome, and a step the kind doesn't need
+// records not_needed. A role change refreshes the console sessions
+// (console-refresh, outcome refreshed); every other kind ends them
+// (console, outcome ended) and never refreshes.
 func TestRevoke_StepOrderEveryKind(t *testing.T) {
 	cases := []struct {
 		spec    Spec
@@ -38,9 +40,9 @@ func TestRevoke_StepOrderEveryKind(t *testing.T) {
 			[]string{StepAuthorize, StepChange, StepMovedRows, StepDevices, StepNetwork}},
 		{Spec{Kind: Privileged}, sessionCalls,
 			[]string{StepAuthorize, StepChange, StepConsoleSessions, StepMovedRows, StepDevices, StepApps, StepNetwork}},
-		{Spec{Kind: RoleChange, AccessChanged: true}, cat(sessionCalls, []string{"console", "moved"}),
+		{Spec{Kind: RoleChange, AccessChanged: true}, cat(sessionCalls, []string{"console-refresh", "moved"}),
 			[]string{StepAuthorize, StepChange, StepDevices, StepApps, StepNetwork}},
-		{Spec{Kind: RoleChange}, []string{"console", "moved"},
+		{Spec{Kind: RoleChange}, []string{"console-refresh", "moved"},
 			[]string{StepAuthorize, StepOnlineSessions, StepOfflineSessions, StepChange, StepDevices, StepApps, StepNetwork}},
 		{Spec{Kind: RemoveAccess}, cat(sessionCalls, []string{"remove-attr", "remove-offline", "console", StepDevices, StepApps, StepNetwork}),
 			[]string{StepAuthorize, StepMovedRows}},
@@ -76,6 +78,17 @@ func TestRevoke_StepOrderEveryKind(t *testing.T) {
 				if got := r.outcome(t, s); (got == outcomeNotNeeded) != skipped {
 					t.Errorf("step %s recorded %q; not needed = %v", s, got, skipped)
 				}
+			}
+			// TC-1167-60: the console step's outcome by kind.
+			want := outcomeEnded
+			switch c.spec.Kind {
+			case RoleChange:
+				want = outcomeRefreshed
+			case Privileged:
+				want = outcomeNotNeeded
+			}
+			if got := r.outcome(t, StepConsoleSessions); got != want {
+				t.Errorf("console_sessions recorded %q, want %q", got, want)
 			}
 		})
 	}

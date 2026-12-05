@@ -597,19 +597,33 @@ func (g recGuard) Change(ctx context.Context, actor string, ch authz.RoleChange,
 	return g.inner.Change(ctx, actor, ch, apply)
 }
 
+// recConsole records the console-session calls; setErr and endErr fail a
+// rewrite and an end (geekdojo/geekdojo-brain#1167).
 type recConsole struct {
-	inner *auth.ConsoleSessions
-	log   *callLog
+	inner          *auth.ConsoleSessions
+	log            *callLog
+	setErr, endErr error
 }
 
-func (c recConsole) EndBySub(ctx context.Context, sub string) (int64, error) {
+func (c *recConsole) EndBySub(ctx context.Context, sub string) (int64, error) {
 	c.log.add("console")
+	if c.endErr != nil {
+		return 0, c.endErr
+	}
 	return c.inner.EndBySub(ctx, sub)
 }
 
-func (c recConsole) EndBySubExcept(ctx context.Context, sub, sid string) (int64, error) {
+func (c *recConsole) EndBySubExcept(ctx context.Context, sub, sid string) (int64, error) {
 	c.log.add("console-except:" + sid)
 	return c.inner.EndBySubExcept(ctx, sub, sid)
+}
+
+func (c *recConsole) SetRolesBySub(ctx context.Context, sub string, roles []string) (int64, error) {
+	c.log.add("console-refresh")
+	if c.setErr != nil {
+		return 0, c.setErr
+	}
+	return c.inner.SetRolesBySub(ctx, sub, roles)
 }
 
 type recMoved struct {
@@ -667,15 +681,17 @@ func (h *recHook) Revoke(_ context.Context, _ string, _ RevokeKind) (Outcome, er
 // ---- the harness -----------------------------------------------------------
 
 type harness struct {
-	kc           *fakeKC
-	log          *callLog
-	users        *Users
-	rev          *Revoker
-	access       *Access
-	runner       *jobs.Runner
-	jobs         *jobs.Store
-	auth         *auth.Store
-	console      *auth.ConsoleSessions
+	kc      *fakeKC
+	log     *callLog
+	users   *Users
+	rev     *Revoker
+	access  *Access
+	runner  *jobs.Runner
+	jobs    *jobs.Store
+	auth    *auth.Store
+	console *auth.ConsoleSessions
+	// rc is the revoker's recording console collaborator.
+	rc           *recConsole
 	designations *Designations
 	removed      *removednames.Store
 	list         *recList
@@ -741,12 +757,13 @@ func newHarness(t *testing.T) *harness {
 	for _, n := range []string{StepDevices, StepApps, StepNetwork} {
 		h.hooks[n] = &recHook{name: n, log: h.log, out: Outcome{Outcome: "done"}}
 	}
+	h.rc = &recConsole{inner: h.console, log: h.log}
 	var log *logkittest.Recorder
 	slogger, log := logkittest.New()
 	h.rec = log
 	if h.rev, err = NewRevoker(RevokerDeps{
 		Sessions: h.sessions, Users: h.users, Guard: recGuard{inner: h.guard, log: h.log}, Lock: lock,
-		Console: recConsole{inner: h.console, log: h.log}, Moved: recMoved{inner: h.auth, log: h.log},
+		Console: h.rc, Moved: recMoved{inner: h.auth, log: h.log},
 		Removed: h.list, Facts: h.facts, Devices: h.hooks[StepDevices], Apps: h.hooks[StepApps], Network: h.hooks[StepNetwork],
 		Log: slogger, StepTimeout: time.Minute,
 	}); err != nil {
