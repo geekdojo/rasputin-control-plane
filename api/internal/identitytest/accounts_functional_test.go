@@ -341,9 +341,21 @@ func spec(fields ...string) string {
 // each through the fresh sign-in, apply in their own jobs with no
 // designation, and the account's next password-only sign-in reaches the
 // console as administrator.
+//
+// TC-1167-70 (F-1167-47): the account signs in to the console before any
+// change and its client is kept. set_roles refreshes that open console
+// instead of ending it: after the raise its /api/auth/me answers admin with
+// no second sign-in, and after a lowering to no role it answers roles []
+// and a gated route still answers it (not 401). The 403
+// route_not_permitted a roleless session meets on a role-gated route is the
+// api router's (TC-990-25); this rig's gated route checks the session only.
 func (r *accountsRig) tc36(t *testing.T) {
 	const name = "acct-c29"
 	id, pw := r.user(t, name)
+	open, asked := r.consoleSignIn(t, name, pw, "")
+	if status, m := me(t, open.c); asked || status != http.StatusOK {
+		t.Fatalf("the sign-in before the change: asked %v, /api/auth/me %d %v", asked, status, m)
+	}
 	_, pending, err := r.ask(t, r.actor, accounts.KindSetRoles, spec("accountId", id, "role", "admin"), "")
 	if err != nil || pending == nil {
 		t.Fatalf("set_roles admin did not ask for a fresh sign-in: %v", err)
@@ -352,6 +364,14 @@ func (r *accountsRig) tc36(t *testing.T) {
 	_, designated, _ := r.designations.Get(t.Context(), id)
 	if j.Status != jobs.StatusSucceeded || designated || !slices.Contains(r.consoleRoles(t, id), "admin") {
 		t.Fatalf("set_roles admin: job %s %q, designated %v, roles %v", j.Status, j.Error, designated, r.consoleRoles(t, id))
+	}
+	if o := r.consoleStep(t, j.ID); o != "refreshed" {
+		t.Errorf("set_roles admin: console_sessions %q, want refreshed", o)
+	}
+	status, m := me(t, open.c)
+	roles, _ := m["roles"].([]any)
+	if status != http.StatusOK || !slices.Contains(roles, any("admin")) {
+		t.Errorf("the open console after the raise: /api/auth/me %d %v, want 200 with admin", status, m)
 	}
 	_, pending, err = r.ask(t, r.actor, accounts.KindGrantAccess, spec("accountId", id, "level", "admin"), "")
 	if err != nil || pending == nil {
@@ -363,11 +383,56 @@ func (r *accountsRig) tc36(t *testing.T) {
 		t.Fatalf("grant_access admin: job %s %q, designated %v, app %q (%v)", j.Status, j.Error, designated, p.AppRole, err)
 	}
 	g, asked := r.consoleSignIn(t, name, pw, "")
-	status, m := me(t, g.c)
-	roles, _ := m["roles"].([]any)
+	status, m = me(t, g.c)
+	roles, _ = m["roles"].([]any)
 	if asked || status != http.StatusOK || !slices.Contains(roles, any("admin")) {
 		t.Errorf("the next password-only sign-in: asked %v, /api/auth/me %d %v", asked, status, m)
 	}
+
+	// TC-1167-70: the lowering to no role.
+	ans, pending, err := r.ask(t, r.actor, accounts.KindSetRoles, spec("accountId", id, "role", ""), "")
+	switch {
+	case err != nil:
+		t.Fatalf("set_roles none: %v", err)
+	case pending != nil:
+		j = r.freshSignIn(t, r.cookie, pending, accounts.KindSetRoles, r.actor.Name, r.actorPw, r.actorOTP)
+	case ans.Job != nil:
+		j = r.job(t, ans.Job.ID)
+	default:
+		t.Fatalf("set_roles none: %+v", ans)
+	}
+	if j.Status != jobs.StatusSucceeded || len(r.consoleRoles(t, id)) != 0 {
+		t.Fatalf("set_roles none: job %s %q, roles %v", j.Status, j.Error, r.consoleRoles(t, id))
+	}
+	if o := r.consoleStep(t, j.ID); o != "refreshed" {
+		t.Errorf("set_roles none: console_sessions %q, want refreshed", o)
+	}
+	status, m = me(t, open.c)
+	if roles, ok := m["roles"].([]any); status != http.StatusOK || !ok || len(roles) != 0 {
+		t.Errorf("the open console after the lowering: /api/auth/me %d %v, want 200 with roles []", status, m)
+	}
+	if got := gated(t, open.c); got == http.StatusUnauthorized {
+		t.Errorf("the open console after the lowering: a gated route answered 401")
+	}
+}
+
+// consoleStep is a job's console_sessions outcome.
+func (r *accountsRig) consoleStep(t *testing.T, jobID string) string {
+	t.Helper()
+	steps, err := r.ledger.ListSteps(t.Context(), jobID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range steps {
+		if s.Name == accounts.StepConsoleSessions {
+			var o struct {
+				Outcome string `json:"outcome"`
+			}
+			_ = json.Unmarshal(s.Result, &o)
+			return o.Outcome
+		}
+	}
+	return ""
 }
 
 // TC-994-37 (revised by TC-1167-40): an account that requires a second
@@ -763,7 +828,7 @@ func (r *accountsRig) tc41(t *testing.T) {
 // accountsCases runs Identity 4.12's CI cases on the console rig.
 func accountsCases(t *testing.T, c *consoleRig) {
 	r := newAccountsRig(t, c)
-	t.Run("TC-994-36 TC-1167-36 privileged grants apply at once", r.tc36)
+	t.Run("TC-994-36 TC-1167-36 TC-1167-70 privileged grants apply at once, an open console refreshed", r.tc36)
 	t.Run("TC-994-37 TC-1167-40 keep-last follows the setting, not privilege", r.tc37)
 	t.Run("TC-994-38 T274 only a confirmed email reaches apps", r.tc38)
 	t.Run("TC-994-39 C24 TS-21 privileged changes need a fresh sign-in", r.tc39)

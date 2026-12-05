@@ -32,8 +32,9 @@ func (refusingAdmin) Admin(context.Context, string, string, any, any) (idclient.
 
 type nullConsole struct{}
 
-func (nullConsole) EndBySub(context.Context, string) (int64, error)               { return 0, nil }
-func (nullConsole) EndBySubExcept(context.Context, string, string) (int64, error) { return 0, nil }
+func (nullConsole) EndBySub(context.Context, string) (int64, error)                { return 0, nil }
+func (nullConsole) EndBySubExcept(context.Context, string, string) (int64, error)  { return 0, nil }
+func (nullConsole) SetRolesBySub(context.Context, string, []string) (int64, error) { return 0, nil }
 
 type registered struct{ kinds map[string]jobs.Workflow }
 

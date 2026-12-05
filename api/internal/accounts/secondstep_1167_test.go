@@ -33,7 +33,7 @@ func TestGrantWaiting_TC1167_32_NoMarkerNoSessionEnd(t *testing.T) {
 	if r.job.Status != jobs.StatusSucceeded || r.outcome(t, StepChange) != outcomeApplied {
 		t.Fatalf("job %s %q", r.job.Status, r.job.Error)
 	}
-	change := c.log.all()[:index(c.log.all(), "console")]
+	change := c.log.all()[:index(c.log.all(), "console-refresh")]
 	if index(change, "before-require") >= 0 || index(change, "logout") >= 0 || index(change, "offline-delete") >= 0 {
 		t.Errorf("the change wrote markers or ended sessions: %v", change)
 	}
