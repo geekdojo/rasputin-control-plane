@@ -229,8 +229,9 @@ func TestRoleChangeSink(t *testing.T) {
 // The first-run give's event after the stored session leaves it with admin
 // and ends nothing; before it, rewrites nothing and the later session still
 // carries admin; a later lowering rewrites every session of that account
-// only; a roles read error ends the sessions with ERROR
-// rolechange.store_failed; a deleted account ends them with INFO
+// only; a roles read error ends the sessions with WARN
+// rolechange.store_failed, ended=true (ERROR only when they could not be
+// ended, F-1167-49); a deleted account ends them with INFO
 // rolechange.ended.
 func TestRoleChangeSink_TC1167_34_Refresh(t *testing.T) {
 	ev := events.AdminEvent{ID: "g", ResourceType: "CLIENT_ROLE_MAPPING", ResourcePath: "users/F/role-mappings/clients/c"}
@@ -301,10 +302,15 @@ func TestRoleChangeSink_TC1167_34_Refresh(t *testing.T) {
 		if _, ok := resolve(f, c); ok {
 			t.Error("the session survived a roles read error")
 		}
-		if recs := rec.AtLevel(slog.LevelError); len(recs) != 1 || strings.Contains(rec.Text(), "/admin/realms") {
-			t.Errorf("log %s", rec.Text())
-		} else if e, _ := logkittest.Attr(recs[0], "event"); e != "rolechange.store_failed" {
+		recs := rec.AtLevel(slog.LevelWarn)
+		if len(recs) != 1 || len(rec.AtLevel(slog.LevelError)) != 0 || strings.Contains(rec.Text(), "/admin/realms") {
+			t.Fatalf("log %s", rec.Text())
+		}
+		if e, _ := logkittest.Attr(recs[0], "event"); e != "rolechange.store_failed" {
 			t.Errorf("event %v", e)
+		}
+		if ended, _ := logkittest.Attr(recs[0], "ended"); ended != "true" {
+			t.Errorf("ended %v", ended)
 		}
 	})
 	t.Run("account gone", func(t *testing.T) {
