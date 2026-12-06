@@ -1,10 +1,13 @@
 package identitytest
 
-// CI TC-1006-17 and TC-1006-18 (geekdojo/geekdojo-brain#1006, Identity
-// 5.3): the sign-in data's backup and restore over the real-systemd pair,
-// in one run, because both need the same captured, sealed and prepared
-// restore.
+// CI TC-1006-05, TC-1006-17 and TC-1006-18 (geekdojo/geekdojo-brain#1006,
+// Identity 5.3): the sign-in data's backup and restore over the
+// real-systemd pair, in one run, because all three need the same captured,
+// sealed and prepared restore.
 //
+//   - TC-1006-05: the account deleted after the capture gets a password
+//     grant again after the restore, and the restore's warning, recorded
+//     and read back through LatestRestore, carries the SR-6 sentence.
 //   - TC-1006-18 (TS-30, capability row T289): an account, a confidential
 //     app client, the realm's JWKS key ids and a client-credentials token
 //     are taken; storage.CaptureIdentity copies the data over the
@@ -64,6 +67,7 @@ import (
 	"github.com/geekdojo/rasputin-control-plane/backupxfer"
 	"github.com/geekdojo/rasputin-control-plane/logkit/logkittest"
 	"github.com/geekdojo/rasputin-control-plane/proto"
+	"github.com/geekdojo/rasputin-control-plane/secret"
 )
 
 // The restore's names: the stand-in disk, its key and this node.
@@ -146,19 +150,45 @@ func TestIdentitySystemd_BackupRestore(t *testing.T) {
 		units: identitystate.SystemctlUnits(run, pair.KCUnit, pair.DBUnit), exits: pair.Exits, health: client, ledger: openJobs(t),
 	})
 	awaitState(t, ctx, cfg.Logger, mon, identitystate.Ready, pair.KCOutput)
+	// The baseline goes in with the Keycloak unit stopped, as the console
+	// stack imports it: the pair's keycloak.conf names fixed ports, so a
+	// second kc.sh beside the running server cannot bind the management
+	// port. The harness's Env names port 0 and never meets this.
+	if out, err := cfg.Run(ctx, "systemctl", "stop", pair.KCUnit); err != nil {
+		t.Fatalf("stop %s: %v: %s", pair.KCUnit, err, out)
+	}
 	importBaseline(t, pair.KC)
+	if out, err := cfg.Run(ctx, "systemctl", "start", pair.KCUnit); err != nil {
+		t.Fatalf("start %s: %v: %s", pair.KCUnit, err, out)
+	}
+	awaitState(t, ctx, cfg.Logger, mon, identitystate.Ready, pair.KCOutput)
 
 	// Before the capture: the account, the app client, the realm's id and
 	// key ids, and a client-credentials token.
 	api, leafTLS := baselineAdmin(t, pair.KC)
 	issuer := pair.KC.KeycloakURL() + "/realms/" + baselineRealm
-	api.must(http.StatusCreated, http.MethodPost, "/users", map[string]any{"username": brUser, "enabled": true})
+	// TC-1006-05: the account has a full profile, so no profile step stands
+	// between it and a token, and a password; the app client takes its
+	// password grant.
+	password, err := randomSecret(cfg.Rand)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer password.Destroy()
+	api.must(http.StatusCreated, http.MethodPost, "/users", map[string]any{
+		"username": brUser, "enabled": true, "email": brUser + "@identitytest.invalid", "emailVerified": true,
+		"firstName": "Restore", "lastName": "Proof", "requiredActions": []string{},
+		"credentials": []map[string]any{{"type": "password", "value": string(password.Reveal()), "temporary": false}},
+	})
 	api.must(http.StatusCreated, http.MethodPost, "/clients", map[string]any{
 		"clientId": brClient, "enabled": true, "protocol": "openid-connect", "publicClient": false,
 		"clientAuthenticatorType": "client-secret", "serviceAccountsEnabled": true,
-		"standardFlowEnabled": false, "directAccessGrantsEnabled": false,
+		"standardFlowEnabled": false, "directAccessGrantsEnabled": true,
 	})
 	clientSecret := brClientSecret(api)
+	if status, e := brPasswordGrant(t, leafTLS, issuer, clientSecret, password); status != http.StatusOK {
+		t.Fatalf("TC-1006-05: %s's password grant before the capture: status %d, error %q", brUser, status, e)
+	}
 	realmID := brRealmID(api)
 	kids := brKeyIDs(t, leafTLS, issuer)
 	token := brClientToken(t, leafTLS, issuer, clientSecret)
@@ -204,6 +234,9 @@ func TestIdentitySystemd_BackupRestore(t *testing.T) {
 	// The account deleted after the capture.
 	api = brAdmin(t, pair)
 	api.must(http.StatusNoContent, http.MethodDelete, "/users/"+brUserID(api), nil)
+	if status, _ := brPasswordGrant(t, leafTLS, issuer, clientSecret, password); status == http.StatusOK {
+		t.Fatalf("TC-1006-05: %s still gets a token after it was deleted", brUser)
+	}
 
 	// The prepare, on this board: its versions read the way the api reads
 	// them, the marker and the live PG_VERSION.
@@ -265,6 +298,9 @@ func TestIdentitySystemd_BackupRestore(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(apiData, "restore-applied", "identity", "applied")); err != nil {
 		t.Errorf("TC-1006-17: applied after the release: %v", err)
 	}
+	// TC-1006-05: the report as the restore page reads it, recorded the way
+	// the api's start records it.
+	brSignInWarning(t, ctx, work, apiData)
 	if err := pair.AwaitDBReady(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -308,6 +344,10 @@ func TestIdentitySystemd_BackupRestore(t *testing.T) {
 		t.Errorf("TC-1006-17: the restored realm id is %s, want the backed-up %s", id, realmID)
 	}
 	brUserID(api)
+	if status, e := brPasswordGrant(t, leafTLS, issuer, clientSecret, password); status != http.StatusOK {
+		t.Errorf("TC-1006-05: %s, deleted after the capture, gets no token after the restore: status %d, error %q", brUser, status, e)
+	}
+	t.Logf("TC-1006-05: %s, deleted after the capture, is back and gets a token", brUser)
 	if s := brClientSecret(api); s != clientSecret {
 		t.Errorf("TC-1006-18: %s's secret differs after the restore", brClient)
 	}
@@ -721,6 +761,56 @@ func brClientToken(t *testing.T, leafTLS *tls.Config, issuer, secret string) str
 		t.Fatalf("%s's client-credentials token: status %d, error %q (%v)", brClient, resp.StatusCode, tok.Error, err)
 	}
 	return tok.AccessToken
+}
+
+// brPasswordGrant asks for brUser's password grant through the app client,
+// and returns the status and the OAuth error code.
+func brPasswordGrant(t *testing.T, leafTLS *tls.Config, issuer, clientSecret string, password secret.Value) (int, string) {
+	t.Helper()
+	form := url.Values{"grant_type": {"password"}, "client_id": {brClient}, "client_secret": {clientSecret},
+		"username": {brUser}, "password": {string(password.Reveal())}}
+	resp, err := brHTTP(t, leafTLS).PostForm(issuer+"/protocol/openid-connect/token", form)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var tok struct {
+		AccessToken string `json:"access_token"`
+		Error       string `json:"error"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&tok); err != nil {
+		t.Fatalf("%s's password grant: status %d, body unreadable: %v", brUser, resp.StatusCode, err)
+	}
+	if resp.StatusCode == http.StatusOK && tok.AccessToken == "" {
+		t.Fatalf("%s's password grant answered 200 with no access token", brUser)
+	}
+	return resp.StatusCode, tok.Error
+}
+
+// brSignInRestored is the SR-6 sentence's opening, which the restore's
+// warning carries when it put the sign-in data back.
+const brSignInRestored = "SIGN-IN IS BACK AS IT WAS WHEN THIS BACKUP WAS TAKEN: a person removed since then can sign in again"
+
+// brSignInWarning records the applied restore into a ledger, as the api's
+// start does, and reads its warning back through LatestRestore.
+func brSignInWarning(t *testing.T, ctx context.Context, work, apiData string) {
+	t.Helper()
+	st, err := storage.OpenStore(ctx, filepath.Join(work, "ledger.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	if _, err := storage.RecordAppliedRestore(ctx, st, apiData); err != nil {
+		t.Fatalf("RecordAppliedRestore: %v", err)
+	}
+	latest, err := st.LatestRestore(ctx)
+	if err != nil || latest == nil {
+		t.Fatalf("LatestRestore = %v, %v", latest, err)
+	}
+	if !strings.Contains(latest.Warning, brSignInRestored) {
+		t.Errorf("TC-1006-05: the recorded restore's warning is %q, want the SR-6 sentence", latest.Warning)
+	}
+	t.Log("TC-1006-05: the recorded restore's warning carries the SR-6 sentence")
 }
 
 // brVerify verifies the pre-capture token with go-oidc against the restored

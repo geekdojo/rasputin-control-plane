@@ -984,7 +984,7 @@ type captureStream struct {
 }
 
 func openCaptureStream(p string, kind captureKind) (*captureStream, error) {
-	f, err := os.Open(p)
+	f, err := openStaged(p)
 	if err != nil {
 		return nil, err
 	}

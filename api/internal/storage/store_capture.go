@@ -19,6 +19,7 @@ import (
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/jobs"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/tlsca"
+	"github.com/geekdojo/rasputin-control-plane/backupxfer/fsat"
 )
 
 // The secret store in the identity archive (geekdojo/geekdojo-brain#765,
@@ -503,7 +504,7 @@ type captureRead struct {
 // but the kind's data members and its version member: a regular file, or a
 // directory under the data prefix when the kind allows directories.
 func readCapture(p string, k captureKind) (captureRead, error) {
-	f, err := os.Open(p)
+	f, err := openStaged(p)
 	if err != nil {
 		return captureRead{}, err
 	}
@@ -551,6 +552,20 @@ func readCapture(p string, k captureKind) (captureRead, error) {
 		out.members = append(out.members, captureMember{arc: name, size: n, sha256: sum})
 	}
 	return out, nil
+}
+
+// openStaged opens the staged copy at p: its directory as the root, then
+// the copy by its one name, no-follow, taking only a regular file. p is
+// stagedPath's join of the checked staging root and a minted name, so the
+// split gives back those two parts, and a symlink or anything but a file put
+// in the copy's place is refused rather than read.
+func openStaged(p string) (*os.File, error) {
+	root, err := fsat.OpenRoot(filepath.Dir(p))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	return fsat.OpenFile(root, filepath.Base(p))
 }
 
 // errCaptureUnexpectedEntry is a staged copy holding an entry that is not
