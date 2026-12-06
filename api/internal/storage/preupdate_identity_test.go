@@ -631,6 +631,50 @@ func TestIdentityPreUpdateCopier_RetireAside(t *testing.T) {
 		}
 	})
 
+	// TC-1009-23, the opposite direction (F-1009-14): the copy's removal
+	// fails and the set-aside copy is still retired; the returned error
+	// carries the copy's failure, logged once at ERROR.
+	t.Run("copy remove fails", func(t *testing.T) {
+		r := newIdentityRig(t)
+		if err := os.Remove(r.copyPath); err != nil {
+			t.Fatal(err)
+		}
+		mustMkdirAll(t, filepath.Join(r.copyPath, "member"))
+		if err := os.WriteFile(r.asidePath, []byte("the set-aside data"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		err := r.c.RetireCopy(context.Background(), "job-9")
+		if err == nil {
+			t.Fatal("RetireCopy = nil, want the copy's removal error")
+		}
+		if !strings.Contains(err.Error(), filepath.Base(r.copyPath)) {
+			t.Errorf("RetireCopy = %q, does not name the copy", err)
+		}
+		if _, serr := os.Stat(filepath.Join(r.copyPath, "member")); serr != nil {
+			t.Errorf("the copy's path lost its contents: %v", serr)
+		}
+		if _, serr := os.Stat(r.asidePath); !errors.Is(serr, fs.ErrNotExist) {
+			t.Errorf("the set-aside copy is still there: %v", serr)
+		}
+		assertAsideRecord(t, asideRetireRecords(r.rec), slog.LevelInfo, map[string]string{"outcome": "retired"})
+		recs := copyRetireRecords(r, slog.LevelError)
+		if len(recs) != 1 {
+			t.Fatalf("%d copy ERROR record(s), want 1", len(recs))
+		}
+		want := map[string]string{"component": "identity", "outcome": "retire_failed", "stage": "remove", "job_id": "job-9"}
+		for k, w := range want {
+			if v, _ := logkittest.Attr(recs[0], k); v != w {
+				t.Errorf("%s = %q, want %q", k, v, w)
+			}
+		}
+		if e, _ := logkittest.Attr(recs[0], "err"); e == "" || !strings.Contains(err.Error(), e) {
+			t.Errorf("err attr %q is not in the returned error %q", e, err)
+		}
+		if n := len(r.rec.AtLevel(slog.LevelError)); n != 1 {
+			t.Errorf("%d ERROR record(s), want 1", n)
+		}
+	})
+
 	t.Run("sync fails", func(t *testing.T) {
 		if os.Geteuid() == 0 {
 			t.Skip("root opens a directory without read permission")
