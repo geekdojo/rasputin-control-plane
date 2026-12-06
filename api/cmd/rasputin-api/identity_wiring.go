@@ -10,7 +10,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync/atomic"
 	"time"
 
@@ -21,6 +20,7 @@ import (
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/recoveradmin"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/jobs"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/looptls"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/sysunit"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/tlsca"
 	"github.com/geekdojo/rasputin-control-plane/artifactsig"
 	"github.com/geekdojo/rasputin-control-plane/secret"
@@ -273,19 +273,8 @@ func (u identityUnits) Start(ctx context.Context) error {
 	return err
 }
 
-// Active reports whether the unit is active or still starting. systemctl
-// is-active exits non-zero for every other state, so its printed state is
-// read first; a failure that printed no known state is an error.
+// Active reports whether the unit is active or still starting
+// (sysunit.IsActive).
 func (u identityUnits) Active(ctx context.Context) (bool, error) {
-	out, err := u.run(ctx, "systemctl", "is-active", identityUnit)
-	switch strings.TrimSpace(string(out)) {
-	case "active", "activating", "reloading":
-		return true, nil
-	case "inactive", "failed", "deactivating":
-		return false, nil
-	}
-	if err == nil {
-		err = errors.New("an unknown state")
-	}
-	return false, fmt.Errorf("reading whether %s is active: %w", identityUnit, err)
+	return sysunit.IsActive(ctx, u.run, identityUnit)
 }

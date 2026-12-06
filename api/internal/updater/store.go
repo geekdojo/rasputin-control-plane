@@ -161,6 +161,18 @@ func (s *Store) MarkNodeUpdateFallenBack(ctx context.Context, jobID, note string
 	return n > 0, nil
 }
 
+// SetNodeUpdateNote records note as an in-progress row's reason
+// (geekdojo/geekdojo-brain#1008): why a control plane's update of itself is
+// still waiting to commit, and for how long. The status guard keeps it off a
+// row that has its verdict; the commit clears it, and a mark-bad replaces it.
+func (s *Store) SetNodeUpdateNote(ctx context.Context, jobID, note string) error {
+	_, err := s.db.ExecContext(ctx, `
+        UPDATE node_updates SET error = ?
+        WHERE job_id = ? AND status = ?`,
+		note, jobID, string(NodeUpdateInProgress))
+	return err
+}
+
 // SetNodeUpdateVerifyGaps records which conjuncts of the verify contract could
 // not be evaluated for this update (ADR-0005 Decision 3). Written once, when
 // verify completes, so the per-node report can say that a green row rests on

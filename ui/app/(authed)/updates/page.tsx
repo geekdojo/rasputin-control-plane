@@ -60,6 +60,7 @@ import {
   thStyle,
 } from '../../../components/kit';
 import { ACCENT, accentA, MONO } from '../../../components/ui-theme';
+import { handleUpdateEvent } from '../../../lib/update-events';
 import { changeColor, childFellBack, nodeUpdateColor, prettyStatus } from '../../../lib/update-status';
 
 function jobColor(s: JobStatus): string {
@@ -101,10 +102,12 @@ export default function UpdatesPage() {
 
   useEffect(() => {
     refresh();
-    const closePerNode = openUpdatesWS((ev) => {
-      setRecent((prev) => [ev, ...prev].slice(0, 20));
-      listUpdates().then(setHistory).catch(() => {});
-    });
+    const closePerNode = openUpdatesWS((ev) =>
+      handleUpdateEvent(ev, {
+        addRecent: (e) => setRecent((prev) => [e, ...prev].slice(0, 20)),
+        refetchHistory: () => listUpdates().then(setHistory).catch(() => {}),
+      }),
+    );
     const closeSystem = openSystemUpdatesWS(() => refreshSystemJobs());
     return () => {
       closePerNode();

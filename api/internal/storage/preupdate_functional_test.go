@@ -153,7 +153,7 @@ func TestPreUpdateCopy_AgainstTheRealStore(t *testing.T) {
 	}
 	copyPath := filepath.Join(dir, "openbao-preupdate.tar")
 	copier, err := NewPreUpdateCopier(PreUpdateCopierDeps{Store: updateControl{&realControl{rs: rs}}, Lock: gate,
-		DataDir: st.DataDir(), CopyPath: copyPath, Log: logger})
+		DataDir: st.DataDir(), CopyPath: copyPath, Free: FreeBytes, Log: logger})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -317,7 +317,7 @@ func TestSelfStoreCheck_ReadyStoreCommits(t *testing.T) {
 	log, _ := logkittest.New()
 	sc := newStoreCheck(t, &fakeStore{t: t, script: []storeAnswer{answerReady}}, log)
 
-	if _, err := healthCheckAndCommit(context.Background(), nc, store, nil, sc, node, "sha", jid, nil); err != nil {
+	if _, err := healthCheckAndCommit(context.Background(), context.Background(), nc, store, nil, checksOf(sc), node, "sha", jid, nil); err != nil {
 		t.Fatalf("healthCheckAndCommit: %v", err)
 	}
 	if g, b := agent.markGood.Load(), agent.markBad.Load(); g != 1 || b != 0 {
@@ -360,7 +360,7 @@ func TestSelfStoreCheck_EveryNotReadyOutcomeMarksBad(t *testing.T) {
 			log, _ := logkittest.New()
 			sc := newStoreCheck(t, &fakeStore{t: t, script: []storeAnswer{c.ans}}, log)
 
-			_, err := healthCheckAndCommit(windowCtx(t), nc, store, nil, sc, node, "sha", jid, nil)
+			_, err := healthCheckAndCommit(windowCtx(t), windowCtx(t), nc, store, nil, checksOf(sc), node, "sha", jid, nil)
 			if err == nil || !strings.Contains(err.Error(), selfStoreNotReady) {
 				t.Fatalf("error %v, want it to carry %q", err, selfStoreNotReady)
 			}
@@ -390,7 +390,7 @@ func TestSelfStoreCheck_WaitsThroughSealedToReady(t *testing.T) {
 	sc := newStoreCheck(t, fs, log)
 	sc.window = selfUpdateWindow // ends on the 200, not on this bound
 
-	if _, err := healthCheckAndCommit(context.Background(), nc, store, nil, sc, node, "sha", jid, nil); err != nil {
+	if _, err := healthCheckAndCommit(context.Background(), context.Background(), nc, store, nil, checksOf(sc), node, "sha", jid, nil); err != nil {
 		t.Fatalf("healthCheckAndCommit: %v", err)
 	}
 	if n := fs.calls.Load(); n < 3 {
@@ -445,7 +445,7 @@ func runResumedSelfUpdate(t *testing.T, slotStartsGood bool) (*selfAgent, *jobs.
 	log, _ := logkittest.New()
 	sc := newStoreCheck(t, &fakeStore{t: t, script: []storeAnswer{answerSealed}}, log)
 
-	ResumeSelfUpdates(context.Background(), store, nil, jobStore, runner, nc, self, sc)
+	ResumeSelfUpdates(context.Background(), store, nil, jobStore, runner, nc, self, checksOf(sc), slog.New(slog.DiscardHandler))
 
 	waitJobStatus(t, jobStore, jid, jobs.StatusFailed)
 	j, err := jobStore.GetJob(context.Background(), jid)
@@ -506,7 +506,7 @@ func TestSelfStoreCheck_MarkBadIsDeliveredAfterTheWindow(t *testing.T) {
 	ctx, cancel := context.WithDeadline(context.Background(), start.Add(testWindow))
 	defer cancel()
 	deadline, _ := ctx.Deadline()
-	if _, err := healthCheckAndCommit(ctx, nc, store, nil, sc, node, "sha", jid, nil); err == nil {
+	if _, err := healthCheckAndCommit(ctx, ctx, nc, store, nil, checksOf(sc), node, "sha", jid, nil); err == nil {
 		t.Fatal("want an error: the store never came ready")
 	}
 	arrived := agent.markBadArrival()
@@ -539,7 +539,7 @@ func TestSelfStoreCheck_MarkBadNotDeliveredIsNotARollback(t *testing.T) {
 	log, _ := logkittest.New()
 	sc := newStoreCheck(t, &fakeStore{t: t, script: []storeAnswer{answerSealed}}, log)
 
-	_, err := healthCheckAndCommit(windowCtx(t), nc, store, nil, sc, node, "sha", jid, nil)
+	_, err := healthCheckAndCommit(windowCtx(t), windowCtx(t), nc, store, nil, checksOf(sc), node, "sha", jid, nil)
 	if !errors.Is(err, nats.ErrNoResponders) {
 		t.Errorf("error %v does not wrap the transport cause", err)
 	}
@@ -557,7 +557,7 @@ func TestSelfStoreCheck_MarkBadNotDeliveredIsNotARollback(t *testing.T) {
 	}
 
 	// The job: the same branch, reached through the self-update's finish.
-	reconcileSelfUpdate(context.Background(), store, nil, runner, nc, sc, UpdateSpec{NodeID: node, BundleSHA256: "sha"}, jid, "")
+	reconcileSelfUpdate(context.Background(), store, nil, runner, nc, checksOf(sc), UpdateSpec{NodeID: node, BundleSHA256: "sha"}, jid, "", slog.New(slog.DiscardHandler))
 	j, _ := jobStore.GetJob(context.Background(), jid)
 	if j == nil || j.Status != jobs.StatusFailed || !strings.Contains(j.Error, "NOT rolled back") {
 		t.Errorf("job %+v, want failed with an error saying the update was NOT rolled back", j)
@@ -579,7 +579,7 @@ func TestSelfStoreCheck_MarkBadRejectedIsNotARollback(t *testing.T) {
 	log, _ := logkittest.New()
 	sc := newStoreCheck(t, &fakeStore{t: t, script: []storeAnswer{answerSealed}}, log)
 
-	reconcileSelfUpdate(context.Background(), store, nil, runner, nc, sc, UpdateSpec{NodeID: node, BundleSHA256: "sha"}, jid, "")
+	reconcileSelfUpdate(context.Background(), store, nil, runner, nc, checksOf(sc), UpdateSpec{NodeID: node, BundleSHA256: "sha"}, jid, "", slog.New(slog.DiscardHandler))
 
 	j, _ := jobStore.GetJob(context.Background(), jid)
 	if j == nil || j.Status != jobs.StatusFailed {
@@ -659,14 +659,14 @@ func TestUpdateHealthCheckAndCommit_StoreCheckIsForTheSelfNodeOnly(t *testing.T)
 	}
 	t.Run("another node never consults the store", func(t *testing.T) {
 		fs := &fakeStore{t: t, script: []storeAnswer{answerSealed}, forbidden: true}
-		run(t, "compute1", Config{SelfNodeID: "cp", StoreCheck: newStoreCheck(t, fs, log)})
+		run(t, "compute1", Config{SelfNodeID: "cp", CommitChecks: checksOf(newStoreCheck(t, fs, log))})
 		if fs.calls.Load() != 0 {
 			t.Errorf("store consulted %d times", fs.calls.Load())
 		}
 	})
 	t.Run("the self node consults the store", func(t *testing.T) {
 		fs := &fakeStore{t: t, script: []storeAnswer{answerReady}}
-		run(t, "cp", Config{SelfNodeID: "cp", StoreCheck: newStoreCheck(t, fs, log)})
+		run(t, "cp", Config{SelfNodeID: "cp", CommitChecks: checksOf(newStoreCheck(t, fs, log))})
 		if fs.calls.Load() == 0 {
 			t.Error("the store was never consulted for the self node")
 		}
@@ -734,7 +734,7 @@ func TestSelfStoreCheck_UnhealthyNodeNeverAsksTheStore(t *testing.T) {
 	fs := &fakeStore{t: t, script: []storeAnswer{answerReady}, forbidden: true}
 	sc := newStoreCheck(t, fs, log)
 
-	_, err := healthCheckAndCommit(windowCtx(t), nc, store, nil, sc, node, "sha", jid, nil)
+	_, err := healthCheckAndCommit(windowCtx(t), windowCtx(t), nc, store, nil, checksOf(sc), node, "sha", jid, nil)
 	if err == nil || !strings.Contains(err.Error(), "failed critical checks: nft-ruleset") {
 		t.Errorf("error %v, want diag.health's detail", err)
 	}
@@ -758,7 +758,7 @@ func TestNewSelfStoreCheck(t *testing.T) {
 		t.Error("nil logger: want an error")
 	}
 	sc := newStoreCheck(t, secretstore.Disabled{}, log)
-	if ok, detail := sc.ready(windowCtx(t), "cp", "j"); ok || detail != selfStoreNotReady {
+	if ok, detail, err := sc.Pass(context.Background(), windowCtx(t), "cp", "j", nil); ok || err != nil || detail != selfStoreNotReady {
 		t.Errorf("Disabled store: ready = (%v, %q), want (false, %q)", ok, detail, selfStoreNotReady)
 	}
 }
@@ -777,7 +777,7 @@ func TestSelfStoreCheck_RecordsAndBoundaryText(t *testing.T) {
 		log, rec := logkittest.New()
 		sc := newStoreCheck(t, &fakeStore{t: t, script: []storeAnswer{answerSealed}}, log)
 
-		_, err := healthCheckAndCommit(windowCtx(t), nc, store, nil, sc, node, "sha", jid, nil)
+		_, err := healthCheckAndCommit(windowCtx(t), windowCtx(t), nc, store, nil, checksOf(sc), node, "sha", jid, nil)
 		if err == nil {
 			t.Fatal("want an error")
 		}
@@ -820,7 +820,7 @@ func TestSelfStoreCheck_RecordsAndBoundaryText(t *testing.T) {
 		log, rec := logkittest.New()
 		sc := newStoreCheck(t, &fakeStore{t: t, script: []storeAnswer{answerReady}}, log)
 
-		if _, err := healthCheckAndCommit(context.Background(), nc, store, nil, sc, node, "sha", jid, nil); err != nil {
+		if _, err := healthCheckAndCommit(context.Background(), context.Background(), nc, store, nil, checksOf(sc), node, "sha", jid, nil); err != nil {
 			t.Fatal(err)
 		}
 		recs := rec.Matching(slog.LevelInfo, "secret store ready for the self-update commit")
@@ -879,7 +879,7 @@ func resumeSelfUpdate(t *testing.T, o selfAgentOpts, script []storeAnswer, retir
 	log, _ := logkittest.New()
 	sc := newStoreCheckRetiring(t, &fakeStore{t: t, script: script}, retirer, log)
 
-	ResumeSelfUpdates(context.Background(), store, nil, jobStore, runner, nc, self, sc)
+	ResumeSelfUpdates(context.Background(), store, nil, jobStore, runner, nc, self, checksOf(sc), slog.New(slog.DiscardHandler))
 
 	waitJobStatus(t, jobStore, jid, want)
 	j, err := jobStore.GetJob(context.Background(), jid)
@@ -900,7 +900,7 @@ func TestUpdateHealthCheckAndCommit_SelfCommitRetiresTheCopy(t *testing.T) {
 	agent := startSelfAgent(t, nc, node, true, markBadAccepts, false)
 	r := &recordingRetirer{agent: agent}
 	log, _ := logkittest.New()
-	cfg := Config{SelfNodeID: node, StoreCheck: newStoreCheckRetiring(t, &fakeStore{t: t, script: []storeAnswer{answerReady}}, r, log)}
+	cfg := Config{SelfNodeID: node, CommitChecks: checksOf(newStoreCheckRetiring(t, &fakeStore{t: t, script: []storeAnswer{answerReady}}, r, log))}
 
 	if _, err := updateHealthCheckAndCommit(store, nil, cfg)(newUpdaterCtx(jid, specJSON(node, "sha"), nc)); err != nil {
 		t.Fatalf("step: %v", err)
@@ -938,7 +938,7 @@ func TestSelfStoreCheck_UnhealthyNodeKeepsTheCopy(t *testing.T) {
 	log, _ := logkittest.New()
 	sc := newStoreCheckRetiring(t, &fakeStore{t: t, script: []storeAnswer{answerReady}}, r, log)
 
-	if _, err := healthCheckAndCommit(windowCtx(t), nc, store, nil, sc, node, "sha", jid, nil); err == nil {
+	if _, err := healthCheckAndCommit(windowCtx(t), windowCtx(t), nc, store, nil, checksOf(sc), node, "sha", jid, nil); err == nil {
 		t.Fatal("want the mark-bad branch's error")
 	}
 	if g, b := agent.markGood.Load(), agent.markBad.Load(); g != 0 || b != 1 {
@@ -1026,7 +1026,7 @@ func TestResumeSelfUpdates_RetirementFailureKeepsTheCommit(t *testing.T) {
 		t.Fatal(err)
 	}
 	copier, err := storage.NewPreUpdateCopier(storage.PreUpdateCopierDeps{Store: idleSecretStore{}, Lock: idleUpdateLock{},
-		DataDir: t.TempDir(), CopyPath: copyPath, Log: log})
+		DataDir: t.TempDir(), CopyPath: copyPath, Free: storage.FreeBytes, Log: log})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1058,7 +1058,7 @@ func TestUpdateHealthCheckAndCommit_OtherNodeNeverRetires(t *testing.T) {
 	startSelfAgent(t, nc, node, true, markBadAccepts, false)
 	r := &recordingRetirer{}
 	log, _ := logkittest.New()
-	cfg := Config{SelfNodeID: "cp", StoreCheck: newStoreCheckRetiring(t, &fakeStore{t: t, script: []storeAnswer{answerReady}, forbidden: true}, r, log)}
+	cfg := Config{SelfNodeID: "cp", CommitChecks: checksOf(newStoreCheckRetiring(t, &fakeStore{t: t, script: []storeAnswer{answerReady}, forbidden: true}, r, log))}
 
 	if _, err := updateHealthCheckAndCommit(store, nil, cfg)(newUpdaterCtx(jid, specJSON(node, "sha"), nc)); err != nil {
 		t.Fatalf("step: %v", err)
@@ -1088,4 +1088,13 @@ func TestNewSelfStoreCheck_RefusesANilRetirer(t *testing.T) {
 			t.Errorf("nil %s: (%v, %v), want no check and an error naming it", name, sc, err)
 		}
 	}
+}
+
+// checksOf is sc as the commit-check list: none when sc is nil, so no typed
+// nil lands in the list.
+func checksOf(sc *SelfStoreCheck) []CommitCheck {
+	if sc == nil {
+		return nil
+	}
+	return []CommitCheck{sc}
 }

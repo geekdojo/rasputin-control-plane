@@ -98,8 +98,8 @@ func storeSources(t *testing.T, root string, src IdentitySources) IdentitySource
 func stageStoreFixture(t *testing.T, src IdentitySources, keyID string) *StoreCapture {
 	t.Helper()
 	var buf bytes.Buffer
-	if _, _, err := writeStoreCapture(&buf, src.StoreDataDir, fixtureBaoVer); err != nil {
-		t.Fatalf("writeStoreCapture: %v", err)
+	if _, err := writeColdCopy(&buf, src.StoreDataDir, storeCopyLayout(fixtureBaoVer)); err != nil {
+		t.Fatalf("writeColdCopy: %v", err)
 	}
 	p := filepath.Join(t.TempDir(), "gen.store")
 	if err := os.WriteFile(p, buf.Bytes(), 0o600); err != nil {

@@ -71,7 +71,11 @@ type copierRig struct {
 	copyPath string
 	previous []byte
 	lines    []string
+	// free is what Free reports; plenty unless a test sets it.
+	free uint64
 }
+
+func (r *copierRig) freeSpace(string) (uint64, error) { return r.free, nil }
 
 const (
 	copierDataA = "pebble-bytes-0f3e-A"
@@ -94,8 +98,8 @@ func newCopierRig(t *testing.T) *copierRig {
 		t.Fatal(err)
 	}
 	log, rec := logkittest.New()
-	r := &copierRig{store: newFakeSecretStore(), lock: &fakeUpdateLock{}, rec: rec, dataDir: data, copyPath: copyPath, previous: previous}
-	c, err := NewPreUpdateCopier(PreUpdateCopierDeps{Store: r.store, Lock: r.lock, DataDir: data, CopyPath: copyPath, Log: log})
+	r := &copierRig{store: newFakeSecretStore(), lock: &fakeUpdateLock{}, rec: rec, dataDir: data, copyPath: copyPath, previous: previous, free: 1 << 50}
+	c, err := NewPreUpdateCopier(PreUpdateCopierDeps{Store: r.store, Lock: r.lock, DataDir: data, CopyPath: copyPath, Free: r.freeSpace, Log: log})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -299,13 +303,14 @@ func TestPreUpdateCopier_PrepareFails(t *testing.T) {
 // TC-800-10: the constructor refuses each nil or empty collaborator.
 func TestNewPreUpdateCopier_Refuses(t *testing.T) {
 	log, _ := logkittest.New()
-	full := PreUpdateCopierDeps{Store: newFakeSecretStore(), Lock: &fakeUpdateLock{}, DataDir: "/d", CopyPath: "/c.tar", Log: log}
+	full := PreUpdateCopierDeps{Store: newFakeSecretStore(), Lock: &fakeUpdateLock{}, DataDir: "/d", CopyPath: "/c.tar", Free: FreeBytes, Log: log}
 	for name, clear := range map[string]func(*PreUpdateCopierDeps){
 		"Store":    func(d *PreUpdateCopierDeps) { d.Store = nil },
 		"Lock":     func(d *PreUpdateCopierDeps) { d.Lock = nil },
 		"Log":      func(d *PreUpdateCopierDeps) { d.Log = nil },
 		"DataDir":  func(d *PreUpdateCopierDeps) { d.DataDir = " " },
 		"CopyPath": func(d *PreUpdateCopierDeps) { d.CopyPath = "" },
+		"Free":     func(d *PreUpdateCopierDeps) { d.Free = nil },
 	} {
 		d := full
 		clear(&d)

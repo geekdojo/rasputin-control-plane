@@ -839,6 +839,14 @@ func writeTarBytes(tw *tar.Writer, name string, b []byte, now time.Time) error {
 // own manifest does not verify, and the discovery would happen on restore day.
 // Failing the run instead costs a re-run tonight.
 func writeTarFile(tw *tar.Writer, name, abs string, size int64, now time.Time) error {
+	return writeTarFileAs(tw, &tar.Header{Name: name, Mode: 0o600, Size: size, ModTime: now, Typeflag: tar.TypeReg}, abs)
+}
+
+// writeTarFileAs is writeTarFile under the caller's header, whose Size is
+// the size the file must still have: the identity copy keeps each file's own
+// mode and owner (geekdojo/geekdojo-brain#1008).
+func writeTarFileAs(tw *tar.Writer, hdr *tar.Header, abs string) error {
+	name, size := hdr.Name, hdr.Size
 	f, err := os.Open(abs)
 	if err != nil {
 		return err
@@ -852,9 +860,7 @@ func writeTarFile(tw *tar.Writer, name, abs string, size int64, now time.Time) e
 		return fmt.Errorf("%s changed size while the archive was being built (%d → %d); refusing to write an archive whose own manifest does not verify",
 			name, size, info.Size())
 	}
-	if err := tw.WriteHeader(&tar.Header{
-		Name: name, Mode: 0o600, Size: size, ModTime: now, Typeflag: tar.TypeReg,
-	}); err != nil {
+	if err := tw.WriteHeader(hdr); err != nil {
 		return err
 	}
 	n, err := io.Copy(tw, io.LimitReader(f, size))

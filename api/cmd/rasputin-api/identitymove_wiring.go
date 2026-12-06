@@ -56,6 +56,17 @@ func (h *moveStateHolder) Repair(ctx context.Context) (move.Repair, error) {
 	return s.Repair(ctx)
 }
 
+// Pending is whether old operators still wait to be moved, or
+// errMoveUnwired, which the identity commit check reads as a wait
+// (geekdojo/geekdojo-brain#1008).
+func (h *moveStateHolder) Pending(ctx context.Context) (bool, error) {
+	s := h.p.Load()
+	if s == nil {
+		return false, errMoveUnwired
+	}
+	return s.Pending(ctx)
+}
+
 // identityMoveDeps is what the wiring takes from main.
 type identityMoveDeps struct {
 	mode        string

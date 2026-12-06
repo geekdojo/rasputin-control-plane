@@ -12,8 +12,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/shirou/gopsutil/v4/disk"
-
 	"github.com/geekdojo/rasputin-control-plane/agent/internal/docker"
 	"github.com/geekdojo/rasputin-control-plane/backupxfer"
 	"github.com/geekdojo/rasputin-control-plane/proto"
@@ -77,25 +75,28 @@ var errNoTrustSource = errors.New("quiesce: no mesh trust source wired")
 // less clearly.
 var errNoNodeKey = errors.New("quiesce: no node key wired")
 
+// errNoFreeSpace is a Stager built without a free-space reading: every space
+// check refuses with it.
+var errNoFreeSpace = errors.New("quiesce: no free-space reading wired")
+
 // New builds a Stager over the runtime. stagingRoot is the agent's one
 // staging root (storage.StagingRoot), markerDir is MarkerDir(stateDir), trust
 // is the node's controlplane CA trust, and clientCert is the node's agent key as a
 // TLS client certificate (nodekeys.Keys.ClientCertificate), presented on every
-// transfer and restore fetch.
-func New(rt Runtime, stagingRoot, markerDir string, trust TrustSource, clientCert *tls.Certificate) *Stager {
+// transfer and restore fetch. free is the agent's one disk-free adapter
+// (geekdojo/geekdojo-brain#1008); a nil one refuses every space check, so
+// nothing is staged or restored unchecked.
+func New(rt Runtime, stagingRoot, markerDir string, trust TrustSource, clientCert *tls.Certificate, free func(dir string) (uint64, error)) *Stager {
+	if free == nil {
+		free = func(string) (uint64, error) { return 0, errNoFreeSpace }
+	}
 	return &Stager{
 		rt:          rt,
 		stagingRoot: stagingRoot,
 		markerDir:   markerDir,
 		trust:       trust,
 		clientCert:  clientCert,
-		freeBytes: func(dir string) (uint64, error) {
-			du, err := disk.Usage(dir)
-			if err != nil {
-				return 0, err
-			}
-			return du.Free, nil
-		},
+		freeBytes:   free,
 		// The request context is bounded by BackupStageWork and cancels the
 		// copy first; the deadline is the backstop for a driver stuck in
 		// something that does not honour the context.

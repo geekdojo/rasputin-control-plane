@@ -170,7 +170,9 @@ func runSnapshotStore(cfg RunConfig) jobs.DoFn {
 		}
 		// coldCopy has put a failure's cause in the job feed; the stage picks
 		// the sentence.
-		files, size, stage, _ := coldCopy(sc, st, dst, cfg.Sources.StoreDataDir, version)
+		files, _, size, stage, _ := coldCopy(sc, st, dst, storeCopyNoun, func(dst string) (coldCopyCount, error) {
+			return stageColdCopy(dst, cfg.Sources.StoreDataDir, storeCopyLayout(version))
+		})
 		switch stage {
 		case coldCopyStop:
 			return nil, errStoreStopFailed
@@ -197,129 +199,242 @@ const (
 	coldCopyReady coldCopyStage = "ready"
 )
 
+// coldSource is what coldCopy stops, copies and starts (ARCH-ISP): the
+// secret store's control (SecretStore satisfies it) and the identity
+// service's (geekdojo/geekdojo-brain#1008).
+type coldSource interface {
+	// Stop stops the service and Start starts it again; ctx carries the job
+	// id (jobs.ContextWithJobID) for their log records.
+	Stop(ctx context.Context) error
+	Start(ctx context.Context) error
+	// WaitReady returns once the service answers ready, or an error.
+	WaitReady(ctx context.Context) error
+	// Quiesce holds the service quiesced for jobID until release.
+	Quiesce(jobID string) (release func())
+}
+
+// coldCopyCount is what a stage wrote: data files, directories and the
+// bytes copied.
+type coldCopyCount struct {
+	files, dirs int
+	size        int64
+}
+
+// coldStageFunc writes the cold copy to dst.
+type coldStageFunc func(dst string) (coldCopyCount, error)
+
+// storeCopyNoun is the secret store's name in coldCopy's job-feed lines.
+const storeCopyNoun = "secret store"
+
 // coldCopy is the stop-copy-start sequence the backup's snapshot_store and
-// the OS update's pre-update copy share (geekdojo/geekdojo-brain#765, #800):
-// quiesce the store for sc's job, stop it, write the cold copy of dataDir to
-// dst, start it, and wait for it to answer 200 before the quiesce is
-// released. It fails closed: a failure after the stop starts the store again
-// (once, when the start itself was not what failed), and every failure
-// removes dst. It returns the data file count and bytes copied, or the stage
-// that failed with its cause; each caller maps the stage to its own sentence.
-func coldCopy(sc *jobs.StepCtx, st SecretStore, dst, dataDir, version string) (int, int64, coldCopyStage, error) {
-	ctx := jobs.ContextWithJobID(sc.Ctx, sc.JobID)
+// the OS update's pre-update copies share (geekdojo/geekdojo-brain#765, #800,
+// #1008): quiesce the service for sc's job, then coldCopyHeld. It returns
+// the data file count, the directory count and bytes copied, or the stage
+// that failed with its cause; each caller maps the stage to its own
+// sentence. noun names the service in the job feed.
+func coldCopy(sc *jobs.StepCtx, st coldSource, dst, noun string, stage coldStageFunc) (int, int, int64, coldCopyStage, error) {
 	release := st.Quiesce(sc.JobID)
 	defer release()
+	c, failed, err := coldCopyHeld(sc, st, dst, noun, stage)
+	return c.files, c.dirs, c.size, failed, err
+}
+
+// coldCopyHeld stops the service, writes the cold copy to dst with stage,
+// starts it, and waits for it to answer ready, under a quiesce the caller
+// holds. It fails closed: a failure after the stop starts the service again
+// (once, when the start itself was not what failed), and every failure
+// removes dst.
+func coldCopyHeld(sc *jobs.StepCtx, st coldSource, dst, noun string, stage coldStageFunc) (coldCopyCount, coldCopyStage, error) {
+	ctx := jobs.ContextWithJobID(sc.Ctx, sc.JobID)
 	if err := st.Stop(ctx); err != nil {
-		sc.Log("error", fmt.Sprintf("stopping the secret store failed: %v", err))
-		startAfterFailure(ctx, sc, st)
-		return 0, 0, coldCopyStop, err
+		sc.Log("error", fmt.Sprintf("stopping the %s failed: %v", noun, err))
+		startAfterFailure(ctx, sc, st, noun)
+		return coldCopyCount{}, coldCopyStop, err
 	}
-	sc.Log("info", "secret store stopped for its cold copy")
-	files, size, cerr := stageStoreCapture(dst, dataDir, version)
+	sc.Log("info", noun+" stopped for its cold copy")
+	c, cerr := stage(dst)
 	if cerr != nil {
 		_ = os.Remove(dst)
-		sc.Log("error", fmt.Sprintf("copying the secret store's data failed: %v", cerr))
-		startAfterFailure(ctx, sc, st)
-		return 0, 0, coldCopyCopy, cerr
+		sc.Log("error", fmt.Sprintf("copying the %s's data failed: %v", noun, cerr))
+		startAfterFailure(ctx, sc, st, noun)
+		return coldCopyCount{}, coldCopyCopy, cerr
 	}
-	sc.Log("info", fmt.Sprintf("copied %d secret store file(s) (%s)", files, humanBytes(byteCount(size))))
+	sc.Log("info", fmt.Sprintf("copied %d %s file(s) (%s)", c.files, noun, humanBytes(byteCount(c.size))))
 	if err := st.Start(ctx); err != nil {
 		_ = os.Remove(dst)
-		sc.Log("error", fmt.Sprintf("starting the secret store after its copy failed: %v", err))
-		return 0, 0, coldCopyStart, err
+		sc.Log("error", fmt.Sprintf("starting the %s after its copy failed: %v", noun, err))
+		return coldCopyCount{}, coldCopyStart, err
 	}
-	// The quiesce is held until the store answers 200: the unit's
-	// READY=1 comes before unseal (T24).
+	// The quiesce is held until the service answers ready: the store's
+	// unit's READY=1 comes before unseal (T24), and the identity service's
+	// comes before /health/ready.
 	if err := st.WaitReady(ctx); err != nil {
 		_ = os.Remove(dst)
-		sc.Log("error", fmt.Sprintf("the secret store did not answer ready after its copy: %v", err))
-		return 0, 0, coldCopyReady, err
+		sc.Log("error", fmt.Sprintf("the %s did not answer ready after its copy: %v", noun, err))
+		return coldCopyCount{}, coldCopyReady, err
 	}
-	return files, size, "", nil
+	return c, "", nil
 }
 
-// startAfterFailure starts the store once after a failure that followed (or
-// was) the stop. Its own failure is logged and otherwise left to the unit's
-// Restart=always: the step already fails with the first error.
-func startAfterFailure(ctx context.Context, sc *jobs.StepCtx, st SecretStore) {
+// startAfterFailure starts the service once after a failure that followed
+// (or was) the stop. Its own failure is logged and otherwise left to the
+// unit's Restart=always: the step already fails with the first error.
+func startAfterFailure(ctx context.Context, sc *jobs.StepCtx, st coldSource, noun string) {
 	if err := st.Start(ctx); err != nil {
-		sc.Log("error", fmt.Sprintf("starting the secret store again failed: %v", err))
+		sc.Log("error", fmt.Sprintf("starting the %s again failed: %v", noun, err))
 	}
 }
 
-// stageStoreCapture writes the cold copy to dst, created exclusively 0600.
-func stageStoreCapture(dst, dataDir, version string) (int, int64, error) {
+// stageColdCopy writes the cold copy of dataDir in layout to dst, created
+// exclusively 0600.
+func stageColdCopy(dst, dataDir string, layout coldLayout) (coldCopyCount, error) {
 	f, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600)
 	if err != nil {
-		return 0, 0, err
+		return coldCopyCount{}, err
 	}
-	files, size, werr := writeStoreCapture(f, dataDir, version)
+	c, werr := writeColdCopy(f, dataDir, layout)
 	if werr == nil {
 		werr = f.Sync()
 	}
 	if cerr := f.Close(); cerr != nil && werr == nil {
 		werr = cerr
 	}
-	return files, size, werr
+	return c, werr
 }
 
-// writeStoreCapture writes the store's cold copy to w as a tar: every
-// regular file under dataDir as store/data/<rel>, sorted, then
-// store/openbao-version holding exactly version. It refuses a non-regular
-// file, a name a restore would refuse, and an empty data directory, rather
-// than write a copy that cannot be put back. It returns the data file count
-// and the bytes copied.
-func writeStoreCapture(w io.Writer, dataDir, version string) (int, int64, error) {
-	type file struct{ abs, arc string }
-	var found []file
+// coldLayout is how a cold copy lays its data directory out as a tar.
+type coldLayout struct {
+	// prefix is the data members' directory: store/data or identity/data.
+	prefix string
+	// keepTree records every directory (TypeDir, the empty ones included)
+	// and each entry's own mode bits and numeric owner, as PostgreSQL's data
+	// needs to open again. Without it, only regular files are written, each
+	// 0600, as the store's copy always was.
+	keepTree bool
+	// trailer is written after the data, in order; a member with nil bytes
+	// is left out.
+	trailer []coldMember
+}
+
+// coldMember is one member written from bytes.
+type coldMember struct {
+	name string
+	b    []byte
+}
+
+// storeCopyLayout is the secret store's copy: store/data/<rel>, regular files
+// only, then store/openbao-version holding exactly version.
+func storeCopyLayout(version string) coldLayout {
+	return coldLayout{prefix: strings.TrimSuffix(storeDataArchivePrefix, "/"),
+		trailer: []coldMember{{name: storeVersionArchivePath, b: []byte(version)}}}
+}
+
+// Archive paths of the identity copy's members (geekdojo/geekdojo-brain#1008):
+// the names #1006 specifies for the archive, so one reader extracts both.
+const (
+	identityDataArchivePrefix    = "identity/data"
+	identityVersionArchivePath   = "identity/keycloak-version"
+	identityCopyVersionByteLimit = storeCaptureVersionLimit
+)
+
+// identityCopyLayout is the identity copy: identity/data and identity/data/<rel>
+// for every directory and regular file with its mode and owner, then
+// identity/keycloak-version when the version marker exists (version not "").
+func identityCopyLayout(version string) coldLayout {
+	l := coldLayout{prefix: identityDataArchivePrefix, keepTree: true}
+	if version != "" {
+		l.trailer = []coldMember{{name: identityVersionArchivePath, b: []byte(version)}}
+	}
+	return l
+}
+
+// writeColdCopy writes dataDir's cold copy to w as a tar in layout, sorted.
+// It refuses any file that is neither a directory nor regular, a name a
+// restore would refuse, an owner it cannot read (keepTree) and a data
+// directory with no file, rather than write a copy that cannot be put back.
+func writeColdCopy(w io.Writer, dataDir string, layout coldLayout) (coldCopyCount, error) {
+	type entry struct {
+		abs, arc string
+		info     fs.FileInfo
+	}
+	var found []entry
+	files := 0
 	err := filepath.WalkDir(dataDir, func(p string, d fs.DirEntry, werr error) error {
 		if werr != nil {
 			return werr
 		}
-		if d.IsDir() {
+		if d.IsDir() && !layout.keepTree {
 			return nil
 		}
-		if !d.Type().IsRegular() {
-			return fmt.Errorf("%s is not a regular file, and a store copy holds only regular files", p)
+		if !d.IsDir() && !d.Type().IsRegular() {
+			return fmt.Errorf("%s is neither a directory nor a regular file, and a cold copy holds no other kind", p)
 		}
 		rel, err := filepath.Rel(dataDir, p)
 		if err != nil {
 			return err
 		}
-		arc := path.Join(strings.TrimSuffix(storeDataArchivePrefix, "/"), filepath.ToSlash(rel))
+		arc := path.Join(layout.prefix, filepath.ToSlash(rel))
 		if err := validateRestorePath(arc); err != nil {
 			return fmt.Errorf("a restore could not put back %s: %w", p, err)
 		}
-		found = append(found, file{abs: p, arc: arc})
+		info, err := os.Lstat(p)
+		if err != nil {
+			return err
+		}
+		if !d.IsDir() {
+			files++
+		}
+		found = append(found, entry{abs: p, arc: arc, info: info})
 		return nil
 	})
 	if err != nil {
-		return 0, 0, err
+		return coldCopyCount{}, err
 	}
-	if len(found) == 0 {
-		return 0, 0, fmt.Errorf("the store data directory %s holds no file", dataDir)
+	if files == 0 {
+		return coldCopyCount{}, fmt.Errorf("the data directory %s holds no file", dataDir)
 	}
 	sort.Slice(found, func(i, j int) bool { return found[i].arc < found[j].arc })
 	tw := tar.NewWriter(w)
 	now := time.Now().UTC()
-	var total int64
-	for _, f := range found {
-		info, err := os.Lstat(f.abs)
-		if err != nil {
-			return 0, 0, err
+	var c coldCopyCount
+	for _, e := range found {
+		if !layout.keepTree {
+			if err := writeTarFile(tw, e.arc, e.abs, e.info.Size(), now); err != nil {
+				return coldCopyCount{}, err
+			}
+			c.files++
+			c.size += e.info.Size()
+			continue
 		}
-		if err := writeTarFile(tw, f.arc, f.abs, info.Size(), now); err != nil {
-			return 0, 0, err
+		uid, gid, ok := fileOwner(e.info)
+		if !ok {
+			return coldCopyCount{}, fmt.Errorf("the owner of %s could not be read", e.abs)
 		}
-		total += info.Size()
+		hdr := &tar.Header{Name: e.arc, Mode: int64(e.info.Mode().Perm()), Uid: uid, Gid: gid, ModTime: now, Format: tar.FormatPAX}
+		if e.info.IsDir() {
+			hdr.Typeflag = tar.TypeDir
+			if err := tw.WriteHeader(hdr); err != nil {
+				return coldCopyCount{}, err
+			}
+			c.dirs++
+			continue
+		}
+		hdr.Typeflag, hdr.Size = tar.TypeReg, e.info.Size()
+		if err := writeTarFileAs(tw, hdr, e.abs); err != nil {
+			return coldCopyCount{}, err
+		}
+		c.files++
+		c.size += e.info.Size()
 	}
-	if err := writeTarBytes(tw, storeVersionArchivePath, []byte(version), now); err != nil {
-		return 0, 0, err
+	for _, m := range layout.trailer {
+		if err := writeTarBytes(tw, m.name, m.b, now); err != nil {
+			return coldCopyCount{}, err
+		}
 	}
 	if err := tw.Close(); err != nil {
-		return 0, 0, err
+		return coldCopyCount{}, err
 	}
-	return len(found), total, nil
+	return c, nil
 }
 
 // storeCaptureMember is one entry of a staged store tar, hashed in assemble's

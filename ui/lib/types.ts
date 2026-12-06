@@ -690,7 +690,10 @@ export type UpdateChange =
   | 'committed'
   | 'rolled_back'
   | 'failed'
-  | 'fallen_back';
+  | 'fallen_back'
+  // The commit waits, with the reason and the minutes so far
+  // (geekdojo/geekdojo-brain#1008): progress, not an outcome.
+  | 'waiting';
 
 export interface Bundle {
   sha256: string;

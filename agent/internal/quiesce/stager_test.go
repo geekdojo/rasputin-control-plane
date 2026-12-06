@@ -155,8 +155,7 @@ func newStager(t *testing.T, rt Runtime) *Stager {
 // given to New.
 func newStagerWith(t *testing.T, rt Runtime, trust TrustSource, clientCert *tls.Certificate) *Stager {
 	t.Helper()
-	s := New(rt, t.TempDir(), t.TempDir(), trust, clientCert)
-	s.freeBytes = func(string) (uint64, error) { return 1 << 40, nil }
+	s := New(rt, t.TempDir(), t.TempDir(), trust, clientCert, func(string) (uint64, error) { return 1 << 40, nil })
 	s.watchdogDeadline = 10 * time.Second
 	s.restartBackoff = []time.Duration{0, 10 * time.Millisecond, 10 * time.Millisecond}
 	s.releaseWait = 5 * time.Second
@@ -424,7 +423,7 @@ func TestStopReportsAnAppThatWillNotComeBackAndTheSweepRetries(t *testing.T) {
 	rt.startFail = 0
 	rt.startCalls = 0
 	rt.mu.Unlock()
-	s2 := New(rt, s.stagingRoot, s.markerDir, trustNoTLS, s.clientCert)
+	s2 := New(rt, s.stagingRoot, s.markerDir, trustNoTLS, s.clientCert, s.freeBytes)
 	s2.restartBackoff = s.restartBackoff
 	s2.logf = t.Logf
 	if n := s2.SweepArmedStops(); n != 1 {
@@ -1135,5 +1134,23 @@ func assertStagingEmpty(t *testing.T, root string) {
 	}
 	if len(ents) != 0 {
 		t.Errorf("staging root not empty after a failure: %v", ents)
+	}
+}
+
+// TC-1008-05 (stager half): the stager reads free space only through the
+// function New was given, and a nil one refuses the space check rather than
+// reading the disk itself.
+func TestNew_UsesTheInjectedFreeSpace(t *testing.T) {
+	var asked []string
+	s := New(nil, t.TempDir(), t.TempDir(), trustNoTLS, nil, func(dir string) (uint64, error) {
+		asked = append(asked, dir)
+		return 42, nil
+	})
+	if n, err := s.freeBytes(s.stagingRoot); n != 42 || err != nil || len(asked) != 1 || asked[0] != s.stagingRoot {
+		t.Fatalf("freeBytes = (%d, %v), asked %v; want the injected reading", n, err, asked)
+	}
+	s = New(nil, t.TempDir(), t.TempDir(), trustNoTLS, nil, nil)
+	if _, err := s.freeBytes(s.stagingRoot); !errors.Is(err, errNoFreeSpace) {
+		t.Fatalf("nil free: err = %v, want errNoFreeSpace", err)
 	}
 }

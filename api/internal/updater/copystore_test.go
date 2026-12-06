@@ -74,7 +74,7 @@ func newSagaRig(t *testing.T, nodes map[string]proto.NodeRole, cfg Config) *saga
 	r := &sagaRig{nc: startNATS(t), store: newStoreFixture(t).store, inv: newInventory(t), jobStore: newJobsStore(t), dir: t.TempDir()}
 	log, rec := logkittest.New()
 	r.rec = rec
-	if cfg.StoreCopy != nil && cfg.Log == nil {
+	if (cfg.StoreCopy != nil || cfg.IdentityCopy != nil) && cfg.Log == nil {
 		cfg.Log = log
 	}
 	for id, role := range nodes {
@@ -139,11 +139,18 @@ func (r *sagaRig) run(t *testing.T, nodeID string) *jobs.Job {
 // copyResult is copy_store's recorded result, or nil when it has none.
 func (r *sagaRig) copyResult(t *testing.T, jobID string) map[string]any {
 	t.Helper()
+	return r.stepResultMap(t, jobID, "copy_store")
+}
+
+// stepResultMap is the named step's recorded result, or nil when it has
+// none.
+func (r *sagaRig) stepResultMap(t *testing.T, jobID, step string) map[string]any {
+	t.Helper()
 	steps, err := r.jobStore.ListSteps(context.Background(), jobID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw := stepResult(steps, "copy_store")
+	raw := stepResult(steps, step)
 	if raw == nil {
 		return nil
 	}
@@ -178,7 +185,7 @@ func TestUpdateWorkflow_CopyStoreBeforeInstall(t *testing.T) {
 			t.Errorf("copy_store = %+v, want Retries 0, not Irreversible, 20m", s)
 		}
 	}
-	want := []string{"validate", "precheck", "download", "copy_store", "install", "reboot", "wait_online_and_verify_slot", "health_check_and_commit"}
+	want := []string{"validate", "precheck", "download", "copy_store", "copy_identity", "install", "reboot", "wait_online_and_verify_slot", "health_check_and_commit"}
 	if !reflect.DeepEqual(names, want) {
 		t.Fatalf("steps %v, want %v", names, want)
 	}
@@ -198,7 +205,7 @@ func TestCopyStore_NoStoreSkips(t *testing.T) {
 	if r.installs.Load() != 1 || !strings.Contains(j.Error, installRefusedAtTheAgent) {
 		t.Errorf("installs %d, job error %q: the saga did not reach install", r.installs.Load(), j.Error)
 	}
-	if n := countLines(t, r.jobStore, j.ID, "nothing to copy"); n != 1 {
+	if n := countLines(t, r.jobStore, j.ID, "no secret store on this control plane; nothing to copy"); n != 1 {
 		t.Errorf("%d copy_store job line(s), want 1", n)
 	}
 }
@@ -368,7 +375,7 @@ func TestResumeSelfUpdates_AcrossTheChangedStepList(t *testing.T) {
 		t.Fatalf("after Recover the job is %+v, want still running (deferred)", j)
 	}
 	fakeAgentForSelfUpdate(t, nc, sagaSelf, proto.SlotB)
-	ResumeSelfUpdates(ctx, store, nil, jobStore, runner, nc, sagaSelf, nil)
+	ResumeSelfUpdates(ctx, store, nil, jobStore, runner, nc, sagaSelf, nil, slog.New(slog.DiscardHandler))
 	waitJobStatus(t, jobStore, jid, jobs.StatusSucceeded)
 	if row, _ := store.GetNodeUpdate(ctx, jid); row == nil || row.Status != NodeUpdateCommitted {
 		t.Errorf("row %+v, want committed", row)

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"log/slog"
 	"time"
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/inventory"
@@ -246,7 +247,9 @@ func probeHealth(ctx context.Context, nc *nats.Conn, nodeID, jobID string) (bool
 
 // selfUpdateWindow bounds a control plane's finish of its own update after
 // the reboot: the agent's reconnect, the verify, the health gate and the
-// secret store's readiness (geekdojo/geekdojo-brain#767) all share it.
+// secret store's readiness (geekdojo/geekdojo-brain#767) all share it
+// (timer-audit row L43). The identity service's wait does not: its bound is
+// identityStuckStartNet (geekdojo/geekdojo-brain#1008).
 const selfUpdateWindow = 5 * time.Minute
 
 // markBadBound bounds the mark-bad branch's own I/O (the mark-bad RPC, the
@@ -255,25 +258,49 @@ const selfUpdateWindow = 5 * time.Minute
 // handler is bounded by the same 10s (agent/internal/updater/handler.go).
 const markBadBound = 10 * time.Second
 
-// healthCheckAndCommit runs the post-reboot health check (diag.health, role-aware)
-// and, for a control plane updating itself, the secret store's readiness (sc,
-// nil for every other node). It then either sends mark-good and records
-// committed, retiring the store's pre-update copy once mark-good is accepted
-// (sc again), or takes the mark-bad branch. Returns the mark-good ack on
-// success. Shared by saga step 8 and the self-update reconciler.
-func healthCheckAndCommit(ctx context.Context, nc *nats.Conn, store *Store, inv *inventory.Store, sc *SelfStoreCheck, nodeID, bundleSHA, jobID string, lg logFn) (json.RawMessage, error) {
-	healthy, detail := probeHealth(ctx, nc, nodeID, jobID)
-	if healthy && sc != nil {
-		// Asked only once diag.health has passed: an unhealthy node is marked
-		// bad on its own detail, and the store's wait is not spent on it.
-		healthy, detail = sc.ready(ctx, nodeID, jobID)
+// healthCheckAndCommit runs the post-reboot health check (diag.health,
+// role-aware) on window, then, for a control plane updating itself, each of
+// its commit checks in list order (the secret store's, then the identity
+// service's; nil for every other node). It then either sends mark-good and
+// records committed, telling every check once mark-good is accepted (each
+// retires its pre-update copy), or takes the mark-bad branch with the first
+// failing verdict's sentence. When ctx is cancelled before a verdict it
+// returns ctx's error and does neither, so the next api start resumes the
+// job.
+// Returns the mark-good ack on success. Shared by saga step 8 and the
+// self-update reconciler.
+func healthCheckAndCommit(ctx, window context.Context, nc *nats.Conn, store *Store, inv *inventory.Store, checks []CommitCheck, nodeID, bundleSHA, jobID string, lg logFn) (json.RawMessage, error) {
+	healthy, detail := probeHealth(window, nc, nodeID, jobID)
+	if !healthy && errors.Is(ctx.Err(), context.Canceled) {
+		// The api is stopping: an unanswered diag.health says nothing about
+		// the node.
+		return nil, fmt.Errorf("the update's commit was not decided: %w", ctx.Err())
+	}
+	var pub publisher
+	if nc != nil {
+		pub = nc
+	}
+	note := noteFunc(ctx, store, pub, nodeID, bundleSHA, jobID, lg)
+	for _, c := range checks {
+		if !healthy {
+			// Asked only once diag.health and every check before it have
+			// passed: an unhealthy node is marked bad on its own detail.
+			break
+		}
+		ok, sentence, err := c.Pass(ctx, window, nodeID, jobID, note)
+		if err != nil {
+			return nil, fmt.Errorf("the update's commit was not decided: %w", err)
+		}
+		healthy, detail = ok, sentence
 	}
 	if !healthy {
 		return nil, markBadAndRecord(ctx, nc, store, inv, nodeID, bundleSHA, jobID, detail, lg)
 	}
 
 	good, _ := json.Marshal(proto.UpdateMarkGoodCmd{BundleID: bundleSHA})
-	gm, err := nc.RequestWithContext(ctx, proto.UpdateMarkGoodSubject(nodeID), good)
+	gctx, cancel := context.WithTimeout(ctx, markGoodBound)
+	gm, err := nc.RequestWithContext(gctx, proto.UpdateMarkGoodSubject(nodeID), good)
+	cancel()
 	if err != nil {
 		return nil, fmt.Errorf("mark-good rpc: %w", err)
 	}
@@ -282,11 +309,11 @@ func healthCheckAndCommit(ctx context.Context, nc *nats.Conn, store *Store, inv 
 	if !ack.OK {
 		return nil, fmt.Errorf("mark-good rejected: %s", ack.Detail)
 	}
-	if sc != nil {
-		// The update is committed: retire the store's pre-update copy
-		// (geekdojo/geekdojo-brain#873). Never before the ack, so a slot
-		// that is not committed keeps the copy its fallback restores.
-		sc.committed(ctx, jobID)
+	// The update is committed: every check retires what it kept for a
+	// fallback (geekdojo/geekdojo-brain#873, #1008). Never before the ack,
+	// so a slot that is not committed keeps the copies its fallback restores.
+	for _, c := range checks {
+		c.Committed(ctx, jobID)
 	}
 
 	row, _ := store.GetNodeUpdate(ctx, jobID)
@@ -468,9 +495,12 @@ func rebootDone(steps []*jobs.JobStep) bool {
 // agent to reconnect, then verifies the booted slot + health and commits or
 // records the rollback — closing the user-initiated job with no human step.
 //
-// sc is this api's secret-store check (geekdojo/geekdojo-brain#767), nil when
-// it runs no store: the commit then rests on diag.health alone.
-func ResumeSelfUpdates(ctx context.Context, store *Store, inv *inventory.Store, jobStore *jobs.Store, runner *jobs.Runner, nc *nats.Conn, selfNodeID string, sc *SelfStoreCheck) {
+// checks are this api's own commit checks (geekdojo/geekdojo-brain#767,
+// #1008), in the order they are asked; none when it runs neither a store nor
+// an identity service: the commit then rests on diag.health alone. A job the
+// previous release wrote, with no copy_identity step, resumes the same way.
+// logger is the api's structured logger, from the composition root.
+func ResumeSelfUpdates(ctx context.Context, store *Store, inv *inventory.Store, jobStore *jobs.Store, runner *jobs.Runner, nc *nats.Conn, selfNodeID string, checks []CommitCheck, logger *slog.Logger) {
 	if selfNodeID == "" {
 		return
 	}
@@ -500,7 +530,7 @@ func ResumeSelfUpdates(ctx context.Context, store *Store, inv *inventory.Store, 
 		priorBootID := priorPrecheckBootID(map[string]json.RawMessage{
 			"precheck": stepResult(steps, "precheck"),
 		})
-		go reconcileSelfUpdate(ctx, store, inv, runner, nc, sc, spec, j.ID, priorBootID)
+		go reconcileSelfUpdate(ctx, store, inv, runner, nc, checks, spec, j.ID, priorBootID, logger)
 	}
 }
 
@@ -515,7 +545,7 @@ func stepResult(steps []*jobs.JobStep, name string) json.RawMessage {
 	return nil
 }
 
-func reconcileSelfUpdate(ctx context.Context, store *Store, inv *inventory.Store, runner *jobs.Runner, nc *nats.Conn, sc *SelfStoreCheck, spec UpdateSpec, jobID, priorBootID string) {
+func reconcileSelfUpdate(ctx context.Context, store *Store, inv *inventory.Store, runner *jobs.Runner, nc *nats.Conn, checks []CommitCheck, spec UpdateSpec, jobID, priorBootID string, logger *slog.Logger) {
 	log.Printf("updater: resuming self-update %s after reboot", jobID)
 	wctx, cancel := context.WithTimeout(ctx, selfUpdateWindow)
 	defer cancel()
@@ -543,7 +573,17 @@ func reconcileSelfUpdate(ctx context.Context, store *Store, inv *inventory.Store
 	// somehow answered on the old boot is still caught.
 	log.Printf("updater: self-update %s verified (boot=%s version=%s degraded=%v)",
 		jobID, res.Boot, res.Version, res.Degraded())
-	if _, err := healthCheckAndCommit(wctx, nc, store, inv, sc, spec.NodeID, spec.BundleSHA256, jobID, nil); err != nil {
+	// The window bounds diag.health and the store's wait; the identity
+	// check's own bound is the D22 net, so the commit runs on ctx.
+	if _, err := healthCheckAndCommit(ctx, wctx, nc, store, inv, checks, spec.NodeID, spec.BundleSHA256, jobID, nil); err != nil {
+		if ctx.Err() != nil {
+			// The api is stopping: no verdict was reached, and the job stays
+			// running for the next api start to resume.
+			logger.LogAttrs(ctx, slog.LevelInfo, "self-update not decided before the api stopped; the next api start resumes it",
+				slog.String("component", "updater"), slog.String("event", "updater.self_update_undecided"),
+				slog.String("node_id", spec.NodeID), slog.String("job_id", jobID), slog.String("err", err.Error()))
+			return
+		}
 		runner.FinishDeferred(ctx, jobID, false, err.Error())
 		return
 	}

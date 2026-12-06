@@ -541,7 +541,7 @@ func main() {
 			// endpoint over the api's controlplane-CA HTTPS leaf; the same trust the
 			// updater's download client has. It presents the node's agent
 			// key, which the api's node listener admits it by.
-			stager := quiesce.New(rt, stagingRoot, quiesce.MarkerDir(stateDir), trustStore.ClientTLSConfig, agentCert)
+			stager := quiesce.New(rt, stagingRoot, quiesce.MarkerDir(stateDir), trustStore.ClientTLSConfig, agentCert, diskFree)
 			// The restore verb (#291 phase 2) stages beside each volume and
 			// records where, so a tree a dying process left is swept here —
 			// the previous contents a restore keeps aside are never touched.
@@ -740,7 +740,7 @@ func main() {
 		switch backendChoice {
 		case "rauc":
 			// Bundles are pulled from the api over its controlplane-CA HTTPS leaf.
-			rb, err := updater.NewRAUCBackend(updaterDir, trustStore.ClientTLSConfig)
+			rb, err := updater.NewRAUCBackend(updaterDir, trustStore.ClientTLSConfig, diskFree, logger)
 			if err != nil {
 				log.Fatalf("rasputin-agent: rauc backend: %v", err)
 			}
@@ -751,7 +751,7 @@ func main() {
 			if err != nil {
 				log.Fatalf("rasputin-agent: openwrt-ab boot media: %v", err)
 			}
-			ab, err := updater.NewOpenWrtABBackend(updaterDir, trustStore.ClientTLSConfig, media,
+			ab, err := updater.NewOpenWrtABBackend(updaterDir, trustStore.ClientTLSConfig, diskFree, media,
 				updater.UnixModuleLoader{}, updater.ProcFilesystems{}, logger)
 			if err != nil {
 				log.Fatalf("rasputin-agent: openwrt-ab backend: %v", err)

@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"strconv"
 	"strings"
 )
 
@@ -61,6 +62,24 @@ func Show(ctx context.Context, run func(ctx context.Context, name string, args .
 // is empty for a unit that never ran), and a non-empty ActiveState; anything
 // else is an error.
 func ParseUnits(out []byte, n int) ([]Unit, error) {
+	blocks, err := showBlocks(out, n, unitProps)
+	if err != nil {
+		return nil, err
+	}
+	units := make([]Unit, n)
+	for i, b := range blocks {
+		if b["ActiveState"] == "" {
+			return nil, fmt.Errorf("systemctl show printed an empty ActiveState for unit %d", i+1)
+		}
+		units[i] = Unit{ActiveState: b["ActiveState"], SubState: b["SubState"], InvocationID: b["InvocationID"]}
+	}
+	return units, nil
+}
+
+// showBlocks splits `systemctl show` output for n units into n blocks of
+// KEY=VALUE lines, separated by a blank line, in the order the units were
+// named, and requires every block to carry each of props.
+func showBlocks(out []byte, n int, props []string) ([]map[string]string, error) {
 	var blocks []map[string]string
 	cur := map[string]string{}
 	for i, line := range strings.Split(string(out), "\n") {
@@ -84,19 +103,83 @@ func ParseUnits(out []byte, n int) ([]Unit, error) {
 	if len(blocks) != n {
 		return nil, fmt.Errorf("systemctl show printed %d units, want %d", len(blocks), n)
 	}
-	units := make([]Unit, n)
 	for i, b := range blocks {
-		for _, p := range unitProps {
+		for _, p := range props {
 			if _, ok := b[p]; !ok {
 				return nil, fmt.Errorf("systemctl show printed no %s for unit %d", p, i+1)
 			}
 		}
-		if b["ActiveState"] == "" {
-			return nil, fmt.Errorf("systemctl show printed an empty ActiveState for unit %d", i+1)
-		}
-		units[i] = Unit{ActiveState: b["ActiveState"], SubState: b["SubState"], InvocationID: b["InvocationID"]}
 	}
-	return units, nil
+	return blocks, nil
+}
+
+// Exit is one unit's record of how its runs ended, as ShowExits reads it
+// (geekdojo/geekdojo-brain#1008). NRestarts counts the automatic restarts
+// Restart= made since the unit was last started explicitly, which at boot
+// means since boot; it survives the 100 ms restart a state sample misses.
+// Result is how the current run is going, or how the last one ended
+// ("success" when it did not fail). It does not survive a restart: systemd
+// sets it back to "success" on every start, the automatic one included, so a
+// failed run's Result is read only between that run's end and the restart.
+type Exit struct {
+	NRestarts int
+	Result    string
+}
+
+// exitProps are the properties ShowExits asks for, in one call.
+var exitProps = []string{"NRestarts", "Result"}
+
+// ShowExits reads units' exit records with one
+// `systemctl show --property=NRestarts,Result <units...>`, in the order the
+// units are named. A missing property, an NRestarts that is not a count, an
+// empty Result or the wrong number of units is an error, never a zero Exit:
+// a reading that says nothing is not a clean one.
+func ShowExits(ctx context.Context, run func(ctx context.Context, name string, args ...string) ([]byte, error),
+	units ...string) ([]Exit, error) {
+	if len(units) == 0 {
+		return nil, errors.New("sysunit: no unit named")
+	}
+	out, err := run(ctx, "systemctl", append([]string{"show", "--property=" + strings.Join(exitProps, ",")}, units...)...)
+	if err != nil {
+		return nil, fmt.Errorf("reading the exits of %s: %w", strings.Join(units, " and "), err)
+	}
+	blocks, err := showBlocks(out, len(units), exitProps)
+	if err != nil {
+		return nil, err
+	}
+	exits := make([]Exit, len(units))
+	for i, b := range blocks {
+		n, err := strconv.Atoi(b["NRestarts"])
+		if err != nil || n < 0 {
+			return nil, fmt.Errorf("systemctl show printed NRestarts %q for unit %d, which is not a count", b["NRestarts"], i+1)
+		}
+		if b["Result"] == "" {
+			return nil, fmt.Errorf("systemctl show printed an empty Result for unit %d", i+1)
+		}
+		exits[i] = Exit{NRestarts: n, Result: b["Result"]}
+	}
+	return exits, nil
+}
+
+// IsActive reports whether unit is active or still starting, with one
+// `systemctl is-active <unit>`. systemctl exits non-zero for every other
+// state, so its printed state is read first; a failure that printed no known
+// state is an error. It moved here from the composition root's identity
+// units (geekdojo/geekdojo-brain#1008), so the identity copy's ready wait
+// reads the unit through the same code.
+func IsActive(ctx context.Context, run func(ctx context.Context, name string, args ...string) ([]byte, error),
+	unit string) (bool, error) {
+	out, err := run(ctx, "systemctl", "is-active", unit)
+	switch strings.TrimSpace(string(out)) {
+	case "active", "activating", "reloading":
+		return true, nil
+	case "inactive", "failed", "deactivating":
+		return false, nil
+	}
+	if err == nil {
+		err = errors.New("an unknown state")
+	}
+	return false, fmt.Errorf("reading whether %s is active: %w", unit, err)
 }
 
 // ActiveUnits lists the service units matching pattern that are active now,

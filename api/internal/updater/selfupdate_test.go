@@ -3,6 +3,7 @@ package updater
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"testing"
 	"time"
 
@@ -131,7 +132,7 @@ func TestResumeSelfUpdates_CommitsOnNewSlot(t *testing.T) {
 	seedSelfUpdateJob(t, jobStore, store, jid, self, sha)
 	fakeAgentForSelfUpdate(t, nc, self, proto.SlotB) // booted the NEW slot
 
-	ResumeSelfUpdates(ctx, store, nil, jobStore, runner, nc, self, nil)
+	ResumeSelfUpdates(ctx, store, nil, jobStore, runner, nc, self, nil, slog.New(slog.DiscardHandler))
 
 	waitJobStatus(t, jobStore, jid, jobs.StatusSucceeded)
 	row, _ := store.GetNodeUpdate(ctx, jid)
@@ -153,7 +154,7 @@ func TestReconcileSelfUpdate_RollbackOnOldSlot(t *testing.T) {
 	seedSelfUpdateJob(t, jobStore, store, jid, self, sha)
 	fakeAgentForSelfUpdate(t, nc, self, proto.SlotA) // came up on the OLD slot
 
-	reconcileSelfUpdate(ctx, store, nil, runner, nc, nil, UpdateSpec{NodeID: self, BundleSHA256: sha}, jid, "")
+	reconcileSelfUpdate(ctx, store, nil, runner, nc, nil, UpdateSpec{NodeID: self, BundleSHA256: sha}, jid, "", slog.New(slog.DiscardHandler))
 
 	waitJobStatus(t, jobStore, jid, jobs.StatusFailed)
 	row, _ := store.GetNodeUpdate(ctx, jid)

@@ -305,19 +305,19 @@ func TestNewOpenWrtABBackend_RefusesEachNilCollaborator(t *testing.T) {
 		call func() (*OpenWrtABBackend, error)
 	}{
 		{"trust", func() (*OpenWrtABBackend, error) {
-			return NewOpenWrtABBackend(t.TempDir(), nil, media, mods, fsl, logger)
+			return NewOpenWrtABBackend(t.TempDir(), nil, plentyFree, media, mods, fsl, logger)
 		}},
 		{"media", func() (*OpenWrtABBackend, error) {
-			return NewOpenWrtABBackend(t.TempDir(), trustNoTLS, nil, mods, fsl, logger)
+			return NewOpenWrtABBackend(t.TempDir(), trustNoTLS, plentyFree, nil, mods, fsl, logger)
 		}},
 		{"mods", func() (*OpenWrtABBackend, error) {
-			return NewOpenWrtABBackend(t.TempDir(), trustNoTLS, media, nil, fsl, logger)
+			return NewOpenWrtABBackend(t.TempDir(), trustNoTLS, plentyFree, media, nil, fsl, logger)
 		}},
 		{"fs", func() (*OpenWrtABBackend, error) {
-			return NewOpenWrtABBackend(t.TempDir(), trustNoTLS, media, mods, nil, logger)
+			return NewOpenWrtABBackend(t.TempDir(), trustNoTLS, plentyFree, media, mods, nil, logger)
 		}},
 		{"logger", func() (*OpenWrtABBackend, error) {
-			return NewOpenWrtABBackend(t.TempDir(), trustNoTLS, media, mods, fsl, nil)
+			return NewOpenWrtABBackend(t.TempDir(), trustNoTLS, plentyFree, media, mods, fsl, nil)
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -326,7 +326,7 @@ func TestNewOpenWrtABBackend_RefusesEachNilCollaborator(t *testing.T) {
 			}
 		})
 	}
-	if b, err := NewOpenWrtABBackend(t.TempDir(), trustNoTLS, media, mods, fsl, logger); b == nil || err != nil {
+	if b, err := NewOpenWrtABBackend(t.TempDir(), trustNoTLS, plentyFree, media, mods, fsl, logger); b == nil || err != nil {
 		t.Errorf("all collaborators: got (%v, %v), want a backend", b, err)
 	}
 	if r, err := NewOpenWrtSlotRepairer(media, mods, fsl, nil); r != nil || err == nil {
