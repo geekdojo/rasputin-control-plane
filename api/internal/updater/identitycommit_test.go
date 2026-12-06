@@ -210,7 +210,8 @@ func realCopies(t *testing.T, log *slog.Logger) (storeCopy, identityCopy *storag
 		t.Fatal(err)
 	}
 	identityCopy, err = storage.NewIdentityPreUpdateCopier(storage.IdentityPreUpdateDeps{Source: idleIdentitySource{}, Lock: idleUpdateLock{},
-		DataDir: t.TempDir(), CopyPath: identityPath, Free: storage.FreeBytes, Log: log})
+		DataDir: t.TempDir(), CopyPath: identityPath, AsidePath: filepath.Join(filepath.Dir(identityPath), "identity-rolled-back.tar"),
+		Free: storage.FreeBytes, Log: log})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -459,7 +460,8 @@ func TestResumeSelfUpdates_PreviousReleaseJobCommitsThroughTheIdentityCheck(t *t
 	agent := startSelfAgent(t, nc, self, true, markBadAccepts, false)
 	log, rec := logkittest.New()
 	identityCopy, err := storage.NewIdentityPreUpdateCopier(storage.IdentityPreUpdateDeps{Source: idleIdentitySource{}, Lock: idleUpdateLock{},
-		DataDir: t.TempDir(), CopyPath: filepath.Join(t.TempDir(), "identity-preupdate.tar"), Free: storage.FreeBytes, Log: log})
+		DataDir: t.TempDir(), CopyPath: filepath.Join(t.TempDir(), "identity-preupdate.tar"),
+		AsidePath: filepath.Join(t.TempDir(), "identity-rolled-back.tar"), Free: storage.FreeBytes, Log: log})
 	if err != nil {
 		t.Fatal(err)
 	}

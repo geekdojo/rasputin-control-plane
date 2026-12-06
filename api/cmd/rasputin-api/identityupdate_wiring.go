@@ -22,7 +22,8 @@ import (
 // The identity service's part of an OS update of its host
 // (geekdojo/geekdojo-brain#1008): the copy of its data before install
 // (copy_identity), and its gate on the update's commit, which retires that
-// copy once the update commits. Both exist under keycloak only; under off
+// copy, and the set-aside copy a fallback left (#1009), once the update
+// commits. Both exist under keycloak only; under off
 // and mock there is no identity data to copy, copy_identity skips, and the
 // commit does not wait for an identity service.
 
@@ -33,6 +34,10 @@ const (
 	// identityPreUpdateCopy is the copy's file under the data dir, which the
 	// OS's at-rest inventory lists as root's, 0600.
 	identityPreUpdateCopy = "identity-preupdate.tar"
+	// identityRolledBack is where the OS's identity rollback gate sets the
+	// live data aside when it puts the copy back after a fallback
+	// (geekdojo/geekdojo-brain#1009); the commit retires it with the copy.
+	identityRolledBack = "identity-rolled-back.tar"
 )
 
 // identityUpdateDeps is what the wiring takes from main.
@@ -85,7 +90,8 @@ func identityUpdateWiring(d identityUpdateDeps) (identityUpdate, error) {
 	}
 	copier, err := storage.NewIdentityPreUpdateCopier(storage.IdentityPreUpdateDeps{
 		Source: control, Lock: lock, DataDir: filepath.Join(d.dataDir, identityDBDataDir),
-		CopyPath: filepath.Join(d.dataDir, identityPreUpdateCopy), Free: storage.FreeBytes, Log: d.log,
+		CopyPath: filepath.Join(d.dataDir, identityPreUpdateCopy), AsidePath: filepath.Join(d.dataDir, identityRolledBack),
+		Free: storage.FreeBytes, Log: d.log,
 	})
 	if err != nil {
 		return identityUpdate{}, fmt.Errorf("identity update: %w", err)

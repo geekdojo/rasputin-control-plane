@@ -445,6 +445,43 @@ func TestPreUpdateCopier_RetireCopyRemoveFails(t *testing.T) {
 	}
 }
 
+// TC-1009-24: the store's copier, built with no set-aside path, retires
+// only its own copy at a store commit: the identity set-aside copy beside it
+// is byte-unchanged and no identity.aside_retire line is written.
+func TestPreUpdateCopier_StoreRetireLeavesIdentityAside(t *testing.T) {
+	r := newCopierRig(t)
+	aside := filepath.Join(filepath.Dir(r.copyPath), "identity-rolled-back.tar")
+	want := []byte("the identity set-aside copy")
+	if err := os.WriteFile(aside, want, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Stat(aside)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.c.RetireCopy(context.Background(), "job-1"); err != nil {
+		t.Fatalf("RetireCopy: %v", err)
+	}
+	if _, err := os.Stat(r.copyPath); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the store's copy is still there: %v", err)
+	}
+	if recs := retireRecords(r, "retired"); len(recs) != 1 {
+		t.Fatalf("%d retired record(s), want the store's one: %s", len(recs), r.rec.Text())
+	}
+	b, err := os.ReadFile(aside)
+	if err != nil || !bytes.Equal(b, want) {
+		t.Fatalf("the set-aside copy changed: %q, %v", b, err)
+	}
+	if after, err := os.Stat(aside); err != nil || after.Mode() != before.Mode() || !after.ModTime().Equal(before.ModTime()) {
+		t.Errorf("the set-aside copy's stat changed: %v, %v", after, err)
+	}
+	for _, rc := range r.rec.Records() {
+		if e, _ := logkittest.Attr(rc, "event"); e == "identity.aside_retire" {
+			t.Errorf("the store's commit logged %q", rc.Message)
+		}
+	}
+}
+
 // TC-873-04: retiring the copy leaves every sibling in its directory (the
 // version marker, the rolled-back copy, a staged part) byte-identical.
 func TestPreUpdateCopier_RetireCopyTouchesOnlyTheCopy(t *testing.T) {

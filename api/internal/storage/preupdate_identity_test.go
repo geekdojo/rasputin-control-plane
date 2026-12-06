@@ -104,18 +104,19 @@ func (l *orderLock) AcquireForUpdate(ctx context.Context, jobID string) error {
 func (l *orderLock) Release(string) { l.rig.record("lock-release") }
 
 type identityRig struct {
-	mu       sync.Mutex
-	order    []string
-	src      *fakeIdentity
-	lock     *orderLock
-	free     uint64
-	freeErr  error
-	c        *PreUpdateCopier
-	rec      *logkittest.Recorder
-	dataDir  string
-	copyPath string
-	previous []byte
-	lines    []string
+	mu        sync.Mutex
+	order     []string
+	src       *fakeIdentity
+	lock      *orderLock
+	free      uint64
+	freeErr   error
+	c         *PreUpdateCopier
+	rec       *logkittest.Recorder
+	dataDir   string
+	copyPath  string
+	asidePath string
+	previous  []byte
+	lines     []string
 }
 
 func (r *identityRig) record(s string) {
@@ -160,10 +161,12 @@ func newIdentityRig(t *testing.T) *identityRig {
 		t.Fatal(err)
 	}
 	log, rec := logkittest.New()
-	r := &identityRig{rec: rec, dataDir: data, copyPath: copyPath, previous: previous, free: 1 << 50}
+	asidePath := filepath.Join(root, "identity-rolled-back.tar")
+	r := &identityRig{rec: rec, dataDir: data, copyPath: copyPath, asidePath: asidePath, previous: previous, free: 1 << 50}
 	r.src = &fakeIdentity{rig: r, version: "26.8.2"}
 	r.lock = &orderLock{rig: r}
-	c, err := NewIdentityPreUpdateCopier(IdentityPreUpdateDeps{Source: r.src, Lock: r.lock, DataDir: data, CopyPath: copyPath, Free: r.freeSpace, Log: log})
+	c, err := NewIdentityPreUpdateCopier(IdentityPreUpdateDeps{Source: r.src, Lock: r.lock, DataDir: data, CopyPath: copyPath,
+		AsidePath: asidePath, Free: r.freeSpace, Log: log})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -495,7 +498,7 @@ func TestIdentityPreUpdateCopier_Retire(t *testing.T) {
 	if _, err := os.Stat(r.copyPath); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("the copy is still there: %v", err)
 	}
-	if recs := r.rec.AtLevel(slog.LevelInfo); len(recs) != 1 {
+	if recs := copyRetireRecords(r, slog.LevelInfo); len(recs) != 1 {
 		t.Fatalf("%d INFO record(s), want 1", len(recs))
 	} else {
 		attrs(t, recs[0], map[string]string{"outcome": "retired", "job_id": "job-9"})
@@ -508,7 +511,7 @@ func TestIdentityPreUpdateCopier_Retire(t *testing.T) {
 	if err := r.c.RetireCopy(context.Background(), "job-9"); err != nil {
 		t.Fatalf("absent: %v", err)
 	}
-	if recs := r.rec.AtLevel(slog.LevelInfo); len(recs) != 1 {
+	if recs := copyRetireRecords(r, slog.LevelInfo); len(recs) != 1 {
 		t.Fatalf("absent: %d INFO record(s), want 1", len(recs))
 	} else {
 		attrs(t, recs[0], map[string]string{"outcome": "absent", "job_id": "job-9"})
@@ -532,18 +535,153 @@ func TestIdentityPreUpdateCopier_Retire(t *testing.T) {
 	}
 }
 
+// copyRetireRecords are the copy's own retirement records at level, without
+// the set-aside copy's.
+func copyRetireRecords(r *identityRig, level slog.Level) []slog.Record {
+	var out []slog.Record
+	for _, rc := range r.rec.AtLevel(level) {
+		if e, _ := logkittest.Attr(rc, "event"); e == "identity.preupdate_copy" {
+			out = append(out, rc)
+		}
+	}
+	return out
+}
+
+// asideRetireRecords are the set-aside copy's retirement records.
+func asideRetireRecords(rec *logkittest.Recorder) []slog.Record {
+	var out []slog.Record
+	for _, rc := range rec.Records() {
+		if e, _ := logkittest.Attr(rc, "event"); e == "identity.aside_retire" {
+			out = append(out, rc)
+		}
+	}
+	return out
+}
+
+// assertAsideRecord checks one set-aside retirement record's level and
+// fields.
+func assertAsideRecord(t *testing.T, recs []slog.Record, level slog.Level, want map[string]string) {
+	t.Helper()
+	if len(recs) != 1 {
+		t.Fatalf("%d identity.aside_retire record(s), want 1", len(recs))
+	}
+	if recs[0].Level != level {
+		t.Errorf("level %v, want %v", recs[0].Level, level)
+	}
+	want["component"], want["cause"], want["job_id"] = "identity", "commit", "job-9"
+	for k, w := range want {
+		if v, _ := logkittest.Attr(recs[0], k); v != w {
+			t.Errorf("%s = %q, want %q", k, v, w)
+		}
+	}
+}
+
+// TC-1009-23: the commit retires the copy, then the set-aside copy, and
+// syncs the directory: both files are gone and the set-aside copy's line is
+// INFO retired with cause=commit. An absent set-aside copy is retired and
+// logged absent. A failed remove, or a failed directory sync, logs ERROR
+// retire_failed with its stage and cause and returns the error, and the copy
+// is still retired.
+func TestIdentityPreUpdateCopier_RetireAside(t *testing.T) {
+	r := newIdentityRig(t)
+	if err := os.WriteFile(r.asidePath, []byte("the set-aside data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.c.RetireCopy(context.Background(), "job-9"); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{r.copyPath, r.asidePath} {
+		if _, err := os.Stat(p); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s is still there: %v", p, err)
+		}
+	}
+	assertAsideRecord(t, asideRetireRecords(r.rec), slog.LevelInfo, map[string]string{"outcome": "retired"})
+
+	t.Run("absent", func(t *testing.T) {
+		r := newIdentityRig(t)
+		if err := r.c.RetireCopy(context.Background(), "job-9"); err != nil {
+			t.Fatalf("RetireCopy = %v, want nil", err)
+		}
+		if _, err := os.Stat(r.copyPath); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("the copy is still there: %v", err)
+		}
+		assertAsideRecord(t, asideRetireRecords(r.rec), slog.LevelInfo, map[string]string{"outcome": "absent"})
+		if n := len(r.rec.AtLevel(slog.LevelError)); n != 0 {
+			t.Errorf("%d ERROR record(s), want none", n)
+		}
+	})
+
+	t.Run("remove fails", func(t *testing.T) {
+		r := newIdentityRig(t)
+		mustMkdirAll(t, filepath.Join(r.asidePath, "member"))
+		err := r.c.RetireCopy(context.Background(), "job-9")
+		if err == nil {
+			t.Fatal("RetireCopy = nil, want the removal's error")
+		}
+		if _, serr := os.Stat(filepath.Join(r.asidePath, "member")); serr != nil {
+			t.Errorf("the set-aside path lost its contents: %v", serr)
+		}
+		if _, serr := os.Stat(r.copyPath); !errors.Is(serr, fs.ErrNotExist) {
+			t.Errorf("the copy is still there: %v", serr)
+		}
+		recs := asideRetireRecords(r.rec)
+		assertAsideRecord(t, recs, slog.LevelError, map[string]string{"outcome": "retire_failed", "stage": "remove"})
+		if e, _ := logkittest.Attr(recs[0], "err"); e == "" || !strings.Contains(err.Error(), e) {
+			t.Errorf("err attr %q is not the returned error %q", e, err)
+		}
+	})
+
+	t.Run("sync fails", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root opens a directory without read permission")
+		}
+		r := newIdentityRig(t)
+		// The set-aside copy in its own directory that can be written but
+		// not opened: the removal succeeds and the directory's sync fails.
+		dir := filepath.Join(t.TempDir(), "aside")
+		mustMkdirAll(t, dir)
+		aside := filepath.Join(dir, "identity-rolled-back.tar")
+		if err := os.WriteFile(aside, []byte("the set-aside data"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(dir, 0o300); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+		log, rec := logkittest.New()
+		c, err := NewIdentityPreUpdateCopier(IdentityPreUpdateDeps{Source: r.src, Lock: r.lock, DataDir: r.dataDir,
+			CopyPath: r.copyPath, AsidePath: aside, Free: r.freeSpace, Log: log})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.RetireCopy(context.Background(), "job-9"); err == nil {
+			t.Fatal("RetireCopy = nil, want the sync's error")
+		}
+		if _, serr := os.Stat(r.copyPath); !errors.Is(serr, fs.ErrNotExist) {
+			t.Errorf("the copy is still there: %v", serr)
+		}
+		recs := asideRetireRecords(rec)
+		assertAsideRecord(t, recs, slog.LevelError, map[string]string{"outcome": "retire_failed", "stage": "sync"})
+		if e, _ := logkittest.Attr(recs[0], "err"); e == "" {
+			t.Error("the ERROR record has no err")
+		}
+	})
+}
+
 // NewIdentityPreUpdateCopier refuses each nil or empty collaborator.
 func TestNewIdentityPreUpdateCopier_Refuses(t *testing.T) {
 	log, _ := logkittest.New()
 	r := &identityRig{}
-	full := IdentityPreUpdateDeps{Source: &fakeIdentity{rig: r}, Lock: &orderLock{rig: r}, DataDir: "/d", CopyPath: "/c.tar", Free: FreeBytes, Log: log}
+	full := IdentityPreUpdateDeps{Source: &fakeIdentity{rig: r}, Lock: &orderLock{rig: r}, DataDir: "/d", CopyPath: "/c.tar", AsidePath: "/a.tar", Free: FreeBytes, Log: log}
 	for name, clear := range map[string]func(*IdentityPreUpdateDeps){
 		"Source":   func(d *IdentityPreUpdateDeps) { d.Source = nil },
 		"Lock":     func(d *IdentityPreUpdateDeps) { d.Lock = nil },
 		"DataDir":  func(d *IdentityPreUpdateDeps) { d.DataDir = "" },
 		"CopyPath": func(d *IdentityPreUpdateDeps) { d.CopyPath = " " },
 		"Free":     func(d *IdentityPreUpdateDeps) { d.Free = nil },
-		"Log":      func(d *IdentityPreUpdateDeps) { d.Log = nil },
+		// TC-1009-23: the identity copier needs its set-aside copy's path.
+		"AsidePath": func(d *IdentityPreUpdateDeps) { d.AsidePath = " " },
+		"Log":       func(d *IdentityPreUpdateDeps) { d.Log = nil },
 	} {
 		d := full
 		clear(&d)

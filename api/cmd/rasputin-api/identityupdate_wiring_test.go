@@ -48,6 +48,7 @@ func execNever(context.Context, string, ...string) ([]byte, error) {
 // exist, the copy is <dataDir>/identity-preupdate.tar (the check's commit
 // retires exactly that file), and PostgreSQL's data directory is
 // <dataDir>/identity-db/data. Under off and mock there is neither.
+// TC-1009-25 extends it to the set-aside copy.
 func TestIdentityUpdateWiring(t *testing.T) {
 	dataDir := t.TempDir()
 	w, err := identityUpdateFor(t, identityModeKeycloak, dataDir)
@@ -60,15 +61,25 @@ func TestIdentityUpdateWiring(t *testing.T) {
 	if identityDBDataDir != "identity-db/data" {
 		t.Errorf("identityDBDataDir = %q, want keycloak-db.service's identity-db/data", identityDBDataDir)
 	}
+	// TC-1009-25: the identity commit check's retirer is the copier, whose
+	// set-aside copy is <dataDir>/identity-rolled-back.tar, so the commit
+	// retires both files.
 	copyPath := filepath.Join(dataDir, "identity-preupdate.tar")
-	if err := os.WriteFile(copyPath, []byte("copy"), 0o600); err != nil {
-		t.Fatal(err)
+	asidePath := filepath.Join(dataDir, "identity-rolled-back.tar")
+	for _, p := range []string{copyPath, asidePath} {
+		if err := os.WriteFile(p, []byte("copy"), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	w.check.Committed(t.Context(), "j1")
-	if _, err := os.Stat(copyPath); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("after the commit the copy at %s: %v, want it retired", copyPath, err)
+	for _, p := range []string{copyPath, asidePath} {
+		if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("after the commit %s: %v, want it retired", p, err)
+		}
 	}
 
+	// TC-1009-25: under any other backend no identity copier is built, so
+	// nothing retires the set-aside copy.
 	for _, mode := range []string{"", identityModeMock} {
 		w, err := identityUpdateFor(t, mode, dataDir)
 		if err != nil || w.copier != nil || w.check != nil {
