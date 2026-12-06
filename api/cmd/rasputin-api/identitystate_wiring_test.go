@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +14,8 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/geekdojo/rasputin-control-plane/api/internal/auth"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/blankmarker"
 	idclient "github.com/geekdojo/rasputin-control-plane/api/internal/identity/client"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/jobs"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/osoutcome"
@@ -112,15 +115,58 @@ func identityDeps(t *testing.T, mode string, c *identityCounts) identityStateDep
 			c.mu.Unlock()
 			return nil, errors.New("systemctl: not found")
 		},
-		fsys:     countedFS{c: c, inner: fstest.MapFS{}},
-		remove:   func(string) error { return errors.New("nothing to remove") },
-		free:     func(string) (uint64, error) { return 1 << 40, nil },
-		dataDir:  t.TempDir(),
-		restores: noRestores{},
-		features: func(context.Context, string) (bool, error) { return false, nil },
-		now:      time.Now,
-		log:      log,
+		fsys:        countedFS{c: c, inner: fstest.MapFS{}},
+		remove:      func(string) error { return errors.New("nothing to remove") },
+		free:        func(string) (uint64, error) { return 1 << 40, nil },
+		dataDir:     t.TempDir(),
+		restores:    noRestores{},
+		features:    func(context.Context, string) (bool, error) { return false, nil },
+		session:     testSession(t, &countedIdentity{}),
+		firstAdmins: testFirstAdmins(t, filepath.Join(t.TempDir(), "rasputin.db")),
+		blankMarker: testBlankMarker(t, openSetupStore(t), func() (string, error) { return "boot-1", nil }),
+		now:         time.Now,
+		log:         log,
 	}
+}
+
+// testSession is an Admin API session over login and admin.
+func testSession(t *testing.T, ident interface {
+	idclient.TokenSource
+	idclient.AdminCaller
+}) *idclient.Session {
+	t.Helper()
+	sess, err := idclient.NewSession(idclient.SessionConfig{Login: ident, Admin: ident, Realm: identityRealm,
+		ClientID: identityAdminClient, Log: slog.New(slog.DiscardHandler)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sess
+}
+
+// testFirstAdmins is the first-administrator store over the database at path.
+func testFirstAdmins(t *testing.T, path string) *auth.FirstAdmins {
+	t.Helper()
+	st, err := auth.OpenStore(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	f, err := auth.NewFirstAdmins(st, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+// testBlankMarker is the blank-identity marker over settings, at the boot
+// bootID reads.
+func testBlankMarker(t *testing.T, settings blankmarker.Settings, bootID func() (string, error)) *blankmarker.Marker {
+	t.Helper()
+	m, err := blankmarker.New(blankmarker.Deps{Settings: settings, BootID: bootID, Log: slog.New(slog.DiscardHandler)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
 }
 
 // fakeRegistry records the workflows registered.

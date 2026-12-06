@@ -281,12 +281,6 @@ func TestFirstAdmins_TC1167_13(t *testing.T) {
 	if err := f.store.db.QueryRow(`SELECT given_at FROM first_admin`).Scan(&givenAt); err != nil || givenAt != f.clock.Now().UnixMilli() {
 		t.Errorf("given_at %d, want the clock's %d (%v)", givenAt, f.clock.Now().UnixMilli(), err)
 	}
-	if err := f.admins.ClearFirstAdminGiven(f.ctx, "a"); err != nil {
-		t.Fatal(err)
-	}
-	if row, _ := f.given(t); row.Given {
-		t.Error("ClearFirstAdminGiven left the fact")
-	}
 	for _, sub := range []string{""} {
 		if f.admins.RecordFirstAdmin(f.ctx, sub) == nil || f.admins.MarkFirstAdminGiven(f.ctx, sub) == nil {
 			t.Error("an empty account id was accepted")

@@ -146,10 +146,10 @@ describe('/repair', () => {
   });
 });
 
-// TC-321-51: the reset and the move on /repair (geekdojo/geekdojo-brain#321 PR 2).
-describe('TC-321-51 /repair renders the reset and the move', () => {
+// TC-321-51: the reset on /repair (geekdojo/geekdojo-brain#321 PR 2; the
+// move's re-run is retired by geekdojo/geekdojo-brain#1010).
+describe('TC-321-51 /repair renders the reset', () => {
   const RESET_SENTENCE = "This resets alice's sign-in: … This is recorded and raises an alert.";
-  const MOVE_SENTENCE = 'This brings back the 3 accounts this cluster had before its sign-in update, with no passwords: …';
   const withActions = (actions: RepairState['actions']): RepairState => ({ ...STATE, actions });
   const RESET = {
     id: 'reset',
@@ -161,7 +161,6 @@ describe('TC-321-51 /repair renders the reset and the move', () => {
       { id: 'sub-dora', name: 'dora' },
     ],
   };
-  const MOVE = { id: 'move', kind: 'identity.move', label: 'BRING BACK THE ACCOUNTS FROM BEFORE THE UPDATE…', enabled: true };
 
   test('each target has a reset; its 409 opens the panel; CONFIRM posts the token and the password, and empties the field', async () => {
     let refuse = true;
@@ -221,32 +220,11 @@ describe('TC-321-51 /repair renders the reset and the move', () => {
     assert.ok((r.container.textContent ?? '').includes(reason));
   });
 
-  test('the move shows its 409 sentence and CONFIRM posts the token', async () => {
-    const f = stubFetch(({ method, url, body }) => {
-      if (url.endsWith('/api/repair/state')) return json(200, withActions([STATE.actions[0], MOVE]));
-      if (method === 'POST' && url.endsWith('/api/repair/move')) {
-        const b = JSON.parse(body ?? '{}');
-        if (!b.stateToken) return json(409, { error: MOVE_SENTENCE, code: 'repair_confirm', correlationId: 'c', stateToken: 'M1', accounts: 3 });
-        return json(202, { id: 'J3' });
-      }
-      return undefined;
-    });
-    cleanups.push(f.restore);
-    const r = await render(<RepairPage />);
-    cleanups.push(r.unmount);
-    await click(button(r.container, MOVE.label));
-    assert.ok((r.container.textContent ?? '').includes(MOVE_SENTENCE));
-    assert.equal(r.container.querySelector('#repair-temp-password'), null, 'the move takes no password');
-    await click(button(r.container, 'CONFIRM'));
-    assert.deepEqual(JSON.parse(f.calls.filter((c) => c.method === 'POST').at(-1)?.body ?? '{}'), { stateToken: 'M1' });
-  });
-
-  test('neither renders when the state does not list it', async () => {
+  test('the reset does not render when the state does not list it', async () => {
     const f = stubFetch(({ url }) => (url.endsWith('/api/repair/state') ? json(200, STATE) : undefined));
     cleanups.push(f.restore);
     const r = await render(<RepairPage />);
     cleanups.push(r.unmount);
     assert.throws(() => button(r.container, RESET.label));
-    assert.throws(() => button(r.container, MOVE.label));
   });
 });

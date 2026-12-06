@@ -107,6 +107,11 @@ type Deps struct {
 	// geekdojo/geekdojo-brain#981). true is a mismatch; an error is a check
 	// that could not finish.
 	Features func(ctx context.Context, kcInvocation string) (bool, error)
+	// RealmReplaced reports whether the otherwise ready service's realm is
+	// not the one this cluster armed, for Keycloak's run kcInvocation
+	// (blankmarker.Guard.RealmReplaced, geekdojo/geekdojo-brain#1010). true
+	// is Blank; an error is RealmUnchecked, never cached.
+	RealmReplaced func(ctx context.Context, kcInvocation string) (bool, error)
 	// BecameReady is called once on each reading that finds the service in
 	// a state that serves (one that does not Block: ready, apps-paused or
 	// history-behind) after a state that blocks, or on the first reading
@@ -150,8 +155,8 @@ type Monitor struct {
 	dbInvocation string
 	holds        map[*hold]struct{}
 	// The once-per-outage WARN flags.
-	unitsUnread, exitsUnread, markerUnread, versionUnwritten, rollbackUnread, startHoldUnread, featuresUnread bool
-	factUnread                                                                                                map[string]bool
+	unitsUnread, exitsUnread, markerUnread, versionUnwritten, rollbackUnread, startHoldUnread, featuresUnread, realmUnread bool
+	factUnread                                                                                                             map[string]bool
 }
 
 // hold is one Quiesce call that has not been released.
@@ -192,6 +197,8 @@ func New(d Deps) (*Monitor, error) {
 		missing = "HistoryBehind"
 	case d.Features == nil:
 		missing = "Features"
+	case d.RealmReplaced == nil:
+		missing = "RealmReplaced"
 	case d.Now == nil:
 		missing = "Now"
 	case d.Log == nil:
@@ -229,8 +236,9 @@ func (m *Monitor) Ready(ctx context.Context) error {
 }
 
 // ServiceReadiness is the Monitor's readiness of the service alone: the two
-// features states read as ready, so a features check that cannot finish
-// (the api's own admin login refused, for one) never blocks what repairs it.
+// features states and RealmUnchecked read as ready, so a check that cannot
+// finish (the api's own admin login refused, for one) never blocks what
+// repairs it.
 // Every other blocking state still refuses.
 type ServiceReadiness struct{ m *Monitor }
 
@@ -238,15 +246,15 @@ type ServiceReadiness struct{ m *Monitor }
 // reads (geekdojo/geekdojo-brain#981).
 func (m *Monitor) ServiceOnly() ServiceReadiness { return ServiceReadiness{m: m} }
 
-// Ready is Monitor.Ready with FeaturesMismatch and FeaturesUnchecked read as
-// ready.
+// Ready is Monitor.Ready with FeaturesMismatch, FeaturesUnchecked and
+// RealmUnchecked read as ready.
 func (s ServiceReadiness) Ready(ctx context.Context) error {
 	r, err := s.m.read(ctx)
 	if err != nil {
 		return err
 	}
 	switch r.state {
-	case FeaturesMismatch, FeaturesUnchecked:
+	case FeaturesMismatch, FeaturesUnchecked, RealmUnchecked:
 		return nil
 	}
 	if r.state.Blocks() {
@@ -400,6 +408,12 @@ func (m *Monitor) decide(ctx context.Context, f facts, ready bool) (State, strin
 	case !ready:
 		return Starting, ""
 	}
+	// The realm check, only on an otherwise ready service (#1010): a realm
+	// that is not the armed one is blank; one that cannot be read closes
+	// sign-in, and is read again on the next reading.
+	if st := m.realmState(ctx, kc.InvocationID); st != "" {
+		return st, ""
+	}
 	// The features check, only on an otherwise ready service (#981).
 	if st := m.featureState(ctx, kc.InvocationID); st != "" {
 		return st, ""
@@ -424,6 +438,21 @@ func (m *Monitor) featureState(ctx context.Context, kcInvocation string) State {
 		return FeaturesUnchecked
 	case mismatch:
 		return FeaturesMismatch
+	}
+	return ""
+}
+
+// realmState is Blank or RealmUnchecked from the realm check, or "" when the
+// realm is the armed one or there is nothing to check. A check that could
+// not finish is one WARN per outage.
+func (m *Monitor) realmState(ctx context.Context, kcInvocation string) State {
+	replaced, err := m.d.RealmReplaced(ctx, kcInvocation)
+	m.outage(ctx, &m.realmUnread, err, "identity realm check could not finish")
+	switch {
+	case err != nil:
+		return RealmUnchecked
+	case replaced:
+		return Blank
 	}
 	return ""
 }

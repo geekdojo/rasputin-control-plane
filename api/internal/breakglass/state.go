@@ -15,10 +15,6 @@ import (
 // submits.
 const RestartKind = "identity.restart"
 
-// MoveKind is identity.move (move.Kind), which a repair session re-runs
-// (C9). This package can't import identity/move, whose tests import it.
-const MoveKind = "identity.move"
-
 // The sentences the repair page reads.
 const (
 	sentenceReady       = "Sign-in is running. Sign in normally, then end this repair session."
@@ -30,7 +26,6 @@ const (
 	reasonResetUsed   = "This repair session has already reset a sign-in. Make a new repair code to reset another."
 	reasonResetUnread = "The accounts couldn't be read, so no sign-in can be reset now. If sign-in isn't running, restart it first."
 	reasonNoTargets   = "No administrator or designated account exists on this cluster, so there is no sign-in to reset."
-	labelMove         = "BRING BACK THE ACCOUNTS FROM BEFORE THE UPDATE…"
 )
 
 // Target is an account the reset may act on: its id and its sign-in name.
@@ -41,7 +36,7 @@ type Target struct {
 
 // Action is one thing the session may do now.
 type Action struct {
-	// ID names the action to the page: "restart", "reset" or "move".
+	// ID names the action to the page: "restart" or "reset".
 	ID string `json:"id"`
 	// Kind is the job it submits.
 	Kind    string `json:"kind"`
@@ -103,9 +98,6 @@ func (s *Service) State(ctx context.Context, sess Session) StateView {
 	}
 	v.Actions = []Action{restart}
 	if a, ok := s.resetAction(ctx, sess); ok {
-		v.Actions = append(v.Actions, a)
-	}
-	if a, ok := s.moveAction(ctx); ok {
 		v.Actions = append(v.Actions, a)
 	}
 	for _, id := range s.sessionJobs(sess) {
@@ -195,21 +187,4 @@ func (s *Service) resetAction(ctx context.Context, sess Session) (Action, bool) 
 		}
 	}
 	return a, true
-}
-
-// moveAction is the move's re-run (C9), listed only while C9's state
-// holds. A state that can't be read lists nothing (ERR-CLOSED), with a WARN.
-func (s *Service) moveAction(ctx context.Context) (Action, bool) {
-	if s.d.Move == nil {
-		return Action{}, false
-	}
-	r, err := s.d.Move.Repair(ctx)
-	if err != nil {
-		s.log.WarnContext(ctx, "The accounts from before the update couldn't be read for the repair page.", "event", "breakglass.move_unread", "err", err.Error())
-		return Action{}, false
-	}
-	if !r.Holds {
-		return Action{}, false
-	}
-	return Action{ID: "move", Kind: MoveKind, Label: labelMove, Enabled: true}, true
 }

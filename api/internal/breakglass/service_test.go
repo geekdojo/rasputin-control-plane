@@ -410,8 +410,8 @@ func TestStateAndWays_TC321_21(t *testing.T) {
 	if st := r.svc.State(context.Background(), sess); !st.Ready {
 		t.Errorf("ready: %+v", st)
 	}
-	// Reset and move are unwired here, so neither is listed (TC-321-45
-	// lists them); restore is never listed.
+	// Reset is unwired here, so it is not listed (TC-321-45 lists it);
+	// restore and move are never listed.
 	for _, st := range []StateView{r.svc.State(context.Background(), sess)} {
 		for _, a := range st.Actions {
 			for _, never := range []string{"reset", "restore", "move"} {

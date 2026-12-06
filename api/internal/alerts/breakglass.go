@@ -22,15 +22,16 @@ const (
 	breakGlassIssuedTitle    = "A break-glass code was issued on the control plane."
 	breakGlassIssuedDetail   = "Someone with root on the control plane ran rasputin-api repair-code. If it wasn't you or another administrator, treat the control plane as compromised."
 	breakGlassRedeemedTitle  = "A break-glass code was used to open a repair session."
-	breakGlassRedeemedDetail = "A repair session can read the sign-in service's state and restart it, reset one administrator's or designated account's sign-in once, and, only while sign-in has lost its accounts and this cluster still has the ones from before the sign-in update, bring those back. Every other part of the console refuses it. It ends when it is ended on the repair page, when an administrator signs in normally, or when the control plane's api restarts."
+	breakGlassRedeemedDetail = "A repair session can read the sign-in service's state and restart it, and reset one administrator's or designated account's sign-in once. Every other part of the console refuses it. It ends when it is ended on the repair page, when an administrator signs in normally, or when the control plane's api restarts."
 
 	breakGlassResetAlertName = "BreakGlassSignInReset"
 	breakGlassResetTitle     = "A break-glass repair reset an administrator's sign-in."
 	breakGlassResetDetail    = "A repair session removed this account's second steps, recovery codes and roles and set a temporary password. Its roles come back once it has signed in, chosen a new password and saved new recovery codes, and its require-a-second-step setting is turned off. If nobody here asked for this, treat the control plane as compromised."
 
-	// LostAccountsAlertID is C9's lost-accounts alert's id.
+	// LostAccountsAlertID is C9's lost-accounts alert's id: the identity
+	// state's blank alert, which List shows once (geekdojo/geekdojo-brain#1010).
 	LostAccountsAlertID    = "identity:blank"
-	lostAccountsAlertTitle = "Sign-in has lost its accounts, but this cluster still has its accounts from before the sign-in update. Open a repair session with a repair code to bring them back."
+	lostAccountsAlertTitle = "Sign-in has lost its accounts, but this cluster still has its accounts from before the sign-in update. Restore a backup to bring them back."
 
 	// LastResortAlertID is the no-last-resort warning's id.
 	LastResortAlertID    = "break-glass-no-last-resort"
@@ -134,20 +135,20 @@ func (s *Service) SetLastResortAlerts(fn func(ctx context.Context, now time.Time
 
 // LostAccounts derives C9's alert: it shows while sign-in has lost its
 // accounts and this cluster still holds the ones from before the sign-in
-// update (move.State.Repair's Holds), so a repair session can bring them
-// back.
+// update (move.State.AccountsLost), and points to the restore that brings
+// them back.
 type LostAccounts struct {
-	// Repair reports whether C9's state holds.
-	Repair func(ctx context.Context) (bool, error)
+	// Lost reports whether C9's state holds.
+	Lost func(ctx context.Context) (bool, error)
 }
 
 // Alerts is the alert, or none. A read that fails raises nothing, as
 // LastResort's does: an unread fact is not one.
 func (l LostAccounts) Alerts(ctx context.Context, now time.Time) []proto.Alert {
-	if l.Repair == nil {
+	if l.Lost == nil {
 		return nil
 	}
-	if holds, err := l.Repair(ctx); err != nil || !holds {
+	if holds, err := l.Lost(ctx); err != nil || !holds {
 		return nil
 	}
 	return []proto.Alert{{

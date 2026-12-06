@@ -13,9 +13,14 @@ import (
 	"time"
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/accounts"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/alerts"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/auth"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/authz"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/breakglass"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/blankmarker"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/move"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/pwpolicy"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/identitystate"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/jobs"
 	"github.com/geekdojo/rasputin-control-plane/logkit/logkittest"
 	"github.com/geekdojo/rasputin-control-plane/secret"
@@ -198,56 +203,128 @@ func (downAdmins) SubmitFor(context.Context, authz.Submitter, string, any, func(
 	return nil, errors.New("not here")
 }
 
-// TC-321-52: under keycloak the service gets the reset and the move's state
-// (the reset listed, the move read); off keycloak, or given nil pointers,
-// neither is wired and the reset is never listed. The lost-accounts alert
-// over an empty holder raises nothing.
-func TestWireBreakglass_TC321_52_ResetAndMove(t *testing.T) {
+// c9Old, c9Records, c9Persons and c9Removed are C9's state: one pre-update
+// operator, a move recorded, a realm with no person, nothing removed.
+type c9Old struct{}
+
+func (c9Old) CountUsers(context.Context) (int, error) { return 1, nil }
+func (c9Old) ListUsers(context.Context) ([]*auth.User, error) {
+	return []*auth.User{{ID: []byte{1}, Name: "bryce", CreatedAt: time.Unix(1, 0)}}, nil
+}
+
+type c9Records struct{}
+
+func (c9Records) Recorded(context.Context) (bool, error)   { return true, nil }
+func (c9Records) Record(context.Context, []move.Row) error { return errors.New("not here") }
+func (c9Records) Rows(context.Context) ([]move.Row, error) {
+	return []move.Row{{Handle: []byte{1}, AccountID: auth.MovedAccountID([]byte{1}), OldName: "bryce", NewName: "bryce"}}, nil
+}
+
+type c9Persons struct{}
+
+func (c9Persons) People(context.Context) ([]accounts.Account, error) { return nil, nil }
+func (c9Persons) Read(context.Context, string) (accounts.Person, error) {
+	return accounts.Person{}, errors.New("not here")
+}
+
+type c9Removed struct{}
+
+func (c9Removed) Removed(context.Context, string, string) (bool, error) { return false, nil }
+
+// TC-321-52, as geekdojo/geekdojo-brain#1010 leaves it: under keycloak the
+// service gets the reset (listed, disabled by the failed read) and never a
+// move; off keycloak, or given a nil pointer, the reset is not wired.
+//
+// TC-1010-16 and TC-1010-22 (the break-glass half): with the monitor reading
+// blank and C9's state holding in the move-state holder, the repair page
+// shows the blank sentence and lists the restart and the reset and no move,
+// and the lost-accounts alert still raises from the holder.
+func TestWireBreakglass_TC321_52_ResetAndNoMove(t *testing.T) {
 	resets, err := accounts.NewRepairResets(accounts.RepairResetsDeps{Admins: downAdmins{}, Designations: downAdmins{},
 		Users: downAdmins{}, Checker: downAdmins{}, Runner: downAdmins{}, Held: accounts.NewHeld(), Log: slog.New(slog.DiscardHandler)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	holder := &moveStateHolder{}
-	wire := func(mode string, r *accounts.RepairResets, m *moveStateHolder) (breakglass.StateView, *logkittest.Recorder) {
+	// A monitor reading blank: the marker's latch is set.
+	d := identityDeps(t, identityModeKeycloak, &identityCounts{})
+	settings := openSetupStore(t)
+	if err := settings.Set(t.Context(), blankmarker.KeyBlankBootID, "boot-1"); err != nil {
+		t.Fatal(err)
+	}
+	d.blankMarker = testBlankMarker(t, settings, func() (string, error) { return "boot-1", nil })
+	st, err := identityStateWiring(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restarter, err := identityRestartWiring(st.monitor, noRestores{}, nopRun, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire := func(mode string, r *accounts.RepairResets) breakglass.StateView {
 		t.Helper()
-		log, rec := logkittest.New()
-		w, err := wireBreakglass(context.Background(), breakglassDeps{alerts: nopAlerts{}, jobs: nopJobs{}, host: "ci.local",
-			primaryIP: func() net.IP { return nil }, dataDir: t.TempDir(), log: log, resets: r, move: m, mode: mode, run: nopRun, arch: "arm64"})
+		log, _ := logkittest.New()
+		w, err := wireBreakglass(context.Background(), breakglassDeps{monitor: st.monitor, restarter: restarter,
+			alerts: nopAlerts{}, jobs: nopJobs{}, host: "ci.local", primaryIP: func() net.IP { return nil }, dataDir: t.TempDir(),
+			log: log, resets: r, mode: mode, run: nopRun, arch: "arm64"})
 		if err != nil {
 			t.Fatal(err)
 		}
-		return w.svc.State(context.Background(), breakglass.Session{}), rec
+		return w.svc.State(context.Background(), breakglass.Session{})
 	}
-	listed := func(st breakglass.StateView, id string) *breakglass.Action {
-		for i := range st.Actions {
-			if st.Actions[i].ID == id {
-				return &st.Actions[i]
+	listed := func(v breakglass.StateView, id string) *breakglass.Action {
+		for i := range v.Actions {
+			if v.Actions[i].ID == id {
+				return &v.Actions[i]
 			}
 		}
 		return nil
 	}
-	st, rec := wire(identityModeKeycloak, resets, holder)
-	if a := listed(st, "reset"); a == nil || a.Enabled || a.Reason == "" {
+	noMove := func(what string, v breakglass.StateView) {
+		t.Helper()
+		for _, a := range v.Actions {
+			if a.ID == "move" || a.Kind == move.Kind {
+				t.Errorf("%s: a move is listed: %+v", what, a)
+			}
+		}
+	}
+	v := wire(identityModeKeycloak, resets)
+	if a := listed(v, "reset"); a == nil || a.Enabled || a.Reason == "" {
 		t.Errorf("keycloak: reset %+v, want it listed and disabled by the failed read", a)
 	}
-	if listed(st, "move") != nil || len(rec.Matching(slog.LevelWarn, "")) == 0 {
-		t.Errorf("keycloak: the move was listed, or its unwired read not logged:\n%s", rec.Text())
+	if a := listed(v, "restart"); a == nil {
+		t.Errorf("keycloak: no restart: %+v", v.Actions)
+	}
+	noMove("keycloak", v)
+	if want := identitystate.Blank.Sentence(); v.Sentence != want || !strings.HasSuffix(v.Sentence, "Restore a backup.") {
+		t.Errorf("sentence %q, want the blank sentence %q", v.Sentence, want)
 	}
 	for name, c := range map[string]struct {
 		mode string
 		r    *accounts.RepairResets
-		m    *moveStateHolder
 	}{
-		"off keycloak": {identityModeOff, resets, holder},
-		"nil pointers": {identityModeKeycloak, nil, nil},
+		"off keycloak": {identityModeOff, resets},
+		"nil pointer":  {identityModeKeycloak, nil},
 	} {
-		st, rec := wire(c.mode, c.r, c.m)
-		if listed(st, "reset") != nil || listed(st, "move") != nil || len(rec.Matching(slog.LevelWarn, "")) != 0 {
-			t.Errorf("%s: actions %+v", name, st.Actions)
+		v := wire(c.mode, c.r)
+		if listed(v, "reset") != nil {
+			t.Errorf("%s: actions %+v", name, v.Actions)
 		}
+		noMove(name, v)
 	}
+
+	// The lost-accounts alert: nothing over an empty holder; C9's alert
+	// over a holder whose state holds.
+	holder := &moveStateHolder{}
 	if got := lostAccountsAlerts(holder)(context.Background(), time.Now()); len(got) != 0 {
 		t.Errorf("an empty holder raised %+v", got)
+	}
+	state, err := move.NewState(c9Old{}, c9Records{}, c9Persons{}, c9Removed{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	holder.p.Store(state)
+	got := lostAccountsAlerts(holder)(context.Background(), time.Now())
+	if len(got) != 1 || got[0].ID != alerts.LostAccountsAlertID || !strings.HasSuffix(got[0].Title, "Restore a backup to bring them back.") {
+		t.Errorf("C9 holding: alerts %+v", got)
 	}
 }

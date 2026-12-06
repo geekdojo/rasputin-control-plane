@@ -78,8 +78,6 @@ var (
 	ErrNoPassword = errors.New("breakglass: the reset carries no temporary password")
 	// ErrSessionEnded: the session ended while its reset was decided.
 	ErrSessionEnded = errors.New("breakglass: the repair session has ended")
-	// ErrMoveUnavailable: no move state is wired (no sign-in service).
-	ErrMoveUnavailable = errors.New("breakglass: the accounts from before the update can't be read on this control plane")
 )
 
 // ResetConfirm is a reset that has not been confirmed: the request carried
@@ -103,19 +101,6 @@ type Resets interface {
 	Targets(ctx context.Context) ([]accounts.RepairTarget, error)
 	Confirm(ctx context.Context, id string) (accounts.RepairTarget, string, error)
 	Submit(ctx context.Context, by authz.Submitter, id string, pw secret.Value) (*jobs.Job, error)
-}
-
-// MoveRepair is C9's state as the repair page reads it: move.Repair's
-// fields. This package can't import identity/move, whose tests import it.
-type MoveRepair struct {
-	Holds    bool
-	Accounts int
-	Token    string
-}
-
-// MoveState reads C9's state (move.State, through main's holder).
-type MoveState interface {
-	Repair(ctx context.Context) (MoveRepair, error)
 }
 
 // Jobs reads a job the session submitted (jobs.Store).
@@ -167,10 +152,8 @@ type Deps struct {
 	// with the sentence a person reads (restart.Restarter.Busy).
 	Busy  func(ctx context.Context) (reason string, busy bool)
 	Facts Facts
-	// Resets is the repair reset (C1), and Move C9's state; both nil when
-	// the sign-in service is off.
+	// Resets is the repair reset (C1); nil when the sign-in service is off.
 	Resets Resets
-	Move   MoveState
 }
 
 // session is the one repair session.
@@ -511,14 +494,4 @@ func (s *Service) releaseReset(sess Session) {
 	if l := s.live(sess); l != nil {
 		l.reset = false
 	}
-}
-
-// MoveState is C9's state, for the move's confirmation: how many accounts
-// would come back and the current token. ErrMoveUnavailable with no state
-// wired.
-func (s *Service) MoveState(ctx context.Context) (MoveRepair, error) {
-	if s.d.Move == nil {
-		return MoveRepair{}, ErrMoveUnavailable
-	}
-	return s.d.Move.Repair(ctx)
 }

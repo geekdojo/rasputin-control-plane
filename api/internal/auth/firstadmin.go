@@ -58,7 +58,7 @@ func (f *FirstAdmins) FirstAdmin(ctx context.Context) (FirstAdminRow, bool, erro
 }
 
 // RecordFirstAdmin names sub the first account unless a row exists already,
-// which it keeps (the move's import; a repair re-run keeps the first).
+// which it keeps (the move's import, run again, keeps the first).
 func (f *FirstAdmins) RecordFirstAdmin(ctx context.Context, sub string) error {
 	if sub == "" {
 		return errors.New("auth: record the first account: no account id")
@@ -75,12 +75,6 @@ func (f *FirstAdmins) RecordFirstAdmin(ctx context.Context, sub string) error {
 // changes nothing.
 func (f *FirstAdmins) MarkFirstAdminGiven(ctx context.Context, sub string) error {
 	return f.setGiven(ctx, sub, sql.NullInt64{Int64: ms(f.now().UTC()), Valid: true})
-}
-
-// ClearFirstAdminGiven unsets sub's given fact, so the next give runs
-// again: a repair re-run of the move that imports the account afresh.
-func (f *FirstAdmins) ClearFirstAdminGiven(ctx context.Context, sub string) error {
-	return f.setGiven(ctx, sub, sql.NullInt64{})
 }
 
 func (f *FirstAdmins) setGiven(ctx context.Context, sub string, at sql.NullInt64) error {

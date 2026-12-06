@@ -142,6 +142,10 @@ type world struct {
 	featuresErr      error
 	featuresCalls    []string // the invocation each call named
 
+	realmReplaced bool
+	realmErr      error
+	realmCalls    []string // the invocation each call named
+
 	unitsCalls, healthCalls, readRecordsCalls, setCalls, removes int
 }
 
@@ -245,6 +249,12 @@ func (x *fixture) deps(log *slog.Logger, ledger Ledger) Deps {
 			defer w.mu.Unlock()
 			w.featuresCalls = append(w.featuresCalls, inv)
 			return w.featuresMismatch, w.featuresErr
+		},
+		RealmReplaced: func(_ context.Context, inv string) (bool, error) {
+			w.mu.Lock()
+			defer w.mu.Unlock()
+			w.realmCalls = append(w.realmCalls, inv)
+			return w.realmReplaced, w.realmErr
 		},
 		Now: func() time.Time { return fixedNow },
 		Log: log,

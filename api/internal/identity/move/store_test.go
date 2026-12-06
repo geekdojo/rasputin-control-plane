@@ -6,7 +6,7 @@ import (
 )
 
 // TC-1005-23 (the facts): PasswordSet is false, RecordPasswordSet makes it
-// true and is idempotent; Record of a repair re-run deletes the recorded
+// true and is idempotent; Record deletes the recorded
 // accounts' facts in its own transaction and leaves the others; Account
 // reads one move row by handle; every read error is returned.
 func TestStore_TC1005_23_PasswordFacts(t *testing.T) {
