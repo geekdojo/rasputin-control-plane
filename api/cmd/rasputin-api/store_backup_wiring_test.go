@@ -251,7 +251,7 @@ func TestRestoreRestartStopsTheStoreFirst(t *testing.T) {
 			return []byte("Unit not loaded."), tc.stopErr
 		}
 		log, rec := logkittest.New()
-		restoreRestartHook(log, tc.backend, run, func() { order = append(order, "exit") })()
+		restoreRestartHook(log, tc.backend, "", run, func() { order = append(order, "exit") })()
 		if !reflect.DeepEqual(order, tc.want) {
 			t.Errorf("backend %q: calls %v, want %v", tc.backend, order, tc.want)
 		}

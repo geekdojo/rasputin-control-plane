@@ -264,7 +264,7 @@ func TestPreStoreArchivesKeepTheCurrentStore(t *testing.T) {
 		})
 	}
 	// A version-3 report carries no store-kept sentence.
-	if w := identityRestoreWarning(ManifestVersion, nil); strings.Contains(w, "were kept") {
+	if w := identityRestoreWarning(ManifestVersion, nil, false); strings.Contains(w, "were kept") {
 		t.Errorf("a version-3 warning says the store was kept: %q", w)
 	}
 }

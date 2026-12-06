@@ -37,6 +37,9 @@ import (
 //	the secret store (#765)      store/data/ (a cold copy), store/seal-key,
 //	                            store/seal.hcl, store/openbao-version and
 //	                            trust/store-ca.{key,pem}; version 3 only
+//	the sign-in data (#1006)     identity/data/** (a cold copy of the sign-in
+//	                            database, directories included) and
+//	                            identity/keycloak-version; under keycloak only
 //
 // Every one of those is a local file on the controlplane, sealed HERE by the
 // api to the target's public key.
@@ -108,6 +111,12 @@ type IdentitySources struct {
 	// TrustDir beside them (#765).
 	StoreDataDir string
 	SealDir      string
+	// IdentityDataDir is the sign-in database's data directory
+	// (<dataDir>/identity-db/data), set only under keycloak
+	// (geekdojo/geekdojo-brain#1006). Assemble reads the staged copy step 3c
+	// took, never this directory; it sizes the staging guard and the target
+	// estimate.
+	IdentityDataDir string
 }
 
 // ManifestEntry is one file captured into an archive.
@@ -123,6 +132,22 @@ type ManifestEntry struct {
 	// lists `trust/mesh-ca.key` and does not say it is the per-installation CA
 	// is a manifest only its authors can read.
 	Note string `json:"note,omitempty"`
+	// Type is "dir" for a directory entry, which only the sign-in data
+	// carries (geekdojo/geekdojo-brain#1006): it has no size and no digest.
+	// Empty is a regular file.
+	Type string `json:"type,omitempty"`
+}
+
+// manifestEntryDir is ManifestEntry.Type for a directory.
+const manifestEntryDir = "dir"
+
+// IdentityVersions are the versions that wrote an archive's sign-in data
+// (geekdojo/geekdojo-brain#1006): the sign-in service's release and the
+// sign-in database's major version. A restore accepts the data only where
+// both are the same, compared as exact strings.
+type IdentityVersions struct {
+	Keycloak      string `json:"keycloak"`
+	PostgresMajor string `json:"postgresMajor"`
 }
 
 // Manifest is the honest record of one generation, written in CLEAR TEXT beside
@@ -185,6 +210,10 @@ type Manifest struct {
 	SealedVolumeBytes uint64 `json:"sealedVolumeBytes"`
 	// PlaintextBytes is the identity archive's payload: Entries' sizes.
 	PlaintextBytes int64 `json:"plaintextBytes"`
+	// IdentityVersions are the versions that wrote the archive's sign-in
+	// data; nil when it carries none (geekdojo/geekdojo-brain#1006). Inside
+	// the archive it is AEAD-protected with the rest of the inner manifest.
+	IdentityVersions *IdentityVersions `json:"identityVersions,omitempty"`
 }
 
 // manifestLayout is Manifest.Layout.
@@ -398,6 +427,7 @@ var identityExclusions = []string{
 	"the backup staging directory itself — an archive containing the previous archive fills disks",
 	"the secret store's audit log (`openbao-audit/`) — S11: audit does not survive a restore",
 	"the secret store's server and client leaves (`tls/openbao-server/`, `tls/openbao-client/`) — re-minted from the restored store CA at the next start",
+	"the identity CA and its leaves (`trust/identity-ca.*`) — they stay as the control plane they are restored onto made them, and nothing in the sign-in data depends on them",
 }
 
 // MeasureIdentitySet reports the total size of the §4.5 identity set on disk,
@@ -417,7 +447,17 @@ func MeasureIdentitySet(src IdentitySources, dbBytes uint64) uint64 {
 	if hs := headscaleDir(src); hs != "" {
 		total += treeBytes(hs)
 	}
-	return total + storeIdentityBytes(src)
+	return total + storeIdentityBytes(src) + identityDataBytes(src)
+}
+
+// identityDataBytes is the sign-in data's share of MeasureIdentitySet: its
+// data tree, which the assembled archive and the sealed one each carry
+// (F-1006-11). Zero when no sign-in data directory is configured.
+func identityDataBytes(src IdentitySources) uint64 {
+	if strings.TrimSpace(src.IdentityDataDir) == "" {
+		return 0
+	}
+	return treeBytes(src.IdentityDataDir)
 }
 
 type trustFile struct {
@@ -544,6 +584,11 @@ type AssembleOptions struct {
 	// StoreCapture is snapshot_store's staged copy. Set, the archive is
 	// version 3 and carries the store; nil, it is version 2 (#765).
 	StoreCapture *StoreCapture
+	// IdentityCapture is snapshot_identity's staged copy of the sign-in data
+	// (geekdojo/geekdojo-brain#1006). Set, the archive carries identity/data
+	// and identity/keycloak-version, and the manifest its IdentityVersions;
+	// empty, it carries no sign-in data.
+	IdentityCapture string
 }
 
 // StoreCapture is the staged store tar and the seal key id recorded when it
@@ -581,6 +626,8 @@ type StoreCapture struct {
 //	store/data/..., store/openbao-version the secret store's cold copy (version 3)
 //	store/seal-key, store/seal.hcl        read live, under the capture lock
 //	trust/store-ca.{key,pem}
+//	identity/data, identity/data/...      the sign-in data's cold copy (#1006)
+//	identity/keycloak-version
 //	mesh/headscale/...
 //
 // The app volumes are NOT in here. Each is its own sealed member beside this
@@ -604,9 +651,12 @@ func Assemble(dst io.Writer, opts AssembleOptions) (*Manifest, error) {
 		// required marks a file whose absence fails the assembly rather than
 		// being recorded as absent.
 		required bool
-		// fromCapture marks an entry of the staged store tar, hashed in pass
-		// one and streamed from the tar in pass two.
+		// fromCapture marks an entry of a staged copy, hashed in pass one
+		// and streamed from that tar in pass two; kind is its copy's kind
+		// and dir marks a directory entry.
 		fromCapture bool
+		kind        captureKind
+		dir         bool
 		size        int64
 		sha256      string
 	}
@@ -634,7 +684,7 @@ func Assemble(dst io.Writer, opts AssembleOptions) (*Manifest, error) {
 			if c.arc == storeVersionArchivePath {
 				note = storeVersionNote
 			}
-			members = append(members, member{abs: sc.Path, arc: c.arc, note: note, fromCapture: true, size: c.size, sha256: c.sha256})
+			members = append(members, member{abs: sc.Path, arc: c.arc, note: note, fromCapture: true, kind: storeCaptureKind, size: c.size, sha256: c.sha256})
 		}
 		frag, err := os.ReadFile(filepath.Join(opts.Sources.SealDir, storeSealFragmentName))
 		if err != nil {
@@ -649,6 +699,22 @@ func Assemble(dst io.Writer, opts AssembleOptions) (*Manifest, error) {
 		}
 		for _, f := range storeLiveMembers(opts.Sources) {
 			members = append(members, member{abs: f.abs, arc: f.arc, note: f.note, required: true})
+		}
+	}
+	var identityVersions *IdentityVersions
+	if p := opts.IdentityCapture; p != "" {
+		captured, versions, err := readIdentityCapture(p)
+		if err != nil {
+			return nil, err
+		}
+		identityVersions = versions
+		for _, c := range captured {
+			note := identityDataNote
+			if c.arc == identityVersionArchivePath {
+				note = identityVersionNote
+			}
+			members = append(members, member{abs: p, arc: c.arc, note: note, fromCapture: true, kind: identityCaptureKind,
+				dir: c.dir, size: c.size, sha256: c.sha256})
 		}
 	}
 	hsDir := headscaleDir(opts.Sources)
@@ -721,6 +787,8 @@ func Assemble(dst io.Writer, opts AssembleOptions) (*Manifest, error) {
 		Layout:     manifestLayout,
 		AppVolumes: fanOut,
 		Excluded:   identityExclusions,
+
+		IdentityVersions: identityVersions,
 	}
 
 	// Pass one: hash and size everything, so the manifest that goes in FIRST is
@@ -729,7 +797,11 @@ func Assemble(dst io.Writer, opts AssembleOptions) (*Manifest, error) {
 	// small enough for that to be the right trade.
 	for _, mem := range members {
 		if mem.fromCapture {
-			m.Entries = append(m.Entries, ManifestEntry{Path: mem.arc, SizeBytes: mem.size, SHA256: mem.sha256, Note: mem.note})
+			e := ManifestEntry{Path: mem.arc, SizeBytes: mem.size, SHA256: mem.sha256, Note: mem.note}
+			if mem.dir {
+				e.Type = manifestEntryDir
+			}
+			m.Entries = append(m.Entries, e)
 			m.PlaintextBytes += mem.size
 			continue
 		}
@@ -770,8 +842,13 @@ func Assemble(dst io.Writer, opts AssembleOptions) (*Manifest, error) {
 	if err := writeTarBytes(tw, proto.BackupManifestFile, manifestJSON, now); err != nil {
 		return nil, err
 	}
-	var capture *captureStream
-	defer func() { capture.close() }()
+	// One stream per staged copy, each read in the order pass one hashed it.
+	captures := map[string]*captureStream{}
+	defer func() {
+		for _, c := range captures {
+			c.close()
+		}
+	}()
 	for _, e := range m.Entries {
 		var src *member
 		for i := range members {
@@ -784,10 +861,12 @@ func Assemble(dst io.Writer, opts AssembleOptions) (*Manifest, error) {
 			return nil, fmt.Errorf("internal: no source for manifest entry %s", e.Path)
 		}
 		if src.fromCapture {
+			capture := captures[src.abs]
 			if capture == nil {
-				if capture, err = openCaptureStream(src.abs); err != nil {
-					return nil, fmt.Errorf("%w (%v)", errStoreCaptureMissing, err)
+				if capture, err = openCaptureStream(src.abs, src.kind); err != nil {
+					return nil, fmt.Errorf("%w (%v)", src.kind.missing, err)
 				}
+				captures[src.abs] = capture
 			}
 			if err := capture.copyNext(tw, e, now); err != nil {
 				return nil, err
@@ -893,20 +972,23 @@ func hashReader(r io.Reader) (string, int64, error) {
 	return hex.EncodeToString(h.Sum(nil)), n, nil
 }
 
-// captureStream is assemble's second pass over the staged store tar: its
-// entries are copied into the archive in the order pass one hashed them, each
-// re-hashed on the way and refused if it changed.
+// captureStream is assemble's second pass over one staged copy: its entries
+// are copied into the archive in the order pass one hashed them, each
+// re-hashed on the way and refused if it changed. A file goes in 0600 and a
+// directory 0700, with no owner: the modes initdb writes without -g, which
+// the restore puts back (geekdojo/geekdojo-brain#1006).
 type captureStream struct {
-	f  *os.File
-	tr *tar.Reader
+	f    *os.File
+	tr   *tar.Reader
+	kind captureKind
 }
 
-func openCaptureStream(p string) (*captureStream, error) {
+func openCaptureStream(p string, kind captureKind) (*captureStream, error) {
 	f, err := os.Open(p)
 	if err != nil {
 		return nil, err
 	}
-	return &captureStream{f: f, tr: tar.NewReader(f)}, nil
+	return &captureStream{f: f, tr: tar.NewReader(f), kind: kind}, nil
 }
 
 func (c *captureStream) close() {
@@ -915,14 +997,18 @@ func (c *captureStream) close() {
 	}
 }
 
-// copyNext copies the store tar's next entry into tw as e.
+// copyNext copies the staged copy's next entry into tw as e.
 func (c *captureStream) copyNext(tw *tar.Writer, e ManifestEntry, now time.Time) error {
 	hdr, err := c.tr.Next()
 	if err != nil {
-		return fmt.Errorf("%w (%v)", errStoreCaptureMissing, err)
+		return fmt.Errorf("%w (%v)", c.kind.missing, err)
 	}
-	if hdr.Name != e.Path || hdr.Size != e.SizeBytes {
-		return fmt.Errorf("the staged secret store copy changed while the archive was being built (%s); refusing to write an archive whose own manifest does not verify", e.Path)
+	dir := e.Type == manifestEntryDir
+	if hdr.Name != e.Path || hdr.Size != e.SizeBytes || (hdr.Typeflag == tar.TypeDir) != dir {
+		return c.changed(e.Path)
+	}
+	if dir {
+		return tw.WriteHeader(&tar.Header{Name: e.Path, Mode: 0o700, ModTime: now, Typeflag: tar.TypeDir})
 	}
 	if err := tw.WriteHeader(&tar.Header{
 		Name: e.Path, Mode: 0o600, Size: e.SizeBytes, ModTime: now, Typeflag: tar.TypeReg,
@@ -935,7 +1021,12 @@ func (c *captureStream) copyNext(tw *tar.Writer, e ManifestEntry, now time.Time)
 		return err
 	}
 	if n != e.SizeBytes || hex.EncodeToString(h.Sum(nil)) != e.SHA256 {
-		return fmt.Errorf("the staged secret store copy changed while the archive was being built (%s); refusing to write an archive whose own manifest does not verify", e.Path)
+		return c.changed(e.Path)
 	}
 	return nil
+}
+
+// changed is the refusal for a staged copy that changed between the passes.
+func (c *captureStream) changed(p string) error {
+	return fmt.Errorf("the staged %s copy changed while the archive was being built (%s); refusing to write an archive whose own manifest does not verify", c.kind.noun, p)
 }

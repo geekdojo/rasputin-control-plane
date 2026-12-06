@@ -168,6 +168,8 @@ func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		var versionErr *storage.RestoreVersionError
+		var clusterErr *storage.RestoreClusterError
+		var identityErr *storage.RestoreIdentityVersionError
 		switch {
 		case errors.Is(err, storage.ErrRestoreSealBusy):
 			// The guard's sentence names no path; its cause is in the
@@ -177,6 +179,13 @@ func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {
 			// The operator's sentence names version strings only; the Go
 			// error value goes to the WARN record (ERR-MESSAGE, ERR-BOUNDARY).
 			s.writeCodedError(w, r, http.StatusConflict, codeRestoreVersionMismatch, versionErr.Sentence(), slog.String("err", err.Error()))
+		case errors.As(err, &clusterErr):
+			// The same shape for the cluster and the sign-in versions
+			// (geekdojo/geekdojo-brain#1006): the sentence to the body, the
+			// Go error to the WARN record.
+			s.writeCodedError(w, r, http.StatusConflict, codeRestoreClusterMismatch, clusterErr.Sentence(), slog.String("err", err.Error()))
+		case errors.As(err, &identityErr):
+			s.writeCodedError(w, r, http.StatusConflict, codeRestoreIdentityVersionMismatch, identityErr.Sentence(), slog.String("err", err.Error()))
 		case errors.Is(err, storage.ErrRestoreKeyMismatch):
 			writeError(w, http.StatusForbidden, err.Error())
 		case errors.Is(err, storage.ErrRestorePending):

@@ -167,6 +167,10 @@ type systemdPair struct {
 	// container runs beside this one and sees none of its mounts
 	// (geekdojo/geekdojo-brain#989).
 	noTmpfs bool
+	// DBPreStart, when set before StartDB, is the database unit's one
+	// ExecStartPre= command line: the stand-in for Identity 5.4's apply step
+	// (geekdojo/geekdojo-brain#1006).
+	DBPreStart string
 }
 
 // newPair makes the pair's names and root, and registers the cleanup, which
@@ -251,7 +255,11 @@ func (p *systemdPair) StartDB(ctx context.Context, sizeMiB, startLimitBurst int)
 	if !p.noTmpfs {
 		run = append(run, "-v", p.PGData+":/var/lib/postgresql")
 	}
-	unit := "[Unit]\nDescription=identitytest database " + p.tag + "\n" + limit + "\n[Service]\nRestart=always\n" +
+	pre := ""
+	if p.DBPreStart != "" {
+		pre = "ExecStartPre=" + p.DBPreStart + "\n"
+	}
+	unit := "[Unit]\nDescription=identitytest database " + p.tag + "\n" + limit + "\n[Service]\nRestart=always\n" + pre +
 		"ExecStart=" + strings.Join(append(run, "--env-file", envFile, PostgresImage), " ") + "\n"
 	if err := p.writeUnit(ctx, p.DBUnit, unit); err != nil {
 		return err

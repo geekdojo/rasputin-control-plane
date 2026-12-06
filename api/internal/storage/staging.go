@@ -30,14 +30,17 @@ import (
 //
 //	1. the `VACUUM INTO` snapshot of rasputin.db          ~ db size
 //	1b. the secret store's cold copy (#765)                ~ store data
+//	1c. the sign-in data's cold copy (#1006)               ~ sign-in data
 //	2. the assembled tar (manifest + snapshot + identity)  ~ identity set
 //	3. the sealed archive                                  ~ identity set
 //
-// (1) and (1b) are deleted as soon as (2) is built and (2) as soon as (3) is
-// sealed, so the true peak is lower. The guard sizes for the pessimistic case
-// anyway, because an estimate that is optimistic about a disk-full failure is
-// not a guard. So: peak ≈ dbSize + storeCopy + 2 × identitySize, plus the
-// volume terms below.
+// (1), (1b) and (1c) are deleted as soon as (2) is built and (2) as soon as
+// (3) is sealed, so the true peak is lower. The guard sizes for the
+// pessimistic case anyway, because an estimate that is optimistic about a
+// disk-full failure is not a guard. So: peak ≈ dbSize + storeCopy +
+// identityCopy + 2 × identitySize, plus the volume terms below. The identity
+// set includes the store's data and the sign-in data, which the tar and the
+// sealed archive each carry; each staged copy is counted once on its own.
 //
 // The APP VOLUMES ARE NOT IN THIS BUDGET, and that is a fact about the design
 // rather than a gap in the arithmetic: since the per-node transport (#296) a
@@ -159,6 +162,10 @@ type StagingBudget struct {
 	// beside the snapshot from snapshot_store until assemble consumes it
 	// (#765). Zero when no store is captured.
 	StoreBytes uint64 `json:"storeBytes"`
+	// IdentityCopyBytes is the staged copy of the sign-in data, resident
+	// beside the snapshot from snapshot_identity until assemble consumes it
+	// (geekdojo/geekdojo-brain#1006). Zero when no sign-in data is captured.
+	IdentityCopyBytes uint64 `json:"identityCopyBytes"`
 	// VolumeBytes and LargestVolumeBytes are the app-volume terms from the
 	// design that copied volumes through this directory. They are ZERO on
 	// every run this build makes: volumes go node → ingest → target and never
@@ -189,13 +196,13 @@ func (b StagingBudget) Sufficient() bool {
 // Explain renders the refusal an operator reads. Both numbers, always: "not
 // enough space" is not actionable and "3.1 GiB free, needs 4.4 GiB" is.
 func (b StagingBudget) Explain(dir string) string {
-	return fmt.Sprintf("%s has %s free; staging this backup needs about %s (a %s identity set with a %s staged copy of the secret store, plus %s of app-volume data, "+
-		"assembled and then sealed, alongside a staged copy of the largest single volume at %s) "+
+	return fmt.Sprintf("%s has %s free; staging this backup needs about %s (a %s identity set with a %s staged copy of the secret store and a %s staged copy of the sign-in data, "+
+		"plus %s of app-volume data, assembled and then sealed, alongside a staged copy of the largest single volume at %s) "+
 		"while leaving the %s reserve that keeps the metrics store writable. Nothing was written, and the previous "+
 		"generations on the backup target are untouched",
 		dir, humanBytes(b.FreeBytes), humanBytes(b.PeakBytes+b.ReserveBytes),
-		humanBytes(b.IdentityBytes), humanBytes(b.StoreBytes), humanBytes(b.VolumeBytes), humanBytes(b.LargestVolumeBytes),
-		humanBytes(b.ReserveBytes))
+		humanBytes(b.IdentityBytes), humanBytes(b.StoreBytes), humanBytes(b.IdentityCopyBytes), humanBytes(b.VolumeBytes),
+		humanBytes(b.LargestVolumeBytes), humanBytes(b.ReserveBytes))
 }
 
 // PlanStaging sizes a run and checks the staging partition against it.
@@ -204,24 +211,36 @@ func (b StagingBudget) Explain(dir string) string {
 // database's size within it. volumeBytes and largestVolumeBytes are the terms
 // for app-volume data staged HERE, which no run does any more (volumes go
 // node → ingest → target); both call sites pass zero. See the file comment.
-func PlanStaging(dir string, dbBytes, identityBytes, storeBytes, volumeBytes, largestVolumeBytes uint64) (StagingBudget, error) {
+//
+// storeBytes and identityCopyBytes are the staged copies of the secret
+// store's data and the sign-in data, each counted once here; identityBytes
+// already counts both data trees as members of the tar and the sealed
+// archive (MeasureIdentitySet, F-1006-11).
+func PlanStaging(dir string, dbBytes, identityBytes, storeBytes, identityCopyBytes, volumeBytes, largestVolumeBytes uint64) (StagingBudget, error) {
 	free, err := FreeBytes(dir)
 	if err != nil {
 		return StagingBudget{}, err
 	}
+	return planStagingFor(dir, free, dbBytes, identityBytes, storeBytes, identityCopyBytes, volumeBytes, largestVolumeBytes)
+}
+
+// planStagingFor is PlanStaging's arithmetic and refusal for a free-space
+// reading already taken.
+func planStagingFor(dir string, free, dbBytes, identityBytes, storeBytes, identityCopyBytes, volumeBytes, largestVolumeBytes uint64) (StagingBudget, error) {
 	b := StagingBudget{
 		DBBytes:            dbBytes,
 		IdentityBytes:      identityBytes,
 		StoreBytes:         storeBytes,
+		IdentityCopyBytes:  identityCopyBytes,
 		VolumeBytes:        volumeBytes,
 		LargestVolumeBytes: largestVolumeBytes,
 		// The payload is assembled once and sealed once, so it is resident
 		// twice; the largest single staged volume is resident alongside both
 		// for the length of one copy. See the file comment for why the deletes
 		// are not modelled.
-		// The staged store copy is resident with the snapshot, beside
-		// the tar it goes into.
-		PeakBytes:    dbBytes + storeBytes + 2*(identityBytes+volumeBytes) + largestVolumeBytes,
+		// The staged store and sign-in data copies are resident with the
+		// snapshot, beside the tar they go into.
+		PeakBytes:    dbBytes + storeBytes + identityCopyBytes + 2*(identityBytes+volumeBytes) + largestVolumeBytes,
 		FreeBytes:    free,
 		ReserveBytes: StagingReserveBytes,
 	}

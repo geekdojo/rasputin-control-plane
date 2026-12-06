@@ -9,6 +9,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -75,6 +76,13 @@ type RestoreLayout struct {
 	MeshStateDir string
 	// BusDir holds bus.key; <DataDir>/bus when empty.
 	BusDir string
+	// StartIdentity starts the sign-in database's unit and returns once its
+	// start job has finished (geekdojo/geekdojo-brain#1006): its first
+	// pre-start step applies a staged sign-in data restore and writes
+	// restore-pending/identity/applied. ApplyPendingRestore calls it once
+	// when the sign-in data is staged and not yet applied. Nil means no
+	// sign-in service, and staged sign-in data then refuses the start.
+	StartIdentity func() error
 }
 
 // restoreMove is one rename the apply performs, recorded for rollback.
@@ -96,11 +104,12 @@ const (
 	// applyMerge is not moved into place: it is merged after every move has
 	// succeeded.
 	applyMerge
-	// applyStoreUnit is the secret store's data and seal files, matched by
-	// prefix. The api moves none of them: the store unit's root pre-start
-	// step does (#766), before the api starts, and leaves
-	// restore-pending/store/applied when it has (S15 part 5).
-	applyStoreUnit
+	// applyUnit is a service's staged members, matched by prefix, that the
+	// api moves none of: the service unit's root pre-start step applies them
+	// and leaves <prefix>applied when it has. The secret store's data and
+	// seal files (#766, S15 part 5) and the sign-in data
+	// (geekdojo/geekdojo-brain#1006, Identity 5.4's hook).
+	applyUnit
 )
 
 // applyRule is one row of the restore's placement table: an archive path, or
@@ -109,13 +118,16 @@ type applyRule struct {
 	archive string
 	kind    applyKind
 	live    func(restoreDirs) string
+	// notApplied is an applyUnit rule's start-time refusal when its unit has
+	// not applied the staged members.
+	notApplied string
 }
 
 // matches is the one test of whether a rule handles an archive member: exact,
 // or by prefix for a tree rule. ApplyPendingRestore and the coverage gate in
 // restore_coverage_test.go both match through it.
 func (r applyRule) matches(p string) bool {
-	if r.kind == applyReplaceTree || r.kind == applyStoreUnit {
+	if r.kind == applyReplaceTree || r.kind == applyUnit {
 		return strings.HasPrefix(p, r.archive)
 	}
 	return p == r.archive
@@ -170,7 +182,11 @@ func identityApplyRules() []applyRule {
 		// The store's data, seal key, seal fragment and version member:
 		// staged, and applied by the store unit's own start step, never
 		// moved by the api.
-		{archive: storeUnitArchivePrefix, kind: applyStoreUnit},
+		{archive: storeUnitArchivePrefix, kind: applyUnit, notApplied: errStoreNotApplied},
+		// The sign-in data and its version member: staged, and applied by
+		// the sign-in database unit's first pre-start step (Identity 5.4),
+		// never moved by the api.
+		{archive: identityUnitArchivePrefix, kind: applyUnit, notApplied: errIdentityNotApplied},
 	}
 }
 
@@ -185,6 +201,16 @@ var caPairs = []struct{ key, cert, name string }{
 // was not applied by the store unit's own start step.
 const errStoreNotApplied = "the restore staged the secret store, and the store's own start step has not applied it, so this api refuses to start on a fresh store. " +
 	"Reboot the control plane to apply it. If this message returns after a reboot, the store's apply step failed: the openbao.service journal names why; restore-pending/ is untouched"
+
+// identityUnitArchivePrefix is the sign-in data's members' directory in the
+// archive and under restore-pending/.
+const identityUnitArchivePrefix = "identity/"
+
+// errIdentityNotApplied is the start-time refusal when a staged sign-in
+// data restore was not applied by the sign-in database's own start step
+// (geekdojo/geekdojo-brain#1006).
+const errIdentityNotApplied = "This restore's sign-in data has not been applied yet. Reboot the control plane to apply it. " +
+	"If this message returns after a reboot, the sign-in database's apply step failed: the keycloak-db.service journal names why; restore-pending/ is untouched."
 
 // ApplyPendingRestore looks for a prepared restore under the data dir and, if
 // one is there, swaps its files into place. It returns the report with
@@ -242,7 +268,7 @@ func ApplyPendingRestore(layout RestoreLayout) (*RestoreReport, bool, error) {
 	var targets, trees []target
 	treeSeen := map[string]bool{}
 	var merges []applyRule
-	storeStaged := false
+	var units []applyRule
 	rules := identityApplyRules()
 	for _, e := range report.Restored {
 		r, ok := matchRule(rules, e.Path)
@@ -264,8 +290,10 @@ func ApplyPendingRestore(layout RestoreLayout) (*RestoreReport, bool, error) {
 			}
 		case applyMerge:
 			merges = append(merges, r)
-		case applyStoreUnit:
-			storeStaged = true
+		case applyUnit:
+			if !slices.ContainsFunc(units, func(u applyRule) bool { return u.archive == r.archive }) {
+				units = append(units, r)
+			}
 		}
 	}
 	targets = append(targets, trees...)
@@ -281,13 +309,14 @@ func ApplyPendingRestore(layout RestoreLayout) (*RestoreReport, bool, error) {
 			return nil, false, fmt.Errorf("%w: the restore holds one half of the %s and not the other", ErrRestoreApplyFailed, pair.name)
 		}
 	}
-	// A staged store restore the store's own start step did not apply is
+	// A staged service restore its unit's own start step did not apply is
 	// fatal: coming up would put a restored database over a fresh store
-	// (S15 part 5).
-	if storeStaged {
-		marker := filepath.Join(pending, strings.TrimSuffix(storeUnitArchivePrefix, "/"), storeAppliedMarkerName)
-		if st, err := os.Lstat(marker); err != nil || !st.Mode().IsRegular() {
-			return nil, false, fmt.Errorf("%w: %s", ErrRestoreApplyFailed, errStoreNotApplied)
+	// (S15 part 5) or fresh sign-in data (#1006). The sign-in database has
+	// no order with the api, so its start is asked for once here and waited
+	// on; the store's unit starts before the api does.
+	for _, u := range units {
+		if err := checkUnitApplied(pending, u, layout.StartIdentity); err != nil {
+			return nil, false, err
 		}
 	}
 
@@ -376,6 +405,30 @@ func ApplyPendingRestore(layout RestoreLayout) (*RestoreReport, bool, error) {
 		_ = os.WriteFile(filepath.Join(applied, restoreReportFile), b, 0o600)
 	}
 	return report, true, nil
+}
+
+// checkUnitApplied refuses a staged unit restore with no regular applied
+// marker. For the sign-in data it first starts the sign-in database once,
+// when the marker is missing, and checks again.
+func checkUnitApplied(pending string, u applyRule, startIdentity func() error) error {
+	marker := filepath.Join(pending, strings.TrimSuffix(u.archive, "/"), storeAppliedMarkerName)
+	applied := func() bool {
+		st, err := os.Lstat(marker)
+		return err == nil && st.Mode().IsRegular()
+	}
+	if applied() {
+		return nil
+	}
+	if u.archive != identityUnitArchivePrefix || startIdentity == nil {
+		return fmt.Errorf("%w: %s", ErrRestoreApplyFailed, u.notApplied)
+	}
+	if err := startIdentity(); err != nil {
+		return fmt.Errorf("%w: %s (starting the sign-in database: %v)", ErrRestoreApplyFailed, u.notApplied, err)
+	}
+	if !applied() {
+		return fmt.Errorf("%w: %s", ErrRestoreApplyFailed, u.notApplied)
+	}
+	return nil
 }
 
 func kindWord(dir bool) string {

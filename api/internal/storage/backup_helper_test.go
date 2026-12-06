@@ -522,6 +522,10 @@ type runHarnessOpts struct {
 	// and seal directories instead of the fixtures; its TrustDir, when set,
 	// is where the store CA pair is copied from into the run's trust dir.
 	storeSources *IdentitySources
+	// identity is RunConfig.Identity (#1006). Set, the harness also writes a
+	// sign-in data tree (writeIdentityDataFixture) and names it as the run's
+	// IdentityDataDir.
+	identity IdentitySource
 }
 
 func newRunHarness(t *testing.T, agent *fakeBackupAgent, opts runHarnessOpts) *runHarness {
@@ -685,6 +689,11 @@ func newRunHarness(t *testing.T, agent *fakeBackupAgent, opts runHarnessOpts) *r
 			cfg.Sources = storeSources(t, dir, cfg.Sources)
 		}
 		cfg.SecretStore = opts.secretStore
+	}
+	if opts.identity != nil {
+		cfg.Sources.IdentityDataDir = filepath.Join(dir, "identity-db", "data")
+		writeIdentityDataFixture(t, cfg.Sources.IdentityDataDir)
+		cfg.Identity = opts.identity
 	}
 	h.sources = cfg.Sources
 	if !opts.noIngest {

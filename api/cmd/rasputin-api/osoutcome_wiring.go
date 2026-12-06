@@ -242,20 +242,29 @@ func rebaseAfterRestore(ctx context.Context, m interface{ Rebase(context.Context
 
 // restoreRestartHook is the prepared restore's restart: under openbao the
 // store unit is stopped first, so the store's own start step applies the
-// staged store before the store runs again (S15 part 5). A stop that fails
-// is one ERROR and the exit goes ahead: the next start refuses until a
-// reboot applies the store.
-func restoreRestartHook(logger *slog.Logger, backend string, run runFunc, exit func()) func() {
+// staged store before the store runs again (S15 part 5). Under keycloak the
+// sign-in database is stopped too, and keycloak.service with it through
+// Requires=, so no sign-in process carries the old sign-in data across the
+// restart and the database's next start runs its apply step first
+// (geekdojo/geekdojo-brain#1006). A stop that fails is one ERROR and the
+// exit goes ahead: the next start refuses until a reboot applies it.
+func restoreRestartHook(logger *slog.Logger, backend, identityMode string, run runFunc, exit func()) func() {
+	stop := func(unit, msg, event string, bound time.Duration) {
+		ctx, cancel := context.WithTimeout(context.Background(), bound)
+		out, err := run(ctx, "systemctl", "stop", unit)
+		cancel()
+		if err != nil {
+			logger.Error(msg,
+				"event", event, "unit", unit,
+				"err", fmt.Sprintf("%v: %s", err, strings.TrimSpace(string(out))))
+		}
+	}
 	return func() {
 		if backend == storeModeOpenBao {
-			ctx, cancel := context.WithTimeout(context.Background(), storeCallTimeout)
-			out, err := run(ctx, "systemctl", "stop", storeUnit)
-			cancel()
-			if err != nil {
-				logger.Error("restore: stopping the secret store before the restart failed",
-					"event", "storage.restore_store_stop_failed", "unit", storeUnit,
-					"err", fmt.Sprintf("%v: %s", err, strings.TrimSpace(string(out))))
-			}
+			stop(storeUnit, "restore: stopping the secret store before the restart failed", "storage.restore_store_stop_failed", storeCallTimeout)
+		}
+		if identityMode == identityModeKeycloak {
+			stop(identityDBUnit, "restore: stopping the sign-in database before the restart failed", "storage.restore_identity_stop_failed", identityRestoreStopTimeout)
 		}
 		exit()
 	}
