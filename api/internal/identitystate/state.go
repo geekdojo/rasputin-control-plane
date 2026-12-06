@@ -46,6 +46,9 @@ const (
 	// checked: the shipped build options or the server's feature list could
 	// not be read (Identity 3.5).
 	FeaturesUnchecked State = "features-unchecked"
+	// RealmUnchecked: the otherwise ready service's realm could not be read
+	// to check that it is still the one this cluster armed (Identity 5.7).
+	RealmUnchecked State = "realm-unchecked"
 )
 
 // Blocks reports whether the state refuses console identity work.
@@ -101,6 +104,8 @@ func (s State) sentence() string {
 		return "Sign-in is closed: the sign-in service is not running with the features this release built it with. Update or reinstall this release."
 	case FeaturesUnchecked:
 		return "Sign-in is closed because the control plane cannot check which features its sign-in service is running with."
+	case RealmUnchecked:
+		return "Sign-in is closed because the control plane cannot check that its sign-in service still holds this cluster's sign-in data."
 	}
 	return "Sign-in is not ready."
 }

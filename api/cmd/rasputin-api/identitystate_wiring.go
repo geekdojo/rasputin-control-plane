@@ -8,6 +8,9 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/geekdojo/rasputin-control-plane/api/internal/auth"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/blankmarker"
+	idclient "github.com/geekdojo/rasputin-control-plane/api/internal/identity/client"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/recoveradmin"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identitystate"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/jobs"
@@ -74,8 +77,13 @@ type identityStateDeps struct {
 	restores interface{ Active() (string, bool) }
 	// features is the features check (identityFeatures, #981).
 	features func(ctx context.Context, kcInvocation string) (bool, error)
-	now      func() time.Time
-	log      *slog.Logger
+	// session, firstAdmins and blankMarker are the blank-identity guard's:
+	// the realm read, the first-administrator grant and the marker (#1010).
+	session     *idclient.Session
+	firstAdmins *auth.FirstAdmins
+	blankMarker *blankmarker.Marker
+	now         func() time.Time
+	log         *slog.Logger
 }
 
 // identityState is what identityStateWiring built. Every field is nil
@@ -146,11 +154,17 @@ func identityStateWiring(d identityStateDeps) (identityState, error) {
 		return identityState{}, nil
 	}
 	if d.client == nil || d.ledger == nil || d.settings == nil || d.outcomes == nil || d.jobRunning == nil ||
-		d.run == nil || d.fsys == nil || d.remove == nil || d.free == nil || d.restores == nil || d.features == nil || d.now == nil || d.log == nil {
+		d.run == nil || d.fsys == nil || d.remove == nil || d.free == nil || d.restores == nil || d.features == nil ||
+		d.session == nil || d.firstAdmins == nil || d.blankMarker == nil || d.now == nil || d.log == nil {
 		return identityState{}, errors.New("identity state: a collaborator is nil under keycloak")
 	}
 	units := identitystate.SystemctlUnits(identitystate.RunFunc(d.run), identityUnit, identityDBUnit)
 	log := d.log
+	guard, err := blankmarker.NewGuard(blankmarker.GuardDeps{Marker: d.blankMarker, Ledger: d.ledger, FirstAdmin: d.firstAdmins,
+		Admin: d.session, Realm: identityRealm, Log: log})
+	if err != nil {
+		return identityState{}, fmt.Errorf("identity state: %w", err)
+	}
 	ev := &identityEvents{}
 	mon, err := identitystate.New(identitystate.Deps{
 		Units:      units,
@@ -169,8 +183,9 @@ func identityStateWiring(d identityStateDeps) (identityState, error) {
 		Marker:     identitystate.MarkerFile(d.fsys, identityVersionMarker),
 		Settings:   d.settings,
 		JobRunning: d.jobRunning,
-		// Identity 5.7 (#1010) produces blank.
-		Blank: identityFactAbsent,
+		// Identity 5.7 (#1010) produces blank and the realm check.
+		Blank:         guard.Blank,
+		RealmReplaced: guard.RealmReplaced,
 		// Identity 7.3 (#1027) produces apps-paused.
 		AppsPaused: identityFactAbsent,
 		// The sign-in history drain produces history-behind; the service

@@ -84,7 +84,6 @@ export interface RepairErrorBody {
   code?: string;
   stateToken?: string;
   account?: RepairTarget;
-  accounts?: number;
 }
 
 /** A refused call's sentence, with its body. */
@@ -172,12 +171,4 @@ export async function resetSignIn(accountId: string, stateToken?: string, passwo
   if (stateToken !== undefined) body.stateToken = stateToken;
   if (password !== undefined) body.password = password;
   await call('POST', '/api/repair/reset', body);
-}
-
-/**
- * Brings back the accounts from before the sign-in update. Without the
- * current token the api answers 409 repair_confirm with how many.
- */
-export async function bringBackAccounts(stateToken?: string): Promise<void> {
-  await call('POST', '/api/repair/move', stateToken === undefined ? {} : { stateToken });
 }

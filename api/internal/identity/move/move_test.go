@@ -10,7 +10,6 @@ import (
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/accounts"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/auth"
-	"github.com/geekdojo/rasputin-control-plane/api/internal/authz"
 	idclient "github.com/geekdojo/rasputin-control-plane/api/internal/identity/client"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/flows"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/removednames"
@@ -166,128 +165,6 @@ func TestMove_TC1004_11_FailClosed(t *testing.T) {
 			}
 		})
 	}
-}
-
-// TC-1004-19: repair mode. A state gone fails with move_state's sentence
-// and a changed token with state_changed's, both writing nothing; a run
-// that proceeds leaves the removed name out of the import; an unreadable
-// removed-name list fails the import; rows an earlier move wrote are kept
-// unchanged.
-func TestMove_TC1004_19_Repair(t *testing.T) {
-	ctx := t.Context()
-	setup := func(t *testing.T) (*world, string) {
-		t.Helper()
-		w := newWorld(t)
-		w.addOld(t, 1, "alice", 1)
-		w.addOld(t, 2, "bob", 2)
-		if _, err := w.run(t, Spec{}); err != nil {
-			t.Fatal(err)
-		}
-		w.realm = map[string]accounts.Account{} // C9: the realm lost its persons
-		w.imports = nil
-		r, err := w.state(t).Repair(ctx)
-		if err != nil || !r.Holds {
-			t.Fatalf("C9: %+v %v", r, err)
-		}
-		return w, r.Token
-	}
-	t.Run("state gone", func(t *testing.T) {
-		w, tok := setup(t)
-		w.realm["p"] = accounts.Account{ID: "p", Username: "door"}
-		_, err := w.run(t, Spec{Repair: true, StateToken: tok})
-		if err == nil || err.Error() != authz.KindSentence(authz.CodeMoveState) || len(w.imports) != 0 {
-			t.Errorf("err %v, %d imports", err, len(w.imports))
-		}
-	})
-	t.Run("token changed", func(t *testing.T) {
-		w, _ := setup(t)
-		_, err := w.run(t, Spec{Repair: true, StateToken: "stale"})
-		if err == nil || err.Error() != authz.KindSentence(authz.CodeStateChanged) || len(w.imports) != 0 {
-			t.Errorf("err %v, %d imports", err, len(w.imports))
-		}
-	})
-	t.Run("removed name left out, earlier rows kept", func(t *testing.T) {
-		w, _ := setup(t)
-		before, _ := w.store.Rows(ctx)
-		w.removed = map[string]bool{"bob": true}
-		r, _ := w.state(t).Repair(ctx)
-		prior, err := w.run(t, Spec{Repair: true, StateToken: r.Token})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(w.imports) != 1 || len(w.imports[0].Users) != 1 || w.imports[0].Users[0].Username != "alice" {
-			t.Fatalf("imports %+v, want alice only", w.imports)
-		}
-		var res importResult
-		_ = json.Unmarshal(prior[StepImport], &res)
-		if res.LeftOut != 1 {
-			t.Errorf("leftOut %d, want 1", res.LeftOut)
-		}
-		after, _ := w.store.Rows(ctx)
-		if len(after) != len(before) {
-			t.Fatalf("rows %d, want %d", len(after), len(before))
-		}
-		for i := range after {
-			if !after[i].MovedAt.Equal(before[i].MovedAt) || after[i].NewName != before[i].NewName {
-				t.Errorf("row %d changed: %+v -> %+v", i, before[i], after[i])
-			}
-		}
-	})
-	// F-1004-11: operators a door account pushed to bryce-2 and bryce-3
-	// come back under those recorded names, though the emptied realm no
-	// longer holds the door account; the removed-name list is read with
-	// the recorded name.
-	t.Run("recorded names come back", func(t *testing.T) {
-		w := newWorld(t)
-		h1 := w.addOld(t, 1, "Bryce", 1)
-		h2 := w.addOld(t, 2, "bryce", 2)
-		w.realm["door"] = accounts.Account{ID: "door", Username: "bryce"}
-		if _, err := w.run(t, Spec{}); err != nil {
-			t.Fatal(err)
-		}
-		w.realm = map[string]accounts.Account{}
-		w.imports = nil
-		w.removed = map[string]bool{"bryce-3": true}
-		r, err := w.state(t).Repair(ctx)
-		if err != nil || !r.Holds || r.Accounts != 1 {
-			t.Fatalf("C9 with bryce-3 removed: %+v %v, want holding with 1", r, err)
-		}
-		if _, err := w.run(t, Spec{Repair: true, StateToken: r.Token}); err != nil {
-			t.Fatal(err)
-		}
-		if len(w.imports) != 1 || len(w.imports[0].Users) != 1 {
-			t.Fatalf("imports %+v, want one user", w.imports)
-		}
-		if u := w.imports[0].Users[0]; u.ID != auth.MovedAccountID(h1) || u.Username != "bryce-2" {
-			t.Errorf("imported %s as %q, want Bryce as bryce-2", u.ID, u.Username)
-		}
-		if _, ok := w.realm[auth.MovedAccountID(h2)]; ok {
-			t.Error("the removed bryce-3 came back")
-		}
-	})
-	t.Run("removed-name list unreadable", func(t *testing.T) {
-		w, tok := setup(t)
-		w.fail["removed"] = removednames.ErrUnreadable
-		// At the check, which reads the list for the state, and at the
-		// import, after the check's two reads pass.
-		for _, pass := range []int{0, 2} {
-			w.removedPass = pass
-			_, err := w.run(t, Spec{Repair: true, StateToken: tok})
-			if err == nil || err.Error() != sentenceMove || len(w.imports) != 0 {
-				t.Errorf("pass %d: err %v, %d imports", pass, err, len(w.imports))
-			}
-		}
-		errs := w.rec.AtLevel(slog.LevelError)
-		if v, _ := logkittest.Attr(errs[0], "cause"); v != causeStateRead {
-			t.Errorf("the first failure's cause %q, want %q", v, causeStateRead)
-		}
-		if v, _ := logkittest.Attr(errs[1], "step"); v != StepImport {
-			t.Errorf("the second failure was at %q, want the import", v)
-		}
-		if v, _ := logkittest.Attr(errs[1], "cause"); v != causeRemovedList {
-			t.Errorf("the second failure's cause %q, want %q", v, causeRemovedList)
-		}
-	})
 }
 
 // F-1004-10 (TC-1004-02's crash before record, with a mapping that

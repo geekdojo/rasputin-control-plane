@@ -77,7 +77,7 @@ func TestRestoreBootIsNotAFalseBlank(t *testing.T) {
 				t.Fatalf("RecordAppliedRestore = (%+v, %v)", rep, err)
 			}
 			if rebase {
-				rebaseAfterRestore(ctx, marker, rep)
+				rebaseAfterRestore(ctx, marker, rep, (*storage.RestoreReport).RestoredStore)
 			}
 			outcomes, err := outcomeReaderWiring(e.ledger, log, e.runDir, e.bootIDPath, (&outcomeRun{}).run, outcomeObservers{init: marker.ObserveInit, provision: noObserve, migrate: noObserve})
 			if err != nil {
@@ -108,8 +108,9 @@ func TestRestoreBootIsNotAFalseBlank(t *testing.T) {
 	}
 	// A report without store members, and none at all, re-bases nothing.
 	m := &rebaseCounter{}
-	rebaseAfterRestore(context.Background(), m, &storage.RestoreReport{Restored: []storage.RestoredEntry{{Path: "rasputin.db"}}})
-	rebaseAfterRestore(context.Background(), m, nil)
+	rebaseAfterRestore(context.Background(), m, &storage.RestoreReport{Restored: []storage.RestoredEntry{{Path: "rasputin.db"}}},
+		(*storage.RestoreReport).RestoredStore)
+	rebaseAfterRestore(context.Background(), m, nil, (*storage.RestoreReport).RestoredStore)
 	if m.n != 0 {
 		t.Errorf("re-based %d time(s) for a restore without the store", m.n)
 	}

@@ -67,14 +67,6 @@ func (f *fakeResets) count() int {
 	return f.submits
 }
 
-// fakeMove is C9's state.
-type fakeMove struct {
-	r   MoveRepair
-	err error
-}
-
-func (f *fakeMove) Repair(context.Context) (MoveRepair, error) { return f.r, f.err }
-
 // resetRig is a rig with the reset wired and a live session.
 func resetRig(t *testing.T) (*rig, *fakeResets, Session) {
 	t.Helper()
@@ -239,8 +231,8 @@ func actionOf(st StateView, id string) *Action {
 }
 
 // TC-321-45: the reset is listed whenever wired, disabled with its own
-// sentence after a reset, on a failed read (WARN) and with no targets; the
-// move only while C9's state holds.
+// sentence after a reset, on a failed read (WARN) and with no targets. No
+// move is ever listed: the C9 re-run is retired (geekdojo/geekdojo-brain#1010).
 func TestState_TC321_45(t *testing.T) {
 	ctx := context.Background()
 	r, fr, sess := resetRig(t)
@@ -276,34 +268,16 @@ func TestState_TC321_45(t *testing.T) {
 		t.Errorf("after a reset: %+v", a)
 	}
 
-	// The move.
-	fm := &fakeMove{r: MoveRepair{Holds: true, Accounts: 3, Token: "t"}}
-	r.svc.d.Move = fm
-	if a = actionOf(r.svc.State(ctx, sess), "move"); a == nil || !a.Enabled || a.Label != "BRING BACK THE ACCOUNTS FROM BEFORE THE UPDATE…" || a.Kind != MoveKind {
-		t.Errorf("move holding: %+v", a)
-	}
-	fm.r.Holds = false
-	if a = actionOf(r.svc.State(ctx, sess), "move"); a != nil {
-		t.Errorf("move not holding: %+v", a)
-	}
-	fm.r.Holds, fm.err = true, errors.New("db")
-	if a = actionOf(r.svc.State(ctx, sess), "move"); a != nil {
-		t.Errorf("move unread: %+v", a)
-	}
-	if len(r.events("breakglass.move_unread", "")) != 1 {
-		t.Error("no WARN for the failed move read")
-	}
-	if rep, err := r.svc.MoveState(ctx); err == nil {
-		t.Errorf("MoveState with a failing read: %+v %v", rep, err)
+	for _, act := range r.svc.State(ctx, sess).Actions {
+		if act.ID == "move" || act.Kind == "identity.move" {
+			t.Errorf("a move is listed: %+v", act)
+		}
 	}
 
 	off := newRig(t)
 	st := off.svc.State(ctx, off.session(t))
-	if actionOf(st, "reset") != nil || actionOf(st, "move") != nil {
+	if actionOf(st, "reset") != nil {
 		t.Errorf("unwired: %+v", st.Actions)
-	}
-	if _, err := off.svc.MoveState(ctx); !errors.Is(err, ErrMoveUnavailable) {
-		t.Errorf("MoveState unwired: %v", err)
 	}
 	for _, act := range st.Actions {
 		if strings.Contains(act.ID, "restore") {

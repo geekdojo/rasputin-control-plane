@@ -95,9 +95,10 @@ func newStateMonitor(t *testing.T, cfg Config, d stateDeps) *identitystate.Monit
 		Settings:    &memSettings{m: map[string]string{identitystate.VersionReadyKey: "26.8.2"}},
 		JobRunning:  func(context.Context, string) (bool, error) { return false, nil },
 		Blank:       never, AppsPaused: never, HistoryBehind: never,
-		Features: features,
-		Now:      time.Now,
-		Log:      cfg.Logger,
+		RealmReplaced: func(context.Context, string) (bool, error) { return false, nil },
+		Features:      features,
+		Now:           time.Now,
+		Log:           cfg.Logger,
 	})
 	if err != nil {
 		t.Fatal(err)

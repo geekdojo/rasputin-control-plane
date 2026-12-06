@@ -227,12 +227,15 @@ func readyAfterOutcomes(ctx context.Context, r interface{ ReadAtStart(context.Co
 	ready()
 }
 
-// rebaseAfterRestore re-bases the empty-store marker on this boot when the
-// restore this start applied carried the store (#765): the restored
+// rebaseAfterRestore re-bases a marker on this boot when the restore this
+// start applied carried what it guards, as restored says: the secret store
+// for the empty-store marker (#765, RestoredStore), the identity data for
+// the blank-identity marker (#1010, RestoredIdentity). The restored
 // database's marker names the backed-up cluster's boot. It runs right after
 // the restore is recorded, before any outcome read.
-func rebaseAfterRestore(ctx context.Context, m interface{ Rebase(context.Context) }, rep *storage.RestoreReport) {
-	if rep != nil && rep.RestoredStore() {
+func rebaseAfterRestore(ctx context.Context, m interface{ Rebase(context.Context) }, rep *storage.RestoreReport,
+	restored func(*storage.RestoreReport) bool) {
+	if rep != nil && restored(rep) {
 		m.Rebase(ctx)
 	}
 }

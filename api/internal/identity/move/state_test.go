@@ -110,12 +110,11 @@ func TestPending_TC1004_09(t *testing.T) {
 	}
 }
 
-// TC-1004-18: C9's state and its token. Holds only when the realm has no
-// person, old users exist, a move is recorded and one account is not
-// removed; each failing alone is false. Accounts leaves removed names out.
-// The token is the same in any read order and changes when a person is
-// removed or the old users change. Each read error is returned.
-func TestRepair_TC1004_18(t *testing.T) {
+// TC-1004-18, as geekdojo/geekdojo-brain#1010 leaves it (no token): C9's
+// state holds only when the realm has no person, old users exist, a move is
+// recorded and one account is not removed under its recorded name; each
+// failing alone is false. Each read error is returned.
+func TestAccountsLost_TC1004_18(t *testing.T) {
 	ctx := t.Context()
 	w := newWorld(t)
 	w.addOld(t, 1, "alice", 1)
@@ -124,62 +123,42 @@ func TestRepair_TC1004_18(t *testing.T) {
 		t.Fatal(err)
 	}
 	st := w.state(t)
-	r, err := st.Repair(ctx)
-	if err != nil || !r.Holds || r.Accounts != 2 || r.Token == "" {
-		t.Fatalf("the state: %+v %v, want holding with 2", r, err)
-	}
-	tok, holds, err := st.RepairToken(ctx)
-	if err != nil || !holds || tok != r.Token {
-		t.Errorf("RepairToken: %q %v %v", tok, holds, err)
+	if lost, err := st.AccountsLost(ctx); err != nil || !lost {
+		t.Fatalf("the state: %v %v, want holding", lost, err)
 	}
 	// A person in the realm: not holding.
 	w.realm["p"] = accounts.Account{ID: "p", Username: "door"}
-	if r2, _ := st.Repair(ctx); r2.Holds {
+	if lost, _ := st.AccountsLost(ctx); lost {
 		t.Error("holds with a person in the realm")
 	}
 	delete(w.realm, "p")
-	// Every account removed: not holding.
+	// Every account removed: not holding; one removed: still holding.
 	w.removed = map[string]bool{"alice": true, "bob": true}
-	if r2, _ := st.Repair(ctx); r2.Holds || r2.Accounts != 0 {
-		t.Errorf("every account removed: %+v", r2)
+	if lost, _ := st.AccountsLost(ctx); lost {
+		t.Error("holds with every account removed")
 	}
-	// One removed: Accounts leaves it out and the token changes.
 	w.removed = map[string]bool{"alice": true}
-	r3, err := st.Repair(ctx)
-	if err != nil || !r3.Holds || r3.Accounts != 1 || r3.Token == r.Token {
-		t.Errorf("one removed: %+v %v, want 1 and a new token", r3, err)
+	if lost, err := st.AccountsLost(ctx); err != nil || !lost {
+		t.Errorf("one removed: %v %v, want holding", lost, err)
 	}
 	w.removed = map[string]bool{}
-	// Same state, same token (the realm read in another order is the same
-	// set; the token is over sorted ids).
-	if again, _ := st.Repair(ctx); again.Token != r.Token {
-		t.Error("the same state gave another token")
-	}
-	// The old users change: the token changes.
-	w.addOld(t, 3, "carol", 3)
-	if r4, _ := st.Repair(ctx); r4.Token == r.Token || r4.Accounts != 3 {
-		t.Errorf("a new old user: %+v, want a new token", r4)
-	}
 	// No move recorded: not holding. No old users: not holding.
 	fresh := newWorld(t)
 	fresh.addOld(t, 1, "alice", 1)
-	if r5, _ := fresh.state(t).Repair(ctx); r5.Holds {
+	if lost, _ := fresh.state(t).AccountsLost(ctx); lost {
 		t.Error("holds with no move recorded")
 	}
 	none := newWorld(t)
 	if err := none.store.Record(ctx, []Row{{Handle: []byte{9}, AccountID: "x", OldName: "a", NewName: "a", MovedAt: time.Now()}}); err != nil {
 		t.Fatal(err)
 	}
-	if r6, _ := none.state(t).Repair(ctx); r6.Holds {
+	if lost, _ := none.state(t).AccountsLost(ctx); lost {
 		t.Error("holds with no old users")
 	}
 	for _, f := range []string{"count", "recorded", "people", "removed", "list", "rows"} {
 		w.fail = map[string]error{f: errDown}
-		if _, err := st.Repair(ctx); !errors.Is(err, errDown) {
+		if _, err := st.AccountsLost(ctx); !errors.Is(err, errDown) {
 			t.Errorf("%s fails: %v, want the error", f, err)
-		}
-		if _, _, err := st.RepairToken(ctx); err == nil {
-			t.Errorf("%s fails: RepairToken has no error", f)
 		}
 	}
 	if _, err := NewState(nil, w.records, fPersons{w}, fRemoved{w}); err == nil {

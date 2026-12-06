@@ -2,12 +2,8 @@ package move
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
-	"slices"
-	"strings"
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/accounts"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/auth"
@@ -32,7 +28,7 @@ type Removed interface {
 
 // State is the move's facts: whether a move is pending (Identity 5.5's
 // commit gate reads it, geekdojo/geekdojo-brain#1008), and C9's state,
-// which a repair session's re-run needs.
+// which the lost-accounts alert reads.
 type State struct {
 	old     OldUsers
 	records Records
@@ -66,21 +62,6 @@ func (s *State) Pending(ctx context.Context) (bool, error) {
 	return !rec, nil
 }
 
-// Repair is C9's state: Holds when the realm has no person, old operators
-// exist, a move is recorded, and at least one old operator is not on the
-// removed-name list under the name its move row records. Accounts is how
-// many would come back; Token is the state the person confirms, which
-// changes when the set does.
-type Repair struct {
-	Holds    bool
-	Accounts int
-	Token    string
-}
-
-// tokenPrefix is folded into the state token, so it is never a hash of
-// ids alone.
-const tokenPrefix = "identity.move/c9\n"
-
 // oldUsers reads the old operators as the move maps them.
 func oldUsers(ctx context.Context, src OldUsers) ([]OldUser, error) {
 	us, err := src.ListUsers(ctx)
@@ -107,73 +88,56 @@ func recordedNames(rows []Row, keep map[string]string) {
 	}
 }
 
-// kept is ms without those the removed-name list reports, and how many
-// were left out. An unreadable list is an error.
-func kept(ctx context.Context, removed Removed, ms []Mapping) ([]Mapping, int, error) {
+// kept is ms without those the removed-name list reports. An unreadable
+// list is an error.
+func kept(ctx context.Context, removed Removed, ms []Mapping) ([]Mapping, error) {
 	out := make([]Mapping, 0, len(ms))
 	for _, m := range ms {
 		gone, err := removed.Removed(ctx, m.To, "")
 		if err != nil {
-			return nil, 0, fmt.Errorf("move: read the removed-name list: %w", err)
+			return nil, fmt.Errorf("move: read the removed-name list: %w", err)
 		}
 		if !gone {
 			out = append(out, m)
 		}
 	}
-	return out, len(ms) - len(out), nil
+	return out, nil
 }
 
-// Repair reads C9's state. Each read error is returned.
-func (s *State) Repair(ctx context.Context) (Repair, error) {
+// AccountsLost reads C9's state: it holds when the realm has no person,
+// old operators exist, a move is recorded, and at least one old operator is
+// not on the removed-name list under the name its move row records. Each
+// read error is returned.
+func (s *State) AccountsLost(ctx context.Context) (bool, error) {
 	people, err := s.persons.People(ctx)
 	if err != nil {
-		return Repair{}, fmt.Errorf("move: list the realm's persons: %w", err)
+		return false, fmt.Errorf("move: list the realm's persons: %w", err)
 	}
 	n, err := s.old.CountUsers(ctx)
 	if err != nil {
-		return Repair{}, fmt.Errorf("move: count the old users: %w", err)
+		return false, fmt.Errorf("move: count the old users: %w", err)
 	}
 	rec, err := s.records.Recorded(ctx)
 	if err != nil {
-		return Repair{}, err
+		return false, err
 	}
 	old, err := oldUsers(ctx, s.old)
 	if err != nil {
-		return Repair{}, err
+		return false, err
 	}
 	rows, err := s.records.Rows(ctx)
 	if err != nil {
-		return Repair{}, err
+		return false, err
 	}
 	keep := map[string]string{}
 	recordedNames(rows, keep)
 	ms, err := mapKeeping(old, nil, keep)
 	if err != nil {
-		return Repair{}, err
+		return false, err
 	}
-	back, _, err := kept(ctx, s.removed, ms)
+	back, err := kept(ctx, s.removed, ms)
 	if err != nil {
-		return Repair{}, err
+		return false, err
 	}
-	ids := make([]string, 0, len(back))
-	for _, m := range back {
-		ids = append(ids, m.AccountID)
-	}
-	slices.Sort(ids)
-	sum := sha256.Sum256([]byte(tokenPrefix + strings.Join(ids, "\n")))
-	return Repair{
-		Holds:    len(people) == 0 && n > 0 && rec && len(back) > 0,
-		Accounts: len(back),
-		Token:    hex.EncodeToString(sum[:]),
-	}, nil
-}
-
-// RepairToken is C9's state as the kind table reads it
-// (authz.MoveState).
-func (s *State) RepairToken(ctx context.Context) (string, bool, error) {
-	r, err := s.Repair(ctx)
-	if err != nil {
-		return "", false, err
-	}
-	return r.Token, r.Holds, nil
+	return len(people) == 0 && n > 0 && rec && len(back) > 0, nil
 }

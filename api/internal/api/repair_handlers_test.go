@@ -22,7 +22,6 @@ import (
 	"github.com/geekdojo/rasputin-control-plane/api/internal/accounts"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/authz"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/breakglass"
-	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/move"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/restart"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identitystate"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/jobs"
@@ -82,10 +81,8 @@ type repairRig struct {
 	// out collects every body and header the rig's requests were answered
 	// with, for TC-321-25's search.
 	out strings.Builder
-	// resets and move are the reset and C9's state the service is given;
-	// alerts are its alerts.
+	// resets is the reset the service is given; alerts are its alerts.
 	resets breakglass.Resets
-	move   breakglass.MoveState
 	alerts *repairAlerts
 }
 
@@ -129,7 +126,7 @@ func newRepairService(t *testing.T, r *repairRig, identity breakglass.Identity) 
 	n := 0
 	svc, err := breakglass.New(breakglass.Deps{
 		Now: time.Now, Rand: rand.Reader, IDs: func() string { n++; return fmt.Sprintf("ev-%d", n) }, Log: log,
-		Alerts: r.alertsOrNew(), Jobs: r.f.jobsStore, Identity: identity, Resets: r.resets, Move: r.move,
+		Alerts: r.alertsOrNew(), Jobs: r.f.jobsStore, Identity: identity, Resets: r.resets,
 		Busy: func(context.Context) (string, bool) { return "", false },
 		Facts: breakglass.Facts{ConsoleHost: repairHost, PrimaryIP: func() net.IP { return net.ParseIP(repairIP) },
 			BMCHost: func() bool { return r.bmcHost },
@@ -707,7 +704,7 @@ func TestRepair_Unwired(t *testing.T) {
 	wantCoded(t, "state", r.do(req{method: http.MethodGet, path: "/api/repair/state"}), http.StatusUnauthorized, codeRepairSessionRequired)
 }
 
-// ---- the reset and the move (geekdojo/geekdojo-brain#321 PR 2) ----
+// ---- the reset (geekdojo/geekdojo-brain#321 PR 2) ----
 
 // apiResets is the repair reset over the fixture's real runner: Submit
 // submits accounts.repair_reset for the session's submitter unless
@@ -766,7 +763,6 @@ type confirmBody struct {
 	CorrelationID string             `json:"correlationId"`
 	StateToken    string             `json:"stateToken"`
 	Account       *breakglass.Target `json:"account"`
-	Accounts      *int               `json:"accounts"`
 }
 
 func wantConfirm(t *testing.T, what string, w *httptest.ResponseRecorder) confirmBody {
@@ -877,100 +873,5 @@ func TestRepair_Reset_TC321_46(t *testing.T) {
 		if a.ID == "reset" || a.ID == "move" {
 			t.Errorf("off keycloak lists %+v", a)
 		}
-	}
-}
-
-// apiMove is C9's state, as the kind table and the service both read it.
-type apiMove struct {
-	mu        sync.Mutex
-	r         breakglass.MoveRepair
-	tokenErr  error
-	repairErr error
-}
-
-func (m *apiMove) RepairToken(context.Context) (string, bool, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.r.Token, m.r.Holds, m.tokenErr
-}
-
-func (m *apiMove) Repair(context.Context) (breakglass.MoveRepair, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.r, m.repairErr
-}
-
-type noAppTiers struct{}
-
-func (noAppTiers) AppFacts(context.Context, string, string) (authz.AppFacts, error) {
-	return authz.AppFacts{}, errors.New("no apps")
-}
-
-// TC-321-47: POST /api/repair/move's answers, decided by the real kind
-// table over C9's state.
-func TestRepair_Move_TC321_47(t *testing.T) {
-	m := &apiMove{r: breakglass.MoveRepair{Holds: true, Accounts: 3, Token: "tok-3"}}
-	if breakglass.MoveKind != move.Kind {
-		t.Fatalf("breakglass.MoveKind %q is not move.Kind %q", breakglass.MoveKind, move.Kind)
-	}
-	r := newRepairRigWith(t, &repairIdentity{st: identitystate.Failed}, false, func(r *repairRig) { r.move = m })
-	policy, err := authz.NewKindPolicy(noAppTiers{}, authz.WithMoveState(m))
-	if err != nil {
-		t.Fatal(err)
-	}
-	runner, err := jobs.NewAuthorizedRunner(r.f.jobsStore, r.f.nc, policy)
-	if err != nil {
-		t.Fatal(err)
-	}
-	runner.Register(noop(move.Kind))
-	r.f.srv.runner = runner
-	c := r.open(t, repairHost)
-
-	b := wantConfirm(t, "no token", r.post("/api/repair/move", "", c))
-	if b.Accounts == nil || *b.Accounts != 3 || b.StateToken != "tok-3" || b.Error != moveConfirmSentence(3) ||
-		!strings.HasPrefix(b.Error, "This brings back the 3 accounts this cluster had before its sign-in update, with no passwords") {
-		t.Errorf("no token: %+v", b)
-	}
-	if b = wantConfirm(t, "stale", r.post("/api/repair/move", `{"stateToken":"old"}`, c)); b.StateToken != "tok-3" {
-		t.Errorf("stale: %+v", b)
-	}
-	if !strings.Contains(moveConfirmSentence(1), "the 1 account this cluster") {
-		t.Errorf("N = 1: %q", moveConfirmSentence(1))
-	}
-	m.repairErr = errors.New("db")
-	e := wantCoded(t, "state unread", r.post("/api/repair/move", "", c), http.StatusServiceUnavailable, codeIdentityNotReady)
-	if e.Error != "The accounts from before the update couldn't be read. Try again." {
-		t.Errorf("state unread: %q", e.Error)
-	}
-	m.repairErr = nil
-	wantCoded(t, "a bad body", r.post("/api/repair/move", "{", c), http.StatusBadRequest, codeInvalidRequest)
-
-	w := r.post("/api/repair/move", `{"stateToken":"tok-3"}`, c)
-	if w.Code != http.StatusAccepted {
-		t.Fatalf("confirmed: %d %s", w.Code, w.Body.String())
-	}
-	rows := r.f.rows(t, move.Kind)
-	if len(rows) != 1 || rows[0].CreatedBy != "break-glass" || string(rows[0].Spec) != `{"repair":true,"stateToken":"tok-3"}` {
-		t.Fatalf("rows %+v", rows)
-	}
-	var st breakglass.StateView
-	if err := json.Unmarshal(r.state(c, repairHost).Body.Bytes(), &st); err != nil || len(st.Jobs) != 1 || st.Jobs[0].ID != rows[0].ID {
-		t.Errorf("state jobs %+v %v", st.Jobs, err)
-	}
-	if recs := r.f.logs.withAttr("event", "breakglass.move_submitted"); len(recs) != 1 || recs[0].Level != slog.LevelWarn {
-		t.Errorf("move_submitted records %d", len(recs))
-	} else if id, _ := recAttr(recs[0], "job_id"); id != rows[0].ID {
-		t.Errorf("job_id %q", id)
-	}
-
-	m.mu.Lock()
-	m.r.Holds = false
-	m.mu.Unlock()
-	wantCoded(t, "not holding", r.post("/api/repair/move", `{"stateToken":"tok-3"}`, c), http.StatusForbidden, "job_move_state")
-	m.tokenErr = errors.New("db")
-	wantCoded(t, "the table's read fails", r.post("/api/repair/move", `{"stateToken":"tok-3"}`, c), http.StatusInternalServerError, codeJobCheckFailed)
-	console := r.f.authenticateAs(t, "sub-admin", "admin", "admin")
-	if w := r.post("/api/repair/move", `{"stateToken":"tok-3"}`, console); w.Code != http.StatusUnauthorized {
-		t.Errorf("a console session: %d, want 401", w.Code)
 	}
 }

@@ -12,8 +12,6 @@ import (
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/accounts"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/auth"
-	"github.com/geekdojo/rasputin-control-plane/api/internal/authz"
-	"github.com/geekdojo/rasputin-control-plane/api/internal/breakglass"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/move"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/jobs"
 )
@@ -21,9 +19,8 @@ import (
 // TC-1004-23: under keycloak the wiring registers identity.move as a
 // System kind, adds its trigger's entry at the K03 interval and fills the
 // state holder, and the accounts register accounts.grant_waiting. Outside
-// keycloak none of these is built, the holder stays empty, and a repair
-// submission of the move is refused as a check that failed. A nil
-// collaborator under keycloak is an error.
+// keycloak none of these is built and the holder stays empty, so its reads
+// are errors. A nil collaborator under keycloak is an error.
 func TestIdentityMoveWiring_TC1004_23(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "rasputin.db")
 	ad, _ := accountsFixture(t, dbPath)
@@ -55,13 +52,6 @@ func TestIdentityMoveWiring_TC1004_23(t *testing.T) {
 			holder: holder, auth: svc, runner: ad.runner, signInOrigin: "https://sso-ci.local",
 			newCorrelationID: func() string { return "id" }, rand: rand.Reader, now: time.Now, log: slog.New(slog.DiscardHandler)}
 	}
-	repairSubmit := func(h *moveStateHolder) error {
-		kp, err := authz.NewKindPolicy(noAppFacts{}, authz.WithMoveState(h))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return kp.Authorize(t.Context(), move.Kind, []byte(`{"repair":true,"stateToken":"x"}`), breakglass.Session{}.Submitter())
-	}
 
 	for _, mode := range []string{identityModeOff, identityModeMock} {
 		h := &moveStateHolder{}
@@ -71,8 +61,8 @@ func TestIdentityMoveWiring_TC1004_23(t *testing.T) {
 		if err != nil || len(reg.kinds) != 0 || w.entry != nil || h.p.Load() != nil {
 			t.Errorf("mode %s: %v, kinds %v, entry %v", mode, err, reg.kinds, w.entry)
 		}
-		if err := repairSubmit(h); !errors.Is(err, authz.ErrCheckFailed) {
-			t.Errorf("mode %s: a repair submission %v, want ErrCheckFailed", mode, err)
+		if _, err := h.AccountsLost(t.Context()); !errors.Is(err, errMoveUnwired) {
+			t.Errorf("mode %s: an empty holder's read %v, want errMoveUnwired", mode, err)
 		}
 		w.close()
 	}

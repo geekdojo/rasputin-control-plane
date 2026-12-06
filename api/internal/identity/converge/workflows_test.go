@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/authz"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/identitystate"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/jobs"
 )
 
@@ -36,7 +38,7 @@ func TestWorkflows_WhoMaySubmit(t *testing.T) {
 	rig := newRig(t)
 	a := newArmRig(t)
 	for _, wf := range []jobs.Workflow{
-		ConvergeWorkflow(rig.c, time.Minute), MigrateWorkflow(noMigrations{}, time.Minute), ArmWorkflow(a.a, time.Minute),
+		ConvergeWorkflow(rig.c, readyFunc(func(context.Context) error { return nil }), time.Minute), MigrateWorkflow(noMigrations{}, time.Minute), ArmWorkflow(a.a, time.Minute),
 	} {
 		r.Register(wf)
 	}
@@ -63,4 +65,46 @@ type noAppReader struct{}
 
 func (noAppReader) AppFacts(context.Context, string, string) (authz.AppFacts, error) {
 	return authz.AppFacts{}, authz.ErrNoApp
+}
+
+// readyFunc is a readiness over a function.
+type readyFunc func(context.Context) error
+
+func (f readyFunc) Ready(ctx context.Context) error { return f(ctx) }
+
+// TC-1010-30: identity.converge's step refuses while the service is not
+// ready, with the state's sentence, no Admin call and no hash written; when
+// ready it converges as before.
+func TestConvergeWorkflow_RefusesWhileNotReady_TC1010_30(t *testing.T) {
+	for _, refusal := range []error{
+		&identitystate.NotReadyError{State: identitystate.Blank},
+		&identitystate.NotReadyError{State: identitystate.RealmUnchecked},
+		&identitystate.NotReadyError{State: identitystate.Starting},
+		&identitystate.NotReadyError{State: identitystate.FeaturesUnchecked},
+		context.Canceled,
+	} {
+		t.Run(refusal.Error(), func(t *testing.T) {
+			rig := newRig(t)
+			wf := ConvergeWorkflow(rig.c, readyFunc(func(context.Context) error { return refusal }), time.Minute)
+			_, err := wf.Steps[0].Do(&jobs.StepCtx{Ctx: t.Context(), JobID: "j-1"})
+			if err == nil || err.Error() != refusal.Error() {
+				t.Fatalf("step error = %v, want %q", err, refusal.Error())
+			}
+			rig.kc.mu.Lock()
+			calls := len(rig.kc.calls)
+			rig.kc.mu.Unlock()
+			if _, ok := rig.settings.m[HashKey]; ok || calls != 0 {
+				t.Fatalf("a refused converge wrote: %d Admin call(s), hash stored %v", calls, ok)
+			}
+		})
+	}
+	rig := newRig(t)
+	wf := ConvergeWorkflow(rig.c, readyFunc(func(context.Context) error { return nil }), time.Minute)
+	out, err := wf.Steps[0].Do(&jobs.StepCtx{Ctx: t.Context(), JobID: "j-2"})
+	if err != nil || !strings.Contains(string(out), `"repaired"`) {
+		t.Fatalf("ready converge = %s, %v", out, err)
+	}
+	if rig.settings.m[HashKey] == "" {
+		t.Fatal("a ready converge stored no hash")
+	}
 }

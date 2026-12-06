@@ -230,9 +230,10 @@ func newMonitor(t *testing.T, features func(context.Context, string) (bool, erro
 		Settings:    staticSettings{},
 		JobRunning:  func(context.Context, string) (bool, error) { return false, nil },
 		Blank:       never, AppsPaused: never, HistoryBehind: never,
-		Features: features,
-		Now:      time.Now,
-		Log:      slog.New(slog.DiscardHandler),
+		RealmReplaced: func(context.Context, string) (bool, error) { return false, nil },
+		Features:      features,
+		Now:           time.Now,
+		Log:           slog.New(slog.DiscardHandler),
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -405,6 +405,20 @@ func (r *RestoreReport) RestoredStore() bool {
 	return false
 }
 
+// RestoredIdentity reports whether this restore put back the identity
+// service's data: a restored member under identity/data/, which the
+// blank-identity marker re-bases on (geekdojo/geekdojo-brain#1010). The
+// identity/data directory entry alone, the version marker, and a member
+// listed only as not restored do not count.
+func (r *RestoreReport) RestoredIdentity() bool {
+	for _, e := range r.Restored {
+		if strings.HasPrefix(e.Path, identityDataArchivePrefix+"/") {
+			return true
+		}
+	}
+	return false
+}
+
 // TrustRedeliveryRecord is the controlplane-CA re-delivery an identity restore
 // kicked (mesh converge_trust), as the report records it. An identity
 // restore swaps the controlplane CA under every node enrolled since the box was

@@ -124,10 +124,11 @@ func TestBreakGlassResetAlert_TC321_50(t *testing.T) {
 	if err := (&Service{}).RaiseBreakGlassReset(ctx, "x", "y"); err != nil {
 		t.Error(err)
 	}
-	for _, want := range []string{"reset one administrator's or designated account's sign-in once", "bring those back"} {
-		if !strings.Contains(breakGlassRedeemedDetail, want) {
-			t.Errorf("the redemption detail lacks %q", want)
-		}
+	// TC-1010-17: the session no longer offers bringing the accounts back
+	// (the C9 re-run is retired, geekdojo/geekdojo-brain#1010).
+	const wantDetail = "A repair session can read the sign-in service's state and restart it, and reset one administrator's or designated account's sign-in once. Every other part of the console refuses it. It ends "
+	if !strings.HasPrefix(breakGlassRedeemedDetail, wantDetail) || strings.Contains(breakGlassRedeemedDetail, "bring those back") {
+		t.Errorf("the redemption detail = %q", breakGlassRedeemedDetail)
 	}
 	if strings.Contains(breakGlassRedeemedDetail, "and nothing else") {
 		t.Error("the redemption detail still says the session can do nothing else")
@@ -139,16 +140,16 @@ func TestBreakGlassResetAlert_TC321_50(t *testing.T) {
 // SetLostAccountsAlerts.
 func TestLostAccountsAlert_TC321_49(t *testing.T) {
 	now := time.Date(2026, 11, 25, 0, 0, 0, 0, time.UTC)
-	repair := func(holds bool, err error) func(context.Context) (bool, error) {
+	lost := func(holds bool, err error) func(context.Context) (bool, error) {
 		return func(context.Context) (bool, error) { return holds, err }
 	}
 	for name, c := range map[string]struct {
 		la   LostAccounts
 		want bool
 	}{
-		"holds":       {LostAccounts{Repair: repair(true, nil)}, true},
-		"not holding": {LostAccounts{Repair: repair(false, nil)}, false},
-		"read fails":  {LostAccounts{Repair: repair(true, errors.New("db"))}, false},
+		"holds":       {LostAccounts{Lost: lost(true, nil)}, true},
+		"not holding": {LostAccounts{Lost: lost(false, nil)}, false},
+		"read fails":  {LostAccounts{Lost: lost(true, errors.New("db"))}, false},
 		"unwired":     {LostAccounts{}, false},
 	} {
 		got := c.la.Alerts(context.Background(), now)
@@ -157,12 +158,12 @@ func TestLostAccountsAlert_TC321_49(t *testing.T) {
 			continue
 		}
 		if c.want && (got[0].ID != "identity:blank" || got[0].Severity != proto.AlertCrit || got[0].Title !=
-			"Sign-in has lost its accounts, but this cluster still has its accounts from before the sign-in update. Open a repair session with a repair code to bring them back.") {
+			"Sign-in has lost its accounts, but this cluster still has its accounts from before the sign-in update. Restore a backup to bring them back.") {
 			t.Errorf("%s: %+v", name, got[0])
 		}
 	}
 	f := newFixture(t)
-	f.svc.SetLostAccountsAlerts(LostAccounts{Repair: repair(true, nil)}.Alerts)
+	f.svc.SetLostAccountsAlerts(LostAccounts{Lost: lost(true, nil)}.Alerts)
 	list, err := f.svc.List(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -175,5 +176,49 @@ func TestLostAccountsAlert_TC321_49(t *testing.T) {
 	}
 	if found != 1 {
 		t.Errorf("List carries %d identity:blank alerts, want 1", found)
+	}
+}
+
+// TC-1010-17: one identity:blank whichever sources raise it. When both do,
+// it is C9's, which names C9's state; when only one does, it is that one.
+func TestOneBlankAlert_TC1010_17(t *testing.T) {
+	const (
+		c9Title    = "Sign-in has lost its accounts, but this cluster still has its accounts from before the sign-in update. Restore a backup to bring them back."
+		blankTitle = "Sign-in data is missing: the sign-in service's database started empty on a cluster that has accounts. Restore a backup."
+	)
+	identity := func(_ context.Context, now time.Time) []proto.Alert {
+		return []proto.Alert{{ID: "identity:blank", Severity: proto.AlertCrit, Source: proto.AlertSourceSecurity, Title: blankTitle, Since: now}}
+	}
+	c9 := LostAccounts{Lost: func(context.Context) (bool, error) { return true, nil }}.Alerts
+	for name, c := range map[string]struct {
+		identity, lost func(context.Context, time.Time) []proto.Alert
+		title          string
+	}{
+		"both":          {identity, c9, c9Title},
+		"identity only": {identity, nil, blankTitle},
+		"C9 only":       {nil, c9, c9Title},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			if c.identity != nil {
+				f.svc.SetIdentityAlerts(c.identity)
+			}
+			if c.lost != nil {
+				f.svc.SetLostAccountsAlerts(c.lost)
+			}
+			list, err := f.svc.List(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []proto.Alert
+			for _, a := range list {
+				if a.ID == "identity:blank" {
+					got = append(got, a)
+				}
+			}
+			if len(got) != 1 || got[0].Severity != proto.AlertCrit || got[0].Title != c.title {
+				t.Fatalf("identity:blank alerts = %+v, want one titled %q", got, c.title)
+			}
+		})
 	}
 }

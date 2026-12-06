@@ -122,6 +122,8 @@ type consoleStack struct {
 	httpsHost string
 	// apiBin is the api binary under test.
 	apiBin string
+	// kcHome is Keycloak's home, which startKeycloak builds.
+	kcHome string
 }
 
 func TestIdentitySystemd_ConsoleSignIn(t *testing.T) {
@@ -440,7 +442,7 @@ func (s *consoleStack) startKeycloak(ctx context.Context) error {
 		}
 	}
 	trust := filepath.Join(s.dataDir, "trust")
-	conf := filepath.Join(e.root, "keycloak.conf")
+	conf := s.kcConf()
 	body := renderKeycloakConf(kcPaths{
 		CertFile:      filepath.Join(s.dataDir, "tls", "identity-server", "leaf.pem"),
 		KeyFile:       filepath.Join(s.dataDir, "tls", "identity-server", "leaf.key"),
@@ -453,16 +455,12 @@ func (s *consoleStack) startKeycloak(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	baseline := filepath.Join(e.root, "rasputin-realm.json")
-	if err := copyFile(filepath.Join("..", "..", "..", "identity", "realm-baseline.json"), baseline); err != nil {
+	if err := copyFile(filepath.Join("..", "..", "..", "identity", "realm-baseline.json"), s.baselinePath()); err != nil {
 		return err
 	}
-	importCmd, importEnv, err := s.kcExec(e, home, conf, "import", "--optimized", "--file", baseline)
-	if err != nil {
+	s.kcHome = home
+	if err := s.importBaseline(ctx); err != nil {
 		return err
-	}
-	if out, err := s.cfg.Run(ctx, "/usr/bin/env", append(append([]string{"-i"}, importEnv...), importCmd...)...); err != nil {
-		return fmt.Errorf("import the realm baseline: %w\n%s", err, tail(out, 40))
 	}
 	start, startEnv, err := s.kcExec(e, home, conf, "start", "--optimized")
 	if err != nil {
@@ -485,6 +483,83 @@ func (s *consoleStack) startKeycloak(ctx context.Context) error {
 	}
 	if out, err := p.run(ctx, "systemctl", "start", p.Target); err != nil {
 		return fmt.Errorf("start the console stack's target: %w: %s", err, out)
+	}
+	return nil
+}
+
+// kcConf and baselinePath are Keycloak's config and the realm baseline's
+// copy, in the identity service's Env root.
+func (s *consoleStack) kcConf() string { return filepath.Join(s.pair.KC.root, "keycloak.conf") }
+func (s *consoleStack) baselinePath() string {
+	return filepath.Join(s.pair.KC.root, "rasputin-realm.json")
+}
+
+// importBaseline imports the repo's realm baseline into the identity
+// service's database, which must be up and Keycloak's unit stopped.
+func (s *consoleStack) importBaseline(ctx context.Context) error {
+	importCmd, importEnv, err := s.kcExec(s.pair.KC, s.kcHome, s.kcConf(), "import", "--optimized", "--file", s.baselinePath())
+	if err != nil {
+		return err
+	}
+	if out, err := s.cfg.Run(ctx, "/usr/bin/env", append(append([]string{"-i"}, importEnv...), importCmd...)...); err != nil {
+		return fmt.Errorf("import the realm baseline: %w\n%s", err, tail(out, 40))
+	}
+	return nil
+}
+
+// identityArmedMarker is identity.arm's marker, where the api creates it
+// (cmd/rasputin-api's identityArmedMarker).
+const identityArmedMarker = "/var/lib/rasputin/identity/armed"
+
+// wipeIdentityData is a lost identity data directory
+// (geekdojo/geekdojo-brain#1010, TC-1010-25): it stops both units, empties
+// PostgreSQL's data, removes the armed marker, imports the realm baseline
+// again, so the realm comes back with a newly generated id and no accounts,
+// and starts the units. It returns once keycloak.service has been started;
+// what the api reads of it is the caller's to wait on.
+func (s *consoleStack) wipeIdentityData(ctx context.Context) error {
+	p := s.pair
+	for _, u := range []string{p.KCUnit, p.DBUnit} {
+		if out, err := p.run(ctx, "systemctl", "stop", u); err != nil {
+			return fmt.Errorf("stop %s: %w: %s", u, err, out)
+		}
+	}
+	// The database container is run with --rm: once it is gone, so is a
+	// container's own data (the container-platform case, noTmpfs).
+	err := proctest.Await(ctx, nil, func(ctx context.Context) (bool, string, error) {
+		ids, err := p.DBContainer(ctx)
+		return err == nil && ids == "", "containers: " + ids, err
+	}, func(last string) {
+		s.cfg.Logger.Info("console stack: waiting for the database container to go", "last", last)
+	})
+	if err != nil {
+		return errNamed("the stopped database unit's container is gone", err)
+	}
+	if !p.noTmpfs {
+		entries, err := os.ReadDir(p.PGData)
+		if err != nil {
+			return fmt.Errorf("read %s: %w", p.PGData, err)
+		}
+		for _, e := range entries {
+			if err := os.RemoveAll(filepath.Join(p.PGData, e.Name())); err != nil {
+				return fmt.Errorf("empty %s: %w", p.PGData, err)
+			}
+		}
+	}
+	if err := os.Remove(identityArmedMarker); err != nil {
+		return fmt.Errorf("remove the armed marker: %w", err)
+	}
+	if out, err := p.run(ctx, "systemctl", "start", p.DBUnit); err != nil {
+		return fmt.Errorf("start %s: %w: %s", p.DBUnit, err, out)
+	}
+	if err := p.AwaitDBReady(ctx); err != nil {
+		return err
+	}
+	if err := s.importBaseline(ctx); err != nil {
+		return err
+	}
+	if out, err := p.run(ctx, "systemctl", "start", p.KCUnit); err != nil {
+		return fmt.Errorf("start %s: %w: %s", p.KCUnit, err, out)
 	}
 	return nil
 }

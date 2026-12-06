@@ -34,10 +34,7 @@ type world struct {
 	readName string
 	noApp    bool
 	removed  map[string]bool
-	// removedPass is how many removed-name reads pass before
-	// fail["removed"] applies.
-	removedPass int
-	imports     []importBody
+	imports  []importBody
 
 	old     *auth.Store
 	admins  *auth.FirstAdmins
@@ -130,7 +127,7 @@ func (p fPersons) Read(_ context.Context, sub string) (accounts.Person, error) {
 }
 
 // fAdmins is the real first account's row over the world's database,
-// logging each call ("record-first", "first-read", "clear-given") and
+// logging each call ("record-first", "first-read") and
 // failing it by name.
 type fAdmins struct{ w *world }
 
@@ -146,13 +143,6 @@ func (a fAdmins) FirstAdmin(ctx context.Context) (auth.FirstAdminRow, bool, erro
 		return auth.FirstAdminRow{}, false, err
 	}
 	return a.w.admins.FirstAdmin(ctx)
-}
-
-func (a fAdmins) ClearFirstAdminGiven(ctx context.Context, sub string) error {
-	if err := a.w.call("clear-given:" + sub); err != nil {
-		return err
-	}
-	return a.w.admins.ClearFirstAdminGiven(ctx, sub)
 }
 
 // fGiver is the first account's give: it logs "give:<sub>" and, unless it
@@ -173,16 +163,11 @@ func (f fFacts) Record(context.Context, string) error { return f.w.call("fact") 
 type fRemoved struct{ w *world }
 
 func (r fRemoved) Removed(_ context.Context, name, _ string) (bool, error) {
-	err := r.w.call("removed")
-	r.w.mu.Lock()
-	defer r.w.mu.Unlock()
-	if r.w.removedPass > 0 {
-		r.w.removedPass--
-		err = nil
-	}
-	if err != nil {
+	if err := r.w.call("removed"); err != nil {
 		return false, err
 	}
+	r.w.mu.Lock()
+	defer r.w.mu.Unlock()
 	return r.w.removed[name], nil
 }
 

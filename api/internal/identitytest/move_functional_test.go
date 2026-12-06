@@ -2,11 +2,12 @@ package identitytest
 
 // Identity 5.1's move of the pre-update operator against the real identity
 // service (geekdojo/geekdojo-brain#1004; TC-1004-01, -02, -04, -05, -06,
-// -07, -08, -20 and -22; revised by geekdojo/geekdojo-brain#1167, TC-1167-22
+// -08 and -22; revised by geekdojo/geekdojo-brain#1167, TC-1167-22
 // and -24): the first-run rig's home door, console sign-in, first account's
 // give, designated-role grant and observer, with identity.move as main wires
 // it over the auth store's old tables and the realm, on a runner the kind
-// table decides with the move's state. A fixture rasputin.db is built here by
+// table decides. A repair session's re-run of the move is retired
+// (geekdojo/geekdojo-brain#1010). A fixture rasputin.db is built here by
 // auth.Store with the one pre-update operator a pre-update cluster has
 // (Bryce, 2026-11-30: "Plan around there only ever being one account"), with
 // a passkey row (a soft P-256 authenticator's COSE key, its private key kept
@@ -26,7 +27,6 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -46,7 +46,6 @@ import (
 	"github.com/geekdojo/rasputin-control-plane/api/internal/auth"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/auth/passkeytest"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/authz"
-	"github.com/geekdojo/rasputin-control-plane/api/internal/breakglass"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/flows"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/move"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/pwpolicy"
@@ -110,7 +109,7 @@ func newMoveRig(t *testing.T, env *Env) *moveRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	kp, err := authz.NewKindPolicy(resetApps{}, authz.WithMoveState(r.state))
+	kp, err := authz.NewKindPolicy(resetApps{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -656,9 +655,6 @@ func TestMove_AgainstPinnedKeycloak(t *testing.T) {
 	t.Run("TC-1004-04 TC-1004-05 TC-1005-29 TC-1005-30 TC-1167-22 TC-1167-24 the bridge, then a password-only console", func(t *testing.T) {
 		r.tc04(t)
 	})
-	var token string
-	t.Run("TC-1004-20 the repair re-run's refusals", func(t *testing.T) { token = r.tc20(t) })
-	t.Run("TC-1004-07 TC-1167-15 the repair re-run gives the first account again", func(t *testing.T) { r.tc07(t, token) })
 	t.Run("TC-1004-06 C15 deleting the moved person", func(t *testing.T) { r.tc06(t) })
 	t.Run("TC-1005-32 the old tables after the bridge", func(t *testing.T) { r.tc1005_32Tables(t) })
 }
@@ -932,82 +928,6 @@ func (r *moveRig) tc06(t *testing.T) {
 		t.Error("the delete changed the users table")
 	}
 	r.removedID = id
-}
-
-// c9 deletes every person in the realm, service accounts kept, so C9's
-// state holds.
-func (r *moveRig) c9(t *testing.T) {
-	t.Helper()
-	people, err := r.users.People(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, p := range people {
-		r.admin(t).must(http.StatusNoContent, http.MethodDelete, "/users/"+p.ID, nil)
-	}
-}
-
-// TC-1004-20: in C9's state, a stale token is refused before any job row
-// exists, and with a person in the realm a repair submission is refused
-// the same way. It returns the current token.
-func (r *moveRig) tc20(t *testing.T) string {
-	r.c9(t)
-	st, err := r.state.Repair(t.Context())
-	if err != nil || !st.Holds || st.Accounts != len(r.ops) {
-		t.Fatalf("C9: %+v %v, want holding with %d", st, err, len(r.ops))
-	}
-	count := func() int {
-		js, err := r.ledger.ListJobsByKind(t.Context(), move.Kind, 1000)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return len(js)
-	}
-	n := count()
-	repair := breakglass.Session{}.Submitter()
-	_, err = r.moveRunner.SubmitFor(t.Context(), repair, move.Kind, move.Spec{Repair: true, StateToken: "stale"}, nil)
-	var kr *authz.KindRefusal
-	if !errors.As(err, &kr) || kr.Code != authz.CodeStateChanged {
-		t.Errorf("a stale token: %v, want state_changed", err)
-	}
-	loc, _ := r.admin(t).must(http.StatusCreated, http.MethodPost, "/users", map[string]any{"username": "c9-person", "enabled": true})
-	_, err = r.moveRunner.SubmitFor(t.Context(), repair, move.Kind, move.Spec{Repair: true, StateToken: st.Token}, nil)
-	if !errors.As(err, &kr) || kr.Code != authz.CodeMoveState {
-		t.Errorf("a person in the realm: %v, want move_state", err)
-	}
-	r.admin(t).must(http.StatusNoContent, http.MethodDelete, loc, nil)
-	if got := count(); got != n {
-		t.Errorf("the refusals left %d move jobs, want %d", got, n)
-	}
-	return st.Token
-}
-
-// TC-1004-07 (revised by TC-1167-15, one operator): a repair session's
-// re-run in C9's state with the current token succeeds: the operator is
-// back under the same id and mapped name with no credential, and, imported
-// afresh, is given administrator again. First run stays closed.
-func (r *moveRig) tc07(t *testing.T, token string) {
-	j, err := r.moveRunner.SubmitFor(t.Context(), breakglass.Session{}.Submitter(), move.Kind, move.Spec{Repair: true, StateToken: token}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	r.moveRunner.Wait()
-	job, _ := r.moveJob(t, j.ID)
-	if job.Status != jobs.StatusSucceeded || job.CreatedBy != "break-glass" {
-		t.Fatalf("the repair re-run: %s %q by %q", job.Status, job.Error, job.CreatedBy)
-	}
-	names, _ := r.realm(t)
-	want := map[string]string{}
-	for _, o := range r.ops {
-		want[auth.MovedAccountID(o.handle)] = o.want
-	}
-	if !mapsEqual(names, want) {
-		t.Errorf("the realm after the re-run %v, want %v", names, want)
-	}
-	for _, o := range r.ops {
-		r.assertMoved(t, o)
-	}
-	r.status(t, "after the repair re-run", true)
 }
 
 // TC-1005-32 (issue TC-05; revised by TC-1167-24): after the move and

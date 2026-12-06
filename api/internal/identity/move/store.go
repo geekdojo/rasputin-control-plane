@@ -43,7 +43,7 @@ type Row struct {
 type Records interface {
 	Recorded(ctx context.Context) (bool, error)
 	Record(ctx context.Context, rows []Row) error
-	// Rows is every row; a repair re-run maps each recorded account to its
+	// Rows is every row: C9's state maps each recorded account to its
 	// recorded new name.
 	Rows(ctx context.Context) ([]Row, error)
 }
@@ -77,7 +77,7 @@ func (s *Store) Recorded(ctx context.Context) (bool, error) {
 
 // Record writes rows in one transaction. A row already there is kept as it
 // is (INSERT OR IGNORE). The recorded accounts' password facts are deleted
-// in the same transaction, so a repair re-run (C9) offers their bridge
+// in the same transaction, so a recorded account is offered its bridge
 // again.
 func (s *Store) Record(ctx context.Context, rows []Row) error {
 	tx, err := s.db.BeginTx(ctx, nil)

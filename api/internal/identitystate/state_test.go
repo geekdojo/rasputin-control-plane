@@ -429,7 +429,7 @@ func TestState_FailClosed(t *testing.T) {
 // sentence; every title, detail and error is a vendor-neutral sentence.
 func TestState_NotReadySentences(t *testing.T) {
 	all := []State{Starting, Upgrading, Paused, DatabaseDown, Held, OutOfMemory, Failed, Unreachable, Blank, AppsPaused, HistoryBehind,
-		FeaturesMismatch, FeaturesUnchecked}
+		FeaturesMismatch, FeaturesUnchecked, RealmUnchecked}
 	vendors := []string{"Keycloak", "PostgreSQL", "Postgres", "Java", "JVM"}
 	sentence := func(t *testing.T, what, s string) {
 		t.Helper()
@@ -678,8 +678,9 @@ func TestNew_Refuses(t *testing.T) {
 		"Settings": func(d *Deps) { d.Settings = nil }, "JobRunning": func(d *Deps) { d.JobRunning = nil },
 		"Blank": func(d *Deps) { d.Blank = nil }, "AppsPaused": func(d *Deps) { d.AppsPaused = nil },
 		"HistoryBehind": func(d *Deps) { d.HistoryBehind = nil }, "Now": func(d *Deps) { d.Now = nil },
-		"Features": func(d *Deps) { d.Features = nil },
-		"Log":      func(d *Deps) { d.Log = nil },
+		"Features":      func(d *Deps) { d.Features = nil },
+		"RealmReplaced": func(d *Deps) { d.RealmReplaced = nil },
+		"Log":           func(d *Deps) { d.Log = nil },
 	} {
 		d := x.deps(log, x.ledger)
 		mut(&d)

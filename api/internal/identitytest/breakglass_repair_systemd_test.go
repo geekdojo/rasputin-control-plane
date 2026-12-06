@@ -1,6 +1,7 @@
 package identitytest
 
-// CI TC-321-54 to TC-321-62 (geekdojo/geekdojo-brain#321, PR 2): a
+// CI TC-321-54 to TC-321-62 (geekdojo/geekdojo-brain#321, PR 2; TC-321-57
+// to -59 retired by geekdojo/geekdojo-brain#1010) and TC-1010-24 to -26: a
 // break-glass repair session's two account powers on the console stack
 // (console_systemd_test.go), against the real api, Keycloak and systemd.
 //
@@ -9,10 +10,12 @@ package identitytest
 //     resets its sign-in once, the alert is raised, and the account gets
 //     its admin role back after it sets up again (C29).
 //   - C9: the one old operator seeded in rasputin.db before the api starts
-//     is imported by the api's own identity.move. While the realm holds
-//     accounts the repair re-run is refused; once every realm user is gone
-//     the lost-accounts alert shows, the repair session confirms the count
-//     and brings it back, and the state closes again.
+//     is imported by the api's own identity.move, and the blank-identity
+//     marker arms (TC-1010-24). Once the identity data is wiped, one
+//     critical identity:blank points to a restore, both doors refuse and
+//     nothing converges (TC-1010-25); a repair session offers no move, and
+//     its restart leaves the cluster blank (TC-1010-26,
+//     geekdojo/geekdojo-brain#1010).
 //
 // It needs what the console stack needs, plus util-linux's script. Without
 // them it skips, and under RASPUTIN_IDENTITY_SYSTEMD_FUNCTIONAL=required it
@@ -23,6 +26,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -34,8 +38,12 @@ import (
 	"time"
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/auth"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/doors"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/functest"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/blankmarker"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/converge"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/flows"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/identitystate"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identitytest/signin"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/proctest"
 	"github.com/geekdojo/rasputin-control-plane/secret"
@@ -87,10 +95,10 @@ func TestIdentitySystemd_BreakGlassRepairs(t *testing.T) {
 	rp.tc54Reset()
 	rp.tc55OnceAndState()
 	rp.tc56RoleBack()
-	rp.tc57Refused()
-	rp.tc58AlertAndConfirm()
-	rp.tc59BroughtBack()
+	rp.tc24Armed()
 	rp.tc60OtherSessions()
+	mark := rp.tc25Blank()
+	rp.tc26RepairUnderBlank(mark)
 }
 
 // seed writes the pre-update operator into rasputin.db (seedDB); the move
@@ -431,154 +439,223 @@ func (rp *repairs) tc56RoleBack() {
 	}
 }
 
-// tc57Refused is TC-321-57: while the realm holds accounts, the repair
-// re-run is refused, not listed, and no alert shows.
-func (rp *repairs) tc57Refused() {
-	t := rp.t
-	// #321's "leaving out one removed after the move" is moot under the
-	// one-account ruling (Bryce, 2026-11-30: "Plan around there only ever
-	// being one account"), so no operator is removed first.
-	sess := rp.open()
-	status, body := rp.post("/api/repair/move", `{}`, sess)
-	if status != http.StatusForbidden || body["code"] != "job_move_state" {
-		t.Errorf("TC-321-57: the re-run while the realm holds accounts: %d %v, want 403 job_move_state", status, body)
-	}
-	if action(rp.state(sess), "move") != nil {
-		t.Error("TC-321-57: the state lists the move while the realm holds accounts")
-	}
-	if rp.blankAlert() {
-		t.Error("TC-321-57: identity:blank shows while the realm holds accounts")
-	}
-	if n := rp.count(`SELECT COUNT(*) FROM jobs WHERE kind = 'identity.move' AND created_by = 'break-glass'`); n != 0 {
-		t.Errorf("TC-321-57: %d identity.move jobs by break-glass", n)
-	}
-}
-
-// blankAlert reports whether GET /api/alerts, read with the console
-// administrator's kept session, lists identity:blank.
-func (rp *repairs) blankAlert() bool {
-	rp.t.Helper()
-	status, b, _ := rp.call(rp.local, http.MethodGet, rp.origin+"/api/alerts", "", nil, rp.fixture.session)
-	if status != http.StatusOK {
-		rp.t.Fatalf("GET /api/alerts with the kept session: %d %s", status, b)
-	}
-	var list []struct {
-		ID       string `json:"id"`
-		Severity string `json:"severity"`
-		Title    string `json:"title"`
-	}
-	if err := json.Unmarshal(b, &list); err != nil {
-		rp.t.Fatalf("GET /api/alerts: %v: %s", err, b)
-	}
-	return slices.ContainsFunc(list, func(a struct {
-		ID       string `json:"id"`
-		Severity string `json:"severity"`
-		Title    string `json:"title"`
-	}) bool {
-		return a.ID == "identity:blank" && strings.HasPrefix(a.Title, "Sign-in has lost its accounts")
-	})
-}
-
-// tc58AlertAndConfirm is TC-321-58: every realm user is deleted; the alert
-// shows, the state lists the move, and the re-run confirms the count and
-// succeeds.
-func (rp *repairs) tc58AlertAndConfirm() {
-	t := rp.t
-	var users []struct {
-		ID string `json:"id"`
-	}
-	rp.get("/users?briefRepresentation=true&first=0&max=1000", &users)
-	for _, u := range users {
-		if _, err := rp.admin.Admin(rp.ctx, http.MethodDelete, realmPath("/users/"+u.ID), nil, nil); err != nil {
-			t.Fatalf("delete a realm user: %v", err)
-		}
-	}
-	rp.firstRunFalse("after the wipe")
-	if !rp.blankAlert() {
-		t.Error("TC-321-58: no identity:blank alert after the wipe")
-	}
-	sess := rp.open()
-	if action(rp.state(sess), "move") == nil {
-		t.Error("TC-321-58: the state doesn't list the move")
-	}
-	status, body := rp.post("/api/repair/move", `{}`, sess)
-	token, _ := body["stateToken"].(string)
-	if n, _ := body["accounts"].(float64); status != http.StatusConflict || int(n) != 1 || token == "" {
-		t.Fatalf("TC-321-58: no token: %d %v, want 409 with accounts 1", status, body)
-	}
-	if status, body = rp.post("/api/repair/move", `{"stateToken":"stale"}`, sess); status != http.StatusConflict || body["stateToken"] != token {
-		t.Errorf("TC-321-58: a stale token: %d %v, want 409 with the current token", status, body)
-	}
-	rp.firstRunFalse("after the 409")
-	status, body = rp.post("/api/repair/move", `{"stateToken":"`+token+`"}`, sess)
-	id, _ := body["id"].(string)
-	if status != http.StatusAccepted || id == "" {
-		t.Fatalf("TC-321-58: confirmed: %d %v", status, body)
-	}
-	if st, by := rp.jobStatus(id); st != "succeeded" || by != "break-glass" {
-		t.Fatalf("TC-321-58: identity.move %s by %s", st, by)
-	}
-	rp.firstRunFalse("after the move")
-}
-
-// tc59BroughtBack is TC-321-59: what came back, and the state closing.
-// The "removed one stays absent" leg is moot under the one-account ruling
-// (Bryce, 2026-11-30: "Plan around there only ever being one account").
-func (rp *repairs) tc59BroughtBack() {
-	t := rp.t
-	var u struct {
-		Username   string              `json:"username"`
-		Attributes map[string][]string `json:"attributes"`
-	}
-	_, err := rp.admin.Admin(rp.ctx, http.MethodGet, realmPath("/users/"+rp.opID()), nil, &u)
-	if err != nil || u.Username != repairOp {
-		t.Errorf("TC-321-59: %s: %+v %v", repairOp, u, err)
-	} else if v := u.Attributes["rasputin_app_role"]; len(v) != 1 || v[0] != "admin" {
-		// The operator is the cluster's first account; imported afresh by
-		// the repair re-run, it is given administrator again (TC-1167-15).
-		t.Errorf("TC-321-59: %s app access %v, want admin", repairOp, v)
-	}
-	var creds []map[string]any
-	rp.get("/users/"+rp.opID()+"/credentials", &creds)
-	if len(creds) != 0 {
-		t.Errorf("TC-321-59: %s holds %d credentials", repairOp, len(creds))
-	}
-	// geekdojo/geekdojo-brain#1167: the move designates nobody.
-	if n := rp.count(`SELECT COUNT(*) FROM designations WHERE sub = ?`, rp.opID()); n != 0 {
-		t.Errorf("TC-321-59: %s has %d designation rows, want none", repairOp, n)
-	}
-	if rp.blankAlert() {
-		t.Error("TC-321-59: identity:blank still shows")
-	}
-	sess := rp.open()
-	if action(rp.state(sess), "move") != nil {
-		t.Error("TC-321-59: the state still lists the move")
-	}
-	status, body := rp.post("/api/repair/move", `{"stateToken":"any"}`, sess)
-	if status != http.StatusForbidden || body["code"] != "job_move_state" {
-		t.Errorf("TC-321-59: a second re-run: %d %v, want 403 job_move_state", status, body)
-	}
-}
-
-// tc60OtherSessions is TC-321-60: only the live repair session reaches the
-// re-run.
+// tc60OtherSessions is TC-321-60, before the wipe (TC-1010-24): a console
+// session can't submit identity.move, a replaced repair session is
+// refused, and no move job is made.
 func (rp *repairs) tc60OtherSessions() {
 	t := rp.t
-	before := rp.count(`SELECT COUNT(*) FROM jobs`)
-	if status, _ := rp.post("/api/repair/move", `{}`, rp.fixture.session); status != http.StatusUnauthorized {
-		t.Errorf("TC-321-60: a console session on /api/repair/move: %d, want 401", status)
-	}
-	status, body := rp.post("/api/jobs", `{"kind":"identity.move","spec":{"repair":true,"stateToken":"x"}}`, rp.fixture.session)
+	const moves = `SELECT COUNT(*) FROM jobs WHERE kind = 'identity.move'`
+	before := rp.count(moves)
+	status, body := rp.post("/api/jobs", `{"kind":"identity.move","spec":{}}`, rp.fixture.session)
 	if status != http.StatusForbidden || body["code"] != "job_system_only" {
 		t.Errorf("TC-321-60: POST /api/jobs identity.move by a console session: %d %v, want 403 job_system_only", status, body)
 	}
 	old := rp.open()
 	rp.open() // a newer redemption
-	if status, _ := rp.post("/api/repair/move", `{}`, old); status != http.StatusUnauthorized {
-		t.Errorf("TC-321-60: a replaced repair session: %d, want 401", status)
+	if status, b, _ := rp.call(rp.local, http.MethodGet, rp.origin+"/api/repair/state", "", nil, old); status != http.StatusUnauthorized {
+		t.Errorf("TC-321-60: a replaced repair session: %d %s, want 401", status, b)
 	}
-	if after := rp.count(`SELECT COUNT(*) FROM jobs`); after != before {
-		t.Errorf("TC-321-60: the jobs table went from %d rows to %d", before, after)
+	if after := rp.count(moves); after != before {
+		t.Errorf("TC-321-60: identity.move jobs went from %d to %d", before, after)
+	}
+}
+
+// alert is one GET /api/alerts entry.
+type alert struct {
+	ID       string `json:"id"`
+	Severity string `json:"severity"`
+	Title    string `json:"title"`
+}
+
+// blankAlerts is the identity:blank entries of GET /api/alerts, read with
+// the console administrator's kept session.
+func (rp *repairs) blankAlerts() []alert {
+	rp.t.Helper()
+	status, b, _ := rp.call(rp.local, http.MethodGet, rp.origin+"/api/alerts", "", nil, rp.fixture.session)
+	if status != http.StatusOK {
+		rp.t.Fatalf("GET /api/alerts with the kept session: %d %s", status, b)
+	}
+	var list []alert
+	if err := json.Unmarshal(b, &list); err != nil {
+		rp.t.Fatalf("GET /api/alerts: %v: %s", err, b)
+	}
+	var out []alert
+	for _, a := range list {
+		if a.ID == "identity:blank" {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// setting is one rasputin.db setting's value, empty when unset.
+func (rp *repairs) setting(key string) string {
+	rp.t.Helper()
+	var v string
+	err := rp.rdb().QueryRowContext(rp.ctx, `SELECT value FROM settings WHERE key = ?`, key).Scan(&v)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		rp.t.Fatalf("read the setting %s: %v", key, err)
+	}
+	return v
+}
+
+// TC-1010-24: after the system move the blank-identity marker is armed,
+// the realm's id is recorded, and nothing reads as blank.
+func (rp *repairs) tc24Armed() {
+	t := rp.t
+	err := proctest.Await(rp.ctx, nil, func(context.Context) (bool, string, error) {
+		if err := rp.s.apiAlive(); err != nil {
+			return false, "", &proctest.Final{Err: err}
+		}
+		return rp.setting(blankmarker.KeyArmedBootID) != "", "the marker is not armed", nil
+	}, func(last string) { rp.s.cfg.Logger.Info("repairs: waiting for the armed marker", "last", last) })
+	if err != nil {
+		t.Fatal(errNamed("TC-1010-24: "+blankmarker.KeyArmedBootID+" is set", err))
+	}
+	if rp.setting(converge.RealmIDKey) == "" {
+		t.Errorf("TC-1010-24: %s is not recorded", converge.RealmIDKey)
+	}
+	if got := rp.blankAlerts(); len(got) != 0 {
+		t.Errorf("TC-1010-24: identity:blank shows before the wipe: %+v", got)
+	}
+}
+
+// doorPages are both doors' authorization pages, which the door's policy
+// refuses while the identity service is not ready.
+func doorPages(t *testing.T) []string {
+	t.Helper()
+	table, err := doors.New(consoleCID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return []string{table.Home.Issuer + "/protocol/openid-connect/auth", table.App.Issuer + "/protocol/openid-connect/auth"}
+}
+
+// doorsRefuse reports the doors that do not answer 503, each with what it
+// answered.
+func (rp *repairs) doorsRefuse() []string {
+	rp.t.Helper()
+	var bad []string
+	for _, u := range doorPages(rp.t) {
+		if status, b, _ := rp.call(rp.local, http.MethodGet, u, "", nil); status != http.StatusServiceUnavailable {
+			bad = append(bad, fmt.Sprintf("%s: %d %s", u, status, tail(b, 3)))
+		}
+	}
+	return bad
+}
+
+// blankTitle is C9's alert title (alerts.lostAccountsAlertTitle).
+const blankTitle = "Sign-in has lost its accounts, but this cluster still has its accounts from before the sign-in update. Restore a backup to bring them back."
+
+// TC-1010-25: a wiped identity data directory on an armed cluster reads as
+// blank. One critical identity:blank names C9's state, both doors refuse
+// while /healthz answers, a converge is refused, nothing migrates, converges
+// or arms, first run stays closed, and the api logs the realm cause. It
+// returns the wipe's ledger mark: the newest created_at before it.
+func (rp *repairs) tc25Blank() int64 {
+	t := rp.t
+	var mark int64
+	if err := rp.rdb().QueryRowContext(rp.ctx, `SELECT COALESCE(MAX(created_at), 0) FROM jobs`).Scan(&mark); err != nil {
+		t.Fatal(err)
+	}
+	recorded := rp.setting(converge.RealmIDKey)
+	if err := rp.s.wipeIdentityData(rp.ctx); err != nil {
+		t.Fatalf("TC-1010-25: wipe the identity data: %v\n%s", err, rp.s.pair.KCOutput())
+	}
+	err := proctest.Await(rp.ctx, nil, func(context.Context) (bool, string, error) {
+		if err := rp.s.apiAlive(); err != nil {
+			return false, "", &proctest.Final{Err: err}
+		}
+		return len(rp.blankAlerts()) > 0, "no identity:blank alert", nil
+	}, func(last string) { rp.s.cfg.Logger.Info("repairs: waiting for identity:blank", "last", last) })
+	if err != nil {
+		t.Fatal(errNamed("TC-1010-25: /api/alerts lists identity:blank after the wipe", err))
+	}
+	var realm struct {
+		ID string `json:"id"`
+	}
+	rp.get("", &realm)
+	if realm.ID == "" || realm.ID == recorded {
+		t.Errorf("TC-1010-25: the re-imported realm's id %q, want a new one (recorded %q)", realm.ID, recorded)
+	}
+	if got := rp.blankAlerts(); len(got) != 1 || got[0].Severity != "crit" || got[0].Title != blankTitle {
+		t.Errorf("TC-1010-25: identity:blank alerts %+v, want one crit titled %q", got, blankTitle)
+	}
+	if bad := rp.doorsRefuse(); len(bad) != 0 {
+		t.Errorf("TC-1010-25: doors not answering 503 while blank: %v", bad)
+	}
+	if status, b, _ := rp.call(rp.local, http.MethodGet, rp.origin+"/healthz", "", nil); status != http.StatusOK {
+		t.Errorf("TC-1010-25: /healthz while blank: %d %s", status, b)
+	}
+	status, body := rp.post("/api/jobs", `{"kind":"identity.converge","spec":{}}`, rp.fixture.session)
+	id, _ := body["id"].(string)
+	if status != http.StatusCreated || id == "" {
+		t.Fatalf("TC-1010-25: POST /api/jobs identity.converge: %d %v", status, body)
+	}
+	if st, _ := rp.jobStatus(id); st != "failed" {
+		t.Errorf("TC-1010-25: identity.converge while blank: %s, want failed", st)
+	}
+	var jobErr sql.NullString
+	if err := rp.rdb().QueryRowContext(rp.ctx, `SELECT error FROM jobs WHERE id = ?`, id).Scan(&jobErr); err != nil {
+		t.Fatal(err)
+	}
+	if want := identitystate.Blank.Sentence(); !strings.Contains(jobErr.String, want) {
+		t.Errorf("TC-1010-25: identity.converge's error %q, want the blank sentence %q", jobErr.String, want)
+	}
+	if n := rp.count(`SELECT COUNT(*) FROM jobs WHERE kind IN ('identity.migrate', 'identity.converge', 'identity.arm') AND created_at > ? AND id <> ?`,
+		mark, id); n != 0 {
+		t.Errorf("TC-1010-25: %d identity.migrate, identity.converge or identity.arm jobs after the wipe", n)
+	}
+	rp.firstRunFalse("TC-1010-25 while blank")
+	if !rp.logHas("event=identity.blank cause=realm") {
+		t.Error("TC-1010-25: the api log holds no identity.blank with cause=realm")
+	}
+	return mark
+}
+
+// TC-1010-26: under blank a repair session offers the restart and the reset
+// and no move, and a restart leaves the cluster blank: only a restore
+// re-bases it.
+func (rp *repairs) tc26RepairUnderBlank(mark int64) {
+	t := rp.t
+	sess := rp.open()
+	st := rp.state(sess)
+	want := identitystate.Blank.Sentence()
+	if st["sentence"] != want || action(st, "restart") == nil || action(st, "reset") == nil || action(st, "move") != nil {
+		t.Errorf("TC-1010-26: the repair page under blank: %v, want the blank sentence, restart and reset, and no move", st)
+	}
+	status, body := rp.post("/api/repair/restart", `{}`, sess)
+	id, _ := body["id"].(string)
+	if status != http.StatusAccepted || id == "" {
+		t.Fatalf("TC-1010-26: the repair session's restart: %d %v", status, body)
+	}
+	if st, by := rp.jobStatus(id); st != "succeeded" || by != "break-glass" {
+		t.Fatalf("TC-1010-26: identity.restart %s by %s", st, by)
+	}
+	err := proctest.Await(rp.ctx, nil, func(ctx context.Context) (bool, string, error) {
+		if err := rp.s.apiAlive(); err != nil {
+			return false, "", &proctest.Final{Err: err}
+		}
+		if _, err := rp.admin.Admin(ctx, http.MethodGet, realmPath(""), nil, nil); err != nil {
+			return false, "the Admin API: " + err.Error(), nil
+		}
+		s, _ := rp.state(sess)["sentence"].(string)
+		return s == want, "the repair page reads " + s, nil
+	}, func(last string) { rp.s.cfg.Logger.Info("repairs: waiting for the restarted service", "last", last) })
+	if err != nil {
+		t.Fatal(errNamed("TC-1010-26: the restarted service answers and the repair page reads blank", err))
+	}
+	if got := rp.blankAlerts(); len(got) != 1 || got[0].Title != blankTitle {
+		t.Errorf("TC-1010-26: identity:blank alerts after the restart %+v, want the one", got)
+	}
+	if bad := rp.doorsRefuse(); len(bad) != 0 {
+		t.Errorf("TC-1010-26: doors not answering 503 after the restart: %v", bad)
+	}
+	if rp.logHas("identity.blank_marker.rebased") {
+		t.Error("TC-1010-26: the api log holds identity.blank_marker.rebased")
+	}
+	if n := rp.count(`SELECT COUNT(*) FROM jobs WHERE kind = 'identity.move' AND created_at > ?`, mark); n != 0 {
+		t.Errorf("TC-1010-26: %d identity.move jobs after the wipe", n)
 	}
 }
 

@@ -285,8 +285,20 @@ func (s *Service) List(ctx context.Context) ([]proto.Alert, error) {
 	if s.storeAlerts != nil {
 		out = append(out, s.storeAlerts(ctx, now)...)
 	}
+	// C9's lost-accounts alert and the identity state's blank alert share
+	// one id: when C9's stands, it is the one shown, because it names C9's
+	// state (geekdojo/geekdojo-brain#1010).
+	var lost []proto.Alert
+	if s.lostAccountsAlerts != nil {
+		lost = s.lostAccountsAlerts(ctx, now)
+	}
 	if s.identityAlerts != nil {
-		out = append(out, s.identityAlerts(ctx, now)...)
+		for _, a := range s.identityAlerts(ctx, now) {
+			if len(lost) > 0 && a.ID == LostAccountsAlertID {
+				continue
+			}
+			out = append(out, a)
+		}
 	}
 	if s.appDoorReachAlerts != nil {
 		out = append(out, s.appDoorReachAlerts(ctx, now)...)
@@ -297,9 +309,7 @@ func (s *Service) List(ctx context.Context) ([]proto.Alert, error) {
 	if s.lastResortAlerts != nil {
 		out = append(out, s.lastResortAlerts(ctx, now)...)
 	}
-	if s.lostAccountsAlerts != nil {
-		out = append(out, s.lostAccountsAlerts(ctx, now)...)
-	}
+	out = append(out, lost...)
 	if s.outcomeAlerts != nil {
 		alerts, err := s.outcomeAlerts(ctx, now)
 		if err != nil {

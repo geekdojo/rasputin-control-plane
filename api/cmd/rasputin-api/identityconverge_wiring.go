@@ -189,7 +189,7 @@ func identityConvergeWiring(d identityConvergeDeps) (identityConverge, error) {
 	}
 	w := identityConverge{
 		workflows: []jobs.Workflow{
-			converge.ConvergeWorkflow(conv, identityRealmStepTimeout),
+			converge.ConvergeWorkflow(conv, d.monitor, identityRealmStepTimeout),
 			converge.MigrateWorkflow(runner, identityRealmStepTimeout),
 			converge.ArmWorkflow(armer, identityRealmStepTimeout),
 		},

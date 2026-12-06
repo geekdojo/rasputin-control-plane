@@ -16,12 +16,18 @@ const (
 )
 
 // ConvergeWorkflow is identity.converge's one step. It is not System, so an
-// iam operator may re-run it through POST /api/jobs. stepTimeout only marks
-// a run gone far outside normal as dead.
-func ConvergeWorkflow(c *Converger, stepTimeout time.Duration) jobs.Workflow {
+// iam operator may re-run it through POST /api/jobs; so the step reads ready
+// first, and a service that is not ready (blank among them,
+// geekdojo/geekdojo-brain#1010) fails the job with ready's refusal and
+// nothing written. stepTimeout only marks a run gone far outside normal as
+// dead.
+func ConvergeWorkflow(c *Converger, ready readiness, stepTimeout time.Duration) jobs.Workflow {
 	return jobs.Workflow{Kind: ConvergeKind, Steps: []jobs.WorkflowStep{{
 		Name: "converge", Timeout: stepTimeout,
 		Do: func(sc *jobs.StepCtx) (json.RawMessage, error) {
+			if err := ready.Ready(sc.Ctx); err != nil {
+				return nil, err
+			}
 			fields, err := c.RunJob(sc.Ctx, sc.JobID)
 			if err != nil {
 				return nil, err

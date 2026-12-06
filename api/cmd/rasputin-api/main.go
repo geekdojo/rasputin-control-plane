@@ -45,6 +45,7 @@ import (
 	"github.com/geekdojo/rasputin-control-plane/api/internal/credmac"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/execrun"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/firewall"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/blankmarker"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/ids"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/inventory"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/jobs"
@@ -418,6 +419,14 @@ func main() {
 		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: secret store marker", "err", err.Error())
 		os.Exit(1)
 	}
+	// The identity service's blank-identity marker (geekdojo/geekdojo-brain#1010,
+	// Identity 5.7): two keys in the same settings table, re-based only by a
+	// restore that put back the identity data.
+	blankMarker, err := blankmarker.New(blankmarker.Deps{Settings: setupStore, BootID: fileBootID(procBootIDPath), Log: logger})
+	if err != nil {
+		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: blank-identity marker", "err", err.Error())
+		os.Exit(1)
+	}
 	// The secret store's one-way switch marker (geekdojo/geekdojo-brain#604):
 	// one key in the same settings table, set before the first operator value
 	// reaches the store. Read once here; an unreadable marker is FATAL.
@@ -488,8 +497,11 @@ func main() {
 	}
 	// A restore that carried the store re-bases the empty-store marker on
 	// this boot, before any outcome read can observe this boot's store init
-	// (the store sweep below may restart the store at once) (#765).
-	rebaseAfterRestore(ctx, storeMarker, rep)
+	// (the store sweep below may restart the store at once) (#765). One that
+	// carried the identity data re-bases the blank-identity marker, before
+	// any identity reading and any fatal exit below (#1010).
+	rebaseAfterRestore(ctx, storeMarker, rep, (*storage.RestoreReport).RestoredStore)
+	rebaseAfterRestore(ctx, blankMarker, rep, (*storage.RestoreReport).RestoredIdentity)
 	storeDataDir := filepath.Join(dataDir, storeDataDirName)
 
 	// Trust material lives at <trustDir>/. Used by:
@@ -1032,10 +1044,10 @@ func main() {
 		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: app tier reader", "err", err.Error())
 		os.Exit(1)
 	}
-	// identity.move's repair re-run reads C9's state through the holder,
-	// filled once the move is wired below (#1004).
+	// The move's state is read through the holder, filled once the move is
+	// wired below (#1004): the identity commit check and C9's alert read it.
 	moveHolder := &moveStateHolder{}
-	kindPolicy, err := authz.NewKindPolicy(tiers, authz.WithMoveState(moveHolder))
+	kindPolicy, err := authz.NewKindPolicy(tiers)
 	if err != nil {
 		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: job kind policy", "err", err.Error())
 		os.Exit(1)
@@ -1336,7 +1348,8 @@ func main() {
 		mode: identityW.mode, client: identityW.client, ledger: jobStore, settings: setupStore,
 		outcomes: outcomes, jobRunning: jobRunning(jobStore), run: execrun.CombinedOutput,
 		fsys: os.DirFS("/"), remove: os.Remove, free: storage.FreeBytes, dataDir: dataDir,
-		restores: restoreSessions, features: identityFeatures(identityW.mode, identityW.session, logger), now: time.Now, log: logger,
+		restores: restoreSessions, features: identityFeatures(identityW.mode, identityW.session, logger),
+		session: identityW.session, firstAdmins: firstAdmins, blankMarker: blankMarker, now: time.Now, log: logger,
 	})
 	if err != nil {
 		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: identity state", "err", err.Error())
@@ -1381,6 +1394,15 @@ func main() {
 	}
 	defer identityMv.close()
 	identityMv.register(runner)
+	// identity.reference_check (#1010), under keycloak only: once per api
+	// process, on the first ready reading.
+	identityRefs, err := identityRefCheckWiring(identityRefCheckDeps{mode: identityW.mode, monitor: identityState.monitor,
+		ledger: jobStore, designations: designations, moves: identityMv.store, removed: acct.removed, persons: acct.users, log: logger})
+	if err != nil {
+		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: identity reference check", "err", err.Error())
+		os.Exit(1)
+	}
+	identityRefs.register(runner)
 	wireControlGate(authSvc, identityConv) // the control lock, under keycloak only (#987)
 	// The console's sign-in through the home door, under keycloak with the
 	// doors on (#989); its role-change sink joins the drain below.
@@ -1905,7 +1927,7 @@ func main() {
 			storage.DueFunc(backupStore, setupStore, true),
 		),
 		secWatch.entry,
-	}...), append(append(append(obsCollectorEntries, storeAud.entries()...), storeRecov.entries()...), append(append(append(identityState.entries(), entriesOf(adminEntry)...), identityConv.entries()...), entriesOf(identityMv.entry)...)...)...))
+	}...), append(append(append(obsCollectorEntries, storeAud.entries()...), storeRecov.entries()...), append(append(append(identityState.entries(), entriesOf(adminEntry)...), identityConv.entries()...), append(entriesOf(identityMv.entry), entriesOf(identityRefs.entry)...)...)...)...))
 	sched.Start(ctx)
 	// The recoveries' readings on the fact of this start (F-874-02).
 	storeRecov.start(ctx)
@@ -2171,7 +2193,7 @@ func main() {
 	breakglassW, err := wireBreakglass(ctx, breakglassDeps{
 		monitor: identityState.monitor, restarter: identityRestart, alerts: alertsSvc, jobs: jobStore,
 		host: consoleHost(), primaryIP: lanWatch.PrimaryIP, dataDir: dataDir, identityCA: identityCA != nil, log: logger,
-		resets: acct.repairResets, move: moveHolder, mode: identityW.mode, run: execrun.CombinedOutput,
+		resets: acct.repairResets, mode: identityW.mode, run: execrun.CombinedOutput,
 		arch: runtime.GOARCH,
 	})
 	if err != nil {

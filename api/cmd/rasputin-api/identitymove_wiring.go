@@ -21,10 +21,10 @@ import (
 
 // identity.move (geekdojo/geekdojo-brain#1004, Identity 5.1), under keycloak
 // only: the move's record, its state, its workflow and its trigger, read on
-// the identity check's cadence (storeAuditCheckEvery, K03). The kind table
-// is built long before the accounts exist, so it reads the move's state
-// through moveStateHolder, filled here; while it is empty every repair
-// submission of the move is refused. Identity 5.2 (#1005) adds the move's
+// the identity check's cadence (storeAuditCheckEvery, K03). The identity
+// commit check and C9's alert are built long before the accounts exist, so
+// they read the move's state through moveStateHolder, filled here; while it
+// is empty every read is an error. Identity 5.2 (#1005) adds the move's
 // bridge: the moved accounts' local facts, accounts.set_first_password, and
 // their install on the auth service, which also turns on the pre-update
 // session.
@@ -33,27 +33,17 @@ import (
 // keycloak.
 var errMoveUnwired = errors.New("the identity move is not wired")
 
-// moveStateHolder is authz.MoveState over the state this wiring builds.
+// moveStateHolder holds the state this wiring builds.
 type moveStateHolder struct{ p atomic.Pointer[move.State] }
 
-// RepairToken is the held state's, or errMoveUnwired, which the kind table
-// answers as a check that failed.
-func (h *moveStateHolder) RepairToken(ctx context.Context) (string, bool, error) {
+// AccountsLost is the held state's C9 state, or errMoveUnwired: the
+// lost-accounts alert reads it (#321), and raises nothing on an error.
+func (h *moveStateHolder) AccountsLost(ctx context.Context) (bool, error) {
 	s := h.p.Load()
 	if s == nil {
-		return "", false, errMoveUnwired
+		return false, errMoveUnwired
 	}
-	return s.RepairToken(ctx)
-}
-
-// Repair is the held state's C9 state, or errMoveUnwired: the break-glass
-// repair page and the lost-accounts alert read it (#321).
-func (h *moveStateHolder) Repair(ctx context.Context) (move.Repair, error) {
-	s := h.p.Load()
-	if s == nil {
-		return move.Repair{}, errMoveUnwired
-	}
-	return s.Repair(ctx)
+	return s.AccountsLost(ctx)
 }
 
 // Pending is whether old operators still wait to be moved, or

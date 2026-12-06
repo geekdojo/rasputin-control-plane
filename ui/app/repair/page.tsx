@@ -6,10 +6,9 @@
 // control plane (GET /api/repair/ways) and takes the code. With one it
 // renders only what GET /api/repair/state lists: the sign-in service's state
 // in plain words, RESTART, the reset of one administrator's sign-in (one
-// button per listed account), the re-run of the accounts' move while the api
-// lists it, the session's jobs and END REPAIR SESSION. The reset and the
-// move each ask the api first, which answers with what they do and a token;
-// CONFIRM sends the token back (and the reset's temporary password). It
+// button per listed account), the session's jobs and END REPAIR SESSION. The
+// reset asks the api first, which answers with what it does and a token;
+// CONFIRM sends the token back with the temporary password. It
 // always says what happens next (ui.md §6), and once sign-in is running it
 // offers SIGN IN NORMALLY, which ends the session and opens the console's own
 // sign-in. While a listed job hasn't finished it re-reads the state.
@@ -18,7 +17,6 @@ import { useEffect, useState } from 'react';
 import { Btn, CopyButton, DIM, FG, HAIR, Input, PANEL } from '../../components/kit';
 import { MONO } from '../../components/ui-theme';
 import {
-  bringBackAccounts,
   endRepairSession,
   getRepairState,
   getRepairWays,
@@ -39,16 +37,13 @@ const label = { color: DIM, fontSize: 10, letterSpacing: '0.14em', margin: 0 } a
 const text = { color: FG, fontSize: 11, lineHeight: 1.6, margin: 0 } as const;
 const warn = { color: '#facc15', fontSize: 11, lineHeight: 1.6, margin: 0 } as const;
 
-/** A confirmation the api asked for: the reset of one account, or the move. */
-type Confirming =
-  | { kind: 'reset'; accountId: string; token: string; sentence: string }
-  | { kind: 'move'; token: string; sentence: string };
+/** A confirmation the api asked for: the reset of one account. */
+type Confirming = { accountId: string; token: string; sentence: string };
 
 /** The confirmation e asks for, or null when e is any other failure. */
-function confirmingOf(e: unknown, kind: 'reset' | 'move', accountId: string): Confirming | null {
+function confirmingOf(e: unknown, accountId: string): Confirming | null {
   if (!(e instanceof RepairError) || !e.confirm) return null;
-  const token = e.body.stateToken ?? '';
-  return kind === 'reset' ? { kind, accountId, token, sentence: e.message } : { kind, token, sentence: e.message };
+  return { accountId, token: e.body.stateToken ?? '', sentence: e.message };
 }
 
 export default function RepairPage() {
@@ -101,10 +96,10 @@ export default function RepairPage() {
   }
 
   /**
-   * ask runs a reset or move call whose 409 is the api asking to confirm:
-   * that opens (or refreshes) the confirmation; any other failure shows.
+   * ask runs a reset call whose 409 is the api asking to confirm: that
+   * opens (or refreshes) the confirmation; any other failure shows.
    */
-  async function ask(kind: 'reset' | 'move', accountId: string, fn: () => Promise<void>) {
+  async function ask(accountId: string, fn: () => Promise<void>) {
     setBusy(true);
     setErr(null);
     try {
@@ -112,7 +107,7 @@ export default function RepairPage() {
       setConfirming(null);
       setTick((n) => n + 1);
     } catch (e) {
-      const c = confirmingOf(e, kind, accountId);
+      const c = confirmingOf(e, accountId);
       if (c) setConfirming(c);
       else setErr(e instanceof Error ? e.message : String(e));
     } finally {
@@ -135,7 +130,7 @@ export default function RepairPage() {
       return a.targets.map((t) => (
         <div key={`reset-${t.id}`} style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
           <code style={{ color: FG, fontSize: 11 }}>{t.name}</code>
-          <Btn variant="primary" disabled={busy} onClick={() => void ask('reset', t.id, () => resetSignIn(t.id))}>
+          <Btn variant="primary" disabled={busy} onClick={() => void ask(t.id, () => resetSignIn(t.id))}>
             {a.label}
           </Btn>
         </div>
@@ -144,9 +139,7 @@ export default function RepairPage() {
     const run =
       a.id === 'restart'
         ? () => void act(restartSignIn)
-        : a.id === 'move'
-          ? () => void ask('move', '', () => bringBackAccounts())
-          : () => void act(() => Promise.reject(new Error('This action is not known to this page.')));
+        : () => void act(() => Promise.reject(new Error('This action is not known to this page.')));
     return (
       <div key={a.id} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
         <Btn variant="primary" disabled={busy || !a.enabled} onClick={run}>
@@ -158,13 +151,9 @@ export default function RepairPage() {
   }
 
   function confirm(c: Confirming) {
-    if (c.kind === 'move') {
-      void ask('move', '', () => bringBackAccounts(c.token));
-      return;
-    }
     const pw = password;
     setPassword('');
-    void ask('reset', c.accountId, () => resetSignIn(c.accountId, c.token, pw));
+    void ask(c.accountId, () => resetSignIn(c.accountId, c.token, pw));
   }
 
   const signInAt = state?.signInAt ?? ways?.signInAt ?? '';
@@ -252,22 +241,18 @@ export default function RepairPage() {
                 }}
               >
                 <p style={text}>{confirming.sentence}</p>
-                {confirming.kind === 'reset' && (
-                  <>
-                    <label htmlFor="repair-temp-password" style={label}>
-                      TEMPORARY PASSWORD
-                    </label>
-                    <Input
-                      id="repair-temp-password"
-                      type="password"
-                      autoComplete="new-password"
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                    />
-                  </>
-                )}
+                <label htmlFor="repair-temp-password" style={label}>
+                  TEMPORARY PASSWORD
+                </label>
+                <Input
+                  id="repair-temp-password"
+                  type="password"
+                  autoComplete="new-password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                />
                 <div style={{ display: 'flex', gap: 8 }}>
-                  <Btn type="submit" variant="primary" disabled={busy || (confirming.kind === 'reset' && password === '')}>
+                  <Btn type="submit" variant="primary" disabled={busy || password === ''}>
                     CONFIRM
                   </Btn>
                   <Btn

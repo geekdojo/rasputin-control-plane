@@ -8,14 +8,12 @@ import (
 	"log/slog"
 	"net/http"
 	"net/netip"
-	"strconv"
 	"strings"
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/accounts"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/auth"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/authz"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/breakglass"
-	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/move"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/jobs"
 	"github.com/geekdojo/rasputin-control-plane/secret"
 )
@@ -46,7 +44,6 @@ type repairService interface {
 	Ways(ctx context.Context) breakglass.Ways
 	RecordJob(sess breakglass.Session, id string)
 	Reset(ctx context.Context, sess breakglass.Session, by authz.Submitter, id, token string, pw secret.Value) (*jobs.Job, error)
-	MoveState(ctx context.Context) (breakglass.MoveRepair, error)
 }
 
 // SetRepair wires the break-glass service. Unset, the repair routes answer
@@ -73,14 +70,13 @@ const (
 	sentenceRepairResetTarget  = "Only an administrator's or a designated account's sign-in can be reset here."
 	sentenceRepairResetUsed    = "This repair session has already reset a sign-in. Make a new repair code to reset another."
 	sentenceRepairResetOff     = "Resetting a sign-in isn't available on this control plane."
-	sentenceRepairMoveUnread   = "The accounts from before the update couldn't be read. Try again."
 	// sentenceRepairResetNext follows the account's name in the reset's
 	// confirmation.
 	sentenceRepairResetNext = "They sign in with it, choose a new password and save new recovery codes, then they are an " +
 		"administrator again, and their account no longer requires a second step. This is recorded and raises an alert."
 )
 
-// maxRepairActionBody bounds the reset's and the move's bodies.
+// maxRepairActionBody bounds the reset's body.
 const maxRepairActionBody = 8 << 10
 
 // repairAttrs are the fields every break-glass refusal record carries.
@@ -317,7 +313,6 @@ type repairConfirm struct {
 	codedError
 	StateToken string             `json:"stateToken"`
 	Account    *breakglass.Target `json:"account,omitempty"`
-	Accounts   *int               `json:"accounts,omitempty"`
 }
 
 // writeRepairConfirm answers 409 repair_confirm. It is the normal flow, so
@@ -391,56 +386,6 @@ func (s *Server) handleRepairReset(w http.ResponseWriter, r *http.Request) {
 	default:
 		s.repairSubmitFailed(w, r, accounts.RepairResetKind, err)
 	}
-}
-
-// handleRepairMove is POST /api/repair/move: the re-run of identity.move
-// for the session (C9). The runner's kind table decides it on C9's state:
-// a missing or stale token answers 409 with how many accounts come back and
-// the current token; a confirmed one submits the job, 202.
-func (s *Server) handleRepairMove(w http.ResponseWriter, r *http.Request) {
-	sess, _ := breakglass.SessionFrom(r.Context()) // RequireRepair put it there
-	var body struct {
-		StateToken string `json:"stateToken"`
-	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRepairActionBody)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
-		s.writeCodedError(w, r, http.StatusBadRequest, codeInvalidRequest, sentenceRepairActionBody, slog.String("cause", bodyCause(err)))
-		return
-	}
-	job, err := s.runner.SubmitFor(r.Context(), submitter(r), move.Kind, move.Spec{Repair: true, StateToken: body.StateToken}, nil)
-	var kr *authz.KindRefusal
-	switch {
-	case err == nil:
-		s.repair.RecordJob(sess, job.ID)
-		s.log.LogAttrs(r.Context(), slog.LevelWarn, "A repair session brought back the accounts from before the update.",
-			repairAttrs("breakglass.move_submitted", slog.String("job_id", job.ID))...)
-		writeJSON(w, http.StatusAccepted, job)
-	case errors.As(err, &kr) && kr.Code == authz.CodeStateChanged:
-		st, serr := s.repair.MoveState(r.Context())
-		switch {
-		case serr != nil:
-			s.writeCodedError(w, r, http.StatusServiceUnavailable, codeIdentityNotReady, sentenceRepairMoveUnread,
-				slog.String("cause", "move_state"), slog.String("err", serr.Error()))
-		case !st.Holds:
-			s.writeCodedError(w, r, http.StatusForbidden, "job_"+authz.CodeMoveState, authz.KindSentence(authz.CodeMoveState),
-				slog.String("kind", move.Kind))
-		default:
-			n := st.Accounts
-			s.writeRepairConfirm(w, repairConfirm{codedError: codedError{Error: moveConfirmSentence(n)}, StateToken: st.Token, Accounts: &n})
-		}
-	default:
-		s.repairSubmitFailed(w, r, move.Kind, err)
-	}
-}
-
-// moveConfirmSentence is the move's confirmation for n accounts.
-func moveConfirmSentence(n int) string {
-	what := "the " + strconv.Itoa(n) + " accounts"
-	if n == 1 {
-		what = "the 1 account"
-	}
-	return "This brings back " + what + " this cluster had before its sign-in update, with no passwords: each person sets one " +
-		"with their old passkey. Accounts and sign-in methods made since then are not in it, so if a backup from this version " +
-		"exists, restore that instead."
 }
 
 // repairSubmitFailed answers a repair job's failed submission: the kind
