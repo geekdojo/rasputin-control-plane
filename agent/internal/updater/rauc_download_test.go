@@ -65,7 +65,7 @@ func TestRAUCBackend_Download_TrustsMeshCA(t *testing.T) {
 	want := shaOf(body)
 	url, _ := countingServer(t, ca, body)
 
-	b, err := newRAUCBackend(t.TempDir(), "/bin/true", trusting(t, ca))
+	b, err := newRAUCBackend(t.TempDir(), "/bin/true", trusting(t, ca), plentyFree)
 	if err != nil {
 		t.Fatalf("newRAUCBackend: %v", err)
 	}
@@ -94,7 +94,7 @@ func TestRAUCBackend_Download_RefusesAnUntrustedServer(t *testing.T) {
 	url, _ := countingServer(t, serverCA, body)
 
 	stateDir := t.TempDir()
-	b, err := newRAUCBackend(stateDir, "/bin/true", trusting(t, unrelated))
+	b, err := newRAUCBackend(stateDir, "/bin/true", trusting(t, unrelated), plentyFree)
 	if err != nil {
 		t.Fatalf("newRAUCBackend: %v", err)
 	}
@@ -113,7 +113,7 @@ func TestRAUCBackend_Download_TrustFailureRefusesBeforeAnyRequest(t *testing.T) 
 	url, hits := countingServer(t, ca, body)
 	errTrust := errors.New("controlplane CA bundle /x/tailscaled-ca.pem: no such file")
 
-	b, err := newRAUCBackend(t.TempDir(), "/bin/true", func() (*tls.Config, error) { return nil, errTrust })
+	b, err := newRAUCBackend(t.TempDir(), "/bin/true", func() (*tls.Config, error) { return nil, errTrust }, plentyFree)
 	if err != nil {
 		t.Fatalf("newRAUCBackend: %v", err)
 	}
@@ -131,8 +131,8 @@ func TestRAUCBackend_Download_TrustFailureRefusesBeforeAnyRequest(t *testing.T) 
 
 // TC-590-11 (RAUC): a backend with no trust source cannot be built.
 func TestNewRAUCBackend_RefusesANilTrustSource(t *testing.T) {
-	b, err := newRAUCBackend(t.TempDir(), "/bin/true", nil)
+	b, err := newRAUCBackend(t.TempDir(), "/bin/true", nil, plentyFree)
 	if b != nil || err == nil {
-		t.Errorf("newRAUCBackend(nil trust) = (%v, %v), want (nil, error)", b, err)
+		t.Errorf("newRAUCBackend(nil trust, plentyFree) = (%v, %v), want (nil, error)", b, err)
 	}
 }

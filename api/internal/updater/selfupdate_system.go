@@ -41,11 +41,25 @@ import (
 // resumeChildWait bounds how long the parent waits for the self child to reach
 // a terminal state after the api comes back.
 //
-// It is a deadline, not a hope: the child has its own 5-minute bounded wait for
-// the agent plus a health battery, so anything past this means the child's
-// resume path itself is not going to finish, and a parent that waits forever is
-// a job that reads `running` in the UI until someone restarts the api.
-const resumeChildWait = 15 * time.Minute
+// It is a deadline, not a hope: the child has three windows of its own (the
+// agent's reconnect and verify, diag.health and the store's wait) and then
+// the identity service's wait, bounded by its D22 net
+// (geekdojo/geekdojo-brain#1008), so anything past their sum means the
+// child's resume path itself is not going to finish, and a parent that waits
+// forever is a job that reads `running` in the UI until someone restarts the
+// api. Shorter than the child's bounds, it would report a child failed that
+// later commits.
+const resumeChildWait = 3*selfUpdateWindow + identityStuckStartNet
+
+// childClock is the clock awaitChildTerminal measures its deadline and its
+// poll on: the wall clock in production, a fake one in tests.
+type childClock struct {
+	now   func() time.Time
+	after func(time.Duration) <-chan time.Time
+}
+
+// wallClock is the production childClock.
+var wallClock = childClock{now: time.Now, after: time.After}
 
 // resumeChildPoll is how often the parent checks the child's status. The child
 // is one job and the wait is minutes, so a slow poll costs nothing.
@@ -141,7 +155,7 @@ func resumeSystemUpdate(
 ) {
 	log.Printf("updater: resuming fleet update %s after the controlplane's own reboot (self child %s)", parentID, childID)
 
-	status, err := awaitChildTerminal(ctx, jobStore, childID)
+	status, err := awaitChildTerminal(ctx, jobStore, childID, wallClock)
 	if err != nil {
 		// The child never settled. Report what IS known rather than nothing —
 		// every other target already finished before the api went down, and
@@ -158,8 +172,8 @@ func resumeSystemUpdate(
 // the deadline passes. The child is driven independently by ResumeSelfUpdates;
 // this only observes it, which is the same relationship the live cascade has
 // with its children.
-func awaitChildTerminal(ctx context.Context, jobStore *jobs.Store, childID string) (jobs.Status, error) {
-	deadline := time.Now().Add(resumeChildWait)
+func awaitChildTerminal(ctx context.Context, jobStore *jobs.Store, childID string, clk childClock) (jobs.Status, error) {
+	deadline := clk.now().Add(resumeChildWait)
 	for {
 		j, err := jobStore.GetJob(ctx, childID)
 		if err != nil {
@@ -172,13 +186,13 @@ func awaitChildTerminal(ctx context.Context, jobStore *jobs.Store, childID strin
 		case jobs.StatusSucceeded, jobs.StatusFailed, jobs.StatusCancelled:
 			return j.Status, nil
 		}
-		if time.Now().After(deadline) {
+		if clk.now().After(deadline) {
 			return "", fmt.Errorf("still %s after %s", j.Status, resumeChildWait)
 		}
 		select {
 		case <-ctx.Done():
 			return "", ctx.Err()
-		case <-time.After(resumeChildPoll):
+		case <-clk.after(resumeChildPoll):
 		}
 	}
 }

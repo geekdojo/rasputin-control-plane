@@ -70,6 +70,9 @@ type OpenWrtABBackend struct {
 	// see RAUCBackend.trust. Called once per Download, for the .sig and the
 	// artifact alike. Required by the constructor.
 	trust TrustSource
+	// free reads the bundle store's free space before a download
+	// (checkBundleSpace). Required by the constructor.
+	free FreeSpace
 
 	// --- injectable OS-coupled seams (see type doc) --------------------
 	// resolveDevice maps a slot letter ("A"/"B") to its rootfs block device.
@@ -98,10 +101,13 @@ type OpenWrtABBackend struct {
 // not probe the environment — the agent selects it by role (firewall) + the
 // absence of rauc; see autodetectUpdaterBackend / main.go. Every collaborator
 // is required.
-func NewOpenWrtABBackend(stateDir string, trust TrustSource, media BootMedia, mods ModuleLoader,
+func NewOpenWrtABBackend(stateDir string, trust TrustSource, free FreeSpace, media BootMedia, mods ModuleLoader,
 	fsl FilesystemLister, logger *slog.Logger) (*OpenWrtABBackend, error) {
 	if trust == nil {
 		return nil, fmt.Errorf("openwrt-ab backend: %w", errNoTrustSource)
+	}
+	if free == nil {
+		return nil, fmt.Errorf("openwrt-ab backend: %w", errNoFreeSpace)
 	}
 	b, err := newOpenWrtAB(media, mods, fsl, logger)
 	if err != nil {
@@ -112,6 +118,7 @@ func NewOpenWrtABBackend(stateDir string, trust TrustSource, media BootMedia, mo
 	}
 	b.stateDir = stateDir
 	b.trust = trust
+	b.free = free
 	return b, nil
 }
 
@@ -298,6 +305,12 @@ func (o *OpenWrtABBackend) Download(ctx context.Context, bundleID, url, sigURL, 
 		return "", "", fmt.Errorf("openwrt-ab download: %w", err)
 	}
 	o.pruneBundles(bundleID)
+	// Room for the whole artifact plus the reserve, checked after the prune
+	// and before the .sig or the artifact is requested
+	// (geekdojo/geekdojo-brain#1008).
+	if err := checkBundleSpace(filepath.Dir(dest), sizeBytes, o.free); err != nil {
+		return "", "", err
+	}
 
 	// The signature comes FIRST, before half a gigabyte moves. Install will
 	// refuse without it either way (defaultVerifySig fails closed), so fetching

@@ -244,7 +244,7 @@ func newRootfsInstaller(stateDir string, logger *slog.Logger) (rootfsInstaller, 
 	if err != nil {
 		return nil, err
 	}
-	return updater.NewOpenWrtABBackend(stateDir, errNoDownload, media, updater.UnixModuleLoader{},
+	return updater.NewOpenWrtABBackend(stateDir, errNoDownload, diskFree, media, updater.UnixModuleLoader{},
 		updater.ProcFilesystems{}, logger)
 }
 

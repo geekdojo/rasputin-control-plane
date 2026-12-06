@@ -76,6 +76,10 @@ var lifetimeExtra = map[string]bool{
 	"certNotAfter":     true,
 	"certNotBefore":    true,
 	"clockGateTimeout": true,
+	// The self-update's finish window and the identity commit gate's net
+	// (geekdojo/geekdojo-brain#1008).
+	"selfUpdateWindow":      true,
+	"identityStuckStartNet": true,
 }
 
 // modules scanned. proto and backupxfer carry derived grant lifetimes, so they

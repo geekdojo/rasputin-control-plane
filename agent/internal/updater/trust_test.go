@@ -27,7 +27,7 @@ func TestDownload_RefusesATrustConfigWithNoRoots(t *testing.T) {
 		t.Run("rauc: "+src.name, func(t *testing.T) {
 			url, hits := countingServer(t, ca, body)
 			stateDir := t.TempDir()
-			b, err := newRAUCBackend(stateDir, "/bin/true", src.trust)
+			b, err := newRAUCBackend(stateDir, "/bin/true", src.trust, plentyFree)
 			if err != nil {
 				t.Fatal(err)
 			}

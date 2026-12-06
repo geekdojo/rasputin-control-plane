@@ -89,6 +89,9 @@ func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(),
 		os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	// apiStart is when this api started: the identity commit check counts
+	// only identity jobs created since (geekdojo/geekdojo-brain#1008).
+	apiStart := time.Now()
 
 	// The process logger, built here at the composition root and injected
 	// into every component that logs through it (logkit, ARCH-COMMON's
@@ -1449,12 +1452,26 @@ func main() {
 		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: self-update store check", "err", err.Error())
 		os.Exit(1)
 	}
+	// The identity data's copy before an OS update of its host, and the
+	// identity service's gate on that update's commit, which retires the
+	// copy (geekdojo/geekdojo-brain#1008), under keycloak only.
+	identityUpd, err := identityUpdateWiring(identityUpdateDeps{
+		mode: identityW.mode, monitor: identityState.monitor, health: identityW.client, run: execrun.CombinedOutput,
+		fsys: os.DirFS("/"), lock: sealRot.updateLock(), ledger: jobStore, movePending: moveHolder.Pending,
+		dataDir: dataDir, apiStart: apiStart, now: time.Now, log: logger,
+	})
+	if err != nil {
+		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: identity update", "err", err.Error())
+		os.Exit(1)
+	}
+	selfChecks := commitChecks(selfStoreCheck, identityUpd.check)
 	runner.Register(updater.UpdateWorkflow(updaterStore, invStore, busSrv.Conn(), updater.Config{
 		PublicBaseURL: publicBaseURL,
 		SelfNodeID:    selfNodeID,
 		StoreCopy:     rollback.copier,
+		IdentityCopy:  identityUpd.copier,
 		Log:           logger,
-		StoreCheck:    selfStoreCheck,
+		CommitChecks:  selfChecks,
 		Memory:        metricsStore,
 	}))
 	// storage.reconcile — #398: every five minutes, storage.inspect plus a
@@ -1552,7 +1569,7 @@ func main() {
 	// Finish any self-update that rebooted us onto the new slot (no-op when
 	// there isn't one). Non-blocking — reconciles in the background once the
 	// co-located agent reconnects.
-	updater.ResumeSelfUpdates(ctx, updaterStore, invStore, jobStore, runner, busSrv.Conn(), selfNodeID, selfStoreCheck)
+	updater.ResumeSelfUpdates(ctx, updaterStore, invStore, jobStore, runner, busSrv.Conn(), selfNodeID, selfChecks)
 	// And the fleet run that self-update belonged to, if it was one (#56).
 	// Ordered after ResumeSelfUpdates because it waits on the child that call
 	// drives — starting it first would just poll for longer.

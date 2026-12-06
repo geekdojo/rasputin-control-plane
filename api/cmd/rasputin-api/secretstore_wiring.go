@@ -512,7 +512,7 @@ func storeRollbackWiring(d storeRollbackDeps) (storeRollback, error) {
 			lock = noStoreRotationLock{}
 		}
 		c, err := storage.NewPreUpdateCopier(storage.PreUpdateCopierDeps{
-			Store: d.copyStore, Lock: lock, DataDir: d.storeDataDir, CopyPath: d.copyPath, Log: d.log,
+			Store: d.copyStore, Lock: lock, DataDir: d.storeDataDir, CopyPath: d.copyPath, Free: storage.FreeBytes, Log: d.log,
 		})
 		if err != nil {
 			return off, fmt.Errorf("store rollback: %w", err)

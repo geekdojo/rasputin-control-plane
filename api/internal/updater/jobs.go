@@ -44,11 +44,15 @@ type Config struct {
 	// Log takes copy_store's records. It is required with StoreCopy: a
 	// copy_store that has a copier and no logger refuses every update.
 	Log *slog.Logger
-	// StoreCheck is this api's secret-store readiness gate for its own update
-	// (geekdojo/geekdojo-brain#767): step 8 consults it only when the target
-	// is SelfNodeID. Nil means this api runs no store (or the mock), and the
+	// IdentityCopy copies the identity data before an OS update of its host
+	// (geekdojo/geekdojo-brain#1008). Nil means this api runs no identity
+	// service: the copy_identity step skips.
+	IdentityCopy StoreCopier
+	// CommitChecks are this api's gates on the commit of its own update, in
+	// the order they are asked (geekdojo/geekdojo-brain#767, #1008): step 8
+	// consults them only when the target is SelfNodeID. Empty means the
 	// commit rests on diag.health alone.
-	StoreCheck *SelfStoreCheck
+	CommitChecks []CommitCheck
 	// Memory reads a control plane's reported memory for validate's
 	// memory-floor backstop (geekdojo/geekdojo-brain#1011). Nil refuses the
 	// update of a control plane to a bundle that states a floor; any other
@@ -68,16 +72,17 @@ type nodeRoles interface {
 	Get(ctx context.Context, id string) (*proto.Node, error)
 }
 
-// UpdateWorkflow returns the eight-step node.update saga.
+// UpdateWorkflow returns the nine-step node.update saga.
 //
 //  1. validate                    — spec sanity + bundle exists in store
 //  2. precheck                    — RPC agent: which slot would we write?
 //  3. download                    — RPC agent: pull bundle from PublicBaseURL
 //  4. copy_store                  — copy the secret store when the target hosts it
-//  5. install                     — RPC agent: rauc install → inactive slot
-//  6. reboot                      — sub-before-RPC for the reboot event
-//  7. wait_online_and_verify_slot — wait for a NEW boot, then verify (a)(b)(c)
-//  8. health_check_and_commit     — diag.health, then mark-good (or mark-bad)
+//  5. copy_identity               — copy the identity data when the target hosts it
+//  6. install                     — RPC agent: rauc install → inactive slot
+//  7. reboot                      — sub-before-RPC for the reboot event
+//  8. wait_online_and_verify_slot — wait for a NEW boot, then verify (a)(b)(c)
+//  9. health_check_and_commit     — diag.health, the commit checks, then mark-good (or mark-bad)
 //
 // The store is updated in steps 1, 6, 7, 8 so the UI's Updates view can
 // follow progress without subscribing to NATS.
@@ -92,6 +97,11 @@ func UpdateWorkflow(store *Store, inv *inventory.Store, nc *nats.Conn, cfg Confi
 			// slot. Its time is backup's snapshot_store's: it may wait on the
 			// capture lock. Never retried: a refusal is a sentence for a person.
 			{Name: "copy_store", Timeout: 20 * time.Minute, Do: updateCopyStore(inv, cfg)},
+			// copy_identity copies the identity data the same way, after the
+			// store and before install (geekdojo/geekdojo-brain#1008): an
+			// identity upgrade migrates its database forward, so a fallback
+			// needs the data as it was. Same time, same reason, never retried.
+			{Name: "copy_identity", Timeout: 20 * time.Minute, Do: updatePreUpdateCopy(inv, cfg, copyIdentityStep)},
 			// install is Irreversible: it dd's a bundle into the inactive slot,
 			// and the runner has no compensation to undo that. It has been safe
 			// against a repeat only because RAUC's A/B target makes a
@@ -395,7 +405,7 @@ func IsLoopbackURL(raw string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-// ----- Step 4: copy_store ------------------------------------------------
+// ----- Steps 4 and 5: copy_store and copy_identity -----------------------
 
 // sentenceError is an error whose text is a sentence a person reads as the
 // job's error (ERR-MESSAGE); the string type follows storage's sentenceError.
@@ -408,28 +418,62 @@ func (e sentenceError) Error() string { return string(e) }
 // own node: only the store host's own api can stop its store (ERR-CLOSED).
 const errStoreHostUnknown sentenceError = "The secret store could not be copied before this OS update, so the update was refused and nothing was installed. This node is a control plane, and only its own api can copy its secret store; run the update from that control plane."
 
+// errIdentityHostUnknown is errStoreHostUnknown for the identity data
+// (geekdojo/geekdojo-brain#1008).
+const errIdentityHostUnknown sentenceError = "Sign-in data could not be copied before this OS update, so the update was refused and nothing was installed. This node is a control plane, and only its own api can copy its sign-in data; run the update from that control plane."
+
+// preUpdateCopyStep is what one pre-update copy step holds beside the
+// shared step function: copy_store's and copy_identity's.
+type preUpdateCopyStep struct {
+	// step names the step in its log records.
+	step string
+	// copier is the step's copier from cfg, nil when this api has none.
+	copier func(cfg Config) StoreCopier
+	// what is the copied data in the job feed.
+	what string
+	// noCopier and notHost are the step result's reasons for a skip.
+	noCopier, notHost string
+	// otherHost refuses an update of a control plane that is not this api's.
+	otherHost sentenceError
+}
+
+// The two copy steps (geekdojo/geekdojo-brain#800, #1008).
+var (
+	copyStoreStep = preUpdateCopyStep{step: "copy_store", copier: func(c Config) StoreCopier { return c.StoreCopy },
+		what: "secret store", noCopier: "no-store", notHost: "not-store-host", otherHost: errStoreHostUnknown}
+	copyIdentityStep = preUpdateCopyStep{step: "copy_identity", copier: func(c Config) StoreCopier { return c.IdentityCopy },
+		what: "sign-in data", noCopier: "no identity service", notHost: "not the identity host", otherHost: errIdentityHostUnknown}
+)
+
 // updateCopyStore copies the secret store before install when the target
-// hosts it (geekdojo/geekdojo-brain#800). In order (F-800-04): no store
-// skips; the api's own node copies, whatever inventory says its role is; any
-// other control plane, or any control plane when the api's own node is not
-// known, is refused; every other node skips. No store version reaches the
-// api, so every update of the store's host takes a copy.
+// hosts it (geekdojo/geekdojo-brain#800).
 func updateCopyStore(roles nodeRoles, cfg Config) jobs.DoFn {
+	return updatePreUpdateCopy(roles, cfg, copyStoreStep)
+}
+
+// updatePreUpdateCopy copies a control plane's data before install when the
+// target hosts it. In order (F-800-04): no copier skips; the api's own node
+// copies, whatever inventory says its role is; any other control plane, or
+// any control plane when the api's own node is not known, is refused; every
+// other node skips. No version reaches the api, so every update of the
+// host takes a copy.
+func updatePreUpdateCopy(roles nodeRoles, cfg Config, st preUpdateCopyStep) jobs.DoFn {
 	return func(sc *jobs.StepCtx) (json.RawMessage, error) {
 		spec, err := parseSpec(sc.Spec)
 		if err != nil {
 			return nil, err
 		}
-		if cfg.StoreCopy == nil {
-			sc.Log("info", "no secret store on this control plane; nothing to copy")
-			return json.Marshal(map[string]any{"copied": false, "reason": "no-store"})
+		copier := st.copier(cfg)
+		if copier == nil {
+			sc.Log("info", "no "+st.what+" on this control plane; nothing to copy")
+			return json.Marshal(map[string]any{"copied": false, "reason": st.noCopier})
 		}
 		if cfg.Log == nil {
-			return nil, errors.New("updater: copy_store has a store copier and no logger")
+			return nil, errors.New("updater: " + st.step + " has a copier and no logger")
 		}
 		if cfg.SelfNodeID != "" && spec.NodeID == cfg.SelfNodeID {
-			sc.Log("info", "copying the secret store before the update")
-			return cfg.StoreCopy.CopyBeforeUpdate(sc)
+			sc.Log("info", "copying the "+st.what+" before the update")
+			return copier.CopyBeforeUpdate(sc)
 		}
 		node, err := roles.Get(sc.Ctx, spec.NodeID)
 		if err != nil {
@@ -440,17 +484,17 @@ func updateCopyStore(roles nodeRoles, cfg Config) jobs.DoFn {
 		}
 		if node.Role == proto.RoleControlPlane {
 			cfg.Log.WarnContext(sc.Ctx, "os update refused: the target control plane is not this api's own node",
-				"component", "updater", "event", "updater.copy_store_refused", "node_id", spec.NodeID,
+				"component", "updater", "event", "updater."+st.step+"_refused", "node_id", spec.NodeID,
 				"self_node_id", cfg.SelfNodeID, "job_id", sc.JobID)
 			sc.Log("warn", "refused: "+spec.NodeID+" is a control plane that is not this api's own node")
-			return nil, errStoreHostUnknown
+			return nil, st.otherHost
 		}
-		sc.Log("info", "the secret store is not on this node; nothing to copy")
-		return json.Marshal(map[string]any{"copied": false, "reason": "not-store-host"})
+		sc.Log("info", "the "+st.what+" is not on this node; nothing to copy")
+		return json.Marshal(map[string]any{"copied": false, "reason": st.notHost})
 	}
 }
 
-// ----- Step 5: install ----------------------------------------------------
+// ----- Step 6: install ----------------------------------------------------
 
 func updateInstall(store *Store) jobs.DoFn {
 	return func(sc *jobs.StepCtx) (json.RawMessage, error) {
@@ -556,7 +600,7 @@ func updateInstall(store *Store) jobs.DoFn {
 	}
 }
 
-// ----- Step 6: reboot -----------------------------------------------------
+// ----- Step 7: reboot -----------------------------------------------------
 
 func updateReboot() jobs.DoFn {
 	return func(sc *jobs.StepCtx) (json.RawMessage, error) {
@@ -599,7 +643,7 @@ func updateReboot() jobs.DoFn {
 	}
 }
 
-// ----- Step 7: wait_online_and_verify_slot --------------------------------
+// ----- Step 8: wait_online_and_verify_slot --------------------------------
 
 func updateWaitOnlineAndVerifySlot(store *Store, inv *inventory.Store) jobs.DoFn {
 	return func(sc *jobs.StepCtx) (json.RawMessage, error) {
@@ -695,7 +739,7 @@ func updateWaitOnlineAndVerifySlot(store *Store, inv *inventory.Store) jobs.DoFn
 	}
 }
 
-// ----- Step 8: health_check_and_commit ------------------------------------
+// ----- Step 9: health_check_and_commit ------------------------------------
 
 func updateHealthCheckAndCommit(store *Store, inv *inventory.Store, cfg Config) jobs.DoFn {
 	return func(sc *jobs.StepCtx) (json.RawMessage, error) {
@@ -706,11 +750,11 @@ func updateHealthCheckAndCommit(store *Store, inv *inventory.Store, cfg Config) 
 		// diag.health (role-aware) → mark-good (commit) or mark-bad (rollback). Shared with
 		// the self-update reconciler (selfupdate.go). The store is this api's
 		// own, so only its own node's update consults it.
-		var check *SelfStoreCheck
+		var checks []CommitCheck
 		if cfg.SelfNodeID != "" && spec.NodeID == cfg.SelfNodeID {
-			check = cfg.StoreCheck
+			checks = cfg.CommitChecks
 		}
-		return healthCheckAndCommit(sc.Ctx, sc.NATS, store, inv, check, spec.NodeID, spec.BundleSHA256, sc.JobID, sc.Log)
+		return healthCheckAndCommit(sc.Ctx, sc.Ctx, sc.NATS, store, inv, checks, spec.NodeID, spec.BundleSHA256, sc.JobID, sc.Log)
 	}
 }
 

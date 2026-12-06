@@ -131,7 +131,7 @@ func (l *logCapture) records(t *testing.T) []map[string]any {
 // newTestAB is NewOpenWrtABBackend with inert collaborators, for tests of code
 // that never reaches the ESP or the module loader.
 func newTestAB(stateDir string, trust TrustSource) (*OpenWrtABBackend, error) {
-	return NewOpenWrtABBackend(stateDir, trust, &fakeMedia{}, &fakeMods{}, fakeFS{list: procFilesystemsWithVFAT}, discardLogger())
+	return NewOpenWrtABBackend(stateDir, trust, plentyFree, &fakeMedia{}, &fakeMods{}, fakeFS{list: procFilesystemsWithVFAT}, discardLogger())
 }
 
 func writeFile(t *testing.T, path string, data []byte) {
@@ -185,3 +185,6 @@ func treeHash(t *testing.T, root string, skip ...string) string {
 	sort.Strings(lines)
 	return strings.Join(lines, "\n")
 }
+
+// plentyFree is a free-space reading with room for any test bundle.
+func plentyFree(string) (uint64, error) { return 1 << 50, nil }

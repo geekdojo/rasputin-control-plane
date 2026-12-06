@@ -93,10 +93,10 @@ func TestUpdateWorkflow_Kind(t *testing.T) {
 	if wf.Kind != "node.update" {
 		t.Errorf("kind: %q", wf.Kind)
 	}
-	// Eight steps since copy_store (geekdojo/geekdojo-brain#800); the exact
-	// list is TestUpdateWorkflow_CopyStoreBeforeInstall's.
-	if len(wf.Steps) != 8 {
-		t.Errorf("steps: want 8, got %d", len(wf.Steps))
+	// Nine steps since copy_identity (geekdojo/geekdojo-brain#1008); the
+	// exact list is TestUpdateWorkflow_CopyIdentityAfterCopyStore's.
+	if len(wf.Steps) != 9 {
+		t.Errorf("steps: want 9, got %d", len(wf.Steps))
 	}
 }
 

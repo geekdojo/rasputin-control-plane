@@ -219,6 +219,11 @@ const (
 	// UpdateFallenBack: an update that committed, after which the node began
 	// reporting a different image version (geekdojo/geekdojo-brain#894).
 	UpdateFallenBack UpdateChangeType = "fallen_back"
+	// UpdateWaiting: a control plane's update of itself is waiting for its
+	// identity service before it commits; Reason is the sentence and the
+	// minutes so far (geekdojo/geekdojo-brain#1008). Not a lifecycle step: a
+	// watcher refreshes the row on it.
+	UpdateWaiting UpdateChangeType = "waiting"
 )
 
 // UpdateChangeEvt is the payload published when a node transitions through

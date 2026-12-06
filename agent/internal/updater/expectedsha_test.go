@@ -78,7 +78,7 @@ func TestBackends_RefuseAnEmptyExpectedSHABeforeDownloading(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, _, err = b.Download(context.Background(), "b1", srv.URL+"/bundle", srv.URL+"/sig", "", 0, nil)
+		_, _, err = b.Download(context.Background(), "b1", srv.URL+"/bundle", srv.URL+"/sig", "", int64(len(body)), nil)
 		if err == nil {
 			t.Fatal("openwrt-ab staged an artifact with no expected sha")
 		}
@@ -93,7 +93,7 @@ func TestBackends_RefuseAnEmptyExpectedSHABeforeDownloading(t *testing.T) {
 	t.Run("rauc", func(t *testing.T) {
 		fakeRAUC(t, "ok")
 		srv, hits := newServer(t)
-		b, err := NewRAUCBackend(t.TempDir(), trustNoTLS)
+		b, err := NewRAUCBackend(t.TempDir(), trustNoTLS, plentyFree)
 		if err != nil {
 			t.Fatal(err)
 		}
