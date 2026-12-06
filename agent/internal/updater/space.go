@@ -23,6 +23,13 @@ type FreeSpace func(dir string) (uint64, error)
 // constructors refuse it, so no download can start unchecked.
 var errNoFreeSpace = errors.New("no free-space reading wired")
 
+// spaceRefusal is a refusal sentence for the operator, as the api's
+// sentenceError is: a whole sentence, so it starts with a capital and ends
+// with a full stop.
+type spaceRefusal string
+
+func (e spaceRefusal) Error() string { return string(e) }
+
 // checkBundleSpace refuses a download before any byte moves when dir's
 // partition cannot hold the update's size plus bundleSpaceReserve. A size the
 // control plane did not state, and a free-space figure that cannot be read,
@@ -31,19 +38,19 @@ var errNoFreeSpace = errors.New("no free-space reading wired")
 // the api records as the download step's error.
 func checkBundleSpace(dir string, size int64, free FreeSpace) error {
 	if size <= 0 {
-		return errors.New("The control plane did not say how large this update is, so this node could not check it has room for it. Nothing was downloaded or installed.")
+		return spaceRefusal("The control plane did not say how large this update is, so this node could not check it has room for it. Nothing was downloaded or installed.")
 	}
 	have, err := free(dir)
 	if err != nil {
 		// The cause names a path, so it goes to the agent's log and the
 		// sentence stays the reader's (ERR-MESSAGE).
 		log.Printf("rasputin-agent: reading the free space under %s: %v", dir, err)
-		return errors.New("This node could not read how much space is free for the update, so nothing was downloaded or installed. The node's agent log names the cause.")
+		return spaceRefusal("This node could not read how much space is free for the update, so nothing was downloaded or installed. The node's agent log names the cause.")
 	}
 	need := uint64(size) + bundleSpaceReserve
 	if have < need {
-		return fmt.Errorf("This node has %s free, and the update needs %s plus a reserve of %s, so nothing was downloaded or installed. Free some space on this node and run the update again.",
-			mib(have), mib(uint64(size)), mib(bundleSpaceReserve))
+		return spaceRefusal(fmt.Sprintf("This node has %s free, and the update needs %s plus a reserve of %s, so nothing was downloaded or installed. Free some space on this node and run the update again.",
+			mib(have), mib(uint64(size)), mib(bundleSpaceReserve)))
 	}
 	return nil
 }
