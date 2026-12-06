@@ -83,8 +83,13 @@ type IdentityPreUpdateDeps struct {
 	// published.
 	DataDir  string
 	CopyPath string
-	Free     FreeSpace
-	Log      *slog.Logger
+	// AsidePath is where the OS's identity rollback gate sets the live data
+	// aside when it puts a pre-update copy back (geekdojo/geekdojo-brain#1009).
+	// RetireCopy deletes it with the copy, so it lives until the next update
+	// commits.
+	AsidePath string
+	Free      FreeSpace
+	Log       *slog.Logger
 }
 
 // preUpdateInstance is what one service's copy holds beside the core.
@@ -117,8 +122,11 @@ type PreUpdateCopier struct {
 	lock     UpdateLock
 	dataDir  string
 	copyPath string
-	free     FreeSpace
-	log      *slog.Logger
+	// asidePath is the identity copier's set-aside copy, retired with the
+	// copy; "" for the store's copier, which has none.
+	asidePath string
+	free      FreeSpace
+	log       *slog.Logger
 }
 
 // NewPreUpdateCopier checks d and returns the secret store's copier. It does
@@ -146,7 +154,15 @@ func NewIdentityPreUpdateCopier(d IdentityPreUpdateDeps) (*PreUpdateCopier, erro
 		src: d.Source, readiness: d.Source.Readiness, version: d.Source.Version,
 		layout: identityCopyLayout, refusals: identityRefusals,
 	}
-	return newPreUpdateCopier("NewIdentityPreUpdateCopier", inst, d.Lock, d.DataDir, d.CopyPath, d.Free, d.Log)
+	if strings.TrimSpace(d.AsidePath) == "" {
+		return nil, errors.New("storage: NewIdentityPreUpdateCopier: Deps.AsidePath is empty")
+	}
+	c, err := newPreUpdateCopier("NewIdentityPreUpdateCopier", inst, d.Lock, d.DataDir, d.CopyPath, d.Free, d.Log)
+	if err != nil {
+		return nil, err
+	}
+	c.asidePath = d.AsidePath
+	return c, nil
 }
 
 func newPreUpdateCopier(ctor string, inst preUpdateInstance, lock UpdateLock, dataDir, copyPath string, free FreeSpace, log *slog.Logger) (*PreUpdateCopier, error) {
@@ -369,37 +385,67 @@ func publishCopy(partial, published string) error {
 
 // RetireCopy deletes the published copy once the api has committed the
 // update that took it (#873), and syncs the directory so the deletion
-// survives a power cut. A copy that is already gone is retired: a repeat
-// call, or an update whose copy step had nothing to copy. A failure is
-// logged at ERROR and returned; it leaves the copy where it was until the
-// next update replaces and retires it.
+// survives a power cut. The identity copier then deletes the set-aside copy
+// the OS's rollback gate left when it put a copy back
+// (geekdojo/geekdojo-brain#1009): it holds the data from before that
+// fallback, people since removed and credentials since changed among it, and
+// the commit is the only point that retires it. A file that is already gone
+// is retired: a repeat call, or an update with nothing to copy or no
+// fallback behind it. A failure is logged at ERROR and returned, and never
+// stops the other file's retirement; it leaves the file where it was until
+// the next commit retires it.
 func (c *PreUpdateCopier) RetireCopy(ctx context.Context, jobID string) error {
 	ctx = jobs.ContextWithJobID(ctx, jobID)
-	err := os.Remove(c.copyPath)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		c.log.LogAttrs(ctx, slog.LevelInfo, "no "+c.inst.what+" pre-update copy to retire; the update committed",
-			slog.String("component", c.inst.component), slog.String("event", c.inst.event),
-			slog.String("outcome", "absent"), slog.String("job_id", jobID))
-		return nil
-	case err != nil:
-		return c.retireFailed(ctx, jobID, "remove", err)
+	err := c.retireFile(ctx, jobID, c.copyPath, retireNames{
+		event:   c.inst.event,
+		retired: c.inst.what + "'s pre-update copy retired; the update committed",
+		absent:  "no " + c.inst.what + " pre-update copy to retire; the update committed",
+		failed:  c.inst.what + "'s pre-update copy not retired after the update committed",
+	})
+	if c.asidePath == "" {
+		return err
 	}
-	if err := syncDir(filepath.Dir(c.copyPath)); err != nil {
-		return c.retireFailed(ctx, jobID, "sync", err)
-	}
-	c.log.LogAttrs(ctx, slog.LevelInfo, c.inst.what+"'s pre-update copy retired; the update committed",
-		slog.String("component", c.inst.component), slog.String("event", c.inst.event),
-		slog.String("outcome", "retired"), slog.String("job_id", jobID))
-	return nil
+	aerr := c.retireFile(ctx, jobID, c.asidePath, retireNames{
+		event:   "identity.aside_retire",
+		retired: "set-aside sign-in data retired; the update committed",
+		absent:  "no set-aside sign-in data to retire; the update committed",
+		failed:  "set-aside sign-in data not retired after the update committed",
+		attrs:   []slog.Attr{slog.String("cause", "commit")},
+	})
+	return errors.Join(err, aerr)
 }
 
-// retireFailed logs a retirement that failed at stage at ERROR, with its
-// cause, and returns the cause.
-func (c *PreUpdateCopier) retireFailed(ctx context.Context, jobID, stage string, cause error) error {
-	c.log.LogAttrs(ctx, slog.LevelError, c.inst.what+"'s pre-update copy not retired after the update committed",
-		slog.String("component", c.inst.component), slog.String("event", c.inst.event),
-		slog.String("outcome", "retire_failed"), slog.String("stage", stage), slog.String("job_id", jobID),
-		slog.String("err", cause.Error()))
-	return fmt.Errorf("storage: retire the pre-update copy (%s): %w", stage, cause)
+// retireNames is one retired file's log event, messages and extra fields.
+type retireNames struct {
+	event, retired, absent, failed string
+	attrs                          []slog.Attr
+}
+
+// retireFile removes path and syncs its directory, logging retired or
+// absent at INFO, or retire_failed at ERROR with the stage and cause, which
+// it returns.
+func (c *PreUpdateCopier) retireFile(ctx context.Context, jobID, path string, n retireNames) error {
+	log := func(level slog.Level, msg, outcome string, more ...slog.Attr) {
+		attrs := append([]slog.Attr{slog.String("component", c.inst.component), slog.String("event", n.event),
+			slog.String("outcome", outcome)}, n.attrs...)
+		attrs = append(attrs, more...)
+		c.log.LogAttrs(ctx, level, msg, append(attrs, slog.String("job_id", jobID))...)
+	}
+	failed := func(stage string, cause error) error {
+		log(slog.LevelError, n.failed, "retire_failed", slog.String("stage", stage), slog.String("err", cause.Error()))
+		return fmt.Errorf("storage: retire %s (%s): %w", filepath.Base(path), stage, cause)
+	}
+	err := os.Remove(path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		log(slog.LevelInfo, n.absent, "absent")
+		return nil
+	case err != nil:
+		return failed("remove", err)
+	}
+	if err := syncDir(filepath.Dir(path)); err != nil {
+		return failed("sync", err)
+	}
+	log(slog.LevelInfo, n.retired, "retired")
+	return nil
 }

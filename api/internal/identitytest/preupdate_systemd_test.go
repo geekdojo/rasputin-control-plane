@@ -80,7 +80,8 @@ func TestIdentitySystemd_PreUpdateCopy(t *testing.T) {
 	src := &walkBeforeStart{Control: control, dataDir: dataDir}
 	copyPath := filepath.Join(t.TempDir(), "identity-preupdate.tar")
 	copier, err := storage.NewIdentityPreUpdateCopier(storage.IdentityPreUpdateDeps{
-		Source: src, Lock: freeLock{}, DataDir: dataDir, CopyPath: copyPath, Free: storage.FreeBytes, Log: log,
+		Source: src, Lock: freeLock{}, DataDir: dataDir, CopyPath: copyPath,
+		AsidePath: filepath.Join(filepath.Dir(copyPath), "identity-rolled-back.tar"), Free: storage.FreeBytes, Log: log,
 	})
 	if err != nil {
 		t.Fatal(err)
