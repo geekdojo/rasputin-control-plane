@@ -1569,7 +1569,7 @@ func main() {
 	// Finish any self-update that rebooted us onto the new slot (no-op when
 	// there isn't one). Non-blocking — reconciles in the background once the
 	// co-located agent reconnects.
-	updater.ResumeSelfUpdates(ctx, updaterStore, invStore, jobStore, runner, busSrv.Conn(), selfNodeID, selfChecks)
+	updater.ResumeSelfUpdates(ctx, updaterStore, invStore, jobStore, runner, busSrv.Conn(), selfNodeID, selfChecks, logger)
 	// And the fleet run that self-update belonged to, if it was one (#56).
 	// Ordered after ResumeSelfUpdates because it waits on the child that call
 	// drives — starting it first would just poll for longer.

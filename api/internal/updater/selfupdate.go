@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"log/slog"
 	"time"
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/inventory"
@@ -498,7 +499,8 @@ func rebootDone(steps []*jobs.JobStep) bool {
 // #1008), in the order they are asked; none when it runs neither a store nor
 // an identity service: the commit then rests on diag.health alone. A job the
 // previous release wrote, with no copy_identity step, resumes the same way.
-func ResumeSelfUpdates(ctx context.Context, store *Store, inv *inventory.Store, jobStore *jobs.Store, runner *jobs.Runner, nc *nats.Conn, selfNodeID string, checks []CommitCheck) {
+// logger is the api's structured logger, from the composition root.
+func ResumeSelfUpdates(ctx context.Context, store *Store, inv *inventory.Store, jobStore *jobs.Store, runner *jobs.Runner, nc *nats.Conn, selfNodeID string, checks []CommitCheck, logger *slog.Logger) {
 	if selfNodeID == "" {
 		return
 	}
@@ -528,7 +530,7 @@ func ResumeSelfUpdates(ctx context.Context, store *Store, inv *inventory.Store, 
 		priorBootID := priorPrecheckBootID(map[string]json.RawMessage{
 			"precheck": stepResult(steps, "precheck"),
 		})
-		go reconcileSelfUpdate(ctx, store, inv, runner, nc, checks, spec, j.ID, priorBootID)
+		go reconcileSelfUpdate(ctx, store, inv, runner, nc, checks, spec, j.ID, priorBootID, logger)
 	}
 }
 
@@ -543,7 +545,7 @@ func stepResult(steps []*jobs.JobStep, name string) json.RawMessage {
 	return nil
 }
 
-func reconcileSelfUpdate(ctx context.Context, store *Store, inv *inventory.Store, runner *jobs.Runner, nc *nats.Conn, checks []CommitCheck, spec UpdateSpec, jobID, priorBootID string) {
+func reconcileSelfUpdate(ctx context.Context, store *Store, inv *inventory.Store, runner *jobs.Runner, nc *nats.Conn, checks []CommitCheck, spec UpdateSpec, jobID, priorBootID string, logger *slog.Logger) {
 	log.Printf("updater: resuming self-update %s after reboot", jobID)
 	wctx, cancel := context.WithTimeout(ctx, selfUpdateWindow)
 	defer cancel()
@@ -577,7 +579,9 @@ func reconcileSelfUpdate(ctx context.Context, store *Store, inv *inventory.Store
 		if ctx.Err() != nil {
 			// The api is stopping: no verdict was reached, and the job stays
 			// running for the next api start to resume.
-			log.Printf("updater: self-update %s not decided before the api stopped: %v", jobID, err)
+			logger.LogAttrs(ctx, slog.LevelInfo, "self-update not decided before the api stopped; the next api start resumes it",
+				slog.String("component", "updater"), slog.String("event", "updater.self_update_undecided"),
+				slog.String("node_id", spec.NodeID), slog.String("job_id", jobID), slog.String("err", err.Error()))
 			return
 		}
 		runner.FinishDeferred(ctx, jobID, false, err.Error())

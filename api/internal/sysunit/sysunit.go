@@ -113,11 +113,14 @@ func showBlocks(out []byte, n int, props []string) ([]map[string]string, error) 
 	return blocks, nil
 }
 
-// Exit is one unit's lasting record of how its runs ended, as ShowExits
-// reads it (geekdojo/geekdojo-brain#1008). NRestarts counts the automatic
-// restarts Restart= made since the unit was last started explicitly, which
-// at boot means since boot; Result is how its last run ended ("success" when
-// it did not fail). Both survive the 100 ms restart a state sample misses.
+// Exit is one unit's record of how its runs ended, as ShowExits reads it
+// (geekdojo/geekdojo-brain#1008). NRestarts counts the automatic restarts
+// Restart= made since the unit was last started explicitly, which at boot
+// means since boot; it survives the 100 ms restart a state sample misses.
+// Result is how the current run is going, or how the last one ended
+// ("success" when it did not fail). It does not survive a restart: systemd
+// sets it back to "success" on every start, the automatic one included, so a
+// failed run's Result is read only between that run's end and the restart.
 type Exit struct {
 	NRestarts int
 	Result    string

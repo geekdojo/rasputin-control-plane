@@ -353,7 +353,19 @@ func TestReconcileSelfUpdate_StoppingLeavesTheJobForTheNextStart(t *testing.T) {
 		}
 	}
 	spec := UpdateSpec{NodeID: self, BundleSHA256: "sha"}
-	reconcileSelfUpdate(ctx, store, nil, runner, nc, []CommitCheck{sc, newIdentityCheck(t, f, nil, log)}, spec, jid, "boot-before")
+	rlog, rrec := logkittest.New()
+	reconcileSelfUpdate(ctx, store, nil, runner, nc, []CommitCheck{sc, newIdentityCheck(t, f, nil, log)}, spec, jid, "boot-before", rlog)
+	// F-1008-13: the undecided stop is one structured INFO record naming the
+	// node and the job, through the injected logger.
+	if recs := rrec.Matching(slog.LevelInfo, "not decided before the api stopped"); len(recs) != 1 {
+		t.Errorf("%d undecided record(s), want 1: %s", len(recs), rrec.Text())
+	} else {
+		for k, want := range map[string]string{"event": "updater.self_update_undecided", "node_id": self, "job_id": jid} {
+			if got, _ := logkittest.Attr(recs[0], k); got != want {
+				t.Errorf("undecided record %s = %q, want %q", k, got, want)
+			}
+		}
+	}
 	if g, b := agent.markGood.Load(), agent.markBad.Load(); g != 0 || b != 0 {
 		t.Fatalf("mark-good %d, mark-bad %d; want neither", g, b)
 	}
@@ -365,7 +377,7 @@ func TestReconcileSelfUpdate_StoppingLeavesTheJobForTheNextStart(t *testing.T) {
 	}
 
 	sc = newStoreCheck(t, &fakeStore{t: t, script: []storeAnswer{answerReady}}, log)
-	ResumeSelfUpdates(context.Background(), store, nil, jobStore, runner, nc, self, []CommitCheck{sc, newIdentityCheck(t, newFacts(), nil, log)})
+	ResumeSelfUpdates(context.Background(), store, nil, jobStore, runner, nc, self, []CommitCheck{sc, newIdentityCheck(t, newFacts(), nil, log)}, slog.New(slog.DiscardHandler))
 	waitJobStatus(t, jobStore, jid, jobs.StatusSucceeded)
 	if row := rowStatus(t, store, jid); row.Status != NodeUpdateCommitted {
 		t.Errorf("row %s, want committed", row.Status)
@@ -453,7 +465,7 @@ func TestResumeSelfUpdates_PreviousReleaseJobCommitsThroughTheIdentityCheck(t *t
 	}
 	ic := newIdentityCheck(t, newFacts(), identityCopy, log)
 
-	ResumeSelfUpdates(context.Background(), store, nil, jobStore, runner, nc, self, []CommitCheck{ic})
+	ResumeSelfUpdates(context.Background(), store, nil, jobStore, runner, nc, self, []CommitCheck{ic}, slog.New(slog.DiscardHandler))
 	waitJobStatus(t, jobStore, jid, jobs.StatusSucceeded)
 	if agent.markGood.Load() != 1 {
 		t.Errorf("mark-good %d, want 1", agent.markGood.Load())

@@ -133,7 +133,7 @@ func TestBackends_RejectTraversingBundleIDOnDownload(t *testing.T) {
 
 	t.Run("rauc", func(t *testing.T) {
 		fakeRAUC(t, "ok")
-		b, err := NewRAUCBackend(t.TempDir(), trustNoTLS, plentyFree)
+		b, err := NewRAUCBackend(t.TempDir(), trustNoTLS, plentyFree, discardLogger())
 		if err != nil {
 			t.Fatalf("NewRAUCBackend: %v", err)
 		}
@@ -169,7 +169,7 @@ func TestBackends_RejectOutOfStoreLocalPathOnInstall(t *testing.T) {
 
 	t.Run("rauc", func(t *testing.T) {
 		fakeRAUC(t, "ok")
-		b, err := NewRAUCBackend(t.TempDir(), trustNoTLS, plentyFree)
+		b, err := NewRAUCBackend(t.TempDir(), trustNoTLS, plentyFree, discardLogger())
 		if err != nil {
 			t.Fatalf("NewRAUCBackend: %v", err)
 		}

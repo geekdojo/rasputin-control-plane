@@ -93,7 +93,7 @@ func TestBackends_RefuseAnEmptyExpectedSHABeforeDownloading(t *testing.T) {
 	t.Run("rauc", func(t *testing.T) {
 		fakeRAUC(t, "ok")
 		srv, hits := newServer(t)
-		b, err := NewRAUCBackend(t.TempDir(), trustNoTLS, plentyFree)
+		b, err := NewRAUCBackend(t.TempDir(), trustNoTLS, plentyFree, discardLogger())
 		if err != nil {
 			t.Fatal(err)
 		}

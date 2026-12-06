@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -32,25 +33,25 @@ func freeOf(n uint64, dirs *[]string) FreeSpace {
 // spaceBackend is one backend under test, built over free.
 type spaceBackend struct {
 	name string
-	// build returns the backend and its state dir.
-	build func(t *testing.T, free FreeSpace) (Backend, string)
+	// build returns the backend and its state dir, logging to logger.
+	build func(t *testing.T, free FreeSpace, logger *slog.Logger) (Backend, string)
 	// sig is whether Download takes a .sig URL.
 	sig bool
 }
 
 func spaceBackends() []spaceBackend {
 	return []spaceBackend{
-		{name: "rauc", build: func(t *testing.T, free FreeSpace) (Backend, string) {
+		{name: "rauc", build: func(t *testing.T, free FreeSpace, logger *slog.Logger) (Backend, string) {
 			dir := t.TempDir()
-			b, err := newRAUCBackend(dir, "/bin/true", trustNoTLS, free)
+			b, err := newRAUCBackend(dir, "/bin/true", trustNoTLS, free, logger)
 			if err != nil {
 				t.Fatal(err)
 			}
 			return b, dir
 		}},
-		{name: "openwrt-ab", sig: true, build: func(t *testing.T, free FreeSpace) (Backend, string) {
+		{name: "openwrt-ab", sig: true, build: func(t *testing.T, free FreeSpace, logger *slog.Logger) (Backend, string) {
 			dir := t.TempDir()
-			b, err := NewOpenWrtABBackend(dir, trustNoTLS, free, &fakeMedia{}, &fakeMods{}, fakeFS{list: procFilesystemsWithVFAT}, discardLogger())
+			b, err := NewOpenWrtABBackend(dir, trustNoTLS, free, &fakeMedia{}, &fakeMods{}, fakeFS{list: procFilesystemsWithVFAT}, logger)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -90,7 +91,7 @@ func TestDownload_RefusesWhenShortOfSpace(t *testing.T) {
 		t.Run(sb.name, func(t *testing.T) {
 			size := int64(len(spaceBody))
 			var dirs []string
-			b, stateDir := sb.build(t, freeOf(uint64(size)+bundleSpaceReserve-1, &dirs))
+			b, stateDir := sb.build(t, freeOf(uint64(size)+bundleSpaceReserve-1, &dirs), discardLogger())
 			as := newArtifactServer(t, spaceBody, []byte("sig"))
 			before := bundleFiles(t, stateDir)
 			err := sb.download(b, as, size)
@@ -117,7 +118,7 @@ func TestDownload_PassesAtTheBoundary(t *testing.T) {
 	for _, sb := range spaceBackends() {
 		t.Run(sb.name, func(t *testing.T) {
 			size := int64(len(spaceBody))
-			b, _ := sb.build(t, freeOf(uint64(size)+bundleSpaceReserve, nil))
+			b, _ := sb.build(t, freeOf(uint64(size)+bundleSpaceReserve, nil), discardLogger())
 			as := newArtifactServer(t, spaceBody, []byte("sig"))
 			if err := sb.download(b, as, size); err != nil {
 				t.Fatalf("Download: %v", err)
@@ -152,11 +153,21 @@ func TestDownload_FreeSpaceFailurePaths(t *testing.T) {
 			"size -1": {free: freeOf(1<<50, nil), size: -1, want: "The control plane did not say how large this update is, so this node could not check it has room for it. Nothing was downloaded or installed."},
 		} {
 			t.Run(sb.name+"/"+name, func(t *testing.T) {
-				b, stateDir := sb.build(t, tc.free)
+				var lc logCapture
+				b, stateDir := sb.build(t, tc.free, lc.logger())
 				as := newArtifactServer(t, spaceBody, []byte("sig"))
 				err := sb.download(b, as, tc.size)
 				if err == nil || err.Error() != tc.want {
 					t.Fatalf("err = %v, want %q", err, tc.want)
+				}
+				// F-1008-13: the cause the sentence leaves out goes to the
+				// agent's structured log, naming the bundle and the dir.
+				if name == "free unreadable" {
+					recs := lc.records(t)
+					if len(recs) != 1 || recs[0]["level"] != "ERROR" || recs[0]["event"] != "updater.bundle_space_unreadable" ||
+						recs[0]["bundle_id"] != "b1" || recs[0]["dir"] != filepath.Join(stateDir, "bundles") || recs[0]["err"] != errStatfs.Error() {
+						t.Errorf("log records = %v, want one ERROR updater.bundle_space_unreadable naming b1, the bundle store and the cause", recs)
+					}
 				}
 				if n := as.bundleHits.Load() + as.sigHits.Load(); n != 0 {
 					t.Errorf("server counted %d request(s), want 0", n)
@@ -172,7 +183,7 @@ func TestDownload_FreeSpaceFailurePaths(t *testing.T) {
 // TC-1008-04: OpenWrt short of space never asks for the .sig.
 func TestOpenWrtDownload_SpaceCheckPrecedesTheSignature(t *testing.T) {
 	sb := spaceBackends()[1]
-	b, _ := sb.build(t, freeOf(0, nil))
+	b, _ := sb.build(t, freeOf(0, nil), discardLogger())
 	as := newArtifactServer(t, spaceBody, []byte("sig"))
 	if err := sb.download(b, as, int64(len(spaceBody))); err == nil {
 		t.Fatal("Download passed with no free space")
@@ -185,7 +196,7 @@ func TestOpenWrtDownload_SpaceCheckPrecedesTheSignature(t *testing.T) {
 // TC-1008-05 (constructor half): a backend given no free-space reading
 // cannot be built.
 func TestBackends_RefuseANilFreeSpace(t *testing.T) {
-	if b, err := newRAUCBackend(t.TempDir(), "/bin/true", trustNoTLS, nil); b != nil || !errors.Is(err, errNoFreeSpace) {
+	if b, err := newRAUCBackend(t.TempDir(), "/bin/true", trustNoTLS, nil, discardLogger()); b != nil || !errors.Is(err, errNoFreeSpace) {
 		t.Errorf("newRAUCBackend(nil free) = (%v, %v), want errNoFreeSpace", b, err)
 	}
 	if b, err := NewOpenWrtABBackend(t.TempDir(), trustNoTLS, nil, &fakeMedia{}, &fakeMods{}, fakeFS{list: procFilesystemsWithVFAT}, discardLogger()); b != nil || !errors.Is(err, errNoFreeSpace) {

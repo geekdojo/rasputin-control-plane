@@ -192,13 +192,24 @@ func TestIdentitySystemd_PreUpdateCopy(t *testing.T) {
 	if err != nil {
 		t.Fatal(errNamed("systemd restarted the database unit after its container was killed", err))
 	}
-	if err := pair.AwaitDBReady(ctx); err != nil {
-		t.Fatal(err)
-	}
 	if exits[0].NRestarts != 1 {
 		t.Fatalf("after one kill NRestarts = %d, want 1", exits[0].NRestarts)
 	}
-	t.Logf("TC-1008-26 after the kill the database unit reads NRestarts=%d Result=%s", exits[0].NRestarts, exits[0].Result)
+	// Read again once the unit is active again: NRestarts survives the
+	// restart, and the Result logged is the one a gate reading after the
+	// restart sees (F-1008-10: systemd sets it back to success on the start).
+	if err := pair.AwaitDBReady(ctx); err != nil {
+		t.Fatal(err)
+	}
+	after, err := sysunit.ShowExits(ctx, cfg.Run, pair.DBUnit)
+	if err != nil || len(after) != 1 {
+		t.Fatalf("once the database unit is active again ShowExits = %+v (%v)", after, err)
+	}
+	if after[0].NRestarts < 1 {
+		t.Fatalf("once the database unit is active again NRestarts = %d, want at least 1", after[0].NRestarts)
+	}
+	t.Logf("TC-1008-26 before the restart the database unit read NRestarts=%d Result=%s; once active again it reads NRestarts=%d Result=%s",
+		exits[0].NRestarts, exits[0].Result, after[0].NRestarts, after[0].Result)
 }
 
 // walkBeforeStart is the production control, recording the data

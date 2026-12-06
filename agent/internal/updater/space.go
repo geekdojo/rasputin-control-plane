@@ -1,9 +1,10 @@
 package updater
 
 import (
+	"context"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 )
 
 // bundleSpaceReserve is the free space a download must leave behind on the
@@ -36,7 +37,7 @@ func (e spaceRefusal) Error() string { return string(e) }
 // refuse too (ERR-CLOSED): a check that cannot finish never lets the
 // download through to fail partway with ENOSPC. Every refusal is a sentence
 // the api records as the download step's error.
-func checkBundleSpace(dir string, size int64, free FreeSpace) error {
+func checkBundleSpace(ctx context.Context, logger *slog.Logger, bundleID, dir string, size int64, free FreeSpace) error {
 	if size <= 0 {
 		return spaceRefusal("The control plane did not say how large this update is, so this node could not check it has room for it. Nothing was downloaded or installed.")
 	}
@@ -44,7 +45,9 @@ func checkBundleSpace(dir string, size int64, free FreeSpace) error {
 	if err != nil {
 		// The cause names a path, so it goes to the agent's log and the
 		// sentence stays the reader's (ERR-MESSAGE).
-		log.Printf("rasputin-agent: reading the free space under %s: %v", dir, err)
+		logger.LogAttrs(ctx, slog.LevelError, "update download refused: free space unreadable",
+			slog.String("component", "updater"), slog.String("event", "updater.bundle_space_unreadable"),
+			slog.String("bundle_id", bundleID), slog.String("dir", dir), slog.String("err", err.Error()))
 		return spaceRefusal("This node could not read how much space is free for the update, so nothing was downloaded or installed. The node's agent log names the cause.")
 	}
 	need := uint64(size) + bundleSpaceReserve

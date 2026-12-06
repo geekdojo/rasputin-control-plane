@@ -237,10 +237,14 @@ func (c *SelfIdentityCheck) read(ctx context.Context, nodeID, jobID string, out 
 
 // exitSentence is "" when neither unit has exited this boot, else the
 // sentence naming what happened. Out of memory is said only on a fact that
-// says it (F-1008-10): a Result of oom-kill, or, for the identity service,
-// an identity.service_exit job recorded since this api started, which the
+// says it (F-1008-10). For the identity service that fact is an
+// identity.service_exit job recorded since this api started, which the
 // monitor records from the unit's own exit record and which survives the
-// automatic restart that resets Result.
+// automatic restart. The database has no such record: its Result of oom-kill
+// is a best-effort clue only, because systemd sets Result back to success
+// when it restarts the unit 100 ms later, so a reading taken after the
+// restart sees NRestarts alone and says the database stopped unexpectedly.
+// The verdict is bad either way; only the sentence differs.
 func (c *SelfIdentityCheck) exitSentence(ctx context.Context, exits []sysunit.Exit) string {
 	if len(exits) != 2 {
 		return ""

@@ -740,7 +740,7 @@ func main() {
 		switch backendChoice {
 		case "rauc":
 			// Bundles are pulled from the api over its controlplane-CA HTTPS leaf.
-			rb, err := updater.NewRAUCBackend(updaterDir, trustStore.ClientTLSConfig, diskFree)
+			rb, err := updater.NewRAUCBackend(updaterDir, trustStore.ClientTLSConfig, diskFree, logger)
 			if err != nil {
 				log.Fatalf("rasputin-agent: rauc backend: %v", err)
 			}

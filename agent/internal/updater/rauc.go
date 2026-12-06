@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/exec"
@@ -55,22 +56,24 @@ type RAUCBackend struct {
 	// free reads the bundle store's free space before a download
 	// (checkBundleSpace). Required by the constructor.
 	free FreeSpace
+	// logger is the agent's structured logger. Required by the constructor.
+	logger *slog.Logger
 }
 
 // NewRAUCBackend constructs a RAUCBackend. Returns an error if the rauc
 // CLI is not on PATH — callers should fall through to MockBackend then.
-func NewRAUCBackend(stateDir string, trust TrustSource, free FreeSpace) (*RAUCBackend, error) {
+func NewRAUCBackend(stateDir string, trust TrustSource, free FreeSpace, logger *slog.Logger) (*RAUCBackend, error) {
 	bin, err := exec.LookPath("rauc")
 	if err != nil {
 		return nil, fmt.Errorf("rauc not on PATH: %w", err)
 	}
-	return newRAUCBackend(stateDir, bin, trust, free)
+	return newRAUCBackend(stateDir, bin, trust, free, logger)
 }
 
 // newRAUCBackend is the lower-level constructor that takes an explicit
 // rauc binary path. Used by NewRAUCBackend (after PATH lookup) and by
 // tests that want to point at a shim without mutating the process env.
-func newRAUCBackend(stateDir, binary string, trust TrustSource, free FreeSpace) (*RAUCBackend, error) {
+func newRAUCBackend(stateDir, binary string, trust TrustSource, free FreeSpace, logger *slog.Logger) (*RAUCBackend, error) {
 	if binary == "" {
 		return nil, errors.New("rauc backend: binary path required")
 	}
@@ -79,6 +82,9 @@ func newRAUCBackend(stateDir, binary string, trust TrustSource, free FreeSpace) 
 	}
 	if free == nil {
 		return nil, fmt.Errorf("rauc backend: %w", errNoFreeSpace)
+	}
+	if logger == nil {
+		return nil, errors.New("rauc backend: no logger wired")
 	}
 	if err := atrest.EnsureSecretDir(filepath.Join(stateDir, "bundles")); err != nil {
 		return nil, err
@@ -90,6 +96,7 @@ func newRAUCBackend(stateDir, binary string, trust TrustSource, free FreeSpace) 
 		procCmdline:  "/proc/cmdline",
 		verifySigner: defaultVerifyRAUCSigner,
 		free:         free,
+		logger:       logger,
 	}, nil
 }
 
@@ -379,7 +386,7 @@ func (r *RAUCBackend) Download(ctx context.Context, bundleID, url, _, expectedSH
 	r.pruneBundles(bundleID)
 	// Room for the whole bundle plus the reserve, checked after the prune
 	// freed what it could and before any request (geekdojo/geekdojo-brain#1008).
-	if err := checkBundleSpace(filepath.Dir(dest), sizeBytes, r.free); err != nil {
+	if err := checkBundleSpace(ctx, r.logger, bundleID, filepath.Dir(dest), sizeBytes, r.free); err != nil {
 		return "", "", err
 	}
 	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)

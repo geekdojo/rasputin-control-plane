@@ -445,7 +445,7 @@ func runResumedSelfUpdate(t *testing.T, slotStartsGood bool) (*selfAgent, *jobs.
 	log, _ := logkittest.New()
 	sc := newStoreCheck(t, &fakeStore{t: t, script: []storeAnswer{answerSealed}}, log)
 
-	ResumeSelfUpdates(context.Background(), store, nil, jobStore, runner, nc, self, checksOf(sc))
+	ResumeSelfUpdates(context.Background(), store, nil, jobStore, runner, nc, self, checksOf(sc), slog.New(slog.DiscardHandler))
 
 	waitJobStatus(t, jobStore, jid, jobs.StatusFailed)
 	j, err := jobStore.GetJob(context.Background(), jid)
@@ -557,7 +557,7 @@ func TestSelfStoreCheck_MarkBadNotDeliveredIsNotARollback(t *testing.T) {
 	}
 
 	// The job: the same branch, reached through the self-update's finish.
-	reconcileSelfUpdate(context.Background(), store, nil, runner, nc, checksOf(sc), UpdateSpec{NodeID: node, BundleSHA256: "sha"}, jid, "")
+	reconcileSelfUpdate(context.Background(), store, nil, runner, nc, checksOf(sc), UpdateSpec{NodeID: node, BundleSHA256: "sha"}, jid, "", slog.New(slog.DiscardHandler))
 	j, _ := jobStore.GetJob(context.Background(), jid)
 	if j == nil || j.Status != jobs.StatusFailed || !strings.Contains(j.Error, "NOT rolled back") {
 		t.Errorf("job %+v, want failed with an error saying the update was NOT rolled back", j)
@@ -579,7 +579,7 @@ func TestSelfStoreCheck_MarkBadRejectedIsNotARollback(t *testing.T) {
 	log, _ := logkittest.New()
 	sc := newStoreCheck(t, &fakeStore{t: t, script: []storeAnswer{answerSealed}}, log)
 
-	reconcileSelfUpdate(context.Background(), store, nil, runner, nc, checksOf(sc), UpdateSpec{NodeID: node, BundleSHA256: "sha"}, jid, "")
+	reconcileSelfUpdate(context.Background(), store, nil, runner, nc, checksOf(sc), UpdateSpec{NodeID: node, BundleSHA256: "sha"}, jid, "", slog.New(slog.DiscardHandler))
 
 	j, _ := jobStore.GetJob(context.Background(), jid)
 	if j == nil || j.Status != jobs.StatusFailed {
@@ -879,7 +879,7 @@ func resumeSelfUpdate(t *testing.T, o selfAgentOpts, script []storeAnswer, retir
 	log, _ := logkittest.New()
 	sc := newStoreCheckRetiring(t, &fakeStore{t: t, script: script}, retirer, log)
 
-	ResumeSelfUpdates(context.Background(), store, nil, jobStore, runner, nc, self, checksOf(sc))
+	ResumeSelfUpdates(context.Background(), store, nil, jobStore, runner, nc, self, checksOf(sc), slog.New(slog.DiscardHandler))
 
 	waitJobStatus(t, jobStore, jid, want)
 	j, err := jobStore.GetJob(context.Background(), jid)

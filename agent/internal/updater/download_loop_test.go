@@ -83,7 +83,7 @@ func TestRAUCDownload_MultiChunkBodyIsWrittenWhole(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	b, err := newRAUCBackend(t.TempDir(), "/bin/true", trustNoTLS, plentyFree)
+	b, err := newRAUCBackend(t.TempDir(), "/bin/true", trustNoTLS, plentyFree, discardLogger())
 	if err != nil {
 		t.Fatalf("newRAUCBackend: %v", err)
 	}
@@ -146,7 +146,7 @@ func TestRAUCDownload_RejectsShaMismatch(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	b, err := newRAUCBackend(t.TempDir(), "/bin/true", trustNoTLS, plentyFree)
+	b, err := newRAUCBackend(t.TempDir(), "/bin/true", trustNoTLS, plentyFree, discardLogger())
 	if err != nil {
 		t.Fatalf("newRAUCBackend: %v", err)
 	}

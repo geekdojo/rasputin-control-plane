@@ -308,7 +308,7 @@ func (o *OpenWrtABBackend) Download(ctx context.Context, bundleID, url, sigURL, 
 	// Room for the whole artifact plus the reserve, checked after the prune
 	// and before the .sig or the artifact is requested
 	// (geekdojo/geekdojo-brain#1008).
-	if err := checkBundleSpace(filepath.Dir(dest), sizeBytes, o.free); err != nil {
+	if err := checkBundleSpace(ctx, o.logger, bundleID, filepath.Dir(dest), sizeBytes, o.free); err != nil {
 		return "", "", err
 	}
 
