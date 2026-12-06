@@ -59,11 +59,13 @@ type identityUpdateDeps struct {
 	log         *slog.Logger
 }
 
-// identityUpdate is what identityUpdateWiring built: both nil outside
-// keycloak.
+// identityUpdate is what identityUpdateWiring built: all nil outside
+// keycloak. control is the identity service's stop, copy and start, which
+// the backup's sign-in data capture reuses (geekdojo/geekdojo-brain#1006).
 type identityUpdate struct {
-	copier updater.StoreCopier
-	check  *updater.SelfIdentityCheck
+	copier  updater.StoreCopier
+	check   *updater.SelfIdentityCheck
+	control storage.IdentitySource
 }
 
 // identityUpdateWiring builds the identity copy and the identity commit
@@ -108,7 +110,7 @@ func identityUpdateWiring(d identityUpdateDeps) (identityUpdate, error) {
 	if err != nil {
 		return identityUpdate{}, fmt.Errorf("identity update: %w", err)
 	}
-	return identityUpdate{copier: copier, check: check}, nil
+	return identityUpdate{copier: copier, check: check, control: control}, nil
 }
 
 // commitChecks is the commit gate's list: the store's check when there is

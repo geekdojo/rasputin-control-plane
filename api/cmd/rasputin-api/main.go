@@ -161,11 +161,17 @@ func main() {
 		TrustDir:     trustDir,
 		MeshStateDir: envOr("RASPUTIN_MESH_STATE_DIR", filepath.Join(dataDir, "mesh")),
 		BusDir:       filepath.Join(dataDir, "bus"),
+		// A restore that carried the sign-in data waits on the sign-in
+		// database's start, whose first step applies it (#1006).
+		StartIdentity: restoreStartIdentity(identityBackendFromEnv(), execrun.CombinedOutput),
 	}
 	appliedRestore, restored, restoreErr := storage.ApplyPendingRestore(restoreLayout)
 	if restoreErr != nil {
 		log.Fatalf("rasputin-api: %v", restoreErr)
 	}
+	// The restored controlplane CA is live now: the sign-in service restarts
+	// onto it (#1006).
+	restartIdentityAfterRestore(ctx, appliedRestore, execrun.CombinedOutput, logger)
 	if restored {
 		log.Printf("rasputin-api: RESTORED the identity set from backup generation %s (cluster %q, key %s): %d file(s) put back, %d app volume(s) present in the generation and NOT restored (phase 2). Booting onto the restored identity.",
 			appliedRestore.GenerationID, appliedRestore.ClusterID, appliedRestore.KeyID, len(appliedRestore.Restored), len(appliedRestore.AppVolumesPresent))
@@ -1526,7 +1532,13 @@ func main() {
 			TrustDir:     trustDir,
 			MeshStateDir: meshStateDir,
 			BusDir:       filepath.Join(dataDir, "bus"),
+			// The sign-in database's data, captured cold in step 3c under
+			// keycloak only (#1006).
+			IdentityDataDir: identityDataDirFor(identityW.mode, dataDir),
 		}, storeBackup, storeDataDir),
+		// The identity service's stop, copy and start; nil outside keycloak,
+		// and then there is no step 3c (#1006).
+		Identity: identityUpd.control,
 		// The secret store, captured straight after the database snapshot
 		// into a version-3 archive; nil without a store (#765).
 		SecretStore: storeBackup,
@@ -2013,7 +2025,10 @@ func main() {
 		Store:               backupStore,
 		// Refuses a restore while a seal-key rotation runs (#765, AC8).
 		SealGuard: sealRot.sealGuard(),
-	}, restoreRestartHook(logger, storeBackend, execrun.CombinedOutput, func() {
+		// The board's sign-in versions, which an archive's must equal;
+		// nil outside keycloak (#1006).
+		IdentityVersions: restoreIdentityVersions(identityW.mode, os.DirFS("/"), dataDir),
+	}, restoreRestartHook(logger, storeBackend, identityW.mode, execrun.CombinedOutput, func() {
 		log.Printf("rasputin-api: a restore is prepared; shutting down to restart onto the restored identity")
 		requestRestoreExit()
 		cancel()

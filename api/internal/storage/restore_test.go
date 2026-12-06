@@ -85,6 +85,12 @@ type generationOpts struct {
 	// cpVersion is the control-plane version the generation is taken on;
 	// empty means restoreCPVersion.
 	cpVersion string
+	// signIn archives the sign-in data (#1006): writeIdentityDataFixture's
+	// tree, captured as step 3c captures it, with fixtureKCVersion.
+	signIn bool
+	// clusterID is the cluster the generation is taken on; empty means
+	// home1.
+	clusterID string
 }
 
 // buildGeneration writes a marker and one generation under mount, sealed to
@@ -168,13 +174,22 @@ func buildGeneration(t *testing.T, mount string, key testKeypair, fx identityFix
 			*opts.storeSrc = sources
 		}
 	}
+	var identityCapture string
+	if opts.signIn {
+		sources.IdentityDataDir = filepath.Join(src, "identity-db", "data")
+		writeIdentityDataFixture(t, sources.IdentityDataDir)
+		identityCapture = stageIdentityFixture(t, sources.IdentityDataDir, fixtureKCVersion)
+	}
+	if opts.clusterID == "" {
+		opts.clusterID = "home1"
+	}
 	var tarBuf bytes.Buffer
 	m, err := Assemble(&tarBuf, AssembleOptions{
 		Sources:      sources,
 		SnapshotPath: filepath.Join(src, "snapshot.db"),
-		GenerationID: opts.id, JobID: "job-1", ClusterID: "home1", KeyID: restoreKeyID,
+		GenerationID: opts.id, JobID: "job-1", ClusterID: opts.clusterID, KeyID: restoreKeyID,
 		Now: time.Now().UTC(), AppVolumes: report, Scope: opts.scope,
-		StoreCapture: capture, ControlPlaneVersion: opts.cpVersion,
+		StoreCapture: capture, ControlPlaneVersion: opts.cpVersion, IdentityCapture: identityCapture,
 	})
 	if err != nil {
 		t.Fatalf("Assemble: %v", err)

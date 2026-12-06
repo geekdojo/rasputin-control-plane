@@ -165,6 +165,97 @@ func (e *RestoreVersionError) Sentence() string {
 
 func (e *RestoreVersionError) Is(target error) bool { return target == ErrRestoreVersion }
 
+// ErrRestoreCluster — the archive was taken on another cluster, or either
+// side names none (geekdojo/geekdojo-brain#1006). Refused before anything is
+// staged. RestoreClusterError carries the operator's sentence.
+var ErrRestoreCluster = errors.New("the backup was not taken on this cluster")
+
+// RestoreClusterError is a cluster-id refusal. Taken is the cluster id the
+// archive's inner manifest records; Running is the one this control plane was
+// flashed with. Either may be empty.
+type RestoreClusterError struct{ Taken, Running string }
+
+func (e *RestoreClusterError) Error() string {
+	return fmt.Sprintf("restore cluster: the backup was taken on cluster %q; this control plane was flashed as %q", e.Taken, e.Running)
+}
+
+// Sentence is the refusal in the operator's words (ERR-MESSAGE): cluster ids
+// only, never a path.
+func (e *RestoreClusterError) Sentence() string {
+	switch {
+	case e.Taken == "":
+		return "This backup records no cluster id, so this control plane cannot tell which cluster took it. Restore a backup this cluster took."
+	case e.Running == "":
+		return fmt.Sprintf("This control plane was flashed with no cluster id, so it cannot tell whether this backup belongs to it. Flash this board with cluster id %s and restore again.", e.Taken)
+	default:
+		return fmt.Sprintf("This backup was taken on cluster %s, and this control plane was flashed as cluster %s. Flash this board with cluster id %s and restore again.", e.Taken, e.Running, e.Taken)
+	}
+}
+
+func (e *RestoreClusterError) Is(target error) bool { return target == ErrRestoreCluster }
+
+// ErrRestoreIdentityVersion — the archive's sign-in data was written by
+// other sign-in versions than this control plane runs, or this control plane
+// could not read its own (geekdojo/geekdojo-brain#1006). Refused before
+// anything is staged. RestoreIdentityVersionError carries the sentence.
+var ErrRestoreIdentityVersion = errors.New("the backup's sign-in data was not written by this control plane's sign-in versions")
+
+// RestoreIdentityVersionError is an identity-version refusal. Taken is the
+// archive's IdentityVersions and Running this board's; nil is "no sign-in
+// data" and "no sign-in service". Release is the control-plane release the
+// backup was taken on. Unreadable, when set, is why this board's versions
+// could not be read, and then Running is nil.
+type RestoreIdentityVersionError struct {
+	Taken, Running *IdentityVersions
+	Release        string
+	Unreadable     error
+}
+
+func (e *RestoreIdentityVersionError) Error() string {
+	if e.Unreadable != nil {
+		return fmt.Sprintf("restore identity versions: this control plane's could not be read: %v", e.Unreadable)
+	}
+	return fmt.Sprintf("restore identity versions: the backup's are %s; this control plane runs %s", e.Taken.text(), e.Running.text())
+}
+
+// Sentence is the refusal in the operator's words (ERR-MESSAGE): version
+// strings only, never a path or an engine's text.
+func (e *RestoreIdentityVersionError) Sentence() string {
+	switch {
+	case e.Unreadable != nil:
+		return "This control plane could not read its own sign-in service versions, so it cannot tell whether this backup's sign-in data belongs to it. Nothing was changed; restart the control plane and restore again, and if this returns the api log names the cause."
+	case e.Taken == nil:
+		return fmt.Sprintf("This backup carries no sign-in data, and this control plane runs sign-in service %s on database version %s, so restoring it would leave sign-in empty. Restore a backup taken with sign-in running.", e.Running.Keycloak, e.Running.PostgresMajor)
+	case e.Running == nil:
+		return fmt.Sprintf("This backup's sign-in data was written by sign-in service %s on database version %s, and this control plane runs no sign-in service. Flash release %s onto this board and restore again.", e.Taken.Keycloak, e.Taken.PostgresMajor, e.Release)
+	default:
+		return fmt.Sprintf("This backup's sign-in data was written by sign-in service %s on database version %s, and this control plane runs sign-in service %s on database version %s. Flash release %s onto this board and restore again.",
+			e.Taken.Keycloak, e.Taken.PostgresMajor, e.Running.Keycloak, e.Running.PostgresMajor, e.Release)
+	}
+}
+
+func (e *RestoreIdentityVersionError) Is(target error) bool {
+	return target == ErrRestoreIdentityVersion
+}
+
+func (e *RestoreIdentityVersionError) Unwrap() error { return e.Unreadable }
+
+// text is v for an error value.
+func (v *IdentityVersions) text() string {
+	if v == nil {
+		return "none"
+	}
+	return fmt.Sprintf("keycloak %q postgres %q", v.Keycloak, v.PostgresMajor)
+}
+
+// equal compares two readings exactly, nil counting as a value.
+func (v *IdentityVersions) equal(o *IdentityVersions) bool {
+	if v == nil || o == nil {
+		return v == nil && o == nil
+	}
+	return *v == *o
+}
+
 // RestoreSealBusyError is a SealGuard refusal. Its Error() is the guard's
 // sentence, which names no path; it matches ErrRestoreSealBusy.
 type RestoreSealBusyError struct{ Reason error }
@@ -213,6 +304,13 @@ type RestoreConfig struct {
 	// inner manifest records this exact string (#872). Empty refuses every
 	// restore.
 	ControlPlaneVersion string
+	// IdentityVersions reads this board's sign-in service release (its
+	// version marker) and sign-in database major version
+	// (geekdojo/geekdojo-brain#1006). A restore accepts only an archive whose
+	// IdentityVersions are exactly these. Nil means no sign-in service: then
+	// only an archive with no sign-in data is accepted. An error refuses the
+	// restore.
+	IdentityVersions func(ctx context.Context) (*IdentityVersions, error)
 
 	// unsealStarted, when set, is handed the unseal goroutine's finished
 	// channel as soon as it starts. Unexported: only this package's tests set
@@ -459,14 +557,22 @@ const restoreWarning = "This restore put back the control-plane IDENTITY SET onl
 // it carries no store, so the restore keeps the one the cluster has (#765).
 const restoreKeptStoreWarning = " This archive predates the secret store, so the cluster's current secret store, seal key and store CA were kept."
 
+// restoreSignInWarning is added when the restore put back the sign-in data
+// (geekdojo/geekdojo-brain#1006, SR-6): sign-in comes back as it was when the
+// backup was taken.
+const restoreSignInWarning = " SIGN-IN IS BACK AS IT WAS WHEN THIS BACKUP WAS TAKEN: a person removed since then can sign in again, a password or passkey changed since then is back to the old one, and a sign-in revoked since then works again. Remove or revoke them again after the restore."
+
 // identityRestoreWarning is the report's warning: the standing caveat, the
 // store-kept sentence for a pre-store archive, and then every archive member
 // this restore saw and did not put back, by path, so a skipped member is
 // named rather than hidden in a green report.
-func identityRestoreWarning(manifestVersion int, notRestored []NotRestoredItem) string {
+func identityRestoreWarning(manifestVersion int, notRestored []NotRestoredItem, signIn bool) string {
 	w := restoreWarning
 	if manifestVersion < ManifestVersion {
 		w += restoreKeptStoreWarning
+	}
+	if signIn {
+		w += restoreSignInWarning
 	}
 	if len(notRestored) == 0 {
 		return w
@@ -510,6 +616,14 @@ func identityRestorePath(p string) (note string, ok bool) {
 		return storeCAKeyNote, true
 	case p == storeCACertArchivePath:
 		return storeCACertNote, true
+	case p == identityDataArchivePrefix, p == identityDataArchivePrefix+"/":
+		// The data directory's own entry: created 0700 in staging, never
+		// listed as restored (geekdojo/geekdojo-brain#1006).
+		return "the sign-in data's directory", true
+	case strings.HasPrefix(p, identityDataArchivePrefix+"/"):
+		return identityDataNote, true
+	case p == identityVersionArchivePath:
+		return identityVersionNote, true
 	}
 	return "", false
 }
@@ -987,7 +1101,7 @@ func PrepareRestore(ctx context.Context, cfg RestoreConfig, req RestoreRequest) 
 	// The inner manifest — the AEAD-protected copy — is read and checked
 	// before the staging directory exists, so no refusal it decides creates
 	// one. Closing the stream ends the unseal goroutine on every path below.
-	stream, err := openIdentity(archive, req, cfg)
+	stream, err := openIdentity(ctx, archive, req, cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -1061,7 +1175,7 @@ func (s *identityStream) Close() {
 // reader sees is authentic — completeness is decided by Unseal's return,
 // which extract checks after the tar is exhausted. On error the stream is
 // already closed.
-func openIdentity(archive io.Reader, req RestoreRequest, cfg RestoreConfig) (_ *identityStream, err error) {
+func openIdentity(ctx context.Context, archive io.Reader, req RestoreRequest, cfg RestoreConfig) (_ *identityStream, err error) {
 	pr, pw := io.Pipe()
 	u := &unsealer{finished: make(chan struct{})}
 	go func() {
@@ -1104,6 +1218,25 @@ func openIdentity(archive io.Reader, req RestoreRequest, cfg RestoreConfig) (_ *
 	if m.ControlPlaneVersion != cfg.ControlPlaneVersion || m.ControlPlaneVersion == "" {
 		return nil, &RestoreVersionError{Taken: m.ControlPlaneVersion, Running: cfg.ControlPlaneVersion}
 	}
+	// The cluster, then the sign-in versions (geekdojo/geekdojo-brain#1006):
+	// a backup lands only on the cluster that took it, and its sign-in data
+	// only under the versions that wrote it.
+	if m.ClusterID != cfg.ClusterID || m.ClusterID == "" {
+		return nil, &RestoreClusterError{Taken: m.ClusterID, Running: cfg.ClusterID}
+	}
+	var running *IdentityVersions
+	if cfg.IdentityVersions != nil {
+		if running, err = cfg.IdentityVersions(ctx); err != nil {
+			return nil, &RestoreIdentityVersionError{Taken: m.IdentityVersions, Release: m.ControlPlaneVersion, Unreadable: err}
+		}
+		if running == nil {
+			return nil, &RestoreIdentityVersionError{Taken: m.IdentityVersions, Release: m.ControlPlaneVersion,
+				Unreadable: errors.New("the sign-in versions reading returned nothing")}
+		}
+	}
+	if !m.IdentityVersions.equal(running) {
+		return nil, &RestoreIdentityVersionError{Taken: m.IdentityVersions, Running: running, Release: m.ControlPlaneVersion}
+	}
 	if m.ManifestVersion < 1 || m.ManifestVersion > ManifestVersion {
 		return nil, fmt.Errorf("%w: the manifest is version %d; this build reads versions 1 to %d", ErrRestoreArchive, m.ManifestVersion, ManifestVersion)
 	}
@@ -1127,15 +1260,28 @@ func openIdentity(archive io.Reader, req RestoreRequest, cfg RestoreConfig) (_ *
 // does not name.
 func expectedEntries(m *Manifest) (map[string]ManifestEntry, error) {
 	expected := map[string]ManifestEntry{}
+	identity := false
 	for _, e := range m.Entries {
 		if err := validateRestorePath(e.Path); err != nil {
 			return nil, fmt.Errorf("%w: manifest: %v", ErrRestoreArchive, err)
 		}
-		if e.SizeBytes < 0 {
-			return nil, fmt.Errorf("%w: manifest entry %s has a negative size", ErrRestoreArchive, e.Path)
-		}
-		if _, err := hex.DecodeString(e.SHA256); err != nil || len(e.SHA256) != sha256.Size*2 {
-			return nil, fmt.Errorf("%w: manifest entry %s has no usable sha256", ErrRestoreArchive, e.Path)
+		identity = identity || strings.HasPrefix(e.Path, identityUnitArchivePrefix)
+		switch e.Type {
+		case manifestEntryDir:
+			// A directory is only ever the sign-in data's, with no size and
+			// no digest (geekdojo/geekdojo-brain#1006).
+			if !identityCaptureKind.inData(e.Path) || e.SizeBytes != 0 || e.SHA256 != "" {
+				return nil, fmt.Errorf("%w: manifest entry %s is a directory outside the sign-in data, or carries a size or a digest", ErrRestoreArchive, e.Path)
+			}
+		case "":
+			if e.SizeBytes < 0 {
+				return nil, fmt.Errorf("%w: manifest entry %s has a negative size", ErrRestoreArchive, e.Path)
+			}
+			if _, err := hex.DecodeString(e.SHA256); err != nil || len(e.SHA256) != sha256.Size*2 {
+				return nil, fmt.Errorf("%w: manifest entry %s has no usable sha256", ErrRestoreArchive, e.Path)
+			}
+		default:
+			return nil, fmt.Errorf("%w: manifest entry %s has type %q", ErrRestoreArchive, e.Path, e.Type)
 		}
 		if _, dup := expected[e.Path]; dup {
 			return nil, fmt.Errorf("%w: manifest names %s twice", ErrRestoreArchive, e.Path)
@@ -1147,6 +1293,9 @@ func expectedEntries(m *Manifest) (map[string]ManifestEntry, error) {
 	}
 	if missing := storeMembersMissing(m); missing != "" {
 		return nil, fmt.Errorf("%w: the version-%d manifest names no %s; an archive of this version carries the secret store, and one without it cannot be restored", ErrRestoreArchive, m.ManifestVersion, missing)
+	}
+	if identity != (m.IdentityVersions != nil) {
+		return nil, fmt.Errorf("%w: the manifest's sign-in members and its identityVersions disagree (members %t, versions %t)", ErrRestoreArchive, identity, m.IdentityVersions != nil)
 	}
 	return expected, nil
 }
@@ -1196,16 +1345,29 @@ func (s *identityStream) extract(staging *os.File) (*RestoreReport, error) {
 		if err := validateRestorePath(name); err != nil {
 			return nil, fmt.Errorf("%w: %v", ErrRestoreArchive, err)
 		}
-		if hdr.Typeflag != tar.TypeReg {
-			// The writer produces regular files and nothing else. A symlink,
-			// a directory entry, a device: not something this archive can
+		isDir := hdr.Typeflag == tar.TypeDir && expected[name].Type == manifestEntryDir
+		if hdr.Typeflag != tar.TypeReg && !isDir {
+			// The writer produces regular files, and directories only where
+			// the manifest declares the sign-in data's. A symlink, an
+			// undeclared directory, a device: not something this archive can
 			// contain, and not something a restore will recreate.
-			return nil, fmt.Errorf("%w: member %s is not a regular file (type %q); an identity archive holds only regular files, and a symlink is never recreated", ErrRestoreArchive, name, string(hdr.Typeflag))
+			return nil, fmt.Errorf("%w: member %s is not a regular file or a declared directory (type %q), and a symlink is never recreated", ErrRestoreArchive, name, string(hdr.Typeflag))
+		}
+		if hdr.Typeflag == tar.TypeReg && expected[name].Type == manifestEntryDir {
+			return nil, fmt.Errorf("%w: member %s is a file and the manifest names a directory", ErrRestoreArchive, name)
 		}
 		if seen[name] {
 			return nil, fmt.Errorf("%w: the archive holds %s twice", ErrRestoreArchive, name)
 		}
 		seen[name] = true
+		if isDir {
+			// 0700, as initdb makes them; listed in no report entry, since
+			// every file under it is.
+			if err := mkdirMember(staging, name); err != nil {
+				return nil, fmt.Errorf("%w: %s: %v", ErrRestoreArchive, name, err)
+			}
+			continue
+		}
 		note, identity := identityRestorePath(name)
 		if !identity {
 			// Present, not restored, and said so: a version-1 generation's
@@ -1252,7 +1414,7 @@ func (s *identityStream) extract(staging *os.File) (*RestoreReport, error) {
 	}
 	report.SealedDigest = u.res.SealedDigest
 	report.SealedBytes = u.res.SealedBytes
-	report.Warning = identityRestoreWarning(m.ManifestVersion, report.NotRestored)
+	report.Warning = identityRestoreWarning(m.ManifestVersion, report.NotRestored, report.RestoredIdentity())
 	sort.Slice(report.Restored, func(i, j int) bool { return report.Restored[i].Path < report.Restored[j].Path })
 	return report, nil
 }
@@ -1325,6 +1487,27 @@ func writeMember(staging *os.File, name string, src io.Reader, size int64) (stri
 		return "", err
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// mkdirMember creates the directory member name beneath the staging
+// directory through fsat, every component 0700, as writeMember creates a
+// file's parents.
+func mkdirMember(staging *os.File, name string) error {
+	dir := staging
+	for _, p := range strings.Split(name, "/") {
+		next, err := fsat.MkdirOpen(dir, p)
+		if dir != staging {
+			_ = dir.Close()
+		}
+		if err != nil {
+			return err
+		}
+		dir = next
+	}
+	if dir != staging {
+		return dir.Close()
+	}
+	return nil
 }
 
 // writeReport writes restore.json beside the staged files, fsynced.

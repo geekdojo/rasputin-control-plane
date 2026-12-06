@@ -2,6 +2,7 @@ package storage
 
 import (
 	"archive/tar"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,12 +12,14 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/jobs"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/tlsca"
+	"github.com/geekdojo/rasputin-control-plane/backupxfer/fsat"
 )
 
 // The secret store in the identity archive (geekdojo/geekdojo-brain#765,
@@ -105,19 +108,18 @@ type runStoreCaptureResult struct {
 // job-failed alert carries; the cause goes to the job feed, never a path or
 // the store's own text into the sentence (ERR-MESSAGE).
 const (
-	errStoreCaptureNoArchive       = "so this backup captured nothing and wrote nothing: an archive without the secret store cannot be restored."
-	errStoreReadinessUnknown       = sentenceError("The secret store's readiness could not be read, " + errStoreCaptureNoArchive + " Run the backup again once the store is ready.")
-	errStoreSealUnknown            = sentenceError("The secret store's seal key id could not be read, " + errStoreCaptureNoArchive + " The api log names the defect.")
-	errStoreVersionUnknown         = sentenceError("The secret store's version could not be read, " + errStoreCaptureNoArchive + " Run the backup again once the store is ready.")
-	errStoreStopFailed             = sentenceError("The secret store could not be stopped for its copy, " + errStoreCaptureNoArchive + " The store was started again; the job feed names the cause.")
-	errStoreCopyFailed             = sentenceError("The secret store's data could not be copied, " + errStoreCaptureNoArchive + " The store was started again; the job feed names the cause.")
-	errStoreStartFailed            = sentenceError("The secret store did not come back after its copy, so this backup wrote nothing. The store's own unit keeps restarting it, and the secret store alert says when it is back.")
-	errStoreCaptureMissing         = sentenceError("This backup has no copy of the secret store, so it wrote nothing: an archive without the secret store cannot be restored. Run the backup again.")
-	errStoreCaptureKeyIDChanged    = sentenceError("The secret store's seal key changed between its copy and the archive, so this backup wrote nothing. Run the backup again.")
-	errStoreCaptureNotConfigured   = sentenceError("This api captures the secret store but knows no store data directory, so this backup wrote nothing. The api's configuration names it.")
-	errStoreCaptureSealUnreadable  = sentenceError("The secret store's seal files could not be read for the archive, so this backup wrote nothing. The api log names the defect.")
-	errStoreCaptureStoreCAMissing  = sentenceError("The secret store CA could not be read for the archive, so this backup wrote nothing. The api log names the defect.")
-	errStoreCaptureUnexpectedEntry = "the staged secret store copy holds %q, which is not a store member"
+	errStoreCaptureNoArchive      = "so this backup captured nothing and wrote nothing: an archive without the secret store cannot be restored."
+	errStoreReadinessUnknown      = sentenceError("The secret store's readiness could not be read, " + errStoreCaptureNoArchive + " Run the backup again once the store is ready.")
+	errStoreSealUnknown           = sentenceError("The secret store's seal key id could not be read, " + errStoreCaptureNoArchive + " The api log names the defect.")
+	errStoreVersionUnknown        = sentenceError("The secret store's version could not be read, " + errStoreCaptureNoArchive + " Run the backup again once the store is ready.")
+	errStoreStopFailed            = sentenceError("The secret store could not be stopped for its copy, " + errStoreCaptureNoArchive + " The store was started again; the job feed names the cause.")
+	errStoreCopyFailed            = sentenceError("The secret store's data could not be copied, " + errStoreCaptureNoArchive + " The store was started again; the job feed names the cause.")
+	errStoreStartFailed           = sentenceError("The secret store did not come back after its copy, so this backup wrote nothing. The store's own unit keeps restarting it, and the secret store alert says when it is back.")
+	errStoreCaptureMissing        = sentenceError("This backup has no copy of the secret store, so it wrote nothing: an archive without the secret store cannot be restored. Run the backup again.")
+	errStoreCaptureKeyIDChanged   = sentenceError("The secret store's seal key changed between its copy and the archive, so this backup wrote nothing. Run the backup again.")
+	errStoreCaptureNotConfigured  = sentenceError("This api captures the secret store but knows no store data directory, so this backup wrote nothing. The api's configuration names it.")
+	errStoreCaptureSealUnreadable = sentenceError("The secret store's seal files could not be read for the archive, so this backup wrote nothing. The api log names the defect.")
+	errStoreCaptureStoreCAMissing = sentenceError("The secret store CA could not be read for the archive, so this backup wrote nothing. The api log names the defect.")
 )
 
 // storeNotReady is the refusal for a store whose readiness names a state.
@@ -334,6 +336,7 @@ func storeCopyLayout(version string) coldLayout {
 const (
 	identityDataArchivePrefix    = "identity/data"
 	identityVersionArchivePath   = "identity/keycloak-version"
+	identityPGVersionArchivePath = identityDataArchivePrefix + "/PG_VERSION"
 	identityCopyVersionByteLimit = storeCaptureVersionLimit
 )
 
@@ -437,52 +440,149 @@ func writeColdCopy(w io.Writer, dataDir string, layout coldLayout) (coldCopyCoun
 	return c, nil
 }
 
-// storeCaptureMember is one entry of a staged store tar, hashed in assemble's
-// first pass.
-type storeCaptureMember struct {
+// captureKind is how assemble reads one staged cold copy: the secret
+// store's (#765) or the sign-in data's (geekdojo/geekdojo-brain#1006). One
+// reader serves both, so the two captures share the hashing, the shape
+// checks and the second pass (ARCH-DRY).
+type captureKind struct {
+	// noun names the copy in errors: "secret store", "sign-in data".
+	noun string
+	// dataPrefix is the data members' directory, without its trailing
+	// slash: store/data or identity/data.
+	dataPrefix string
+	// version is the version member's path.
+	version string
+	// dirs allows TypeDir entries: the data directory itself and every
+	// directory under it. Without it, only regular files are members.
+	dirs bool
+	// keep names the members whose bytes the read returns, each bounded by
+	// storeCaptureVersionLimit: the version member and, for the sign-in
+	// data, PG_VERSION.
+	keep []string
+	// missing is the sentence a copy that cannot be read is refused with.
+	missing error
+}
+
+// The two kinds of staged copy.
+var (
+	storeCaptureKind = captureKind{
+		noun: storeCopyNoun, dataPrefix: strings.TrimSuffix(storeDataArchivePrefix, "/"), version: storeVersionArchivePath,
+		missing: errStoreCaptureMissing,
+	}
+	identityCaptureKind = captureKind{
+		noun: "sign-in data", dataPrefix: identityDataArchivePrefix, version: identityVersionArchivePath, dirs: true,
+		keep:    []string{identityPGVersionArchivePath, identityVersionArchivePath},
+		missing: errIdentityCaptureMissing,
+	}
+)
+
+// inData reports whether name is the data directory itself (dirs only) or
+// a member under it.
+func (k captureKind) inData(name string) bool {
+	return strings.HasPrefix(name, k.dataPrefix+"/") || (k.dirs && name == k.dataPrefix)
+}
+
+// captureMember is one entry of a staged copy, hashed in assemble's first
+// pass. A directory has no size and no digest.
+type captureMember struct {
 	arc    string
+	dir    bool
 	size   int64
 	sha256 string
 }
 
-// readStoreCapture hashes every entry of the staged store tar at p, refusing
-// anything but the data and version members.
-func readStoreCapture(p string) ([]storeCaptureMember, error) {
-	f, err := os.Open(p)
+// captureRead is what readCapture found: the members in tar order, and the
+// bytes of the members the kind keeps.
+type captureRead struct {
+	members []captureMember
+	kept    map[string][]byte
+	// files counts the regular files under the data prefix.
+	files int
+}
+
+// readCapture hashes every entry of the staged copy at p, refusing anything
+// but the kind's data members and its version member: a regular file, or a
+// directory under the data prefix when the kind allows directories.
+func readCapture(p string, k captureKind) (captureRead, error) {
+	f, err := openStaged(p)
 	if err != nil {
-		return nil, err
+		return captureRead{}, err
 	}
 	defer func() { _ = f.Close() }()
 	tr := tar.NewReader(f)
-	var out []storeCaptureMember
-	seenVersion := false
+	out := captureRead{kept: map[string][]byte{}}
 	for {
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
-			return nil, err
+			return captureRead{}, err
 		}
 		name := hdr.Name
-		if hdr.Typeflag != tar.TypeReg || validateRestorePath(name) != nil ||
-			(name != storeVersionArchivePath && !strings.HasPrefix(name, storeDataArchivePrefix)) {
-			return nil, fmt.Errorf(errStoreCaptureUnexpectedEntry, name)
+		dir := hdr.Typeflag == tar.TypeDir
+		ok := validateRestorePath(name) == nil &&
+			((hdr.Typeflag == tar.TypeReg && (name == k.version || k.inData(name))) || (dir && k.dirs && k.inData(name)))
+		if !ok {
+			return captureRead{}, fmt.Errorf(errCaptureUnexpectedEntry, k.noun, name)
 		}
-		seenVersion = seenVersion || name == storeVersionArchivePath
-		sum, n, err := hashReader(tr)
+		if dir {
+			out.members = append(out.members, captureMember{arc: name, dir: true})
+			continue
+		}
+		var body bytes.Buffer
+		var w io.Writer = io.Discard
+		keep := slices.Contains(k.keep, name) && hdr.Size <= storeCaptureVersionLimit
+		if keep {
+			w = &body
+		}
+		sum, n, err := hashReader(io.TeeReader(tr, w))
 		if err != nil {
-			return nil, err
+			return captureRead{}, err
 		}
 		if n != hdr.Size {
-			return nil, fmt.Errorf("%s: read %d of %d bytes", name, n, hdr.Size)
+			return captureRead{}, fmt.Errorf("%s: read %d of %d bytes", name, n, hdr.Size)
 		}
-		out = append(out, storeCaptureMember{arc: name, size: n, sha256: sum})
-	}
-	if !seenVersion || len(out) < 2 {
-		return nil, errors.New("the staged secret store copy has no data or no version member")
+		if keep {
+			out.kept[name] = body.Bytes()
+		}
+		if name != k.version {
+			out.files++
+		}
+		out.members = append(out.members, captureMember{arc: name, size: n, sha256: sum})
 	}
 	return out, nil
+}
+
+// openStaged opens the staged copy at p: its directory as the root, then
+// the copy by its one name, no-follow, taking only a regular file. p is
+// stagedPath's join of the checked staging root and a minted name, so the
+// split gives back those two parts, and a symlink or anything but a file put
+// in the copy's place is refused rather than read.
+func openStaged(p string) (*os.File, error) {
+	root, err := fsat.OpenRoot(filepath.Dir(p))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	return fsat.OpenFile(root, filepath.Base(p))
+}
+
+// errCaptureUnexpectedEntry is a staged copy holding an entry that is not
+// one of its members.
+const errCaptureUnexpectedEntry = "the staged %s copy holds %q, which is not one of its members"
+
+// readStoreCapture is readCapture for the secret store's copy, refusing one
+// with no data or no version member.
+func readStoreCapture(p string) ([]captureMember, error) {
+	r, err := readCapture(p, storeCaptureKind)
+	if err != nil {
+		return nil, err
+	}
+	if r.files == 0 || !slices.ContainsFunc(r.members, func(m captureMember) bool { return m.arc == storeVersionArchivePath }) {
+		return nil, errors.New("the staged secret store copy has no data or no version member")
+	}
+	return r.members, nil
 }
 
 // storeLiveMembers are the seal files and the store CA, read live at

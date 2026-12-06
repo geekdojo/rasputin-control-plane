@@ -40,6 +40,15 @@ const (
 	// was not taken on this control-plane version, records no version, or
 	// this build carries no version stamp (geekdojo/geekdojo-brain#872).
 	codeRestoreVersionMismatch = "restore_version_mismatch"
+	// codeRestoreClusterMismatch: a restore was refused because the backup
+	// was taken on another cluster, or either side names no cluster id
+	// (geekdojo/geekdojo-brain#1006).
+	codeRestoreClusterMismatch = "restore_cluster_mismatch"
+	// codeRestoreIdentityVersionMismatch: a restore was refused because the
+	// backup's sign-in data was written by other sign-in versions than this
+	// control plane runs, or its own could not be read
+	// (geekdojo/geekdojo-brain#1006).
+	codeRestoreIdentityVersionMismatch = "restore_identity_version_mismatch"
 	// codeNodeSecretsUnavailable: a node removal was refused, with nothing
 	// removed, because the secret store cannot take the deletes of its apps'
 	// secrets (geekdojo/geekdojo-brain#783).

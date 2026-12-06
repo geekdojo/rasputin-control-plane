@@ -170,11 +170,11 @@ func TestSufficientSaturates(t *testing.T) {
 // with the numbers in it.
 func TestPlanStagingRefusesOnARealDirectory(t *testing.T) {
 	dir := t.TempDir()
-	if _, err := PlanStaging(dir, 1<<20, 1<<20, 0, 0, 0); err != nil {
+	if _, err := PlanStaging(dir, 1<<20, 1<<20, 0, 0, 0, 0); err != nil {
 		t.Fatalf("a megabyte should fit in a temp dir: %v", err)
 	}
 	// An exabyte will not.
-	_, err := PlanStaging(dir, 1<<60, 1<<60, 0, 0, 0)
+	_, err := PlanStaging(dir, 1<<60, 1<<60, 0, 0, 0, 0)
 	if err == nil {
 		t.Fatal("PlanStaging accepted an exabyte")
 	}
@@ -193,7 +193,7 @@ func TestPlanStagingRefusesOnARealDirectory(t *testing.T) {
 // one volume that mattered.
 func TestPlanStagingSizesForTheLargestSingleVolume(t *testing.T) {
 	dir := t.TempDir()
-	b, err := PlanStaging(dir, 1<<20, 4<<20, 0, 8<<20, 5<<20)
+	b, err := PlanStaging(dir, 1<<20, 4<<20, 0, 0, 8<<20, 5<<20)
 	if err != nil {
 		t.Fatalf("a few megabytes should fit in a temp dir: %v", err)
 	}
@@ -206,7 +206,7 @@ func TestPlanStagingSizesForTheLargestSingleVolume(t *testing.T) {
 	}
 	// The largest single volume alone is what tips it over. Everything else is
 	// tiny; if the guard ignored LargestVolumeBytes this would be accepted.
-	if _, err := PlanStaging(dir, 0, 0, 0, 0, 1<<60); err == nil {
+	if _, err := PlanStaging(dir, 0, 0, 0, 0, 0, 1<<60); err == nil {
 		t.Fatal("PlanStaging accepted an exabyte-sized single volume — the peak is not being sized for it")
 	}
 }
@@ -322,14 +322,14 @@ func TestStoreSizingAndTheStagingGuard(t *testing.T) {
 		t.Errorf("MeasureIdentitySet = %d, want %d (set + data tree + seal files + store CA)", got, want)
 	}
 
-	b, err := PlanStaging(dir, 1<<20, 4<<20, 3<<20, 0, 0)
+	b, err := PlanStaging(dir, 1<<20, 4<<20, 3<<20, 0, 0, 0)
 	if err != nil {
 		t.Fatalf("a few megabytes should fit in a temp dir: %v", err)
 	}
 	if want := uint64(1<<20) + 3<<20 + 2*(4<<20); b.PeakBytes != want || b.StoreBytes != 3<<20 {
 		t.Errorf("budget = %+v, want peak %d with the store copy's 3 MiB", b, want)
 	}
-	_, err = PlanStaging(dir, 0, 0, 1<<60, 0, 0)
+	_, err = PlanStaging(dir, 0, 0, 1<<60, 0, 0, 0)
 	if !errors.Is(err, ErrStagingFull) || !strings.Contains(err.Error(), "staged copy of the secret store") {
 		t.Fatalf("an exabyte store copy = %v, want ErrStagingFull naming the store copy", err)
 	}

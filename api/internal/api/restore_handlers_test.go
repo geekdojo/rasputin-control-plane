@@ -456,6 +456,12 @@ func TestRestoreRefusedWhileTheSealIsBusy(t *testing.T) {
 // carries its fields, and that nothing was staged or restarted (#872).
 func (rf *restoreFixture) postVersionRefusal(t *testing.T, want string) {
 	t.Helper()
+	rf.postCodedRefusal(t, "restore_version_mismatch", want)
+}
+
+// postCodedRefusal is postVersionRefusal for any 409 code.
+func (rf *restoreFixture) postCodedRefusal(t *testing.T, code, want string) {
+	t.Helper()
 	logger, rec := logkittest.New()
 	rf.srv.log = logger
 	w := rf.do(t, http.MethodPost, "/api/restore", map[string]string{
@@ -468,7 +474,7 @@ func (rf *restoreFixture) postVersionRefusal(t *testing.T, want string) {
 	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
 	}
-	if body.Code != "restore_version_mismatch" || body.CorrelationID == "" || body.Error != want {
+	if body.Code != code || body.CorrelationID == "" || body.Error != want {
 		t.Fatalf("body = %+v\nwant error %q", body, want)
 	}
 	warns := rec.Matching(slog.LevelWarn, "request refused")
@@ -510,5 +516,29 @@ func TestRestoreRefusedWithNoVersionOrAnUnstampedBuild(t *testing.T) {
 		rf := newRestoreFixture(t)
 		rf.srv.SetRestore(&storage.RestoreConfig{NC: rf.nc, SelfNodeID: rtNodeID, DataDir: rf.dataDir, ClusterID: "home1"}, func() { rf.restarts.Add(1) })
 		rf.postVersionRefusal(t, "This control plane build carries no version stamp, so it cannot tell whether a backup belongs to it. Restore from a released image.")
+	})
+}
+
+// TC-1006-20: a backup from another cluster answers 409
+// restore_cluster_mismatch, and one whose sign-in versions are not the
+// board's answers 409 restore_identity_version_mismatch, each with the
+// operator's sentence and a correlation id; the Go error goes to the WARN
+// record, nothing is staged and nothing restarts.
+func TestRestoreRefusedOnAnotherClusterOrSignInVersions(t *testing.T) {
+	t.Run("cluster", func(t *testing.T) {
+		rf := newRestoreFixture(t)
+		rf.srv.SetRestore(&storage.RestoreConfig{NC: rf.nc, SelfNodeID: rtNodeID, DataDir: rf.dataDir, ClusterID: "away1",
+			ControlPlaneVersion: rtCPVersion}, func() { rf.restarts.Add(1) })
+		rf.postCodedRefusal(t, "restore_cluster_mismatch",
+			"This backup was taken on cluster home1, and this control plane was flashed as cluster away1. Flash this board with cluster id home1 and restore again.")
+	})
+	t.Run("sign-in versions", func(t *testing.T) {
+		rf := newRestoreFixture(t)
+		rf.srv.SetRestore(&storage.RestoreConfig{NC: rf.nc, SelfNodeID: rtNodeID, DataDir: rf.dataDir, ClusterID: "home1",
+			ControlPlaneVersion: rtCPVersion, IdentityVersions: func(context.Context) (*storage.IdentityVersions, error) {
+				return &storage.IdentityVersions{Keycloak: "26.8.2", PostgresMajor: "18"}, nil
+			}}, func() { rf.restarts.Add(1) })
+		rf.postCodedRefusal(t, "restore_identity_version_mismatch",
+			"This backup carries no sign-in data, and this control plane runs sign-in service 26.8.2 on database version 18, so restoring it would leave sign-in empty. Restore a backup taken with sign-in running.")
 	})
 }

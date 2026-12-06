@@ -176,6 +176,11 @@ type RunConfig struct {
 	// is requested: there is no store step and the archive is version 2. A
 	// run with it wired never writes a version-2 archive.
 	SecretStore SecretStore
+	// Identity is the running sign-in service, captured by step 3c
+	// (snapshot_identity) into the archive's identity/data members
+	// (geekdojo/geekdojo-brain#1006). Nil means no sign-in service: there is
+	// no step 3c and the archive carries no sign-in data.
+	Identity IdentitySource
 }
 
 // CaptureLock is the one lock a backup takes around its capture (ARCH-ISP):
@@ -255,6 +260,16 @@ func (c RunConfig) storeStagingBytes() uint64 {
 		return 0
 	}
 	return treeBytes(c.Sources.StoreDataDir)
+}
+
+// identityStagingBytes is the staged sign-in data copy's size for the
+// staging guard: the live data directory, when the sign-in data is captured,
+// else zero (F-1006-05).
+func (c RunConfig) identityStagingBytes() uint64 {
+	if c.Identity == nil {
+		return 0
+	}
+	return identityDataBytes(c.Sources)
 }
 
 // removeIfSet removes p when it names a file.
@@ -382,6 +397,12 @@ func RunWorkflow(store *Store, cfg RunConfig) jobs.Workflow {
 		// capture lock (#765). Retries: 0 — a retry would stop the store a
 		// second time for a copy that already failed closed.
 		steps = append(steps, jobs.WorkflowStep{Name: storeCaptureStepName, Timeout: storeCaptureStepTimeout, Retries: 0, Do: runSnapshotStore(cfg)})
+	}
+	if cfg.Identity != nil {
+		// Step 3c, after the store's step (or the database snapshot) and
+		// inside the same capture lock (#1006). Retries: 0, for the store's
+		// reason: a retry would stop the sign-in service a second time.
+		steps = append(steps, jobs.WorkflowStep{Name: identityCaptureStepName, Timeout: storeCaptureStepTimeout, Retries: 0, Do: runSnapshotIdentity(cfg)})
 	}
 	return jobs.Workflow{
 		Kind: RunJobKind,
@@ -889,7 +910,8 @@ func runSnapshotDB(cfg RunConfig) jobs.DoFn {
 		// before every stage with what it has measured — see PlanStaging.
 		// The staged store copy is resident beside the snapshot until
 		// assemble consumes it; sized here from the live data directory.
-		budget, err := PlanStaging(stagingDir, dbBytes, identityBytes, cfg.storeStagingBytes(), 0, 0)
+		// The staged sign-in data copy likewise, from its data directory.
+		budget, err := PlanStaging(stagingDir, dbBytes, identityBytes, cfg.storeStagingBytes(), cfg.identityStagingBytes(), 0, 0)
 		if err != nil {
 			return nil, err
 		}
@@ -1051,6 +1073,27 @@ func runAssemble(cfg RunConfig) jobs.DoFn {
 			}
 			capture = &StoreCapture{Path: capturePath, KeyID: sres.KeyID}
 		}
+		// A run with a sign-in service carries its data or writes nothing
+		// (#1006): step 3c's staged copy must be here.
+		var identityPath string
+		if cfg.Identity != nil {
+			var ires IdentityCaptureResult
+			if err := priorResult(sc, identityCaptureStepName, &ires); err != nil {
+				_ = os.Remove(snapPath)
+				removeIfSet(capturePath)
+				return nil, errIdentityCaptureMissing
+			}
+			if identityPath, err = stagedPath(sc, ires.StagingName); err != nil {
+				_ = os.Remove(snapPath)
+				removeIfSet(capturePath)
+				return nil, err
+			}
+			if _, err := os.Stat(identityPath); err != nil {
+				_ = os.Remove(snapPath)
+				removeIfSet(capturePath)
+				return nil, errIdentityCaptureMissing
+			}
+		}
 		// The api's staging root holds the identity set and nothing else —
 		// the volumes went node-to-target and never touched it — so the
 		// source-side guard is sized for the identity set, and the staged
@@ -1058,7 +1101,7 @@ func runAssemble(cfg RunConfig) jobs.DoFn {
 		// is written.
 		dbBytes := fileSize(cfg.DBPath)
 		identityBytes := MeasureIdentitySet(cfg.Sources, dbBytes)
-		if _, err := PlanStaging(filepath.Dir(snapPath), dbBytes, identityBytes, fileSize(capturePath), 0, 0); err != nil {
+		if _, err := PlanStaging(filepath.Dir(snapPath), dbBytes, identityBytes, fileSize(capturePath), cfg.identityStagingBytes(), 0, 0); err != nil {
 			return nil, err
 		}
 		name := stagingName(tgt.GenerationID, "tar")
@@ -1083,6 +1126,7 @@ func runAssemble(cfg RunConfig) jobs.DoFn {
 			AppVolumes:          fan.Report,
 			Scope:               tgt.Scope,
 			StoreCapture:        capture,
+			IdentityCapture:     identityPath,
 		})
 		if cerr := f.Close(); cerr != nil && aerr == nil {
 			aerr = cerr
@@ -1094,6 +1138,13 @@ func runAssemble(cfg RunConfig) jobs.DoFn {
 			_ = os.Remove(dst)
 			_ = os.Remove(snapPath)
 			removeIfSet(capturePath)
+			removeIfSet(identityPath)
+			if errors.Is(aerr, errIdentityCaptureMissing) {
+				// The sentence is the job's error; the cause goes to the
+				// job feed (ERR-MESSAGE).
+				sc.Log("error", fmt.Sprintf("the sign-in data copy could not be assembled: %v", aerr))
+				return nil, errIdentityCaptureMissing
+			}
 			return nil, aerr
 		}
 		// The snapshot's job is done the moment it is inside the tar. Deleting
@@ -1102,6 +1153,7 @@ func runAssemble(cfg RunConfig) jobs.DoFn {
 		// likewise.
 		_ = os.Remove(snapPath)
 		removeIfSet(capturePath)
+		removeIfSet(identityPath)
 
 		manifestJSON, err := manifest.JSON()
 		if err != nil {

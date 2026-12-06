@@ -135,16 +135,21 @@ func assembledMembers(t *testing.T) (IdentitySources, []string) {
 	// The secret store's members (#765): its data tree, the seal files and
 	// the store CA, captured as a backup run captures them.
 	src = storeSources(t, dir, src)
+	// The sign-in data (#1006, TC-1006-19): a data tree with an empty
+	// directory, captured as step 3c captures it.
+	src.IdentityDataDir = filepath.Join(dir, "identity-db", "data")
+	writeIdentityDataFixture(t, src.IdentityDataDir)
 
 	var buf bytes.Buffer
 	if _, err := Assemble(&buf, AssembleOptions{
-		Sources:      src,
-		SnapshotPath: snap,
-		GenerationID: "20261006T000000Z-coverage-full",
-		ClusterID:    "home1",
-		KeyID:        "key-1",
-		Scope:        proto.BackupScopeFull,
-		StoreCapture: stageStoreFixture(t, src, fixtureKeyID),
+		Sources:         src,
+		SnapshotPath:    snap,
+		GenerationID:    "20261006T000000Z-coverage-full",
+		ClusterID:       "home1",
+		KeyID:           "key-1",
+		Scope:           proto.BackupScopeFull,
+		StoreCapture:    stageStoreFixture(t, src, fixtureKeyID),
+		IdentityCapture: stageIdentityFixture(t, src.IdentityDataDir, fixtureKCVersion),
 	}); err != nil {
 		t.Fatalf("Assemble: %v", err)
 	}
