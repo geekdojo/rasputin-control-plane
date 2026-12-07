@@ -3,10 +3,10 @@ module github.com/geekdojo/rasputin-control-plane/api
 go 1.26.0
 
 require (
-	github.com/chromedp/cdproto v0.160.11
-	github.com/chromedp/chromedp v0.24.0
+	github.com/chromedp/cdproto v0.161.1
+	github.com/chromedp/chromedp v0.24.3
 	github.com/coder/websocket v1.8.15
-	github.com/coreos/go-oidc/v3 v3.21.0
+	github.com/coreos/go-oidc/v3 v3.22.0
 	github.com/geekdojo/rasputin-control-plane/artifactsig v0.0.0-00010101000000-000000000000
 	github.com/geekdojo/rasputin-control-plane/backupxfer v0.0.0-00010101000000-000000000000
 	github.com/geekdojo/rasputin-control-plane/logkit v0.0.0-00010101000000-000000000000
@@ -17,25 +17,25 @@ require (
 	github.com/google/uuid v1.6.0
 	github.com/klauspost/compress v1.20.5
 	github.com/makiuchi-d/gozxing v0.1.1
-	github.com/miekg/dns v1.1.73
+	github.com/miekg/dns v1.1.74
 	github.com/nats-io/jwt/v2 v2.8.3
 	github.com/nats-io/nats-server/v2 v2.15.3
 	github.com/nats-io/nats.go v1.56.0
-	github.com/nats-io/nkeys v0.4.17
+	github.com/nats-io/nkeys v0.4.18
 	github.com/oklog/ulid/v2 v2.1.2
 	golang.org/x/crypto v0.59.0
 	golang.org/x/net v0.63.0
 	golang.org/x/sys v0.50.0
 	golang.org/x/tools v0.53.0
 	gopkg.in/yaml.v3 v3.0.1
-	modernc.org/sqlite v1.63.0
+	modernc.org/sqlite v1.64.0
 )
 
 require (
 	github.com/antithesishq/antithesis-sdk-go v0.9.0-default-no-op // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/fxamacker/cbor/v2 v2.9.4 // indirect
-	github.com/go-jose/go-jose/v4 v4.1.6 // indirect
+	github.com/go-jose/go-jose/v4 v4.1.8 // indirect
 	github.com/go-json-experiment/json v0.0.0-20260213210345-44df1a37e875 // indirect
 	github.com/go-viper/mapstructure/v2 v2.5.0 // indirect
 	github.com/go-webauthn/x v0.3.1 // indirect
