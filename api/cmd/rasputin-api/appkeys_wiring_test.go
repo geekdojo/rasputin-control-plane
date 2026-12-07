@@ -50,7 +50,7 @@ func TestStoreAppKeysLeaf(t *testing.T) {
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/sys/health" {
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"initialized":true,"sealed":false,"standby":false,"version":"2.7.2"}`))
+			_, _ = w.Write([]byte(`{"initialized":true,"sealed":false,"standby":false,"version":"2.7.3"}`))
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
