@@ -32,8 +32,9 @@ import (
 //   - unset or empty: the store is off (secretstore.Disabled), at INFO;
 //   - exactly "mock": the in-memory secretstore.Mock, at WARN;
 //   - exactly "openbao": the real client, the two store-CA leaves it needs,
-//     the store provisioner's leaf (#805), and the api's key identity's leaf
-//     and client (#1084), registered with a sweeper of their own;
+//     the store provisioner's leaf (#805), the api's key identity's leaf
+//     and client (#1084), and the cert-mount tune's leaf, client and gate
+//     (#1173), registered with a sweeper of their own;
 //   - anything else, a refused address, or no store CA: off, with one ERROR
 //     record carrying configfault=true and the setting. The api still starts,
 //     as the agent's configfault rule has it.
@@ -56,6 +57,12 @@ const (
 	// storeAppKeysCN is the key leaf's CommonName. The store's
 	// rasputin-app-keys cert role pins allowed_common_names to it.
 	storeAppKeysCN = "rasputin-app-keys"
+	// storeCertTuneLeafName is the api's cert-mount tune identity's leaf
+	// (geekdojo/geekdojo-brain#1173), which the tune client presents.
+	storeCertTuneLeafName = "openbao-cert-tune"
+	// storeCertTuneCN is the tune leaf's CommonName. The store's
+	// rasputin-app-cert-tune cert role pins allowed_common_names to it.
+	storeCertTuneCN = "rasputin-app-cert-tune"
 	// storeClientCN is the client leaf's CommonName. The store's cert role
 	// (#804) pins allowed_common_names to it.
 	storeClientCN = "rasputin-api"
@@ -101,6 +108,11 @@ type storeWiring struct {
 	// client and sweeper are set only in the openbao mode.
 	client  *secretstore.Client
 	sweeper *tlsca.LeafSweeper
+	// tuneClient and tune are the cert-mount tune's client over its own leaf
+	// and its gate (geekdojo/geekdojo-brain#1173), set only in the openbao
+	// mode; aliasTuneWiring finishes them.
+	tuneClient *secretstore.Client
+	tune       *certTune
 }
 
 // registeredNames are the store leaves registered for renewal: none unless
@@ -176,6 +188,21 @@ func wireSecretStore(ctx context.Context, logger *slog.Logger, backend, addr str
 		return configFault("RASPUTIN_SECRETSTORE_ADDR", addr, err.Error())
 	}
 
+	tuneDir := filepath.Join(dataDir, "tls", storeCertTuneLeafName)
+	tunePaths := tlsca.LeafPathsIn(tuneDir)
+	tuneTLS, err := secretstore.NewTLSConfig(storeCA.CertPEM, tunePaths.CertPath, tunePaths.KeyPath)
+	if err != nil {
+		return configFault("RASPUTIN_SECRETSTORE_BACKEND", backend, err.Error())
+	}
+	tuneClient, err := secretstore.New(secretstore.Config{Addr: u, TLS: tuneTLS, CallTimeout: storeCallTimeout, Logger: logger})
+	if err != nil {
+		return configFault("RASPUTIN_SECRETSTORE_ADDR", addr, err.Error())
+	}
+	tune, err := newCertTune(logger)
+	if err != nil {
+		return off, fmt.Errorf("secret store: %w", err)
+	}
+
 	sweeper := tlsca.NewLeafSweeper(storeCA)
 	// The provisioner's leaf first: a sweep mints in registration order, and
 	// the server leaf's reload restarts the store, whose start pulls in the
@@ -221,8 +248,33 @@ func wireSecretStore(ctx context.Context, logger *slog.Logger, backend, addr str
 	}); err != nil {
 		return off, fmt.Errorf("secret store: %w", err)
 	}
+	// The cert-mount tune's leaf (geekdojo/geekdojo-brain#1173), registered
+	// after the server leaf (F-1173-08): a sweep mints in registration order,
+	// and the server leaf's reload restarts the store, whose start runs the
+	// provisioner that adds the rasputin-app-cert-tune role. So on a fresh
+	// store a usable tune leaf also means the provisioner has run. Its reload
+	// runs only on a fresh mint, which is the leaf-usable fact for the gate.
+	if err := sweeper.Register(tlsca.LeafConsumer{
+		Name: storeCertTuneLeafName,
+		Dir:  tuneDir,
+		Spec: func() (tlsca.LeafSpec, error) { return storeCertTuneLeafSpec(), nil },
+		Reload: func(ctx context.Context, _ tlsca.LeafPaths) error {
+			tuneClient.CloseIdleConnections()
+			tune.gate.LeafUsable(ctx)
+			return nil
+		},
+	}); err != nil {
+		return off, fmt.Errorf("secret store: %w", err)
+	}
 	return storeWiring{mode: storeModeOpenBao, store: client, login: client, keyLogin: keyClient, keyTransit: keyClient,
-		client: client, sweeper: sweeper}, nil
+		client: client, sweeper: sweeper, tuneClient: tuneClient, tune: tune}, nil
+}
+
+// storeCertTuneLeafSpec is the api's cert-mount tune identity's leaf
+// (geekdojo/geekdojo-brain#1173): clientAuth, with the CommonName the store's
+// rasputin-app-cert-tune cert role allows.
+func storeCertTuneLeafSpec() tlsca.LeafSpec {
+	return tlsca.LeafSpec{Usage: tlsca.UsageClient, CommonName: storeCertTuneCN}
 }
 
 // storeAppKeysLeafSpec is the api's key identity's leaf

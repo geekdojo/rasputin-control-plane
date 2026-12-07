@@ -225,7 +225,7 @@ var kindTable = func() map[string]rule {
 		"app.deploy", "app.edit", "app.upgrade", "app.revert", "app.stop", "app.delete", "backup.restore_app")
 	add(rule{shape: sysOnly},
 		"apps.reconcile", "apps.leaf_rotate", "trust.converge", "mesh.leaf_sweep", "storage.reconcile",
-		"secretstore.audit_rotate", "secretstore.seal_rotate", "secretstore.recover", "secretstore.migrate",
+		"secretstore.audit_rotate", "secretstore.seal_rotate", "secretstore.recover", "secretstore.migrate", "secretstore.cert_alias_tune",
 		"store.reference_check", "updates.security_check",
 		"obs.collectors.reconcile", "obs.collectors.deploy_node", "obs.collectors.teardown_node")
 	// The OS outcome kinds: recorded from what the OS reports.

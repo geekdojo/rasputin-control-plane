@@ -219,6 +219,35 @@ func (c *Client) RotateRoot(ctx context.Context, token secret.Value) error {
 	return nil
 }
 
+// CertAliasCaseSensitive reads the auth/cert mount's case_sensitive_alias
+// setting from sys/mounts/auth/cert/tune (geekdojo/geekdojo-brain#1173). A
+// 200 whose data has no such key reads false, which is the store's default;
+// a value that is not a JSON boolean, or a body of another shape, is
+// ErrProtocol, so an unread value is never taken as true. Any other answer
+// fails as every call does.
+func (c *Client) CertAliasCaseSensitive(ctx context.Context, token secret.Value) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
+	on, e := c.certAliasCaseSensitive(ctx, token)
+	if e != nil {
+		return false, c.failed(ctx, e)
+	}
+	return on, nil
+}
+
+// SetCertAliasCaseSensitive sets case_sensitive_alias to true on the
+// auth/cert mount, sending exactly {"case_sensitive_alias":true}
+// (geekdojo/geekdojo-brain#1173). 204 is success; anything else fails as
+// every call does, and the store's text reaches only the log record.
+func (c *Client) SetCertAliasCaseSensitive(ctx context.Context, token secret.Value) error {
+	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
+	if e := c.setCertAliasCaseSensitive(ctx, token); e != nil {
+		return c.failed(ctx, e)
+	}
+	return nil
+}
+
 // failed writes the client's one record for a failed call and returns e. The
 // level is DEBUG for the outcomes a caller expects (not found, a lost
 // check-and-set race, a ciphertext that does not decrypt), ERROR for a protocol error, and WARN for the rest.
@@ -520,6 +549,57 @@ func (c *Client) rotateRoot(ctx context.Context, token secret.Value) *Error {
 	defer clear(body)
 	if status != http.StatusNoContent {
 		return c.statusError(ctx, op, p, status, body)
+	}
+	return nil
+}
+
+// certTunePath is the auth/cert mount's tune, as the errors name it.
+var certTunePath = KVPath{mount: "sys", path: "mounts/auth/cert/tune"}
+
+// certTuneRel is the tune's request path.
+const certTuneRel = "/v1/sys/mounts/auth/cert/tune"
+
+func (c *Client) certAliasCaseSensitive(ctx context.Context, token secret.Value) (bool, *Error) {
+	const op = "cert_tune_read"
+	status, body, e := c.round(ctx, op, certTunePath, http.MethodGet, certTuneRel, &token, nil)
+	if e != nil {
+		return false, e
+	}
+	defer clear(body)
+	if status != http.StatusOK {
+		return false, c.statusError(ctx, op, certTunePath, status, body)
+	}
+	var env struct {
+		Data *struct {
+			CaseSensitiveAlias json.RawMessage `json:"case_sensitive_alias"`
+		} `json:"data"`
+	}
+	if err := decodeJSON(body, &env); err != nil {
+		return false, withStatus(fail(op, certTunePath, ErrProtocol, err), status)
+	}
+	if env.Data == nil {
+		return false, withStatus(fail(op, certTunePath, ErrProtocol, errors.New("the answer carries no data")), status)
+	}
+	switch string(env.Data.CaseSensitiveAlias) {
+	case "":
+		return false, nil
+	case "true":
+		return true, nil
+	case "false":
+		return false, nil
+	}
+	return false, withStatus(fail(op, certTunePath, ErrProtocol, errors.New("case_sensitive_alias is not a boolean")), status)
+}
+
+func (c *Client) setCertAliasCaseSensitive(ctx context.Context, token secret.Value) *Error {
+	const op = "cert_tune_write"
+	status, body, e := c.round(ctx, op, certTunePath, http.MethodPost, certTuneRel, &token, []byte(`{"case_sensitive_alias":true}`))
+	if e != nil {
+		return e
+	}
+	defer clear(body)
+	if status != http.StatusNoContent {
+		return c.statusError(ctx, op, certTunePath, status, body)
 	}
 	return nil
 }
