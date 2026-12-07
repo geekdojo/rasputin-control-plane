@@ -50,7 +50,7 @@ func parseKeycloakVersion(out string) (jvm string, err error) {
 	if want := pinned(KeycloakRelease); kc != want {
 		return "", fmt.Errorf("is not the pinned release: want Keycloak %s (%s), got Keycloak %s", want, KeycloakRelease, kc)
 	}
-	// The build is in the parenthesis ("… 25.0.5+8-LTS"), so match the
+	// The build is in the parenthesis ("… 25.0.5.1+2-LTS"), so match the
 	// whole pinned release, build number included.
 	if want := pinned(JRERelease); !strings.Contains(jvm, want) {
 		return "", fmt.Errorf("is not on the pinned runtime: want JVM %s (%s), got JVM %s", want, JRERelease, jvm)

@@ -94,7 +94,7 @@ if [ -z "$hs_image" ]; then
 fi
 
 kc_version="${kc_release##*:}"                # 26.8.2
-jre_version="${jre_release##*:}"              # 25.0.5+8
+jre_version="${jre_release##*:}"              # 25.0.5.1+2
 jre_repo="${jre_release%:*}"                  # adoptium/temurin25-binaries
 cft_version="${cft_release##*:}"              # 157.0.8103.78
 

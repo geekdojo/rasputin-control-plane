@@ -30,7 +30,10 @@ import (
 // is what the real services do with the rendered input; the functional
 // self-test (selftest_functional_test.go) shows that.
 
-const goodVersion = "Keycloak 26.8.2\nJVM: 25.0.5 (Eclipse Adoptium OpenJDK 64-Bit Server VM 25.0.5+8-LTS)\nOS: Linux 6.8.0 amd64\n"
+// goodVersion is kc.sh --version's output on the pinned JRE: the form measured
+// at 25.0.5+8, with the JVM strings of 25.0.5.1+2 (its release file names
+// JAVA_VERSION 25.0.5.1 and JAVA_RUNTIME_VERSION 25.0.5.1+2-LTS).
+const goodVersion = "Keycloak 26.8.2\nJVM: 25.0.5.1 (Eclipse Adoptium OpenJDK 64-Bit Server VM 25.0.5.1+2-LTS)\nOS: Linux 6.8.0 amd64\n"
 
 // fakeRunner records every call and answers from a table keyed on the
 // command's first two words.
@@ -220,7 +223,7 @@ func TestStart_RefusesAnUnpinnedRelease(t *testing.T) {
 		"keycloak 26.8.1": {strings.Replace(goodVersion, "26.8.2", "26.8.1", 1),
 			"is not the pinned release: want Keycloak 26.8.2 (keycloak/keycloak:26.8.2), got Keycloak 26.8.1"},
 		"jvm 21": {"Keycloak 26.8.2\nJVM: 21.0.9 (Red Hat OpenJDK 21.0.9+10-LTS)\n",
-			"is not on the pinned runtime: want JVM 25.0.5+8"},
+			"is not on the pinned runtime: want JVM 25.0.5.1+2"},
 		"unreadable": {"Error: Could not find or load main class\n", "cannot read the Keycloak and JVM versions"},
 	}
 	for name, tc := range cases {
@@ -663,10 +666,10 @@ func TestReportedPorts(t *testing.T) {
 	}
 }
 
-// parseKeycloakVersion accepts the measured 26.8.2 output on the pinned JRE.
+// parseKeycloakVersion accepts the 26.8.2 output on the pinned JRE.
 func TestParseKeycloakVersion(t *testing.T) {
 	jvm, err := parseKeycloakVersion(goodVersion)
-	if err != nil || jvm != "25.0.5 (Eclipse Adoptium OpenJDK 64-Bit Server VM 25.0.5+8-LTS)" {
+	if err != nil || jvm != "25.0.5.1 (Eclipse Adoptium OpenJDK 64-Bit Server VM 25.0.5.1+2-LTS)" {
 		t.Errorf("the pinned output = %q, %v", jvm, err)
 	}
 }
