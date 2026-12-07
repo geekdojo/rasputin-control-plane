@@ -27,7 +27,7 @@ const transitOpPrefix = "transit_"
 
 // Transit answers an absent key, and a ciphertext that does not decrypt, with
 // a 400 and a message, never a 404 (F-1084-05; measured on the pinned OpenBao
-// 2.7.2). These are the messages that tell them from a malformed call.
+// 2.7.3). These are the messages that tell them from a malformed call.
 var (
 	transitAbsentTexts = []string{
 		"no existing key named",           // keys/<k>/config on an absent key

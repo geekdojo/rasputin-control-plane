@@ -76,7 +76,7 @@ func (s *transitServer) handle(w http.ResponseWriter, r *http.Request) {
 }
 
 // The client's Transit calls: the path, the method and the exact body each
-// sends, and the measured 400 messages of OpenBao 2.7.2 classified as
+// sends, and the measured 400 messages of OpenBao 2.7.3 classified as
 // F-1084-05 has them (ErrNotFound at the config, DELETE and decrypt steps;
 // ErrInvalidCiphertext for a ciphertext that does not decrypt; anything else
 // ErrProtocol). Supports TC-1084-05, whose functional case asserts the same
