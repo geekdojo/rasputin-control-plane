@@ -227,7 +227,7 @@ func (rs realStore) tuneClient(t *testing.T) *secretstore.Client {
 }
 
 // runReal runs the real workflow's step over the real client.
-func runReal(t *testing.T, c *secretstore.Client) (json.RawMessage, error, *logkittest.Recorder) {
+func runReal(t *testing.T, c *secretstore.Client) (json.RawMessage, *logkittest.Recorder, error) {
 	t.Helper()
 	log, rec := logkittest.New()
 	wf, err := Workflow(Deps{Login: c, Tuner: c, Log: log})
@@ -235,7 +235,7 @@ func runReal(t *testing.T, c *secretstore.Client) (json.RawMessage, error, *logk
 		t.Fatal(err)
 	}
 	raw, err := wf.Steps[0].Do(&jobs.StepCtx{Ctx: t.Context(), JobID: "job-fn-1173", Log: func(string, string) {}})
-	return raw, err, rec
+	return raw, rec, err
 }
 
 func changedOf(t *testing.T, raw json.RawMessage) bool {
@@ -319,7 +319,7 @@ func TestTune_AgainstTheRealStore(t *testing.T) {
 	c := rs.tuneClient(t)
 
 	t.Run("TC-1173-17 tune, then a no-op", func(t *testing.T) {
-		raw, err, rec := runReal(t, c)
+		raw, rec, err := runReal(t, c)
 		if err != nil || !changedOf(t, raw) {
 			t.Fatalf("first run = %s, %v; want changed true:\n%s", raw, err, rec.Text())
 		}
@@ -329,7 +329,7 @@ func TestTune_AgainstTheRealStore(t *testing.T) {
 		if n := tuneUpdates(t, rs.s.AuditPath()); n != 1 {
 			t.Fatalf("%d tune updates audited after the first run, want 1", n)
 		}
-		raw, err, rec = runReal(t, c)
+		raw, rec, err = runReal(t, c)
 		if err != nil || changedOf(t, raw) {
 			t.Fatalf("second run = %s, %v; want changed false:\n%s", raw, err, rec.Text())
 		}
@@ -358,7 +358,7 @@ func TestTune_AgainstTheRealStore(t *testing.T) {
 			t.Fatal("after the restart the mount no longer reads case_sensitive_alias=true")
 		}
 		c.CloseIdleConnections()
-		raw, err, rec := runReal(t, c)
+		raw, rec, err := runReal(t, c)
 		if err != nil || changedOf(t, raw) {
 			t.Fatalf("run after the restart = %s, %v; want changed false:\n%s", raw, err, rec.Text())
 		}
@@ -372,7 +372,7 @@ func TestTune_RoleAbsent_AgainstTheRealStore(t *testing.T) {
 	if !ok {
 		return
 	}
-	raw, err, rec := runReal(t, rs.tuneClient(t))
+	raw, rec, err := runReal(t, rs.tuneClient(t))
 	if err == nil || err.Error() != errLoginRefused.Error() || raw != nil {
 		t.Fatalf("run = %s, %v; want the refused sign-in sentence", raw, err)
 	}
