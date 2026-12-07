@@ -21,8 +21,10 @@ package identitytest
 //     geekdojo/geekdojo-brain#966). It equals the hash
 //     geekdojo/geekdojo-brain#959's probe ran.
 //   - JRELinuxX64SHA256 is the sha256 of Adoptium's
-//     OpenJDK25U-jre_x64_linux_hotspot_25.0.5_8.tar.gz, signature-verified in
-//     the same evidence directory: raw/signature-verification-jre-25.0.5+8.txt.
+//     OpenJDK25U-jre_x64_linux_hotspot_25.0.5.1_2.tar.gz, signature-verified in
+//     the same evidence directory: raw/signature-verification-jre-25.0.5.1+2.txt
+//     (958's verify-signatures.sh run with JRE_V=25.0.5.1+2 for the bump
+//     recorded in identity-evidence/rasputin-os-251-jre).
 //   - PostgresImage is addressed by digest, so docker itself verifies the
 //     content it pulls; the digest is Docker Hub's index for tag 18.7
 //     (2026-11-12), the release rasputin-os carries
@@ -54,8 +56,8 @@ const (
 	KeycloakRelease = "keycloak/keycloak:26.8.2"
 	KCDistSHA256    = "dd124787283918bc597628887168333465ee2a811a389e0003569e52be7e487f"
 
-	JRERelease        = "adoptium/temurin25-binaries:25.0.5+8"
-	JRELinuxX64SHA256 = "6fac98f0c8202efc3135a9e9e42aa61963ec42d1c5cbb40caf231e7b14a24ef6"
+	JRERelease        = "adoptium/temurin25-binaries:25.0.5.1+2"
+	JRELinuxX64SHA256 = "2edef9e4f81ec5ee426d023336d4cfbd7b4644e99884e7a73a6a867b70b17acf"
 
 	PostgresMajor = "18"
 	PostgresImage = "postgres:18.7@sha256:9f4fd4aa918f52ae3d6f3b687f1de90d8f867cd4d520021545a9a50c120eae3b"

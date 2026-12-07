@@ -187,8 +187,8 @@ func TestIdentity_ReadyOverMutualTLS(t *testing.T) {
 	}
 	v, _ := logkittest.Attr(started[0], "version")
 	jvm, _ := logkittest.Attr(started[0], "jvm")
-	if v != "26.8.2" || !strings.Contains(jvm, "25.0.5+8") {
-		t.Errorf("started record version %q jvm %q, want 26.8.2 on 25.0.5+8", v, jvm)
+	if v != "26.8.2" || !strings.Contains(jvm, "25.0.5.1+2") {
+		t.Errorf("started record version %q jvm %q, want 26.8.2 on 25.0.5.1+2", v, jvm)
 	}
 }
 

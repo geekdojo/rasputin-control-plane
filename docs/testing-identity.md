@@ -3,7 +3,7 @@
 `api/internal/identitytest` runs the real, pinned identity service for a test package:
 
 - **Keycloak 26.8.2**, from the pinned Maven Central tarball, on the pinned **Temurin JRE
-  25.0.5+8**, built with the production build options (`identity/keycloak-build.conf`) and
+  25.0.5.1+2**, built with the production build options (`identity/keycloak-build.conf`) and
   started the way the product's unit starts it (`kc.sh --config-file=… start --optimized
   --import-realm`, with the unit's `JAVA_OPTS_APPEND`, `JAVA_OPTS_KC_HEAP` and
   `MALLOC_ARENA_MAX`).
@@ -55,7 +55,7 @@ On the CI runner (linux/amd64), by the self-test `selftest_functional_test.go`:
 - With the switch required, a missing Keycloak, JRE, docker or browser fails the required
   `backend` job (the unit test `TestPackage_MissingDependencyFails` covers each case; the job's
   env lines make it live).
-- Keycloak 26.8.2 on Temurin 25.0.5+8 against PostgreSQL 18.7 becomes ready on `/health/ready`
+- Keycloak 26.8.2 on Temurin 25.0.5.1+2 against PostgreSQL 18.7 becomes ready on `/health/ready`
   over mutual TLS with a test CA, and a client with no certificate is refused at TLS
   (`TestIdentity_ReadyOverMutualTLS`). The start record names both versions.
 - A password sign-in with the authorization code flow and PKCE S256 completes through the
