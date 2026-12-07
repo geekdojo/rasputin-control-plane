@@ -176,7 +176,7 @@ func TestWireSecretStore_Selection(t *testing.T) {
 				if w.client == nil || w.store != secretStore(w.client) {
 					t.Errorf("store = %T, want the real client", w.store)
 				}
-				if !slices.Equal(w.registeredNames(), []string{storeAppKeysLeafName, storeClientLeafName, storeProvisionerLeafName, storeServerLeafName}) {
+				if !slices.Equal(w.registeredNames(), []string{storeAppKeysLeafName, storeCertTuneLeafName, storeClientLeafName, storeProvisionerLeafName, storeServerLeafName}) {
 					t.Errorf("registered = %v", w.registeredNames())
 				}
 				if errs := rec.AtLevel(slog.LevelError); len(errs) != 0 {
@@ -246,9 +246,9 @@ func TestStoreStartupSweep(t *testing.T) {
 	if !slices.Equal(run.got(), restartPair) {
 		t.Errorf("run calls = %v, want %v", run.got(), restartPair)
 	}
-	if !slices.Equal(rep.Renewed, []string{storeProvisionerLeafName, storeServerLeafName, storeClientLeafName, storeAppKeysLeafName}) ||
-		!slices.Equal(rep.Reloaded, []string{storeServerLeafName, storeClientLeafName, storeAppKeysLeafName}) || len(rep.Failed) != 0 {
-		t.Errorf("report = %+v, want all four minted, and the server, client and key leaves reloaded once", rep)
+	if !slices.Equal(rep.Renewed, []string{storeProvisionerLeafName, storeServerLeafName, storeClientLeafName, storeAppKeysLeafName, storeCertTuneLeafName}) ||
+		!slices.Equal(rep.Reloaded, []string{storeServerLeafName, storeClientLeafName, storeAppKeysLeafName, storeCertTuneLeafName}) || len(rep.Failed) != 0 {
+		t.Errorf("report = %+v, want all five minted, and the server, client, key and tune leaves reloaded once", rep)
 	}
 
 	// TC-758-19: the leaves' content.
@@ -368,9 +368,9 @@ func TestLeafSweepJob_RenewsTheStoreLeaves(t *testing.T) {
 
 	clock.advance(310 * 24 * time.Hour) // 55 days left of a 365-day leaf: inside the 60-day window
 	rep := sweep()
-	want := []string{"api-https", storeProvisionerLeafName, storeServerLeafName, storeClientLeafName, storeAppKeysLeafName}
-	if !slices.Equal(rep.Renewed, want) || !slices.Equal(rep.Reloaded, []string{storeServerLeafName, storeClientLeafName, storeAppKeysLeafName}) || rep.Checked != 5 {
-		t.Errorf("report = %+v, want renewed %v and the three store reloads", rep, want)
+	want := []string{"api-https", storeProvisionerLeafName, storeServerLeafName, storeClientLeafName, storeAppKeysLeafName, storeCertTuneLeafName}
+	if !slices.Equal(rep.Renewed, want) || !slices.Equal(rep.Reloaded, []string{storeServerLeafName, storeClientLeafName, storeAppKeysLeafName, storeCertTuneLeafName}) || rep.Checked != 6 {
+		t.Errorf("report = %+v, want renewed %v and the four store reloads", rep, want)
 	}
 	after := serials(t, dataDir)
 	for name, s := range before {

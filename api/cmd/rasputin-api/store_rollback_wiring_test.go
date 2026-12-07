@@ -23,12 +23,15 @@ import (
 )
 
 // fakeRollbackRunner records the workflows registered and the jobs
-// submitted; submitErr fails every Submit.
+// submitted; submitErr fails every Submit, and failKind fails only that
+// kind's. workflows holds each registered workflow by kind.
 type fakeRollbackRunner struct {
 	mu         sync.Mutex
 	registered []string
+	workflows  map[string]jobs.Workflow
 	submitted  []string
 	submitErr  error
+	failKind   string
 	done       chan struct{}
 }
 
@@ -40,6 +43,10 @@ func (r *fakeRollbackRunner) Register(w jobs.Workflow) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.registered = append(r.registered, w.Kind)
+	if r.workflows == nil {
+		r.workflows = map[string]jobs.Workflow{}
+	}
+	r.workflows[w.Kind] = w
 }
 
 func (r *fakeRollbackRunner) Submit(_ context.Context, kind string, _ any, createdBy string) (*jobs.Job, error) {
@@ -48,6 +55,9 @@ func (r *fakeRollbackRunner) Submit(_ context.Context, kind string, _ any, creat
 	defer r.mu.Unlock()
 	if r.submitErr != nil {
 		return nil, r.submitErr
+	}
+	if r.failKind == kind {
+		return nil, errors.New("the runner refused " + kind)
 	}
 	r.submitted = append(r.submitted, kind+" by "+createdBy)
 	return &jobs.Job{ID: "j1", Kind: kind}, nil

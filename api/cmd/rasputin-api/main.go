@@ -621,7 +621,11 @@ func main() {
 		os.Exit(1)
 	}
 	logger.InfoContext(ctx, "identity service wired", "mode", identityW.mode)
-	startLeafSweep(ctx, storeW.sweeper, logger, "secretstore")
+	// The store sweep's one report is the cert-mount tune leaf's usable fact
+	// (geekdojo/geekdojo-brain#1173): read in its own goroutine, so start
+	// never waits on the mint.
+	storeSweepReport := startLeafSweep(ctx, storeW.sweeper, logger, "secretstore")
+	go watchCertTuneLeaf(ctx, storeSweepReport, storeW.tune, logger)
 	startLeafSweep(ctx, identitySweeper, logger, "identity")
 	logger.InfoContext(ctx, "secret store wired", "mode", storeW.mode)
 	// The store's readiness (geekdojo/geekdojo-brain#760): with a backend
@@ -1447,6 +1451,14 @@ func main() {
 		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: secret store rollback", "err", err.Error())
 		os.Exit(1)
 	}
+	// The store's cert-mount tune (geekdojo/geekdojo-brain#1173): its job,
+	// and the store's first-ready check that the coordinator below runs: the
+	// reference check first, then the tune gate's store-ready fact.
+	storeReadyCheck, err := aliasTuneWiring(storeW, runner, rollback.check, logger)
+	if err != nil {
+		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: secret store cert tune", "err", err.Error())
+		os.Exit(1)
+	}
 	// The store's roll-forward (geekdojo/geekdojo-brain#1132): its job, and
 	// the store's one first-ready coordinator, which submits the migration
 	// or the reference check above, and orders the check after the
@@ -1466,7 +1478,7 @@ func main() {
 		mode: storeW.mode, hold: migrateHold, files: migrateFiles, provision: provisionSeen, inventory: appsStore,
 		repo: migrateRepo, control: storeMigrateControl, lock: sealRot.captureLock(), marker: storeMarker,
 		settings: setupStore, records: migrateRecords, run: execrun.CombinedOutput, bootID: fileBootID(procBootIDPath),
-		monitor: readiness.monitor, runner: runner, check: rollback.check, log: logger,
+		monitor: readiness.monitor, runner: runner, check: storeReadyCheck, log: logger,
 	})
 	if err != nil {
 		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: secret store migration", "err", err.Error())
