@@ -332,7 +332,7 @@ var firstBootSHA256 = map[string]string{
 }
 
 // TC-1084-30: every first-boot policy is byte-equal to origin/main 0ba301f7,
-// and the new constants hold their stated values. Names is exactly the six
+// and the new constants hold their stated values. Names is exactly the shipped
 // policies (TestNamesAndText); the pack script's test checks both new files
 // arrive (scripts/test-pack-store-policy.sh).
 func TestFirstBootPolicies_Unchanged(t *testing.T) {

@@ -6,7 +6,9 @@
 // openbao-policy/<name>.hcl. rasputin-os installs those files on the image.
 // The store's self-init loads the first-boot policies, rasputin-author among
 // them, through a `file` source; the store provisioner writes rasputin-app-keys
-// from its file, logged in as rasputin-author (geekdojo/geekdojo-brain#1084).
+// (geekdojo/geekdojo-brain#1084) and rasputin-app-cert-tune
+// (geekdojo/geekdojo-brain#1173) from their files, logged in as
+// rasputin-author.
 // Either way the text the store enforces is the text these tests check.
 // rasputin-os's drift check compares the tarball's copy with this directory at
 // the release tag.
@@ -53,6 +55,14 @@ const (
 	AppKeysPolicy = "rasputin-app-keys"
 	// AppKeysMount is the Transit mount the app keys live in.
 	AppKeysMount = "rasputin-app-keys"
+	// CertTunePolicy is the api's cert-mount tune identity's policy
+	// (geekdojo/geekdojo-brain#1173): it may only set case_sensitive_alias to
+	// true on the auth/cert mount.
+	CertTunePolicy = "rasputin-app-cert-tune"
+	// CertTuneRole is the cert role of the same name, which admits only the
+	// api's tune leaf (CommonName rasputin-app-cert-tune) and binds only
+	// CertTunePolicy.
+	CertTuneRole = "rasputin-app-cert-tune"
 )
 
 const ext = ".hcl"

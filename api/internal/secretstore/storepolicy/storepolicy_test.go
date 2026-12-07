@@ -105,7 +105,13 @@ func (p *parser) expect(want string) error {
 	return nil
 }
 
-// list reads [ "a", "b" ]; an empty list is a non-nil empty slice.
+// boolItem prefixes a list item that is a bare HCL boolean (true or false),
+// so it never compares equal to the quoted string of the same word: the store
+// matches a JSON true only against the boolean (geekdojo/geekdojo-brain#1173).
+const boolItem = "bool:"
+
+// list reads [ "a", "b" ] and the bare booleans true and false; an empty list
+// is a non-nil empty slice.
 func (p *parser) list() ([]string, error) {
 	if err := p.expect("["); err != nil {
 		return nil, err
@@ -119,10 +125,15 @@ func (p *parser) list() ([]string, error) {
 		if !t.str && t.text == "]" {
 			return out, nil
 		}
-		if !t.str {
-			return nil, fmt.Errorf("a list item %q that is not a quoted string", t.text)
+		switch {
+		case t.str:
+			out = append(out, t.text)
+		case t.text == "true" || t.text == "false":
+			// A bare HCL boolean, kept apart from the string "true".
+			out = append(out, boolItem+t.text)
+		default:
+			return nil, fmt.Errorf("a list item %q that is neither a quoted string nor a boolean", t.text)
 		}
-		out = append(out, t.text)
 		t, ok = p.next()
 		if !ok {
 			return nil, fmt.Errorf("an unterminated list")
@@ -291,11 +302,11 @@ func checkAPI(text []byte) error {
 	return nil
 }
 
-// TC-804-01, TC-805-01, TC-1084-30: Names is exactly the six policies, Text
+// TC-804-01, TC-805-01, TC-1084-30, TC-1173-12: Names is exactly the seven policies, Text
 // returns the embedded bytes (the files in this directory, byte for byte), and
 // an unknown name is refused with a message naming it.
 func TestNamesAndText(t *testing.T) {
-	want := []string{APIPolicy, AppKeysPolicy, AuthorPolicy, BindablePolicy, ProvisionerPolicy, SealRotatePolicy}
+	want := []string{APIPolicy, CertTunePolicy, AppKeysPolicy, AuthorPolicy, BindablePolicy, ProvisionerPolicy, SealRotatePolicy}
 	if got := Names(); !reflect.DeepEqual(got, want) {
 		t.Errorf("Names() = %v, want exactly %v", got, want)
 	}
