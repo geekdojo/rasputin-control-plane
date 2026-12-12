@@ -256,7 +256,7 @@ function MetricsTab({
     return (
       <Hint>
         Metrics &amp; logs are off, so there&apos;s no recorded history to chart. Turn them on in
-        Settings to start recording this node.
+        Settings → Cluster to start recording this node.
       </Hint>
     );
   }

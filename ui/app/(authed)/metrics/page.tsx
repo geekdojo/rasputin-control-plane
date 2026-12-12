@@ -21,6 +21,7 @@ import {
   openInventoryWS,
 } from '../../../lib/api';
 import { ConfirmModal } from '../../../components/ConfirmModal';
+import { settingsHref } from '../../../components/settings/routes';
 import type { Node, ObsSeries, ObsStatus } from '../../../lib/types';
 import {
   Btn,
@@ -443,7 +444,7 @@ function RangeSelector({ value, onChange }: { value: RangeKey; onChange: (r: Ran
 // appliance with no shell, so the advice was unfollowable and the feature
 // unreachable. It's a button now (POST /api/obs/enable).
 //
-// Settings → Metrics & Logs remains the canonical home; this is the CTA at
+// Settings → Cluster → Metrics & Logs remains the canonical home; this is the CTA at
 // the point of discovery, because /metrics is where an operator finds out
 // they don't have metrics.
 function DisabledPanel({ onEnabled }: { onEnabled: (s: ObsStatus, jobId: string) => void }) {
@@ -480,7 +481,7 @@ function DisabledPanel({ onEnabled }: { onEnabled: (s: ObsStatus, jobId: string)
         <Btn onClick={() => setConfirming(true)} disabled={busy}>
           {busy ? 'TURNING ON…' : 'TURN ON'}
         </Btn>
-        <a href="/settings" style={{ color: DIM, fontFamily: MONO, fontSize: 10, letterSpacing: '0.08em' }}>
+        <a href={settingsHref('cluster', 'metrics-and-logs')} style={{ color: DIM, fontFamily: MONO, fontSize: 10, letterSpacing: '0.08em' }}>
           MANAGE IN SETTINGS →
         </a>
       </div>

@@ -145,7 +145,7 @@ export default function MeshLayout({ children }: { children: React.ReactNode }) 
           </Hint>
         </div>
       )}
-      <PageTabs tabs={TABS} />
+      <PageTabs label="Mesh" tabs={TABS} />
       <div style={{ flex: 1, overflowY: 'auto', padding: '16px 20px' }}>
         <MeshStateContext.Provider value={ctxValue}>{children}</MeshStateContext.Provider>
       </div>

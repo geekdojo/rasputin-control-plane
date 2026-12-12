@@ -124,7 +124,7 @@ export function LogsTab({ node, range, obsEnabled, grafanaHref }: LogsTabProps) 
   if (!obsEnabled) {
     return (
       <Hint>
-        Metrics &amp; logs are off, so logs aren&apos;t being collected. Turn them on in Settings.
+        Metrics &amp; logs are off, so logs aren&apos;t being collected. Turn them on in Settings → Cluster.
       </Hint>
     );
   }

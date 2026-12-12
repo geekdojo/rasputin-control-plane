@@ -5,10 +5,11 @@ import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { completeSetup, getJob, getSetupState, setDeploymentMode, setInstallName, setupEnrollSelf } from '../../../lib/api';
 import type { DeploymentMode, SetupState, SetupStep } from '../../../lib/types';
-import { Badge, Btn, DIM, FG, HAIR, Input, PageBody, PageHeader, PageShell, PANEL } from '../../../components/kit';
+import { Badge, Btn, DIM, FG, HAIR, PageBody, PageHeader, PageShell, PANEL } from '../../../components/kit';
 import { ACCENT, MONO } from '../../../components/ui-theme';
 import { DeploymentModePicker } from '../../../components/DeploymentModePicker';
 import { ConsoleRootPassword } from '../../../components/ConsoleRootPassword';
+import { InstallNameForm } from '../../../components/InstallNameForm';
 
 export default function SetupPage() {
   const router = useRouter();
@@ -249,7 +250,7 @@ function StepBody({
         </Hint>
       );
     case 'install_name':
-      return <InstallNameForm state={state} busy={busy} onSave={onSaveName} />;
+      return <InstallNameForm installName={state.installName} busy={busy === 'install_name'} onSave={onSaveName} />;
     case 'deployment_mode':
       return <DeploymentModeStep state={state} busy={busy} onSetMode={onSetMode} />;
     case 'console_root':
@@ -289,47 +290,6 @@ function StepBody({
     default:
       return null;
   }
-}
-
-function InstallNameForm({
-  state,
-  busy,
-  onSave,
-}: {
-  state: SetupState;
-  busy: string | null;
-  onSave: (name: string) => void;
-}) {
-  // Follows state.installName when the server value changes, but keeps whatever
-  // the operator has typed in between. Adjusted during render rather than from
-  // an effect — see React's "a prop changed and state must follow it"; from an
-  // effect this was a synchronous setState on entry (set-state-in-effect).
-  const [name, setName] = useState(state.installName);
-  const [appliedName, setAppliedName] = useState(state.installName);
-  if (appliedName !== state.installName) {
-    setAppliedName(state.installName);
-    setName(state.installName);
-  }
-
-  function submit(e: React.FormEvent) {
-    e.preventDefault();
-    onSave(name);
-  }
-
-  return (
-    <form onSubmit={submit} style={{ display: 'flex', gap: 8 }}>
-      <Input
-        placeholder="rasputin-home"
-        value={name}
-        onChange={(e) => setName(e.target.value)}
-        disabled={busy === 'install_name'}
-        style={{ flex: 1, maxWidth: 280 }}
-      />
-      <Btn type="submit" variant="primary" disabled={busy === 'install_name' || !name.trim()}>
-        {busy === 'install_name' ? 'SAVING…' : 'SAVE'}
-      </Btn>
-    </form>
-  );
 }
 
 function DeploymentModeStep({

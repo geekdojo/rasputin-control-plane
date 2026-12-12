@@ -305,7 +305,7 @@ export function AddNodeWizard({
           ) : prefilled && operatorKey !== null && sshCheck.key === operatorKey.key ? (
             <Hint style={{ marginBottom: 16 }}>
               Your saved operator key — edit to use a different key for this node only, or change the
-              saved key under <Tok>Settings</Tok> (it applies to nodes added from then on).
+              saved key under <Tok>Settings → Node access</Tok> (it applies to nodes added from then on).
             </Hint>
           ) : (
             <Hint style={{ marginBottom: 16 }}>

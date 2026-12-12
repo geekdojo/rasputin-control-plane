@@ -99,7 +99,7 @@ export default function FirewallLayout({ children }: { children: React.ReactNode
           {err}
         </div>
       )}
-      <PageTabs tabs={TABS} />
+      <PageTabs label="Firewall" tabs={TABS} />
       <div style={{ flex: 1, overflowY: 'auto', padding: '16px 20px' }}>
         <FirewallStateContext.Provider value={ctxValue}>{children}</FirewallStateContext.Provider>
       </div>
