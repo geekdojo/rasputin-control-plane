@@ -127,10 +127,12 @@ func (r *accountsRig) unlockEventDrained(t *testing.T, id string) {
 // pass has delivered everything before it, so the frame read is the
 // action's own.
 func (r *accountsRig) tc1020Live(t *testing.T) {
-	// A REGISTER at the home door.
+	// A REGISTER at the home door, from a home-network address: loopback
+	// below the door rig's tailnet range (doorTailnet, 127.0.0.64/26), whose
+	// addresses the door refuses a sign-up (NetworkFacts.AdmitsRegistration).
 	r.settle(t)
 	ws := r.accountsSocket(t)
-	g := r.client(t, "127.0.0.70")
+	g := r.client(t, "127.0.0.50")
 	a := g.follow(r.homeAuth(baselineConsole, map[string]string{"prompt": "create"}))
 	if a.pageID() != "login-register" {
 		t.Fatalf("prompt=create opened %q (%d), want login-register", a.pageID(), a.status)
