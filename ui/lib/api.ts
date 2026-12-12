@@ -109,13 +109,13 @@ export function isNotFound(e: unknown): boolean {
 // and a 401 is reported to lib/session-end.ts, so a signed-in page whose
 // session the api ended goes to /login (geekdojo/geekdojo-brain#1005). Off a
 // page (the node lib tests) there is no window to tell and no page to leave.
-async function apiFetch(input: string, init?: RequestInit): Promise<Response> {
+export async function apiFetch(input: string, init?: RequestInit): Promise<Response> {
   const res = await fetch(`${BASE}${input}`, { credentials: 'include', ...init });
   if (typeof window !== 'undefined') reportStatus(res.status, window);
   return res;
 }
 
-async function jsonFetch<T>(input: string, init?: RequestInit): Promise<T> {
+export async function jsonFetch<T>(input: string, init?: RequestInit): Promise<T> {
   const res = await apiFetch(input, init);
   if (!res.ok) {
     const sentence = await readErrorSentence(res);
@@ -1384,7 +1384,7 @@ export function setBackupSchedule(req: BackupScheduleRequest): Promise<BackupSch
 // state, so any events missed while the socket was down (a reconnect gap, a
 // laptop sleep, a proxy idle-timeout) are caught up instead of leaving the UI
 // stale until the next event.
-function openWS<T>(path: string, onEvent: (ev: T) => void, onOpen?: () => void): () => void {
+export function openWS<T>(path: string, onEvent: (ev: T) => void, onOpen?: () => void): () => void {
   let ws: WebSocket | null = null;
   let closed = false;
   let backoff = 1000;

@@ -9,6 +9,7 @@ import type { PageTab } from '../kit';
 
 export const SECTION = {
   appearance: 'appearance',
+  people: 'people',
   name: 'name',
   deploymentMode: 'deployment-mode',
   networkDNS: 'network-dns',
@@ -20,6 +21,7 @@ export const SECTION = {
 
 const TABS = {
   profile: { label: 'PROFILE', href: '/settings', anchors: [SECTION.appearance] },
+  accounts: { label: 'ACCOUNTS', href: '/settings/accounts', anchors: [SECTION.people] },
   cluster: {
     label: 'CLUSTER',
     href: '/settings/cluster',

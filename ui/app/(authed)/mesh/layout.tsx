@@ -14,6 +14,7 @@ import {
   PageHeader,
   PageShell,
   PageTabs,
+  StatusStrip,
   Tok,
   type PageTab,
 } from '../../../components/kit';
@@ -92,26 +93,13 @@ export default function MeshLayout({ children }: { children: React.ReactNode }) 
         }
       />
       {env && (
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: 14,
-            flexWrap: 'wrap',
-            padding: '8px 20px',
-            borderBottom: `1px solid ${HAIR}`,
-            flexShrink: 0,
-            color: DIM,
-            fontSize: 9,
-            fontFamily: MONO,
-          }}
-        >
+        <StatusStrip>
           <span>
             login server: <Tok>{env.loginServer}</Tok> · user: <Tok>{env.defaultUser}</Tok> · backend:{' '}
             <Tok>{env.backend}</Tok>
           </span>
           {err && <span style={{ color: '#f87171', fontSize: 10 }}>{err}</span>}
-        </div>
+        </StatusStrip>
       )}
       {env?.backend === 'mock' && (
         <div

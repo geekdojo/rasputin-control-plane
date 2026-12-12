@@ -1,0 +1,161 @@
+// The Accounts page's client (geekdojo/geekdojo-brain#1020, ui.md §2.1-2.2).
+// The reads are GET /api/accounts, /api/accounts/status, /api/accounts/waiting
+// and /api/accounts/groups, and /ws/accounts says when to read them again.
+// Every change goes to POST /api/accounts/jobs (one change, or a batch of
+// changes that take no value) or to the reset-password route. A change answers
+// a Job (202), a fresh sign-in to go to (200 {next}), or a consequence
+// sentence to confirm (409 confirm_needed, with the state token the confirmed
+// request carries back). Every request names a person by their opaque id
+// only, never a name or an email.
+
+import { apiFetch, ApiError, jsonFetch, openWS } from './api';
+
+/** A recovery-codes credential's remaining and total count. */
+export interface Codes {
+  remaining: number;
+  total: number;
+}
+
+/** What a designation gives once the person's setup finishes. */
+export interface DesignatedRole {
+  role?: string;
+  appAccess?: string;
+  network?: string;
+}
+
+/** One account, as GET /api/accounts returns it (accounts.PersonRow). */
+export interface PersonRow {
+  id: string;
+  username: string;
+  displayName: string;
+  email: string;
+  emailConfirmed: boolean;
+  enabled: boolean;
+  /** The one console role, or "". */
+  role: string;
+  /** "user", "admin" or "". */
+  appAccess: string;
+  groupIds: string[] | null;
+  waiting: boolean;
+  designated: DesignatedRole | null;
+  locked: boolean;
+  /** password, passkey, otp, recovery_codes. */
+  signIn: string[] | null;
+  codes: Codes | null;
+  codesLow: boolean;
+  /**
+   * The newest stored sign-in, unix milliseconds. 0 means none is stored:
+   * either the person never signed in, or their last sign-in is older than the
+   * 30 days the identity service keeps sign-in events (F-1020-16).
+   */
+  lastSignIn: number;
+}
+
+/** One sign-in door in the status strip. */
+export interface AccountsDoor {
+  name: 'home' | 'app' | string;
+  host: string;
+  /** up, down or unknown. */
+  state: string;
+}
+
+/** GET /api/accounts/status. */
+export interface AccountsStatus {
+  /** The identity service's state (ready, starting, …) or unknown. */
+  identity: string;
+  doors: AccountsDoor[];
+  /** The installed apps that sign a person in only with a confirmed email (C12). */
+  emailApps: string[];
+}
+
+/** A group, as GIVE ACCESS offers it. */
+export interface Group {
+  id: string;
+  name: string;
+}
+
+export async function listPeople(): Promise<PersonRow[]> {
+  return (await jsonFetch<{ people: PersonRow[] | null }>('/api/accounts')).people ?? [];
+}
+
+export function getAccountsStatus(): Promise<AccountsStatus> {
+  return jsonFetch<AccountsStatus>('/api/accounts/status');
+}
+
+export async function getWaitingCount(): Promise<number> {
+  return (await jsonFetch<{ waiting: number }>('/api/accounts/waiting')).waiting;
+}
+
+export async function listGroups(): Promise<Group[]> {
+  return (await jsonFetch<{ groups: Group[] | null }>('/api/accounts/groups')).groups ?? [];
+}
+
+/**
+ * Opens /ws/accounts. onChange fires on each accounts.changed frame, onOpen on
+ * every (re)connect. Returns a close function.
+ */
+export function openAccountsWS(onChange: () => void, onOpen: () => void): () => void {
+  return openWS<{ type?: string }>(
+    '/ws/accounts',
+    (frame) => {
+      if (frame?.type === 'accounts.changed') onChange();
+    },
+    onOpen,
+  );
+}
+
+/** One change of a batch: a kind that takes no value, and its spec. */
+export interface Change {
+  kind: string;
+  spec: Record<string, unknown>;
+}
+
+/** What a change request answered. */
+export type ChangeAnswer =
+  | { type: 'jobs'; jobs: string[] }
+  | { type: 'next'; next: string }
+  | { type: 'confirm'; sentence: string; stateToken: string };
+
+async function post(path: string, body: Record<string, unknown>): Promise<ChangeAnswer> {
+  const res = await apiFetch(path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  let b: Record<string, unknown> = {};
+  try {
+    const parsed = await res.json();
+    if (parsed && typeof parsed === 'object') b = parsed as Record<string, unknown>;
+  } catch {
+    // no JSON body: the status decides below
+  }
+  const sentence = typeof b.error === 'string' && b.error ? b.error : undefined;
+  if (res.status === 409 && b.code === 'confirm_needed' && typeof b.stateToken === 'string' && sentence) {
+    return { type: 'confirm', sentence, stateToken: b.stateToken };
+  }
+  if (!res.ok) {
+    throw new ApiError(`${path} → ${res.status}${sentence ? `: ${sentence}` : ''}`, res.status, sentence);
+  }
+  if (typeof b.next === 'string') return { type: 'next', next: b.next };
+  if (typeof b.job === 'string') return { type: 'jobs', jobs: [b.job] };
+  if (Array.isArray(b.jobs)) return { type: 'jobs', jobs: b.jobs.filter((j): j is string => typeof j === 'string') };
+  throw new ApiError(`${path} → ${res.status}: no job in the answer`, res.status);
+}
+
+/** One account change, optionally with its value and a confirmed state token. */
+export function requestChange(change: Change & { value?: string }, stateToken?: string): Promise<ChangeAnswer> {
+  return post('/api/accounts/jobs', { ...change, ...(stateToken ? { stateToken } : {}) });
+}
+
+/** A batch of changes that take no value: one Job each, or one fresh sign-in for all. */
+export function requestChanges(changes: Change[], stateToken?: string): Promise<ChangeAnswer> {
+  return post('/api/accounts/jobs', { changes, ...(stateToken ? { stateToken } : {}) });
+}
+
+/** RESET PASSWORD: the temporary password travels only in the body. */
+export function resetPassword(id: string, password: string, stateToken?: string): Promise<ChangeAnswer> {
+  return post(`/api/accounts/${encodeURIComponent(id)}/reset-password`, {
+    password,
+    ...(stateToken ? { stateToken } : {}),
+  });
+}
