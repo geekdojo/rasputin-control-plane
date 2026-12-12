@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/geekdojo/rasputin-control-plane/api/internal/authz"
 	"github.com/geekdojo/rasputin-control-plane/secret"
 )
 
@@ -45,6 +46,10 @@ type meView struct {
 	Name         string   `json:"name"`
 	Roles        []string `json:"roles"`
 	Capabilities []string `json:"capabilities"`
+	// Role is the most privileged console role the session holds
+	// (authz.TopRole), null when it holds none: the console's role badge
+	// (geekdojo/geekdojo-brain#1022). The key is always present.
+	Role *string `json:"role"`
 	// PreUpdate is set only for a pre-update session
 	// (geekdojo/geekdojo-brain#1005): the console then prompts for the
 	// first password while NeedsPassword holds.
@@ -58,6 +63,10 @@ type preUpdateView struct {
 
 func viewOf(p Principal) meView {
 	v := meView{Sub: p.Sub, Name: p.Name, Roles: nonNil(p.Roles), Capabilities: p.Capabilities().List()}
+	if r, ok := authz.TopRole(p.Roles); ok {
+		role := string(r)
+		v.Role = &role
+	}
 	if p.Session.PreUpdate {
 		v.PreUpdate = &preUpdateView{NeedsPassword: p.Session.NeedsPassword}
 	}

@@ -27,13 +27,15 @@ type RoleReader interface {
 // the account is gone, the sessions are ended instead (ERR-CLOSED). It is
 // an events.AdminSink on the sign-in history drain.
 type RoleChangeSink struct {
-	sessions *ConsoleSessions
+	sessions RoleSessions
 	roles    RoleReader
 	log      *slog.Logger
 }
 
-// NewRoleChangeSink is the sink over sessions, reading roles through roles.
-func NewRoleChangeSink(sessions *ConsoleSessions, roles RoleReader, log *slog.Logger) (*RoleChangeSink, error) {
+// NewRoleChangeSink is the sink over sessions (*ConsoleSessions, or
+// *WatchedSessions so the change reaches /ws/me), reading roles through
+// roles.
+func NewRoleChangeSink(sessions RoleSessions, roles RoleReader, log *slog.Logger) (*RoleChangeSink, error) {
 	if sessions == nil || roles == nil || log == nil {
 		return nil, errNilDep("NewRoleChangeSink")
 	}

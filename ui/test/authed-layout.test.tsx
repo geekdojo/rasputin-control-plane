@@ -1,5 +1,6 @@
 // The DOM must exist before react-dom loads: keep this import first.
 import { button, click, json, render, stubFetch, type Route } from './dom';
+import { ADMIN_CAPS } from './me-fixtures';
 import assert from 'node:assert/strict';
 import { afterEach, describe, test } from 'node:test';
 import type { ReactNode } from 'react';
@@ -20,7 +21,7 @@ afterEach(async () => {
   while (cleanups.length) await cleanups.pop()?.();
 });
 
-const ME = { sub: 's', name: 'b-1', roles: ['admin'], capabilities: [] };
+const ME = { sub: 's', name: 'b-1', roles: ['admin'], capabilities: ADMIN_CAPS, role: 'admin' };
 
 /** Records router.replace instead of navigating. */
 function fakeRouter(): { router: AppRouterInstance; replaced: string[] } {
