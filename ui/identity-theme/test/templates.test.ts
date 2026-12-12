@@ -62,6 +62,18 @@ test('TC-988-46: select-authenticator.ftl keeps the form contract and reads our 
   }
 });
 
+// TC-219-12 (geekdojo/geekdojo-brain#219): the add-passkey page says a passkey
+// is an add-on, inside the passkey block and above the NAME label.
+test('TC-219-12: webauthn-register.ftl reads rasputinPasskeyAddOn inside #rasputin-passkey, before NAME', () => {
+  const s = read(path.join(SRC, 'webauthn-register.ftl')).replace(/<#--[\s\S]*?-->/g, '');
+  const block = s.indexOf('<div id="rasputin-passkey"');
+  const addOn = s.indexOf('${msg("rasputinPasskeyAddOn")}');
+  const name = s.indexOf('${msg("rasputinPasskeyName")}');
+  assert.ok(block >= 0 && addOn >= 0 && name >= 0, `block ${block}, add-on ${addOn}, name ${name}`);
+  assert.ok(block < addOn && addOn < name, 'the add-on sentence sits inside the passkey block, before NAME');
+  assert.equal(s.indexOf('${msg("rasputinPasskeyAddOn")}', addOn + 1), -1, 'read once');
+});
+
 test('TC-988-46: template-variables.json lists the chooser fields, and dropping one fails', () => {
   for (const f of ['authenticationSelections', 'authenticationSelections.authExecId', 'authenticationSelections.displayName',
     'authenticationSelections.helpText', 'authenticationSelections.iconCssClass']) {
