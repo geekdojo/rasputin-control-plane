@@ -5,7 +5,8 @@
   Changed for Rasputin (geekdojo/geekdojo-brain#988): the inline module moved to js/rasputin-
   webauthn.js, which reads Keycloak's arguments from data attributes; THIS DEVICE, PHONE OR
   TABLET and SECURITY KEY choose the authenticator, and an in-page NAME field replaces
-  window.prompt.
+  window.prompt. geekdojo/geekdojo-brain#219: a sentence above NAME says a passkey is an add-on to
+  the password.
 -->
 <#import "template.ftl" as layout>
 <#import "password-commons.ftl" as passwordCommons>
@@ -44,6 +45,7 @@
              data-exclude-credential-ids="${excludeCredentialIds}"
              data-init-label="${msg("webauthn-registration-init-label")}"
              data-errmsg="${msg("webauthn-unsupported-browser-text")}">
+            <p class="rasp-hint">${msg("rasputinPasskeyAddOn")}</p>
             <div class="${properties.kcFormGroupClass!}">
                 <label for="rasputin-passkey-name" class="${properties.kcLabelClass!}">${msg("rasputinPasskeyName")}</label>
                 <input type="text" id="rasputin-passkey-name" class="${properties.kcInputClass!}" autocomplete="off"

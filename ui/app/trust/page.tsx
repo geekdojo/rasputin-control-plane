@@ -15,12 +15,16 @@ import { useEffect, useState, useSyncExternalStore } from 'react';
 import { CopyButton, DIM, FG, HAIR, Hint, PANEL, SectionLabel } from '../../components/kit';
 import { ACCENT, accentA, MONO } from '../../components/ui-theme';
 import { QrSvg } from '../../components/QrSvg';
+import { isIPLiteral } from '../../lib/repair';
+import { chromiumPolicyCommand } from '../../lib/trust-commands';
 
 // Module-scope so their identities are stable — useSyncExternalStore resubscribes
 // if the subscribe function changes.
 const subscribeNever = () => () => {};
 const getHostSnapshot = () => window.location.hostname || 'rasputin.local';
 const getHostServerSnapshot = () => 'rasputin.local';
+const getSearchSnapshot = () => window.location.search;
+const getSearchServerSnapshot = () => '';
 
 export default function TrustPage() {
   // Fallback for the static prerender; replaced with the real hostname
@@ -32,6 +36,11 @@ export default function TrustPage() {
   // version set it from an effect, which is a synchronous setState on effect
   // entry (react-hooks/set-state-in-effect).
   const host = useSyncExternalStore(subscribeNever, getHostSnapshot, getHostServerSnapshot);
+  // An invite's QR opens /trust?next=signup (ui.md). Read the same way as the
+  // host, and passed on only when it is exactly next=signup: an allow-list, so
+  // nothing else in the query is ever echoed into a link (SEC-INPUT).
+  const search = useSyncExternalStore(subscribeNever, getSearchSnapshot, getSearchServerSnapshot);
+  const signup = search === '?next=signup';
   // The cluster's mDNS name, from the unauthenticated setup-state endpoint. It
   // feeds the REACH THIS SYSTEM block; best-effort, so it degrades to just the
   // reached host if the call fails.
@@ -47,7 +56,11 @@ export default function TrustPage() {
   }, []);
 
   const caURL = `http://${host}/mesh-ca.pem`;
-  const secureHome = `https://${host}/login`;
+  // Sign-in works only on the cluster's name (the passkey's RP ID), so CONTINUE
+  // SECURELY goes there when the name is known, and to /login rather than /,
+  // because / drops the query on its way to /login.
+  const secureHome = `https://${clusterHostname || host}/login${signup ? '?next=signup' : ''}`;
+  const byAddress = isIPLiteral(host) && clusterHostname !== '';
   // "Reach this system" address. The QR encodes the cluster's .local name — the
   // identity that works end-to-end (CA install AND the later passkey, whose RP ID
   // is <cluster>.local). A same-segment phone resolves it over mDNS, and off-
@@ -63,6 +76,7 @@ export default function TrustPage() {
   // system one, so the two commands above leave it warning. Self-contained on
   // purpose (re-downloads the certificate to a distribution-neutral path) so
   // it works on any distribution and doesn't depend on which command ran first.
+  const chromiumCmd = chromiumPolicyCommand(caURL);
   const firefoxCmd = `curl -fsS ${caURL} -o rasputin-mesh-ca.pem && sudo install -Dm644 rasputin-mesh-ca.pem /usr/local/share/rasputin/mesh-ca.pem && sudo mkdir -p /etc/firefox/policies && printf '{"policies":{"Certificates":{"Install":["/usr/local/share/rasputin/mesh-ca.pem"]}}}\\n' | sudo tee /etc/firefox/policies/policies.json >/dev/null`;
 
   return (
@@ -104,6 +118,12 @@ export default function TrustPage() {
             device you&apos;ll use — after that, every connection to this system is a real, fully encrypted
             secure connection, with no browser warnings.
           </p>
+          {byAddress && (
+            <p style={{ color: DIM, fontSize: 11, lineHeight: 1.7, margin: '10px 0 0' }}>
+              You reached this system by its address. You can install the certificate here, but signing in
+              needs https://{clusterHostname}.
+            </p>
+          )}
         </div>
 
         {/* Reach-this-system: the name + a QR to open on another device.
@@ -166,6 +186,20 @@ export default function TrustPage() {
           <CmdBlock value={debianCmd} />
           <Hint style={{ margin: '10px 0 6px' }}>Fedora / RHEL:</Hint>
           <CmdBlock value={fedoraCmd} />
+          {/* Chrome and Chromium on Linux don't take a new root from the
+              system command alone; their CACertificates policy does, with
+              nothing else installed (first-run-bootstrap.md, Pi OS bench).
+              test/functional/chromium-ca-policy.functional.ts runs this exact
+              command against Debian's Chromium (geekdojo/geekdojo-brain#219). */}
+          <Hint style={{ margin: '10px 0 6px' }}>
+            Then, if you use Chrome, or Chromium installed from your distribution&apos;s packages, run this as well:
+          </Hint>
+          <CmdBlock value={chromiumCmd} />
+          <Hint style={{ marginTop: 6 }}>
+            Chrome and Chromium on Linux don&apos;t trust a certificate from the system command alone, so they
+            keep warning until you run this. Fully quit the browser and reopen it afterwards. Chromium installed
+            as a snap or Flatpak keeps its own settings, and this command doesn&apos;t reach it.
+          </Hint>
           <Hint style={{ margin: '10px 0 6px' }}>
             Then, if you use Firefox — on any distribution, in addition to the command above:
           </Hint>
@@ -214,16 +248,15 @@ export default function TrustPage() {
               profiles created later. Found on the Pi desktop bench, 2026-07-30. */}
           <Hint>
             Still seeing a warning after installing? Quit and reopen your browser — browsers only
-            pick up new certificates when they start. On Linux, Firefox also needs the extra
-            command above.
+            pick up new certificates when they start. On Linux, Chrome, Chromium and Firefox also
+            need their own command above.
           </Hint>
           <LinkBtn href={secureHome} primary>
             CONTINUE SECURELY <ArrowRight size={12} />
           </LinkBtn>
           <Hint>
-            In a hurry? You can <a href={secureHome} style={{ color: DIM }}>continue without installing
-            the certificate</a> and accept your browser&apos;s warning — the connection is still encrypted,
-            your browser just can&apos;t vouch for it yet.
+            Install the certificate first. A certificate warning on a sign-in page means it isn&apos;t your
+            Rasputin, so don&apos;t sign in past one.
           </Hint>
         </div>
       </div>

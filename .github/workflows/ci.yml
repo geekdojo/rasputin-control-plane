@@ -891,3 +891,14 @@ jobs:
       # here; its unit tests ran in `npm test` above.
       - name: build the sign-in theme
         run: node identity-theme/build.mjs "$RUNNER_TEMP/identity-theme"
+
+      # The trust page's Chrome/Chromium certificate command, run byte for byte
+      # against Debian's packaged Chromium in a digest-pinned container
+      # (geekdojo/geekdojo-brain#219, TC-219-14): a certificate authority error
+      # before, a clean load after. RASPUTIN_CHROMIUM_FUNCTIONAL=required turns
+      # the test's no-Docker skip into a failure, so this step cannot pass by
+      # not running. See docs/testing-chromium-ca-policy.md.
+      - name: the trust page's Chromium command works in Debian's Chromium
+        env:
+          RASPUTIN_CHROMIUM_FUNCTIONAL: required
+        run: npm run test:chromium-ca

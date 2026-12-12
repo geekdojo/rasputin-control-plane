@@ -43,6 +43,9 @@ const SAMPLES: [string, string, string[]?][] = [
   // list legend, which keeps base's key.
   ['rasputinChooseSecondStep', 'Choose your second step'],
   ['loginChooseAuthenticator', 'Choose the app to use'],
+  // TC-219-11: the add-passkey page calls a passkey an add-on to the password,
+  // and names its three sources without ranking them or naming a provider.
+  ['rasputinPasskeyAddOn', 'A passkey is an extra way to sign in. Your password keeps working. A passkey can be kept by a credential provider in your browser, on a security key, or on a phone that scans a QR code.'],
 ];
 
 for (const [key, want, args] of SAMPLES) {
