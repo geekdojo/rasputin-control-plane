@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"log/slog"
 	"net/http"
 
@@ -42,22 +41,6 @@ func AccountsSocket(n AccountsNotifier, accept *websocket.AcceptOptions) http.Ha
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		signals, release := n.Subscribe()
 		defer release()
-		ctx, cancel := context.WithCancel(r.Context())
-		defer cancel()
-		msgs := make(chan []byte, 1)
-		go func() {
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				case <-signals:
-					select {
-					case msgs <- accountsChangedFrame:
-					default: // a frame is already pending
-					}
-				}
-			}
-		}()
-		serveWS(w, r, accept, msgs)
+		serveSignals(w, r, accept, signals, accountsChangedFrame)
 	})
 }

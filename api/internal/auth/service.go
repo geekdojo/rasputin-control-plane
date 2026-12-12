@@ -27,6 +27,10 @@ type Config struct {
 	// Sessions is the console session store. Without one no request
 	// resolves to a person: every gated route answers 401.
 	Sessions *ConsoleSessions
+	// MeEvents is the hub /ws/me watches (geekdojo/geekdojo-brain#1022):
+	// the composition root's one, which its WatchedSessions signals.
+	// Without one WatchMe refuses.
+	MeEvents *MeEvents
 }
 
 // Service is the auth layer: WebAuthn server + session manager + middleware.
@@ -129,6 +133,20 @@ func NewService(store *Store, cfg Config) (*Service, error) {
 		origins:  origins,
 		sessions: cfg.Sessions,
 	}, nil
+}
+
+// ErrMeEventsUnwired is WatchMe with no hub in Config: a wiring defect.
+var ErrMeEventsUnwired = errors.New("auth: no me events hub is wired")
+
+// WatchMe watches sub's access for /ws/me: a channel that receives a
+// signal after each change, and the cancel that stops it. With no hub
+// wired it refuses with ErrMeEventsUnwired.
+func (s *Service) WatchMe(sub string) (<-chan struct{}, func(), error) {
+	if s.cfg.MeEvents == nil {
+		return nil, nil, ErrMeEventsUnwired
+	}
+	ch, cancel := s.cfg.MeEvents.Watch(sub)
+	return ch, cancel, nil
 }
 
 // SetSignIn installs the console's sign-in. The composition root builds it

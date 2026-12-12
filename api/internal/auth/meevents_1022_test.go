@@ -161,3 +161,31 @@ func TestTC1022_21_WatchedSessions(t *testing.T) {
 		t.Error("TC-1022-21: NewWatchedSessions accepted a nil hub")
 	}
 }
+
+// WatchMe (Stage B): with the hub in Config it watches sub on that hub;
+// without one it refuses with ErrMeEventsUnwired.
+func TestWatchMe_HubOrRefusal(t *testing.T) {
+	hub := NewMeEvents()
+	svc, err := NewService(nil, Config{MeEvents: hub})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch, cancel, err := svc.WatchMe("sub-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cancel()
+	hub.Changed("sub-a")
+	select {
+	case <-ch:
+	default:
+		t.Error("the hub's change did not reach WatchMe's channel")
+	}
+	bare, err := NewService(nil, Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ch, cancel, err := bare.WatchMe("sub-a"); !errors.Is(err, ErrMeEventsUnwired) || ch != nil || cancel != nil {
+		t.Errorf("unwired WatchMe: %v %v %v", ch, cancel != nil, err)
+	}
+}
