@@ -168,7 +168,7 @@ func NewRequireMFA(action *FreshAction) (*RequireMFA, error) {
 // Enable submits set_require_mfa {on: true} for p's own account and returns
 // the job's Tasks page.
 func (r *RequireMFA) Enable(ctx context.Context, p auth.Principal) (string, error) {
-	return r.action.Run(ctx, p, &FreshPayload{Kind: KindSetRequireMFA, Spec: RequireMFASpec{AccountID: p.Sub, On: true}})
+	return r.action.Run(ctx, p, &FreshPayload{Changes: []FreshChange{{Kind: KindSetRequireMFA, Spec: RequireMFASpec{AccountID: p.Sub, On: true}}}})
 }
 
 // The setting job's outcomes and sentences (ERR-MESSAGE).

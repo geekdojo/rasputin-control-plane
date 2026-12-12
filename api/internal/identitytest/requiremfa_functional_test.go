@@ -136,8 +136,12 @@ func newMFARig(t *testing.T, r *methodsRig) *mfaRig {
 		t.Fatal(err)
 	}
 	r.mfa.setSetup(codes, enable)
+	acks, err := accounts.NewAcks(accounts.AcksDeps{Facts: ra, Apps: accounts.NoAppSignIns{}})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if m.requests, err = accounts.NewRequests(accounts.RequestsDeps{Authorizer: kp, Runner: runner, Held: accounts.NewHeld(),
-		Facts: ra, Credentials: r.users, Clock: r.clock, Log: log}); err != nil {
+		Facts: ra, Credentials: r.users, Clock: r.clock, Acks: acks, Log: log}); err != nil {
 		t.Fatal(err)
 	}
 	return m
@@ -396,7 +400,7 @@ func (m *mfaRig) tc56(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "https://"+ConsoleHost+"/api/accounts/jobs", nil)
 	req = req.WithContext(auth.WithPrincipal(req.Context(), p))
 	w := httptest.NewRecorder()
-	next, err := m.authSvc.PrepareAction(w, req, ans.Fresh.Kind, ans.Fresh)
+	next, err := m.authSvc.PrepareAction(w, req, ans.Fresh.Key(), ans.Fresh)
 	if err != nil {
 		t.Fatal(err)
 	}

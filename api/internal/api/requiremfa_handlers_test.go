@@ -56,7 +56,7 @@ func TestAccountJobs_TC1167_51_SetupNeeded(t *testing.T) {
 			t.Fatal(err)
 		}
 		rq, err := accounts.NewRequests(accounts.RequestsDeps{Authorizer: kp, Runner: sub, Held: accounts.NewHeld(), Facts: targetFacts{},
-			Credentials: c.creds, Clock: syncedClock{}, Log: slog.New(slog.DiscardHandler)})
+			Credentials: c.creds, Clock: syncedClock{}, Acks: testAcks(t), Log: slog.New(slog.DiscardHandler)})
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -118,7 +118,7 @@ func TestChanges_TC994_02_RemoveSecondSteps(t *testing.T) {
 func TestChanges_TC994_03_SpecCarriesNoAddress(t *testing.T) {
 	h := newChangeHarness(t)
 	const addr = "a@example.test"
-	ans, err := h.requests.Request(t.Context(), adminSubmitter, "sid-a", RequestInput{Kind: KindSetEmail,
+	ans, err := h.confirmed(t, adminSubmitter, "sid-a", RequestInput{Kind: KindSetEmail,
 		Spec: json.RawMessage(`{"accountId":"` + target + `"}`), Value: secret.New([]byte(addr)), HasValue: true})
 	if err != nil || ans.Job == nil {
 		t.Fatalf("Request: %+v, %v", ans, err)
@@ -221,7 +221,7 @@ func TestChanges_TC994_05_FreshAtTheCallback(t *testing.T) {
 	me := auth.Principal{Sub: "self", Session: auth.SessionRef{SID: "S1"}}
 	spec := `{"accountId":"self","credentialId":"id-otp-1"}`
 	ans, err := h.requests.Request(t.Context(), me.Submitter(), me.Session.SID, RequestInput{Kind: KindRemoveCredential, Spec: json.RawMessage(spec)})
-	if err != nil || ans.Fresh == nil || ans.Job != nil || ans.Fresh.Kind != KindRemoveCredential {
+	if err != nil || ans.Fresh == nil || ans.Job != nil || ans.Fresh.Key() != KindRemoveCredential || len(ans.Fresh.Changes) != 1 {
 		t.Fatalf("Request: %+v, %v", ans, err)
 	}
 	if js, _ := h.jobs.ListJobs(t.Context(), 10); len(js) != 0 {
@@ -251,7 +251,7 @@ func TestChanges_TC994_05_FreshAtTheCallback(t *testing.T) {
 	if got := h.log.only("session-delete"); !slices.Equal(got, []string{"session-delete:S2"}) || !strings.Contains(string(r.job.Spec), `"keepSid":"S1"`) {
 		t.Errorf("sessions ended %v, spec %s", got, r.job.Spec)
 	}
-	if _, err := action.Run(t.Context(), me, &FreshPayload{Kind: KindSetEmail, Spec: AccountSpec{AccountID: "self"}}); err == nil {
+	if _, err := action.Run(t.Context(), me, &FreshPayload{Changes: []FreshChange{{Kind: KindSetEmail, Spec: AccountSpec{AccountID: "self"}}}}); err == nil {
 		t.Error("the fresh action ran a kind that is not fresh-gated")
 	}
 }
@@ -308,7 +308,7 @@ func TestChanges_TC994_06_EveryPrivilegedGrantIsFresh(t *testing.T) {
 	}
 	h := newChangeHarness(t)
 	h.kc.add(person{sub: "t", name: "t", email: "t@example.invalid", enabled: true, console: []string{"operator"}, actions: []any{}})
-	ans, err := h.requests.Request(t.Context(), adminSubmitter, "sid", RequestInput{Kind: KindSetRoles, Spec: json.RawMessage(`{"accountId":"t","role":"viewer"}`)})
+	ans, err := h.confirmed(t, adminSubmitter, "sid", RequestInput{Kind: KindSetRoles, Spec: json.RawMessage(`{"accountId":"t","role":"viewer"}`)})
 	if err != nil || ans.Fresh != nil || ans.Job == nil {
 		t.Fatalf("a lowering: %+v, %v", ans, err)
 	}

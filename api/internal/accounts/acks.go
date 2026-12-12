@@ -1,0 +1,204 @@
+package accounts
+
+import (
+	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/geekdojo/rasputin-control-plane/api/internal/authz"
+)
+
+// Acknowledgements (geekdojo/geekdojo-brain#1020; ui.md §2.2): a
+// destructive account change first answers a consequence sentence and a
+// token bound to the account's state, and runs only when the request
+// carries that token back. A confirmation that exists only in the UI is
+// not a control (auth-methodology am:244), so every person-facing path asks
+// Acks: POST /api/accounts/jobs, single or batched (Requests), and the
+// password reset's route. POST /api/jobs refuses these kinds outright.
+
+// acknowledgedKinds always need an acknowledgement.
+var acknowledgedKinds = []string{KindRevokeAccess, KindDisable, KindDelete, KindDecline, KindSetEmail, KindRemoveSecondSteps, ResetKind}
+
+// loweringKinds need one when the change lowers the account's access.
+var loweringKinds = []string{KindSetRoles, KindGrantAccess}
+
+// Acknowledged reports whether kind can need an acknowledgement on some
+// path: the kinds that always do, and the grants, which do when they lower
+// access on the facts read at the time.
+func Acknowledged(kind string) bool {
+	return slices.Contains(acknowledgedKinds, kind) || slices.Contains(loweringKinds, kind)
+}
+
+// Confirmation is what an acknowledged change answers before it runs: the
+// consequence sentence and the token the confirmed request carries back.
+type Confirmation struct {
+	Sentence string
+	Token    string
+}
+
+// AcksDeps are an Acks' collaborators.
+type AcksDeps struct {
+	// Facts reads the target's state (RoleAccounts).
+	Facts FactsReader
+	// Apps names the apps that keep their own session (NoAppSignIns).
+	Apps AppSignIns
+}
+
+// Acks decides the acknowledgements.
+type Acks struct{ d AcksDeps }
+
+// NewAcks checks d and returns Acks. It does no I/O.
+func NewAcks(d AcksDeps) (*Acks, error) {
+	if d.Facts == nil || d.Apps == nil {
+		return nil, errors.New("accounts: NewAcks: a collaborator is nil")
+	}
+	return &Acks{d: d}, nil
+}
+
+// ackSpec is the part of a change's spec Acks reads.
+type ackSpec struct {
+	AccountID string  `json:"accountId"`
+	Role      *string `json:"role"`
+	Level     *string `json:"level"`
+}
+
+// Confirm decides kind's change with spec, the change's JSON spec, given
+// the token the request carried ("" for none). It answers nil when the
+// change needs no acknowledgement or token is the account's current one,
+// and a Confirmation otherwise. A facts read that fails is an error wrapping
+// ErrIdentityUnavailable, never "not lowering" (ERR-CLOSED, F-1020-07). An
+// account that does not exist needs none: the change's own checks refuse
+// it.
+func (a *Acks) Confirm(ctx context.Context, kind string, spec []byte, token string) (*Confirmation, error) {
+	if !Acknowledged(kind) {
+		return nil, nil
+	}
+	var s ackSpec
+	if err := json.Unmarshal(spec, &s); err != nil {
+		return nil, fmt.Errorf("accounts: acknowledgement: the spec: %w", err)
+	}
+	f, err := a.d.Facts.Facts(ctx, s.AccountID)
+	switch {
+	case errors.Is(err, authz.ErrNoAccount):
+		return nil, nil
+	case err != nil:
+		return nil, fmt.Errorf("%w: acknowledgement: %w", ErrIdentityUnavailable, err)
+	}
+	switch {
+	case kind == KindSetRoles && (s.Role == nil || roleRank(*s.Role) >= highestRole(f.Roles)):
+		return nil, nil
+	case kind == KindGrantAccess && (s.Level == nil || appRankOf(*s.Level) >= appRankOf(f.AppRole)):
+		return nil, nil
+	}
+	want := factsToken(kind, f)
+	if token != "" && subtle.ConstantTimeCompare([]byte(token), []byte(want)) == 1 {
+		return nil, nil
+	}
+	sentence, err := a.sentence(ctx, kind)
+	if err != nil {
+		return nil, err
+	}
+	return &Confirmation{Sentence: sentence, Token: want}, nil
+}
+
+// factsToken is kind's token over the account's state: it changes when the
+// sign-in name, the enabled state, the console roles or the app access do.
+func factsToken(kind string, f authz.AccountFacts) string {
+	roles := slices.Clone(f.Roles)
+	slices.Sort(roles)
+	return stateToken(kind, f.Sub, f.Username, strconv.FormatBool(f.Enabled), strings.Join(roles, ","), f.AppRole)
+}
+
+// stateToken is a confirmation token: the SHA-256 hex digest of parts, one
+// per line. The repair reset's (repairToken) and a batch's (over each
+// change's token, in order) are made the same way.
+func stateToken(parts ...string) string {
+	sum := sha256.Sum256([]byte(strings.Join(parts, "\n")))
+	return hex.EncodeToString(sum[:])
+}
+
+// roleRank orders the console roles: none 0, viewer 1, operator 2, admin 3.
+func roleRank(role string) int {
+	names := authz.RoleNames() // highest first
+	if i := slices.Index(names, role); i >= 0 {
+		return len(names) - i
+	}
+	return 0
+}
+
+// highestRole is the highest rank among roles.
+func highestRole(roles []string) int {
+	h := 0
+	for _, r := range roles {
+		h = max(h, roleRank(r))
+	}
+	return h
+}
+
+// appRankOf is an app access level's rank, 0 for none or unknown.
+func appRankOf(level string) int {
+	r, _ := appRank(AppLevel(level))
+	return r
+}
+
+// The consequence sentences (ui.md §2.2).
+const (
+	sentenceRevokeAccess = "This removes the person's access to apps and devices and ends their Rasputin sessions."
+	sentenceDisable      = "This turns the account off and ends the person's Rasputin sessions."
+	sentenceDelete       = "This deletes the account and ends the person's Rasputin sessions. Their data inside apps stays in those apps."
+	sentenceDecline      = "This declines the sign-up and deletes the account."
+	sentenceSetEmail     = "Apps link accounts by email. Check this person's app accounts first."
+	sentenceRemoveSteps  = "This removes the account's passkeys, security keys, authenticator apps and recovery codes."
+	sentenceReset        = "This replaces the person's password, so the old one stops working."
+	sentenceLowerRole    = "This lowers the person's Rasputin role, so they lose what the higher role allowed."
+	sentenceLowerApps    = "This lowers the person's access to apps and devices from administrator to user."
+)
+
+var sentences = map[string]string{
+	KindRevokeAccess: sentenceRevokeAccess, KindDisable: sentenceDisable, KindDelete: sentenceDelete, KindDecline: sentenceDecline,
+	KindSetEmail: sentenceSetEmail, KindRemoveSecondSteps: sentenceRemoveSteps, ResetKind: sentenceReset,
+	KindSetRoles: sentenceLowerRole, KindGrantAccess: sentenceLowerApps,
+}
+
+// sessionKinds are the changes whose sentence names the apps that keep
+// their own session (C4).
+var sessionKinds = []string{KindRevokeAccess, KindDisable, KindDelete}
+
+// sentence is kind's consequence sentence. A failed read of the apps is an
+// error wrapping ErrIdentityUnavailable.
+func (a *Acks) sentence(ctx context.Context, kind string) (string, error) {
+	s := sentences[kind]
+	if !slices.Contains(sessionKinds, kind) {
+		return s, nil
+	}
+	apps, err := a.d.Apps.KeepSessions(ctx)
+	if err != nil {
+		return "", fmt.Errorf("%w: acknowledgement: the apps: %w", ErrIdentityUnavailable, err)
+	}
+	if len(apps) == 0 {
+		return s, nil
+	}
+	verb := "keeps its"
+	if len(apps) > 1 {
+		verb = "keep their"
+	}
+	return s + " " + JoinNames(apps) + " " + verb + " own session until it ends there.", nil
+}
+
+// JoinNames is names as an English list: "A", "A and B", "A, B and C".
+func JoinNames(names []string) string {
+	switch len(names) {
+	case 0:
+		return ""
+	case 1:
+		return names[0]
+	}
+	return strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1]
+}

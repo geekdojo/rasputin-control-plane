@@ -378,10 +378,10 @@ func (s *Service) resolvePreUpdate(r *http.Request) (Principal, secret.Value, se
 
 // RequireSession wraps an http.Handler so it answers 403 when the request
 // carries an Origin that is not on the allowlist, 400 when it carries the
-// session cookie twice, 401 unless it carries a live console session, and
-// 423 when it uses a control capability while the control lock's gate
-// refuses (controllock.go). Otherwise the handler runs with the Principal in
-// its context, and the session is touched.
+// session cookie twice, and 401 unless it carries a live console session.
+// Otherwise the handler runs with the Principal in its context, and the
+// session is touched. The control lock is not here: the api's router wraps
+// each control route in ControlLock (controllock.go).
 //
 // The Origin check covers what the other layers do not: WebSocket upgrades
 // are GETs, which http.CrossOriginProtection lets through, and the WebSocket
@@ -411,9 +411,6 @@ func (s *Service) RequireSession(next http.Handler) http.Handler {
 			return
 		}
 		defer cookie.Destroy()
-		if s.controlLocked(w, r) {
-			return
-		}
 		if !p.Session.PreUpdate {
 			_ = s.sessions.Touch(r.Context(), cookie) // last-active is display only; a failed write changes no decision
 		}

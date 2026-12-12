@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strings"
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/accounts"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/auth"
@@ -27,9 +28,11 @@ const (
 	msgAccountsNotReady     = "The sign-in service isn't ready, so the change wasn't started. Try again."
 )
 
-// AccountRequester decides an account change request (*accounts.Requests).
+// AccountRequester decides an account change request, alone or in a batch
+// (*accounts.Requests).
 type AccountRequester interface {
 	Request(ctx context.Context, by authz.Submitter, sid string, in accounts.RequestInput) (accounts.Answer, error)
+	RequestAll(ctx context.Context, by authz.Submitter, sid string, ins []accounts.RequestInput, token string) (accounts.Answer, error)
 }
 
 // SetAccountRequests installs the account changes, under keycloak only;
@@ -68,71 +71,136 @@ func (s *Server) writeSetupNeeded(w http.ResponseWriter, r *http.Request, setup 
 	})
 }
 
+// codeConfirmNeeded: a change that needs an acknowledgement was sent
+// without its current token (geekdojo/geekdojo-brain#1020).
+const codeConfirmNeeded = "confirm_needed"
+
+// confirmNeededBody is confirm_needed's 409 body: the consequence sentence
+// as the error, and the token the confirmed request carries back.
+type confirmNeededBody struct {
+	codedError
+	StateToken string `json:"stateToken"`
+}
+
+// writeConfirmNeeded answers 409 confirm_needed. It is the normal flow, so
+// it writes no refusal record (the repair precedent, writeRepairConfirm).
+func (s *Server) writeConfirmNeeded(w http.ResponseWriter, c accounts.Confirmation) {
+	writeJSON(w, http.StatusConflict, confirmNeededBody{
+		codedError: codedError{Error: c.Sentence, Code: codeConfirmNeeded, CorrelationID: s.newCorrelationID()},
+		StateToken: c.Token,
+	})
+}
+
+// accountChange is one change in a batch's body.
+type accountChange struct {
+	Kind string          `json:"kind"`
+	Spec json.RawMessage `json:"spec"`
+}
+
 // POST /api/accounts/jobs
-// Body: {"kind": "accounts.<kind>", "spec": {...}, "value": "..."}.
-// Answers 200 {"next": "/api/auth/signin?action=<kind>"} when the change
-// needs a fresh sign-in, 409 setup_needed when turning on "require a second
-// step" needs a setup first (writeSetupNeeded), else 202 {"job": "<id>"}.
+// Body: {"kind": "accounts.<kind>", "spec": {...}, "value": "...",
+// "stateToken": "..."}, or a batch of no-value changes, {"changes":
+// [{"kind", "spec"}, ...], "stateToken": "..."} (geekdojo/geekdojo-brain#1020).
+// Answers 409 confirm_needed {error, stateToken} when the change needs an
+// acknowledgement the request doesn't carry, 200 {"next":
+// "/api/auth/signin?action=<kind>"} when it needs a fresh sign-in, 409
+// setup_needed when turning on "require a second step" needs a setup first
+// (writeSetupNeeded), else 202 {"job": "<id>"}, or {"jobs": [...]} for a
+// batch.
 func (s *Server) handleAccountJob(w http.ResponseWriter, r *http.Request) {
 	if s.accountRequests == nil {
 		s.writeCodedError(w, r, http.StatusServiceUnavailable, codeIdentityNotReady, msgAccountsNotReady, slog.String("cause", "unwired"))
 		return
 	}
 	var req struct {
-		Kind  string          `json:"kind"`
-		Spec  json.RawMessage `json:"spec"`
-		Value *string         `json:"value"`
+		Kind       string          `json:"kind"`
+		Spec       json.RawMessage `json:"spec"`
+		Value      *string         `json:"value"`
+		StateToken string          `json:"stateToken"`
+		Changes    []accountChange `json:"changes"`
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, operatorSecretBodyLimit))
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(&req); err != nil || req.Kind == "" {
+	err := dec.Decode(&req)
+	batch := req.Changes != nil
+	if err != nil || !batch && req.Kind == "" || batch && (req.Kind != "" || req.Spec != nil || req.Value != nil) {
 		// The decoder's own text can quote the body, which may hold the
 		// value, so only a fixed cause is logged.
 		cause := bodyCause(err)
-		if err == nil {
+		switch {
+		case err != nil:
+		case batch:
+			cause = "batch_mixed"
+		default:
 			cause = "kind_missing"
 		}
 		s.writeCodedError(w, r, http.StatusBadRequest, codeInvalidRequest, msgInvalidAccountChange, slog.String("cause", cause))
 		return
 	}
-	in := accounts.RequestInput{Kind: req.Kind, Spec: req.Spec}
-	if req.Value != nil {
-		in.Value, in.HasValue = secret.New([]byte(*req.Value)), true
-	}
 	p, _ := auth.PrincipalFrom(r.Context())
-	ans, err := s.accountRequests.Request(r.Context(), submitter(r), p.Session.SID, in)
+	var ans accounts.Answer
+	kind := req.Kind
+	if batch {
+		ins := make([]accounts.RequestInput, 0, len(req.Changes))
+		kinds := make([]string, 0, len(req.Changes))
+		for _, c := range req.Changes {
+			ins = append(ins, accounts.RequestInput{Kind: c.Kind, Spec: c.Spec})
+			kinds = append(kinds, c.Kind)
+		}
+		kind = strings.Join(kinds, ",")
+		ans, err = s.accountRequests.RequestAll(r.Context(), submitter(r), p.Session.SID, ins, req.StateToken)
+	} else {
+		in := accounts.RequestInput{Kind: req.Kind, Spec: req.Spec, StateToken: req.StateToken}
+		if req.Value != nil {
+			in.Value, in.HasValue = secret.New([]byte(*req.Value)), true
+		}
+		ans, err = s.accountRequests.Request(r.Context(), submitter(r), p.Session.SID, in)
+	}
 	var bad *accounts.InvalidRequest
 	switch {
 	case err == nil:
-	case s.refusedSubmit(w, r, req.Kind, err):
+	case s.refusedSubmit(w, r, kind, err):
 		return
 	case errors.Is(err, accounts.ErrUnknownRequest):
-		s.writeCodedError(w, r, http.StatusNotFound, codeUnknownAccountChange, msgUnknownAccountChange, slog.String("kind", req.Kind))
+		s.writeCodedError(w, r, http.StatusNotFound, codeUnknownAccountChange, msgUnknownAccountChange, slog.String("kind", kind))
 		return
 	case errors.As(err, &bad):
 		s.writeCodedError(w, r, http.StatusBadRequest, codeInvalidRequest, msgInvalidAccountChange,
-			slog.String("kind", req.Kind), slog.String("cause", bad.Cause))
+			slog.String("kind", kind), slog.String("cause", bad.Cause))
+		return
+	case errors.Is(err, accounts.ErrIdentityUnavailable):
+		// The acknowledgement's facts read failed: nothing was submitted
+		// (F-1020-07).
+		s.writeCodedError(w, r, http.StatusServiceUnavailable, codeIdentityNotReady, msgAccountsNotReady,
+			slog.String("kind", kind), slog.String("cause", "acks"))
 		return
 	default:
 		// The identity error names the account in its path, so only a
 		// fixed cause is logged.
 		s.writeCodedError(w, r, http.StatusServiceUnavailable, codeIdentityNotReady, msgAccountsNotReady,
-			slog.String("kind", req.Kind), slog.String("cause", "submit"))
+			slog.String("kind", kind), slog.String("cause", "submit"))
 		return
 	}
-	if ans.Setup != nil {
+	switch {
+	case ans.Confirm != nil:
+		s.writeConfirmNeeded(w, *ans.Confirm)
+	case ans.Setup != nil:
 		s.writeSetupNeeded(w, r, *ans.Setup)
-		return
-	}
-	if ans.Fresh != nil {
-		next, err := s.auth.PrepareAction(w, r, ans.Fresh.Kind, ans.Fresh)
+	case ans.Fresh != nil:
+		next, err := s.auth.PrepareAction(w, r, ans.Fresh.Key(), ans.Fresh)
 		if err != nil {
 			s.writeCodedError(w, r, http.StatusServiceUnavailable, codeIdentityNotReady, msgAccountsNotReady,
-				slog.String("kind", req.Kind), slog.String("cause", "no_signin"))
+				slog.String("kind", kind), slog.String("cause", "no_signin"))
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]string{"next": next})
-		return
+	case batch:
+		ids := make([]string, 0, len(ans.Jobs))
+		for _, j := range ans.Jobs {
+			ids = append(ids, j.ID)
+		}
+		writeJSON(w, http.StatusAccepted, map[string][]string{"jobs": ids})
+	default:
+		writeJSON(w, http.StatusAccepted, map[string]string{"job": ans.Job.ID})
 	}
-	writeJSON(w, http.StatusAccepted, map[string]string{"job": ans.Job.ID})
 }
