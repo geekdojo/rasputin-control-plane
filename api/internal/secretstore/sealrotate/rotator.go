@@ -52,7 +52,7 @@ import (
 
 const (
 	// Kind is the rotation job's workflow kind. It has no scheduler entry:
-	// an operator starts it through POST /api/jobs.
+	// an administrator starts it through POST /api/jobs.
 	Kind = "secretstore.seal_rotate"
 	// RotationRole is the store's cert role for the rotation, created by the
 	// store's self-init with the rasputin-seal-rotate policy (#804), and the

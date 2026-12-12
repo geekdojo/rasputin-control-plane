@@ -48,7 +48,7 @@ type sealRotate struct {
 	// workflow is registered in every mode, so a run submitted when the
 	// backend is not openbao becomes a job that fails at validate with a
 	// sentence and a job-failed alert (F-830-04). It has no scheduler entry
-	// in any mode: an operator starts it.
+	// in any mode: an administrator starts it.
 	workflow jobs.Workflow
 	// gate and alerts are set only under openbao.
 	gate   *sealrotate.Gate

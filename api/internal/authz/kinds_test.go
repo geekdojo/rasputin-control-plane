@@ -379,6 +379,27 @@ func TestKindTable_TC1001_16_AppendixE(t *testing.T) {
 	}
 }
 
+// TC-1183-02: secretstore.seal_rotate is a control(system) kind, not
+// system-only, so an administrator can start it; the other secretstore
+// kinds stay system-only.
+func TestKindTable_TC1183_02_SealRotate(t *testing.T) {
+	const k = "secretstore.seal_rotate"
+	r, ok := kindTable[k]
+	switch {
+	case !Known(k) || !ok:
+		t.Fatalf("%s is not in the table", k)
+	case SystemOnly(k):
+		t.Errorf("%s is system-only, want control(system)", k)
+	case r.shape != control || r.cap != System:
+		t.Errorf("%s has shape %d cap %q, want control and %q", k, r.shape, r.cap, System)
+	}
+	for _, other := range []string{"secretstore.audit_rotate", "secretstore.recover", "secretstore.migrate", "secretstore.cert_alias_tune"} {
+		if !SystemOnly(other) {
+			t.Errorf("%s is not system-only, want system-only", other)
+		}
+	}
+}
+
 // TC-1001-18: the shape by submitter matrix. Each cell is the refusal code,
 // "" for allowed.
 func TestAuthorize_TC1001_18_Matrix(t *testing.T) {
@@ -414,6 +435,10 @@ func TestAuthorize_TC1001_18_Matrix(t *testing.T) {
 		{"control(firewall)", "firewall.apply", nil, [9]string{ok, ok, np, np, np, np, np, np, np}},
 		{"control(mesh)", "mesh.apply", nil, [9]string{ok, ok, np, np, np, np, np, np, np}},
 		{"control(system)", "backup.run", nil, [9]string{ok, ok, np, np, np, np, np, np, np}},
+		// TC-1183-01: an administrator (capability system) can start a
+		// seal-key rotation; every other person is refused not_permitted,
+		// never system_only (geekdojo/geekdojo-brain#1183).
+		{"control(system) seal_rotate", "secretstore.seal_rotate", nil, [9]string{ok, ok, np, np, np, np, np, np, np}},
 		{"control(iam)", "radius.enable", nil, [9]string{ok, ok, np, np, np, np, np, np, np}},
 		// The target is s-A, the viewer's and bridge grant's own account.
 		{"self own", "accounts.rename_credential", acct("s-A"), [9]string{np, nya, nya, ok, nya, nya, np, np, np}},
