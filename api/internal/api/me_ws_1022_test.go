@@ -51,14 +51,25 @@ func readFrame(t *testing.T, c *websocket.Conn, what string) string {
 }
 
 // probeMeWSIDOR is /ws/me's idorProbes entry, the first half of TC-1022-23:
-// a socket hears its own account's changes and never another's. A and B
-// each hold a socket. B's change reaches B and nothing reaches A; then A's
-// own change reaches A as the one frame {"type":"me.changed"}.
+// a socket hears its own account's changes and never another's. Every
+// step waits on a fact, never on a fixed time.
+//
+// A frame cannot tell B's leaked signal from A's own: both are the one
+// {"type":"me.changed"}, and the hub and the socket loop each coalesce an
+// unread signal into the next. So the absence of a leak is shown at the
+// hub that A's socket watches, where Changed is synchronous:
+//  1. A's own change reaches A's socket: the route watches A's sub.
+//  2. A probe watcher of A's sub joins the same hub, and B's change is
+//     made. When Changed returns, every watcher it signalled holds that
+//     signal, so the probe holding none shows that no watcher of A's sub,
+//     A's socket included, was signalled.
+//  3. B's change reaches B's socket.
 func probeMeWSIDOR(t *testing.T) {
+	const subA, subB = "sub-alice-71c3", "sub-bob-2e90"
 	f := newAPIFixture(t)
 	dial := meDialer(t, f)
-	alice := f.authenticateAs(t, "sub-alice-71c3", "alice", "viewer")
-	bob := f.authenticateAs(t, "sub-bob-2e90", "bob", "viewer")
+	alice := f.authenticateAs(t, subA, "alice", "viewer")
+	bob := f.authenticateAs(t, subB, "bob", "viewer")
 	a, _, err := dial("/ws/me", alice)
 	if err != nil {
 		t.Fatalf("A's dial: %v", err)
@@ -68,32 +79,24 @@ func probeMeWSIDOR(t *testing.T) {
 		t.Fatalf("B's dial: %v", err)
 	}
 	// Each socket watches before its upgrade answers, so both are watching.
-	f.meEvents.Changed("sub-bob-2e90")
+	f.meEvents.Changed(subA)
+	if got := readFrame(t, a, "A's change"); got != `{"type":"me.changed"}` {
+		t.Errorf("A's frame %s", got)
+	}
+	probe, cancel := f.meEvents.Watch(subA)
+	defer cancel()
+	f.meEvents.Changed(subB)
+	if n := len(probe); n != 0 {
+		t.Fatalf("B's change signalled a watcher of A's account (%d unread); A's socket would hear it", n)
+	}
 	if got := readFrame(t, b, "B's change"); got != `{"type":"me.changed"}` {
 		t.Errorf("B's frame %s", got)
-	}
-	// B's change has been delivered; a frame it leaked to A would already
-	// be on A's socket. A bounded read must find none.
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-	_, leaked, err := a.Read(ctx)
-	cancel()
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("A's socket after B's change: frame %q, err %v; want nothing", leaked, err)
-	}
-	// That read's deadline closed A's first socket; A's own change reaches
-	// a fresh one.
-	a2, _, err := dial("/ws/me", alice)
-	if err != nil {
-		t.Fatalf("A's second dial: %v", err)
-	}
-	f.meEvents.Changed("sub-alice-71c3")
-	if got := readFrame(t, a2, "A's change"); got != `{"type":"me.changed"}` {
-		t.Errorf("A's frame %s", got)
 	}
 }
 
 // TC-1022-23: GET /ws/me on the real routes. A's change reaches A's socket
-// as {"type":"me.changed"} and B's never does (probeMeWSIDOR). A dial with
+// as {"type":"me.changed"} and B's never signals A's watchers
+// (probeMeWSIDOR). A dial with
 // no session answers 401, and one with a live repair session 403
 // repair_only, both before the upgrade. With no hub wired it answers 503
 // with a sentence and one ERROR event=me_ws.unwired record. The route's
