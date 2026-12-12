@@ -1,5 +1,6 @@
 // The DOM must exist before react-dom loads: keep this import first.
 import { button, click, json, render, settle, stubFetch, type, type Call, type Route } from './dom';
+import { ADMIN_CAPS } from './me-fixtures';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { readdirSync, readFileSync } from 'node:fs';
@@ -43,7 +44,7 @@ afterEach(async () => {
   while (cleanups.length) await cleanups.pop()?.();
 });
 
-const ME = { sub: 's', name: 'b-1', roles: ['admin'], capabilities: [] };
+const ME = { sub: 's', name: 'b-1', roles: ['admin'], capabilities: ADMIN_CAPS, role: 'admin' };
 
 function setupState(over: Record<string, unknown> = {}) {
   return {

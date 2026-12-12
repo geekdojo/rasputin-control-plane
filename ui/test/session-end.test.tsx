@@ -3,7 +3,7 @@ import { json, stubFetch } from './dom';
 import assert from 'node:assert/strict';
 import { afterEach, describe, test } from 'node:test';
 import { listAlerts, listNodes } from '../lib/api';
-import { isSignedOutPage, watchSessionEnd } from '../lib/session-end';
+import { ACCESS_REFUSED_EVENT, isSignedOutPage, reportStatus, SESSION_ENDED_EVENT, watchSessionEnd } from '../lib/session-end';
 
 // F-1005-24 (geekdojo/geekdojo-brain#1005): a 401 from any api call on a
 // signed-in page sends the person to /login, once; a 403 does not, and a
@@ -59,5 +59,24 @@ describe('F-1005-24 an ended session goes to /login', () => {
     answer(401);
     await assert.rejects(listNodes());
     assert.deepEqual(went, []);
+  });
+});
+
+describe('TC-1022-17 reportStatus raises one event per status', () => {
+  test('403 raises access-refused, 401 raises session-ended, and 200, 404 and 500 raise neither', () => {
+    for (const [status, refused, ended] of [
+      [403, 1, 0],
+      [401, 0, 1],
+      [200, 0, 0],
+      [404, 0, 0],
+      [500, 0, 0],
+    ]) {
+      const target = new EventTarget();
+      const count = { refused: 0, ended: 0 };
+      target.addEventListener(ACCESS_REFUSED_EVENT, () => count.refused++);
+      target.addEventListener(SESSION_ENDED_EVENT, () => count.ended++);
+      reportStatus(status, target);
+      assert.deepEqual(count, { refused, ended }, `status ${status}`);
+    }
   });
 });

@@ -1,5 +1,6 @@
 // The DOM must exist before react-dom loads: keep this import first.
 import { button, click, json, render, stubFetch } from './dom';
+import { ADMIN_CAPS } from './me-fixtures';
 import assert from 'node:assert/strict';
 import { afterEach, describe, test } from 'node:test';
 import SettingsLayout from '../app/(authed)/settings/layout';
@@ -15,7 +16,7 @@ afterEach(async () => {
   while (cleanups.length) await cleanups.pop()?.();
 });
 
-const ME = { sub: 's', name: 'b-1', roles: ['admin'], capabilities: [] };
+const ME = { sub: 's', name: 'b-1', roles: ['admin'], capabilities: ADMIN_CAPS, role: 'admin' };
 
 describe('TC-1005-28 the pre-update prompt on /settings', () => {
   test('shown only while me.preUpdate.needsPassword', async () => {

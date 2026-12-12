@@ -94,6 +94,20 @@ func rank(role string) int {
 	return 0
 }
 
+// TopRole is the most privileged console role in roles, and false when
+// roles names none (an exact, case-sensitive match, as For reads them). The
+// console shows it as the person's role badge (geekdojo/geekdojo-brain#1022);
+// it decides nothing.
+func TopRole(roles []string) (Role, bool) {
+	top := ""
+	for _, r := range roles {
+		if rank(r) > rank(top) {
+			top = r
+		}
+	}
+	return Role(top), known(top)
+}
+
 // bundle is role's capabilities, nothing for an unknown role.
 func bundle(role string) []Capability {
 	switch Role(role) {
