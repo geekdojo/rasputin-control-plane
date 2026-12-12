@@ -127,15 +127,17 @@ func (r *accountsRig) unlockEventDrained(t *testing.T, id string) {
 // pass has delivered everything before it, so the frame read is the
 // action's own.
 func (r *accountsRig) tc1020Live(t *testing.T) {
-	// A REGISTER at the home door, from a home-network address: loopback
-	// below the door rig's tailnet range (doorTailnet, 127.0.0.64/26), whose
-	// addresses the door refuses a sign-up (NetworkFacts.AdmitsRegistration).
+	// A REGISTER at the home door, started from the console's CREATE ACCOUNT
+	// as TC-990-05's sign-ups are (signupURL), from a home-network address:
+	// loopback below the door rig's tailnet range (doorTailnet,
+	// 127.0.0.64/26), whose addresses the door refuses a sign-up
+	// (NetworkFacts.AdmitsRegistration).
 	r.settle(t)
 	ws := r.accountsSocket(t)
 	g := r.client(t, "127.0.0.50")
-	a := g.follow(r.homeAuth(baselineConsole, map[string]string{"prompt": "create"}))
+	a := g.follow(signupURL())
 	if a.pageID() != "login-register" {
-		t.Fatalf("prompt=create opened %q (%d), want login-register", a.pageID(), a.status)
+		t.Fatalf("the console's sign-up opened %q (%d) %q, want login-register", a.pageID(), a.status, errorText(a))
 	}
 	pw, err := randomSecret(r.env.h.cfg.Rand)
 	if err != nil {
@@ -143,10 +145,12 @@ func (r *accountsRig) tc1020Live(t *testing.T) {
 	}
 	defer pw.Destroy()
 	r.settle(t)
-	g.submit(a, "kc-register-form", map[string]string{
+	if reg := g.submit(a, "kc-register-form", map[string]string{
 		"username": "acct-live-new", "email": "acct-live-new@door.invalid", "firstName": "Live", "lastName": "Person",
 		"password": string(pw.Reveal()), "password-confirm": string(pw.Reveal()),
-	})
+	}); reg.status >= http.StatusBadRequest || reg.pageID() == "login-register" {
+		t.Fatalf("the registration was not taken: %q (%d) %q", reg.pageID(), reg.status, errorText(reg))
+	}
 	r.settle(t)
 	ws.frame(t, "a REGISTER at the home door")
 
