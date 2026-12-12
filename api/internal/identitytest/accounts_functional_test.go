@@ -46,6 +46,8 @@ type accountsRig struct {
 	actorOTP string
 	cookie   secret.Value
 	acctLog  *logkittest.Recorder
+	// directory is the Accounts page's people list (geekdojo/geekdojo-brain#1020).
+	directory *accounts.Directory
 	// race holds a grant's marker write until another grant waits for the
 	// accounts lock (grantRace).
 	race *raceGate
@@ -103,8 +105,12 @@ func newAccountsRig(t *testing.T, c *consoleRig) *accountsRig {
 	if err != nil {
 		t.Fatal(err)
 	}
+	acks, err := accounts.NewAcks(accounts.AcksDeps{Facts: r.ra, Apps: accounts.NoAppSignIns{}})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if r.requests, err = accounts.NewRequests(accounts.RequestsDeps{Authorizer: kp, Runner: r.runner, Held: r.held, Facts: r.ra,
-		Credentials: r.users, Clock: c.clock, Log: log}); err != nil {
+		Credentials: r.users, Clock: c.clock, Acks: acks, Log: log}); err != nil {
 		t.Fatal(err)
 	}
 	action, err := accounts.NewFreshAction(r.runner, fresh)
@@ -129,6 +135,9 @@ func newAccountsRig(t *testing.T, c *consoleRig) *accountsRig {
 	}
 	c.claim.set(nil, nil, observer)
 	c.users.set(observer)
+	if r.directory, err = accounts.NewDirectory(accounts.DirectoryDeps{Users: r.users, Designations: r.designations}); err != nil {
+		t.Fatal(err)
+	}
 
 	// The actor, as tc30's administrator: an authenticator app and codes,
 	// then admin, with the markers a second-step sign-in needs.
@@ -176,22 +185,34 @@ func (r *accountsRig) otpCode(t *testing.T, secretB32 string) string {
 	}
 }
 
-// ask decides a request for p as POST /api/accounts/jobs does, and for a
-// fresh answer prepares the fresh sign-in, returning its pending cookie.
+// ask decides a request for p as POST /api/accounts/jobs does: a change
+// that answers a confirmation is resent with its stateToken, as the
+// Accounts page's ConfirmModal does (geekdojo/geekdojo-brain#1020,
+// F-1020-14); for a fresh answer it prepares the fresh sign-in, returning
+// its pending cookie.
 func (r *accountsRig) ask(t *testing.T, p auth.Principal, kind, spec, value string) (accounts.Answer, *http.Cookie, error) {
 	t.Helper()
-	in := accounts.RequestInput{Kind: kind, Spec: json.RawMessage(spec)}
-	if value != "" {
-		in.Value, in.HasValue = secret.New([]byte(value)), true
+	input := func(token string) accounts.RequestInput {
+		in := accounts.RequestInput{Kind: kind, Spec: json.RawMessage(spec), StateToken: token}
+		if value != "" {
+			in.Value, in.HasValue = secret.New([]byte(value)), true
+		}
+		return in
 	}
-	ans, err := r.requests.Request(t.Context(), p.Submitter(), p.Session.SID, in)
+	ans, err := r.requests.Request(t.Context(), p.Submitter(), p.Session.SID, input(""))
+	if err == nil && ans.Confirm != nil {
+		if ans.Fresh != nil || ans.Job != nil {
+			t.Fatalf("%s: a confirmation also started something: %+v", kind, ans)
+		}
+		ans, err = r.requests.Request(t.Context(), p.Submitter(), p.Session.SID, input(ans.Confirm.Token))
+	}
 	if err != nil || ans.Fresh == nil {
 		return ans, nil, err
 	}
 	req := httptest.NewRequest(http.MethodPost, "https://"+ConsoleHost+"/api/accounts/jobs", nil)
 	req = req.WithContext(auth.WithPrincipal(req.Context(), p))
 	w := httptest.NewRecorder()
-	if _, err := r.authSvc.PrepareAction(w, req, ans.Fresh.Kind, ans.Fresh); err != nil {
+	if _, err := r.authSvc.PrepareAction(w, req, ans.Fresh.Key(), ans.Fresh); err != nil {
 		t.Fatal(err)
 	}
 	for _, c := range w.Result().Cookies() {
@@ -735,11 +756,26 @@ func (r *accountsRig) tc40(t *testing.T) {
 	if a := r.fresh(t).signIn(r.appAuth("rasputin-account", nil), lk, lkPw); a.loc != nil && a.loc.Path == callbackPath {
 		t.Fatal("a held account signed in")
 	}
+	// TC-1020-26 (T292): PEOPLE shows the hold.
+	if row := r.row(t, lkID); !row.Locked {
+		t.Errorf("TC-1020-26: the held account's row reads locked %v", row.Locked)
+	}
+	// TC-1020-24 (T295): the lockout is stored with the user id.
+	r.lockoutStored(t, lkID)
+	// TC-1020-24: the unlock Job's admin event reaches an open /ws/accounts.
+	r.settle(t)
+	ws := r.accountsSocket(t)
 	if j := r.submitted(t, r.actor, accounts.KindUnlock, spec("accountId", lkID), ""); j.Status != jobs.StatusSucceeded {
 		t.Fatalf("unlock: %s %q", j.Status, j.Error)
 	}
+	r.settle(t)
+	ws.frame(t, "the accounts.unlock Job")
+	r.unlockEventDrained(t, lkID)
 	if r.bruteForce(t, lkID).Disabled {
 		t.Error("T272: attack detection still holds the account")
+	}
+	if row := r.row(t, lkID); row.Locked {
+		t.Error("TC-1020-26: after accounts.unlock the row still reads locked")
 	}
 	r.settle(t)
 	if a := r.fresh(t).signIn(r.appAuth("rasputin-account", nil), lk, lkPw); a.loc == nil || a.loc.Path != callbackPath {
@@ -838,6 +874,9 @@ func accountsCases(t *testing.T, c *consoleRig) {
 	t.Run("T279 T280 group definitions and membership", r.groups)
 	t.Run("GrantRace two overlapping grants for one account", r.grantRace)
 	t.Run("F-994-33 TC-1167-46 a method's sign-in that completes a designation ends no session", r.methodRestart)
+	t.Run("TC-1020-24 /ws/accounts frames for a registration and a grant", r.tc1020Live)
+	t.Run("TC-1020-27 a designation, then the role", r.tc1020Designated)
+	t.Run("TC-1020-29 T293 last sign-in", r.tc1020LastSignIn)
 }
 
 // rolesOf is a /api/auth/me body's roles.

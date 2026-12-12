@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -103,10 +104,37 @@ func resetRoute(t *testing.T, listed bool) (*apiFixture, string) {
 		t.Fatal(err)
 	}
 	f.srv.SetResetter(rs)
+	acks, err := accounts.NewAcks(accounts.AcksDeps{Facts: targetFacts{}, Apps: accounts.NoAppSignIns{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.srv.SetResetAcks(acks)
 	return f, dir
 }
 
+// postReset posts body as postResetOnce does and, when the route answers
+// 409 confirm_needed, resends it with the answer's stateToken, as the
+// Accounts page's ConfirmModal does (geekdojo/geekdojo-brain#1020,
+// F-1020-14), so the reset's own answers are what is asserted.
 func postReset(f *apiFixture, target, body string, cookie *http.Cookie) *httptest.ResponseRecorder {
+	w := postResetOnce(f, target, body, cookie)
+	if w.Code != http.StatusConflict {
+		return w
+	}
+	var c struct {
+		Code       string `json:"code"`
+		StateToken string `json:"stateToken"`
+	}
+	var m map[string]any
+	if json.Unmarshal(w.Body.Bytes(), &c) != nil || c.Code != codeConfirmNeeded || json.Unmarshal([]byte(body), &m) != nil {
+		return w
+	}
+	m["stateToken"] = c.StateToken
+	b, _ := json.Marshal(m)
+	return postResetOnce(f, target, string(b), cookie)
+}
+
+func postResetOnce(f *apiFixture, target, body string, cookie *http.Cookie) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(http.MethodPost, "/api/accounts/"+target+"/reset-password", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	if cookie != nil {

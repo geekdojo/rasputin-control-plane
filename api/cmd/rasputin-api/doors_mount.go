@@ -394,3 +394,17 @@ func doorMetricsFanout(inner metrics.Sink, vm *obs.VMSink, m *doorMetrics, selfN
 	}
 	return sink
 }
+
+// doorsOff is the doors' up fact when the doors are off: both down.
+type doorsOff struct{}
+
+func (doorsOff) DoorUp(context.Context, string) (bool, error) { return false, nil }
+
+// accountsDoors is the Accounts page's door reader: m, or doorsOff when the
+// doors are off and m was never built (geekdojo/geekdojo-brain#1020).
+func accountsDoors(m *doorMetrics) apipkg.DoorReader {
+	if m == nil {
+		return doorsOff{}
+	}
+	return m
+}

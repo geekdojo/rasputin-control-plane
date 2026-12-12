@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 
+	"github.com/geekdojo/rasputin-control-plane/api/internal/accounts"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/auth"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/authz"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/breakglass"
@@ -17,6 +18,13 @@ import (
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
+
+// codeAccountChangeRoute: an acknowledged account change sent to POST
+// /api/jobs (geekdojo/geekdojo-brain#1020).
+const (
+	codeAccountChangeRoute = "account_change_route"
+	msgAccountChangeRoute  = "This change is made from Accounts, which asks you to confirm it first, so it wasn't started."
+)
 
 // POST /api/jobs
 // Body: { "kind": "diag.ping", "spec": { "nodeId": "node-dev" } }
@@ -31,6 +39,14 @@ func (s *Server) handleCreateJob(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Kind == "" {
 		writeError(w, http.StatusBadRequest, "kind is required")
+		return
+	}
+	// An account change that asks for an acknowledgement is made from
+	// Accounts (POST /api/accounts/jobs or the reset route), which checks
+	// its token; this route has none, so it refuses them whether or not a
+	// token is sent (geekdojo/geekdojo-brain#1020, F-1020-01).
+	if accounts.Acknowledged(req.Kind) {
+		s.writeCodedError(w, r, http.StatusBadRequest, codeAccountChangeRoute, msgAccountChangeRoute, slog.String("kind", req.Kind))
 		return
 	}
 	// The job records the account that submitted it: a step acting on their

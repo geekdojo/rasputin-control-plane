@@ -53,9 +53,10 @@ func (f *Fresh) size() int {
 
 // FreshAction is the fresh-sign-in action of every fresh-gated account
 // kind (FreshKinds): once the person has signed in again it submits the
-// change Requests decided, marked fresh under its job id, and sends the
-// browser to the job on the Tasks page. The sign-in has already checked
-// that the same person signed in after the action began.
+// changes Requests decided, in order, each fresh kind marked fresh under its
+// job id, and sends the browser to the first job on the Tasks page. The
+// sign-in has already checked that the same person signed in after the
+// action began.
 type FreshAction struct {
 	runner Submitter
 	fresh  *Fresh
@@ -69,18 +70,35 @@ func NewFreshAction(runner Submitter, fresh *Fresh) (*FreshAction, error) {
 	return &FreshAction{runner: runner, fresh: fresh}, nil
 }
 
-// Run submits payload's change for p, marked fresh.
+// Run submits payload's changes for p, in order. A payload holding no
+// fresh kind, a kind the requests do not take, or a change with no spec is
+// refused before anything is submitted. A submission that fails returns
+// its error; the jobs already submitted stand, each its own recorded job.
 func (a *FreshAction) Run(ctx context.Context, p auth.Principal, payload auth.ActionPayload) (string, error) {
 	pl, ok := payload.(*FreshPayload)
-	if !ok || pl == nil || !slices.Contains(FreshKinds, pl.Kind) || pl.Spec == nil {
+	if !ok || pl == nil || pl.Key() == "" {
 		return "", errors.New("accounts: the fresh action holds no account change")
 	}
-	j, err := a.runner.SubmitFor(ctx, p.Submitter(), pl.Kind, pl.Spec, func(jobID string) error {
-		a.fresh.Mark(jobID)
-		return nil
-	})
-	if err != nil {
-		return "", fmt.Errorf("accounts: submit the change: %w", err)
+	for _, c := range pl.Changes {
+		if _, known := requestKinds[c.Kind]; !known || c.Spec == nil {
+			return "", errors.New("accounts: the fresh action holds no account change")
+		}
 	}
-	return "/tasks?id=" + url.QueryEscape(j.ID), nil
+	first := ""
+	for _, c := range pl.Changes {
+		mark := slices.Contains(FreshKinds, c.Kind)
+		j, err := a.runner.SubmitFor(ctx, p.Submitter(), c.Kind, c.Spec, func(jobID string) error {
+			if mark {
+				a.fresh.Mark(jobID)
+			}
+			return nil
+		})
+		if err != nil {
+			return "", fmt.Errorf("accounts: submit the change: %w", err)
+		}
+		if first == "" {
+			first = j.ID
+		}
+	}
+	return "/tasks?id=" + url.QueryEscape(first), nil
 }

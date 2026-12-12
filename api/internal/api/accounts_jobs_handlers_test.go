@@ -49,7 +49,25 @@ func (f targetFacts) Facts(_ context.Context, sub string) (authz.AccountFacts, e
 	return authz.AccountFacts{Sub: sub, Roles: []string{"viewer"}, Enabled: true}, f.err
 }
 
+// testAcks is the acknowledgement over targetFacts, no app declaring its
+// sign-in, as main wires it (geekdojo/geekdojo-brain#1020).
+func testAcks(t *testing.T) *accounts.Acks {
+	t.Helper()
+	a, err := accounts.NewAcks(accounts.AcksDeps{Facts: targetFacts{}, Apps: accounts.NoAppSignIns{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a
+}
+
 func accountJobsRoute(t *testing.T, signIn bool) (*apiFixture, *submitted) {
+	t.Helper()
+	return accountJobsRouteWith(t, signIn, targetFacts{}, accounts.NoAppSignIns{})
+}
+
+// accountJobsRouteWith is accountJobsRoute with the facts and the apps the
+// requests and their acknowledgement read (geekdojo/geekdojo-brain#1020).
+func accountJobsRouteWith(t *testing.T, signIn bool, facts accounts.FactsReader, apps accounts.AppSignIns) (*apiFixture, *submitted) {
 	t.Helper()
 	f := newAPIFixture(t)
 	if signIn {
@@ -76,8 +94,12 @@ func accountJobsRoute(t *testing.T, signIn bool) (*apiFixture, *submitted) {
 		t.Fatal(err)
 	}
 	sub := &submitted{}
-	rq, err := accounts.NewRequests(accounts.RequestsDeps{Authorizer: kp, Runner: sub, Held: accounts.NewHeld(), Facts: targetFacts{},
-		Credentials: allCreds{}, Clock: syncedClock{}, Log: slog.New(slog.DiscardHandler)})
+	acks, err := accounts.NewAcks(accounts.AcksDeps{Facts: facts, Apps: apps})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rq, err := accounts.NewRequests(accounts.RequestsDeps{Authorizer: kp, Runner: sub, Held: accounts.NewHeld(), Facts: facts,
+		Credentials: allCreds{}, Clock: syncedClock{}, Acks: acks, Log: slog.New(slog.DiscardHandler)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,7 +216,7 @@ func TestAccountJobs_TC994_21_DependencyDown(t *testing.T) {
 	}
 	kp, _ := authz.NewKindPolicy(noAppFacts{})
 	rq, err := accounts.NewRequests(accounts.RequestsDeps{Authorizer: kp, Runner: failingRunner{}, Held: accounts.NewHeld(), Facts: targetFacts{},
-		Credentials: allCreds{}, Clock: syncedClock{},
+		Credentials: allCreds{}, Clock: syncedClock{}, Acks: testAcks(t),
 		Log: slog.New(slog.DiscardHandler)})
 	if err != nil {
 		t.Fatal(err)

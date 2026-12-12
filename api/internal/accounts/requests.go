@@ -3,12 +3,14 @@ package accounts
 import (
 	"bytes"
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/mail"
 	"slices"
+	"strings"
 	"unicode"
 	"unicode/utf8"
 
@@ -231,25 +233,53 @@ type RequestInput struct {
 	Spec     json.RawMessage
 	Value    secret.Value
 	HasValue bool
+	// StateToken is the acknowledgement's token the request carries back,
+	// "" for none (Acks, geekdojo/geekdojo-brain#1020).
+	StateToken string
 }
 
-// FreshPayload is what a fresh sign-in holds for a change it must start:
-// the kind and the spec Request decided, which the action submits.
-type FreshPayload struct {
+// FreshChange is one change a fresh sign-in starts: its kind and the spec
+// Requests decided.
+type FreshChange struct {
 	Kind string
 	Spec any
+}
+
+// FreshPayload is what a fresh sign-in holds for the changes it must start,
+// in order: one, or a batch's (RequestAll, geekdojo/geekdojo-brain#1020).
+type FreshPayload struct {
+	Changes []FreshChange
+}
+
+// Key is the payload's fresh-sign-in action: its first fresh kind, a
+// registered action (auth.Service.PrepareAction).
+func (p *FreshPayload) Key() string {
+	for _, c := range p.Changes {
+		if slices.Contains(FreshKinds, c.Kind) {
+			return c.Kind
+		}
+	}
+	return ""
 }
 
 // Destroy is a no-op: a fresh kind carries no value (auth.ActionPayload).
 func (*FreshPayload) Destroy() {}
 
-// Answer is Request's answer: the fresh sign-in the change needs, the job
-// it started, or, for turning on "require a second step" with a requirement
-// missing, the setup that meets it (geekdojo/geekdojo-brain#1167 P2).
+// Answer is Request's answer: the acknowledgement the change needs first,
+// the fresh sign-in it needs, the job it started (or a batch's jobs), or,
+// for turning on "require a second step" with a requirement missing, the
+// setup that meets it (geekdojo/geekdojo-brain#1167 P2).
 type Answer struct {
-	Fresh *FreshPayload
-	Job   *jobs.Job
-	Setup *auth.Setup
+	Confirm *Confirmation
+	Fresh   *FreshPayload
+	Job     *jobs.Job
+	Jobs    []*jobs.Job
+	Setup   *auth.Setup
+}
+
+// Acknowledger decides a change's acknowledgement (*Acks).
+type Acknowledger interface {
+	Confirm(ctx context.Context, kind string, spec []byte, token string) (*Confirmation, error)
 }
 
 // RequestsDeps are a Requests' collaborators. NewRequests refuses a
@@ -268,7 +298,10 @@ type RequestsDeps struct {
 	// again under the lock (F-1167-33).
 	Credentials CredentialReader
 	Clock       auth.ClockFact
-	Log         *slog.Logger
+	// Acks decides the acknowledgement a change needs before anything else
+	// (geekdojo/geekdojo-brain#1020).
+	Acks Acknowledger
+	Log  *slog.Logger
 }
 
 // Requests decides an account change request (geekdojo/geekdojo-brain#994).
@@ -280,7 +313,7 @@ type Requests struct {
 // NewRequests checks d and returns a Requests. It does no I/O.
 func NewRequests(d RequestsDeps) (*Requests, error) {
 	if d.Authorizer == nil || d.Runner == nil || d.Held == nil || d.Facts == nil || d.Credentials == nil || d.Clock == nil ||
-		d.Log == nil {
+		d.Acks == nil || d.Log == nil {
 		return nil, errors.New("accounts: NewRequests: a collaborator is nil")
 	}
 	return &Requests{d: d, log: d.Log.With("component", "accounts")}, nil
@@ -291,7 +324,10 @@ func NewRequests(d RequestsDeps) (*Requests, error) {
 // the spec is decoded strictly and the value checked (*InvalidRequest);
 // keepSid is the request's own session, on one's own account only; the
 // kind table's dry run decides (*authz.KindRefusal, or an error wrapping
-// authz.ErrCheckFailed); turning on "require a second step" with a
+// authz.ErrCheckFailed); a change that needs an acknowledgement and does not
+// carry its current token answers Confirm and submits nothing (a failed read
+// of the facts it needs is an error wrapping ErrIdentityUnavailable);
+// turning on "require a second step" with a
 // requirement missing answers Setup, and submits nothing; a change that
 // needs a fresh sign-in answers Fresh and submits nothing; anything else is
 // submitted, its value held beside the job. Request owns in.Value and destroys it unless it is held.
@@ -302,35 +338,17 @@ func (rq *Requests) Request(ctx context.Context, by authz.Submitter, sid string,
 			in.Value.Destroy()
 		}
 	}()
-	rule, ok := requestKinds[in.Kind]
-	if !ok {
-		return Answer{}, ErrUnknownRequest
-	}
-	raw, err := decodeRequestSpec(in.Spec, rule)
+	dc, err := rq.decide(ctx, by, sid, in)
 	if err != nil {
 		return Answer{}, err
 	}
-	switch {
-	case rule.value == valueNone && in.HasValue:
-		return Answer{}, invalid("value_unexpected")
-	case rule.value != valueNone && !in.HasValue:
-		return Answer{}, invalid("value_missing")
-	case rule.value != valueNone:
-		if cause := validValue(rule.value, in.Value); cause != "" {
-			return Answer{}, invalid(cause)
-		}
-	}
-	keep := ""
-	if rule.keep && raw.AccountID != nil && *raw.AccountID == by.CreatedBy() {
-		keep = sid
-	}
-	spec := rule.build(raw, keep)
-	b, err := json.Marshal(spec)
+	rule, raw, spec := dc.rule, dc.raw, dc.spec
+	conf, err := rq.d.Acks.Confirm(ctx, in.Kind, dc.encoded, in.StateToken)
 	if err != nil {
-		return Answer{}, fmt.Errorf("accounts: encode the spec: %w", err)
-	}
-	if err := rq.d.Authorizer.Authorize(ctx, in.Kind, b, by); err != nil {
 		return Answer{}, err
+	}
+	if conf != nil {
+		return Answer{Confirm: conf}, nil
 	}
 	if in.Kind == KindSetRequireMFA && *raw.On {
 		types, err := rq.d.Credentials.Credentials(ctx, *raw.AccountID)
@@ -342,7 +360,7 @@ func (rq *Requests) Request(ctx context.Context, by authz.Submitter, sid string,
 		}
 	}
 	if rq.needsFresh(ctx, in.Kind, rule, raw) {
-		return Answer{Fresh: &FreshPayload{Kind: in.Kind, Spec: spec}}, nil
+		return Answer{Fresh: &FreshPayload{Changes: []FreshChange{{Kind: in.Kind, Spec: spec}}}}, nil
 	}
 	var prepare func(string) error
 	if rule.value != valueNone {
@@ -358,6 +376,127 @@ func (rq *Requests) Request(ctx context.Context, by authz.Submitter, sid string,
 		return Answer{}, err
 	}
 	return Answer{Job: j}, nil
+}
+
+// decided is one request as decide checked it: its rule, its spec as
+// written, as built and as encoded.
+type decided struct {
+	kind    string
+	rule    kindRule
+	raw     requestSpec
+	spec    any
+	encoded []byte
+}
+
+// decide checks in for by, whose request came from the identity session
+// sid: the kind, the spec, the value, keepSid, and the kind table's dry
+// run, as Request documents.
+func (rq *Requests) decide(ctx context.Context, by authz.Submitter, sid string, in RequestInput) (decided, error) {
+	rule, ok := requestKinds[in.Kind]
+	if !ok {
+		return decided{}, ErrUnknownRequest
+	}
+	raw, err := decodeRequestSpec(in.Spec, rule)
+	if err != nil {
+		return decided{}, err
+	}
+	switch {
+	case rule.value == valueNone && in.HasValue:
+		return decided{}, invalid("value_unexpected")
+	case rule.value != valueNone && !in.HasValue:
+		return decided{}, invalid("value_missing")
+	case rule.value != valueNone:
+		if cause := validValue(rule.value, in.Value); cause != "" {
+			return decided{}, invalid(cause)
+		}
+	}
+	keep := ""
+	if rule.keep && raw.AccountID != nil && *raw.AccountID == by.CreatedBy() {
+		keep = sid
+	}
+	spec := rule.build(raw, keep)
+	b, err := json.Marshal(spec)
+	if err != nil {
+		return decided{}, fmt.Errorf("accounts: encode the spec: %w", err)
+	}
+	if err := rq.d.Authorizer.Authorize(ctx, in.Kind, b, by); err != nil {
+		return decided{}, err
+	}
+	return decided{kind: in.Kind, rule: rule, raw: raw, spec: spec, encoded: b}, nil
+}
+
+// RequestAll decides a batch of changes for by, as one drawer or GIVE
+// ACCESS sends them (geekdojo/geekdojo-brain#1020). Every change must be of
+// a kind that takes no value, and not "require a second step"; any other is
+// *InvalidRequest batch_kind, and an empty batch batch_empty. Each change is
+// decided as Request decides it, and then, before anything is submitted:
+// when any change needs an acknowledgement, the batch answers one Confirm,
+// its sentences joined and its token stateToken over each change's token in
+// order, unless token is that token; when any change needs a fresh
+// sign-in, it answers one Fresh holding every change in order; otherwise
+// each change is submitted, in order, and Jobs lists them. A submission that
+// fails returns its error, and the jobs already submitted stand.
+func (rq *Requests) RequestAll(ctx context.Context, by authz.Submitter, sid string, ins []RequestInput, token string) (Answer, error) {
+	defer func() {
+		for _, in := range ins {
+			in.Value.Destroy()
+		}
+	}()
+	if len(ins) == 0 {
+		return Answer{}, invalid("batch_empty")
+	}
+	for _, in := range ins {
+		rule, ok := requestKinds[in.Kind]
+		if ok && (rule.value != valueNone || in.Kind == KindSetRequireMFA) {
+			return Answer{}, invalid("batch_kind")
+		}
+	}
+	dcs := make([]decided, 0, len(ins))
+	for _, in := range ins {
+		dc, err := rq.decide(ctx, by, sid, in)
+		if err != nil {
+			return Answer{}, err
+		}
+		dcs = append(dcs, dc)
+	}
+	var sentences, tokens []string
+	for _, dc := range dcs {
+		conf, err := rq.d.Acks.Confirm(ctx, dc.kind, dc.encoded, "")
+		if err != nil {
+			return Answer{}, err
+		}
+		if conf != nil {
+			sentences, tokens = append(sentences, conf.Sentence), append(tokens, conf.Token)
+		}
+	}
+	if len(tokens) > 0 {
+		want := stateToken(tokens...)
+		if subtle.ConstantTimeCompare([]byte(token), []byte(want)) != 1 {
+			return Answer{Confirm: &Confirmation{Sentence: strings.Join(sentences, " "), Token: want}}, nil
+		}
+	}
+	fresh := false
+	for _, dc := range dcs {
+		if rq.needsFresh(ctx, dc.kind, dc.rule, dc.raw) {
+			fresh = true
+		}
+	}
+	if fresh {
+		pl := &FreshPayload{}
+		for _, dc := range dcs {
+			pl.Changes = append(pl.Changes, FreshChange{Kind: dc.kind, Spec: dc.spec})
+		}
+		return Answer{Fresh: pl}, nil
+	}
+	var out []*jobs.Job
+	for _, dc := range dcs {
+		j, err := rq.d.Runner.SubmitFor(ctx, by, dc.kind, dc.spec, nil)
+		if err != nil {
+			return Answer{}, err
+		}
+		out = append(out, j)
+	}
+	return Answer{Jobs: out}, nil
 }
 
 // needsFresh reports whether the change needs a fresh sign-in: always for

@@ -84,7 +84,7 @@ func TestRequests_TC1167_48(t *testing.T) {
 	request := func(creds *fakeCreds, clock bool, on bool) (Answer, int, error) {
 		runner := &countingSubmit{}
 		rq, err := NewRequests(RequestsDeps{Authorizer: kp, Runner: runner, Held: NewHeld(), Facts: gFacts{&grantRig{}},
-			Credentials: creds, Clock: fixedClock(clock), Log: discard()})
+			Credentials: creds, Clock: fixedClock(clock), Acks: acksOver(t, gFacts{&grantRig{}}), Log: discard()})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -104,10 +104,10 @@ func TestRequests_TC1167_48(t *testing.T) {
 		t.Errorf("no codes: %+v %v", ans, err)
 	}
 	ans, n, err := request(&fakeCreds{types: []string{"otp", "recovery-authn-codes"}}, true, true)
-	if err != nil || ans.Fresh == nil || ans.Fresh.Kind != KindSetRequireMFA || ans.Setup != nil || n != 0 {
+	if err != nil || ans.Fresh == nil || ans.Fresh.Key() != KindSetRequireMFA || len(ans.Fresh.Changes) != 1 || ans.Setup != nil || n != 0 {
 		t.Errorf("both met: %+v %v %d", ans, err, n)
-	} else if s, ok := ans.Fresh.Spec.(RequireMFASpec); !ok || s != (RequireMFASpec{AccountID: "self", On: true}) {
-		t.Errorf("the fresh spec %+v", ans.Fresh.Spec)
+	} else if s, ok := ans.Fresh.Changes[0].Spec.(RequireMFASpec); !ok || s != (RequireMFASpec{AccountID: "self", On: true}) {
+		t.Errorf("the fresh spec %+v", ans.Fresh.Changes[0].Spec)
 	}
 	off := &fakeCreds{}
 	if ans, n, err := request(off, true, false); err != nil || ans.Fresh == nil || ans.Setup != nil || n != 0 || off.reads != 0 {
@@ -120,8 +120,8 @@ func TestRequests_TC1167_48(t *testing.T) {
 		t.Error("the kind is not fresh-gated")
 	}
 	for _, d := range []RequestsDeps{
-		{Authorizer: kp, Runner: &countingSubmit{}, Held: NewHeld(), Facts: gFacts{&grantRig{}}, Clock: fixedClock(true), Log: discard()},
-		{Authorizer: kp, Runner: &countingSubmit{}, Held: NewHeld(), Facts: gFacts{&grantRig{}}, Credentials: &fakeCreds{}, Log: discard()},
+		{Authorizer: kp, Runner: &countingSubmit{}, Held: NewHeld(), Facts: gFacts{&grantRig{}}, Clock: fixedClock(true), Acks: acksOver(t, gFacts{&grantRig{}}), Log: discard()},
+		{Authorizer: kp, Runner: &countingSubmit{}, Held: NewHeld(), Facts: gFacts{&grantRig{}}, Credentials: &fakeCreds{}, Acks: acksOver(t, gFacts{&grantRig{}}), Log: discard()},
 	} {
 		if _, err := NewRequests(d); err == nil {
 			t.Error("NewRequests accepted a missing Credentials or Clock")
@@ -130,7 +130,7 @@ func TestRequests_TC1167_48(t *testing.T) {
 	// Another person's account is refused by the kind table first.
 	runner := &countingSubmit{}
 	rq, _ := NewRequests(RequestsDeps{Authorizer: kp, Runner: runner, Held: NewHeld(), Facts: gFacts{&grantRig{}},
-		Credentials: &fakeCreds{}, Clock: fixedClock(true), Log: discard()})
+		Credentials: &fakeCreds{}, Clock: fixedClock(true), Acks: acksOver(t, gFacts{&grantRig{}}), Log: discard()})
 	if _, err := rq.Request(t.Context(), adminSubmitter, "sid", RequestInput{Kind: KindSetRequireMFA,
 		Spec: json.RawMessage(`{"accountId":"self","on":true}`)}); err == nil {
 		t.Error("an administrator turned it on for another account")

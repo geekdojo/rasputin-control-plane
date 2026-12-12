@@ -50,6 +50,7 @@ import (
 	"github.com/chromedp/cdproto/webauthn"
 	"github.com/chromedp/chromedp"
 
+	"github.com/geekdojo/rasputin-control-plane/api/internal/accounts"
 	apipkg "github.com/geekdojo/rasputin-control-plane/api/internal/api"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/api/door"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/api/door/policy"
@@ -119,7 +120,10 @@ type doorRig struct {
 	// cookiesIn are the Cookie headers each door received, before its rules.
 	cookiesMu sync.Mutex
 	cookiesIn map[string][]string
-	ids       atomic.Int64
+	// session is the rig's Admin API session, the api's own
+	// (geekdojo/geekdojo-brain#1020's UNLOCK leg).
+	session *idclient.Session
+	ids     atomic.Int64
 	// upstream counts the requests the doors relayed to the identity
 	// service (#986: SO-5's counter).
 	upstream atomic.Int64
@@ -292,6 +296,7 @@ func newDoorRig(t *testing.T, env *Env) *doorRig {
 	if r.th, err = policy.NewThrottle(policy.ThrottleDeps{Table: table, Now: time.Now}); err != nil {
 		t.Fatal(err)
 	}
+	r.session = session
 	r.drainer, err = events.New(events.Deps{Admin: session, Marks: &doorMarks{m: map[string]string{}}, Signal: events.NewSignal(time.Now),
 		Realm: baselineRealm, UserSinks: []events.UserSink{r.th, r.sink}, PassSinks: []events.PassSink{r.th, r.passes}, Log: env.log})
 	if err != nil {
@@ -1710,6 +1715,20 @@ func (r *doorRig) ts26(t *testing.T, browserCtx context.Context) {
 	a := g.credentialPost(page, name, string(pw.Reveal()))
 	if a.status != http.StatusTooManyRequests || a.header.Get("Retry-After") == "" {
 		t.Fatalf("the right password from the waiting address answered %d (Retry-After %q), want 429", a.status, a.header.Get("Retry-After"))
+	}
+	// TC-1020-08: an administrator's UNLOCK (Users.Unlock, as the
+	// accounts.unlock Job runs it) clears the account's hold and ends no
+	// address's wait (C19): the right password from 127.0.0.1 still waits.
+	users, err := accounts.NewUsers(accounts.UsersDeps{Admin: r.session, Realm: baselineRealm, ConsoleClient: baselineConsole})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := users.Unlock(t.Context(), id); err != nil {
+		t.Fatalf("UNLOCK: %v", err)
+	}
+	r.settle(t)
+	if a := g.credentialPost(page, name, string(pw.Reveal())); a.status != http.StatusTooManyRequests {
+		t.Fatalf("after UNLOCK the right password from the waiting address answered %d, want 429", a.status)
 	}
 	// The account from another address.
 	r.client(t, "127.0.0.2").signIn(r.homeAuth(baselineConsole, nil), name, pw).code(t)

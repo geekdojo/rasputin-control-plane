@@ -118,6 +118,9 @@ type consoleRig struct {
 	// of the drain, set by the accounts rig (geekdojo/geekdojo-brain#994).
 	fresh lateAction
 	users lateUserSink
+	// notifier is the accounts notifier, in the drain's user and admin
+	// sinks as the composition root appends it (geekdojo/geekdojo-brain#1020).
+	notifier *accounts.Notifier
 	// claim and reg are the first-run claim's and registration's
 	// collaborators (geekdojo/geekdojo-brain#990), set by the first-run rig;
 	// until then first run is off and registration's facts are the door
@@ -584,9 +587,10 @@ func newConsoleRig(t *testing.T, env *Env) *consoleRig {
 	if r.th, err = policy.NewThrottle(policy.ThrottleDeps{Table: table, Now: time.Now}); err != nil {
 		t.Fatal(err)
 	}
+	r.notifier = accounts.NewNotifier()
 	r.drainer, err = events.New(events.Deps{Admin: r.session, Marks: &doorMarks{m: map[string]string{}}, Signal: events.NewSignal(time.Now),
-		Realm: baselineRealm, UserSinks: []events.UserSink{r.th, r.sink, &r.users},
-		AdminSinks: []events.AdminSink{r.conv, roleSink, adminEventLog{r: r}}, PassSinks: []events.PassSink{r.th, r.conv, r.passes}, Log: log})
+		Realm: baselineRealm, UserSinks: []events.UserSink{r.th, r.sink, &r.users, r.notifier},
+		AdminSinks: []events.AdminSink{r.conv, roleSink, adminEventLog{r: r}, r.notifier}, PassSinks: []events.PassSink{r.th, r.conv, r.passes}, Log: log})
 	if err != nil {
 		t.Fatal(err)
 	}

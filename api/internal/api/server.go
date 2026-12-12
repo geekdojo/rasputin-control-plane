@@ -90,6 +90,16 @@ type Server struct {
 	// resetter decides an administrator's password reset
 	// (geekdojo/geekdojo-brain#992); nil answers 503 identity_not_ready.
 	resetter resetChecker
+	// resetAcks decides the reset's acknowledgement
+	// (geekdojo/geekdojo-brain#1020); nil answers 503 identity_not_ready.
+	resetAcks AccountAcker
+	// accountsDirectory, accountGroups, accountsStatus and accountsNotifier
+	// are the Accounts page's reads and its socket
+	// (geekdojo/geekdojo-brain#1020), set under keycloak only.
+	accountsDirectory AccountsDirectory
+	accountGroups     AccountGroups
+	accountsStatus    *AccountsStatusDeps
+	accountsNotifier  AccountsNotifier
 	// accountRequests decides every account change
 	// (geekdojo/geekdojo-brain#994); nil answers 503 identity_not_ready.
 	accountRequests AccountRequester
@@ -400,6 +410,11 @@ func (s *Server) routes() *routeMux {
 	// router checks Self and the runner decides the kind.
 	gate("POST /api/accounts/jobs", anyJob(), s.handleAccountJob)
 	gate("GET /api/accounts/waiting", needs(authz.AccountsRead()), s.handleWaiting)
+	// The Accounts page's reads and its socket (#1020).
+	gate("GET /api/accounts", needs(authz.AccountsRead()), s.handleAccountsList)
+	gate("GET /api/accounts/status", needs(authz.AccountsRead()), s.handleAccountsStatus)
+	gate("GET /api/accounts/groups", needs(authz.AccountsRead()), s.handleAccountsGroups)
+	gate("GET /ws/accounts", needs(authz.AccountsRead()), s.handleAccountsWS)
 	gate("GET /api/jobs", needs(authz.NeedView()), s.handleListJobs)
 	gate("GET /api/jobs/{id}", needs(authz.NeedView()), s.handleGetJob)
 	gate("GET /api/jobs/{id}/steps", needs(authz.NeedView()), s.handleListSteps)

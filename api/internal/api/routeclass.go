@@ -142,13 +142,29 @@ func roleless(p auth.Principal) bool {
 // on mux. It is the only way a session route is registered. A repair rule's
 // session is the repair session (RequireRepair); every other route's is the
 // console session, and a request carrying a live repair session is refused
-// before it (refuseRepair).
+// before it (refuseRepair). Every console route whose rule is not view or
+// self is behind the control lock (auth.Service.ControlLock), so a rule of
+// any other kind or class, known or not, locks (ERR-CLOSED;
+// geekdojo/geekdojo-brain#1020, identity-authz §5.2).
 func (s *Server) gate(mux *routeMux, pattern string, rule routeRule, h http.Handler) {
 	if rule.repair {
 		mux.HandleRule(pattern, rule, s.RequireRepair(s.authorize(rule, h)))
 		return
 	}
-	mux.HandleRule(pattern, rule, s.refuseRepair(s.auth.RequireSession(s.authorize(rule, h))))
+	inner := s.authorize(rule, h)
+	if !rule.unlocked() {
+		inner = s.auth.ControlLock(inner)
+	}
+	mux.HandleRule(pattern, rule, s.refuseRepair(s.auth.RequireSession(inner)))
+}
+
+// unlocked reports whether the control lock leaves rule's routes alone:
+// view and self, and a repair session's, which has its own gate.
+func (r routeRule) unlocked() bool {
+	if r.repair {
+		return true
+	}
+	return r.kind == ruleNeed && (r.need.Class == authz.ClassView || r.need.Class == authz.ClassSelf)
 }
 
 // authorize runs next only when the session's principal meets rule. A

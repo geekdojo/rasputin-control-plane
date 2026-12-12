@@ -34,7 +34,7 @@ K06	api/internal/inventory/service.go	Service.tickLoop:NewTicker	tick	the time o
 K07	api/internal/alerts/service.go	Service.RunRuleSync:NewTicker	tick	the alert series the rule evaluator has written to the metric store		A re-read of a fact, not a clock deciding an alert. Runs once before the loop too.
 K08	api/internal/catalogsync/poller.go	Poller.Run:NewTicker	tick	the published catalog version		Also woken on demand.
 K09	api/internal/sdnotify/sdnotify.go	StartWatchdog:NewTicker	tick	a liveness ping succeeds before the watchdog is petted		Petting on the clock alone would defeat the watchdog; the ping is the fact.
-K10	api/internal/api/ws.go	Server.bridgeSubject:NewTicker	tick	the websocket peer still answers a ping		Each ping is itself bounded by a 5s context.
+K10	api/internal/api/ws.go	serveWS:NewTicker	tick	the websocket peer still answers a ping		Each ping is itself bounded by a 5s context.
 K11	api/internal/api/bmc_handlers.go	Server.handleBMCSOL:NewTicker	tick	the console websocket peer still answers a ping		Same shape as K10.
 K12	agent/cmd/rasputin-agent/main.go	runHeartbeats:NewTicker	tick	this node is alive - the tick EMITS the fact K06 reads		
 K13	agent/internal/metrics/collector.go	Run:NewTicker	tick	the sample the collector reads from the host		The api's secret-store health sample (api/internal/obs/storehealth.go, geekdojo/geekdojo-brain#939) rides this tick: the control plane's own sample arriving triggers one sys/health read, so that sample has no timer of its own.

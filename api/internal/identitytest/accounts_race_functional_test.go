@@ -47,9 +47,14 @@ func (l *contendedLock) Lock() {
 }
 
 func (l *contendedLock) Unlock() {
+	// The hold is claimed while the lock is still held, so the caller that
+	// claims it is the one releasing. Claimed after the release, a caller
+	// descheduled between the two could see the next holder take, release
+	// and claim the hold first, and wait for an unlock that never comes.
+	hold := l.holdRelease.CompareAndSwap(true, false)
 	n := l.unlocks.Add(1)
 	l.inner.Unlock()
-	if !l.holdRelease.CompareAndSwap(true, false) {
+	if !hold {
 		return
 	}
 	// The deadline bounds a test that went wrong; it decides nothing else.

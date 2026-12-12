@@ -69,7 +69,9 @@ func TestRequests_TC994_20_Input(t *testing.T) {
 		}
 	}
 	for _, ok := range []RequestInput{in(KindSetDisplayName, acct, strings.Repeat("é", 255)), in(KindSetEmail, acct, "ana@example.test")} {
-		if _, err := h.requests.Request(t.Context(), adminSubmitter, "sid", ok); err != nil {
+		// set_email is acknowledged (geekdojo/geekdojo-brain#1020), so it is
+		// confirmed first, as the page does.
+		if _, err := h.confirmed(t, adminSubmitter, "sid", ok); err != nil {
 			t.Errorf("a valid value was refused: %v", err)
 		}
 	}
@@ -80,26 +82,38 @@ func TestRequests_TC994_20_Input(t *testing.T) {
 }
 
 // TC-994-21 (the service's part): a facts read that fails at request time
-// asks for a fresh sign-in; a kind-table refusal is the table's.
+// asks for a fresh sign-in; a kind-table refusal is the table's. Since
+// geekdojo/geekdojo-brain#1020, set_roles and grant_access read the facts
+// first for their acknowledgement, and a failed read there refuses the
+// change with ErrIdentityUnavailable and submits nothing (TC-1020-12, the
+// approved plan's F-1020-07), so set_network carries the fresh-sign-in leg.
 func TestRequests_TC994_21_DependencyDown(t *testing.T) {
 	h := newChangeHarness(t)
 	h.factsC.err = errors.New("identity down")
 	for _, c := range []struct{ kind, spec string }{
 		{KindSetRoles, `{"accountId":"` + target + `","role":"operator"}`},
 		{KindGrantAccess, `{"accountId":"` + target + `","level":"admin"}`},
-		{KindSetNetwork, `{"accountId":"` + target + `","grants":["join"]}`},
 	} {
 		ans, err := h.requests.Request(t.Context(), adminSubmitter, "sid", RequestInput{Kind: c.kind, Spec: json.RawMessage(c.spec)})
-		if err != nil || ans.Fresh == nil {
-			t.Errorf("%s: %+v, %v, want a fresh sign-in", c.kind, ans, err)
+		if !errors.Is(err, ErrIdentityUnavailable) || ans.Fresh != nil || ans.Job != nil || ans.Confirm != nil {
+			t.Errorf("%s: %+v, %v, want ErrIdentityUnavailable and nothing started", c.kind, ans, err)
 		}
 	}
+	ans, err := h.requests.Request(t.Context(), adminSubmitter, "sid", RequestInput{Kind: KindSetNetwork,
+		Spec: json.RawMessage(`{"accountId":"` + target + `","grants":["join"]}`)})
+	if err != nil || ans.Fresh == nil {
+		t.Errorf("%s: %+v, %v, want a fresh sign-in", KindSetNetwork, ans, err)
+	}
+	h.runner.Wait()
+	if js, _ := h.jobs.ListJobs(t.Context(), 10); len(js) != 0 {
+		t.Errorf("%d jobs submitted with the facts unreadable", len(js))
+	}
 	recs := h.clog.Matching(slog.LevelWarn, "fresh sign-in")
-	if len(recs) != 3 {
+	if len(recs) != 1 {
 		t.Errorf("%d facts_unreadable records", len(recs))
 	}
 	// Each record names its kind, the table's constant (F-994-15).
-	for i, want := range []string{KindSetRoles, KindGrantAccess, KindSetNetwork} {
+	for i, want := range []string{KindSetNetwork} {
 		if i >= len(recs) {
 			break
 		}
@@ -114,7 +128,7 @@ func TestRequests_TC994_21_DependencyDown(t *testing.T) {
 			t.Errorf("record %d names kind %q, want %q", i, got, want)
 		}
 	}
-	_, err := h.requests.Request(t.Context(), who("viewer-sub", "viewer"), "sid",
+	_, err = h.requests.Request(t.Context(), who("viewer-sub", "viewer"), "sid",
 		RequestInput{Kind: KindSetRoles, Spec: json.RawMessage(`{"accountId":"` + target + `","role":"viewer"}`)})
 	var kr *authz.KindRefusal
 	if !errors.As(err, &kr) || kr.Code != authz.CodeNotPermitted {
