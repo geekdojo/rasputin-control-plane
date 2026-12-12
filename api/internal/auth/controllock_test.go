@@ -13,22 +13,26 @@ import (
 	"github.com/geekdojo/rasputin-control-plane/logkit/logkittest"
 )
 
-// lockMux registers the real route shapes behind RequireSession, as the api
-// server does.
+// lockMux registers the real route shapes as the api server's router does
+// (geekdojo/geekdojo-brain#1020, F-1020-05): its control shapes behind
+// RequireSession(ControlLock(ok)), its view and self shapes behind
+// RequireSession alone.
 func lockMux(svc *Service) *http.ServeMux {
 	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	mux := http.NewServeMux()
 	for _, p := range []string{
-		"GET /api/nodes", "POST /api/nodes/{id}/reboot", "PUT /api/settings", "PATCH /api/settings", "DELETE /api/apps/{id}",
-		"POST /api/auth/logout", "GET /ws/bmc/{nodeId}/sol", "GET /ws/jobs", "GET /ws/alerts",
+		"POST /api/nodes/{id}/reboot", "PUT /api/settings", "PATCH /api/settings", "DELETE /api/apps/{id}", "GET /ws/bmc/{nodeId}/sol",
 	} {
+		mux.Handle(p, svc.RequireSession(svc.ControlLock(ok)))
+	}
+	for _, p := range []string{"GET /api/nodes", "POST /api/auth/logout", "GET /ws/jobs", "GET /ws/alerts"} {
 		mux.Handle(p, svc.RequireSession(ok))
 	}
 	return mux
 }
 
-// TC-987-34: while the gate refuses, every unsafe method outside
-// /api/auth/ answers 423 with its code and sentence, a plain GET passes, the
+// TC-987-34, carried over by TC-1020-21: while the gate refuses, every
+// control route answers 423 with its code and sentence, a plain GET passes, the
 // serial console's upgrade is refused, a view socket passes, and each
 // refusal logs auth.control_locked with the method and route; with the gate
 // allowing, or none set, everything passes.

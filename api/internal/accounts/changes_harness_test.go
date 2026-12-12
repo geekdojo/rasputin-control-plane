@@ -162,7 +162,7 @@ func newChangeHarness(t *testing.T) *changeHarness {
 	c.runner.Register(c.granter.Workflow())
 	c.clock = &switchClock{synced: true}
 	if c.requests, err = NewRequests(RequestsDeps{Authorizer: kp, Runner: c.runner, Held: c.held, Facts: c.factsC,
-		Credentials: h.users, Clock: c.clock, Log: slogger}); err != nil {
+		Credentials: h.users, Clock: c.clock, Acks: acksOver(t, c.factsC), Log: slogger}); err != nil {
 		t.Fatal(err)
 	}
 	return c
@@ -292,4 +292,39 @@ func (c *changeHarness) grant(t *testing.T, sub string) result {
 	}
 	c.runner.Wait()
 	return c.result(t, j.ID)
+}
+
+// acksOver is Acks over facts, with no app declaring its sign-in, as main
+// wires it (geekdojo/geekdojo-brain#1020).
+func acksOver(t *testing.T, facts FactsReader) *Acks {
+	t.Helper()
+	a, err := NewAcks(AcksDeps{Facts: facts, Apps: NoAppSignIns{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a
+}
+
+// confirmed decides in for by as Request does and, when the change needs
+// an acknowledgement, resends it with the answer's token, as the
+// Accounts page's ConfirmModal does (F-1020-14). The first answer must be
+// a Confirm when the change is acknowledged.
+func (c *changeHarness) confirmed(t *testing.T, by authz.Submitter, sid string, in RequestInput) (Answer, error) {
+	t.Helper()
+	var value []byte
+	if in.HasValue {
+		value = append([]byte(nil), in.Value.Reveal()...)
+	}
+	ans, err := c.requests.Request(t.Context(), by, sid, in)
+	if err != nil || ans.Confirm == nil {
+		return ans, err
+	}
+	if ans.Job != nil || ans.Fresh != nil {
+		t.Fatalf("a Confirm answer also started something: %+v", ans)
+	}
+	in.StateToken = ans.Confirm.Token
+	if in.HasValue {
+		in.Value = secret.New(value)
+	}
+	return c.requests.Request(t.Context(), by, sid, in)
 }

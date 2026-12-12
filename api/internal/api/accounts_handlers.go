@@ -39,17 +39,30 @@ type resetChecker interface {
 // the route answers 503 identity_not_ready.
 func (s *Server) SetResetter(rs resetChecker) { s.resetter = rs }
 
+// AccountAcker decides an account change's acknowledgement (*accounts.Acks).
+type AccountAcker interface {
+	Confirm(ctx context.Context, kind string, spec []byte, token string) (*accounts.Confirmation, error)
+}
+
+// SetResetAcks installs the reset's acknowledgement (geekdojo/geekdojo-brain#1020),
+// under keycloak only; without it the route answers 503 identity_not_ready.
+func (s *Server) SetResetAcks(a AccountAcker) { s.resetAcks = a }
+
 // POST /api/accounts/{id}/reset-password
-// Body: {"password": "…"}. Answers 200 {"next": "/api/auth/signin?action=…"},
-// where the browser goes for the fresh sign-in.
+// Body: {"password": "…", "stateToken": "…"}. Without the account's current
+// token it answers 409 confirm_needed {error, stateToken} and holds nothing
+// (geekdojo/geekdojo-brain#1020); with it, 200 {"next":
+// "/api/auth/signin?action=…"}, where the browser goes for the fresh
+// sign-in.
 func (s *Server) handleResetPassword(w http.ResponseWriter, r *http.Request) {
-	if s.resetter == nil {
+	if s.resetter == nil || s.resetAcks == nil {
 		s.writeCodedError(w, r, http.StatusServiceUnavailable, codeIdentityNotReady, msgIdentityNotReady, slog.String("cause", "unwired"))
 		return
 	}
 	target := r.PathValue("id")
 	var req struct {
-		Password *string `json:"password"`
+		Password   *string `json:"password"`
+		StateToken string  `json:"stateToken"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, operatorSecretBodyLimit)).Decode(&req); err != nil || req.Password == nil {
 		// The decoder's own text can quote the body, which holds the
@@ -58,7 +71,21 @@ func (s *Server) handleResetPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	pw := secret.New([]byte(*req.Password))
-	err := s.resetter.Check(r.Context(), submitter(r), target, pw)
+	spec, _ := json.Marshal(accounts.AccountSpec{AccountID: target})
+	conf, err := s.resetAcks.Confirm(r.Context(), accounts.ResetKind, spec, req.StateToken)
+	switch {
+	case err != nil:
+		pw.Destroy()
+		// The identity error names the account in its path, so only a
+		// fixed cause is logged (F-1020-07: nothing is held or prepared).
+		s.writeCodedError(w, r, http.StatusServiceUnavailable, codeIdentityNotReady, msgAccountsNotReady, slog.String("cause", "acks"))
+		return
+	case conf != nil:
+		pw.Destroy()
+		s.writeConfirmNeeded(w, *conf)
+		return
+	}
+	err = s.resetter.Check(r.Context(), submitter(r), target, pw)
 	var refused *accounts.PasswordRefused
 	switch {
 	case err == nil:

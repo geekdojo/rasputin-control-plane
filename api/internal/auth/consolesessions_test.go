@@ -196,7 +196,7 @@ func TestUpgradeFromPreviousRelease(t *testing.T) {
 	})
 	mux := http.NewServeMux()
 	mux.Handle("GET /api/nodes", f.svc.RequireSession(ok))
-	mux.Handle("POST /api/nodes/{id}/reboot", f.svc.RequireSession(ok))
+	mux.Handle("POST /api/nodes/{id}/reboot", f.svc.RequireSession(f.svc.ControlLock(ok))) // a control route, as the api's router wraps it (#1020)
 	if w := serve(mux, rigConsole, "/api/nodes", &http.Cookie{Name: "rasputin-session", Value: "legacy-live"}); w.Code != http.StatusUnauthorized {
 		t.Errorf("the legacy cookie: %d, want 401", w.Code)
 	}

@@ -96,6 +96,7 @@ func TestSignInRules_AgainstPinnedKeycloak(t *testing.T) {
 	t.Run("TC-987-07 sign-in names", func(t *testing.T) { r.tc07(t) })
 	t.Run("TC-987-08 the administering variant", func(t *testing.T) { r.tc08(t) })
 	t.Run("TC-987-09 recovery codes alone never ask for a code", func(t *testing.T) { r.tc09(t) })
+	t.Run("TC-1020-30 T294 codes running low on real data", func(t *testing.T) { r.tc1020codes(t) })
 	t.Run("TC-987-10 a passkey alone at its door", func(t *testing.T) { r.tc10(t) })
 	t.Run("TC-987-11 TC-1167-30 BeforeRequire writes the markers, and a recovery code stands in at the app door", func(t *testing.T) { r.tc11(t) })
 	t.Run("TC-987-12 every method at each door, and the gate on a cookie", func(t *testing.T) { r.tc12(t) })
@@ -551,9 +552,13 @@ func (r *rulesRig) lockSession(t *testing.T) lockSession {
 	token := string(cookie.Reveal())
 	ok := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	mux := http.NewServeMux()
-	for _, p := range []string{"GET /api/nodes", "POST /api/nodes/{id}/reboot", "GET /ws/bmc/{nodeId}/sol"} {
-		mux.Handle(p, svc.RequireSession(ok))
+	// TC-1020-22: the route classes the api's router gives these shapes
+	// (control: nodes and bmc; view), wrapped as its gate wraps them
+	// (TC-1020-20 proves the gate does).
+	for _, p := range []string{"POST /api/nodes/{id}/reboot", "GET /ws/bmc/{nodeId}/sol"} {
+		mux.Handle(p, svc.RequireSession(svc.ControlLock(ok)))
 	}
+	mux.Handle("GET /api/nodes", svc.RequireSession(ok))
 	return lockSession{mux: mux, token: token}
 }
 

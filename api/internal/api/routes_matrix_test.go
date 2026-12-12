@@ -73,7 +73,12 @@ var wantClass = map[string]string{
 	// TC-1150-13: a person adds a sign-in method to their own account.
 	"POST /api/me/sign-in-methods": "self",
 	// TC-990-25: how many people wait for access (geekdojo/geekdojo-brain#990).
-	"GET /api/accounts/waiting":              "control:iam",
+	"GET /api/accounts/waiting": "control:iam",
+	// TC-1020-19: the Accounts page's reads and its socket.
+	"GET /api/accounts":                      "control:iam",
+	"GET /api/accounts/status":               "control:iam",
+	"GET /api/accounts/groups":               "control:iam",
+	"GET /ws/accounts":                       "control:iam",
 	"GET /api/jobs":                          "view",
 	"GET /api/jobs/{id}":                     "view",
 	"GET /api/jobs/{id}/steps":               "view",
@@ -345,8 +350,8 @@ func TestRouteClasses_TC1002_02_EveryRouteIsClassified(t *testing.T) {
 	if got := classProblems(real, openRoutes, signinSessionRoutes); len(got) != 0 {
 		t.Errorf("routes() class problems:\n%s", strings.Join(got, "\n"))
 	}
-	if n := len(real.rules); n != 120 {
-		t.Errorf("%d rules recorded, want 120", n)
+	if n := len(real.rules); n != 124 { // #1020 adds the four Accounts reads
+		t.Errorf("%d rules recorded, want 124", n)
 	}
 }
 

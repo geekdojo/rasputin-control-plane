@@ -3,15 +3,15 @@ package auth
 // The control lock (geekdojo/geekdojo-brain#987, Identity 4.5;
 // identity-authz.md §5.1, IA-F11): while the identity service's sign-in
 // rules differ from Rasputin's, every control capability is refused and
-// view and self continue, until a re-read shows them restored.
+// view and self continue, until a re-read shows them restored. Which routes
+// are control is the route's class, decided by the api's router, which
+// wraps them in ControlLock (geekdojo/geekdojo-brain#1020).
 
 import (
 	"context"
 	"errors"
 	"log/slog"
 	"net/http"
-	"slices"
-	"strings"
 	"sync"
 )
 
@@ -38,19 +38,6 @@ const (
 // its own sign-in rules (converge.ErrSignInRulesApplying).
 type applyingLock interface{ ControlApplying() bool }
 
-// selfPrefix is the account's own routes (sign-in, sign-out, its passkeys),
-// which the lock never refuses.
-const selfPrefix = "/api/auth/"
-
-// viewSockets are the WebSocket routes that only push to the client: the
-// live views. Every other WebSocket upgrade is control, so the two-way
-// serial console (GET /ws/bmc/{nodeId}/sol) and any socket added later are
-// refused while locked until one is listed here as read-only.
-var viewSockets = []string{
-	"GET /ws/jobs", "GET /ws/inventory", "GET /ws/firewall", "GET /ws/apps", "GET /ws/updates",
-	"GET /ws/updates/system", "GET /ws/mesh", "GET /ws/bmc", "GET /ws/alerts",
-}
-
 // controlGate is the installed gate and its logger.
 type controlGate struct {
 	mu   sync.RWMutex
@@ -74,30 +61,29 @@ func (s *Service) HasControlGate() bool {
 	return s.control.gate != nil
 }
 
-// isControl reports whether r uses a control capability: any unsafe method
-// outside the account's own routes, and any WebSocket upgrade that is not a
-// listed view.
-func isControl(r *http.Request) bool {
-	if strings.HasPrefix(r.URL.Path, selfPrefix) {
-		return false
-	}
-	switch r.Method {
-	case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
-		return true
-	}
-	if strings.EqualFold(strings.TrimSpace(r.Header.Get("Upgrade")), "websocket") {
-		return !slices.Contains(viewSockets, r.Pattern)
-	}
-	return false
+// ControlLock wraps next so it answers 423 while the installed gate
+// refuses control, with the lock's code and sentence, and one INFO
+// auth.control_locked record naming the method and the route pattern. The
+// api's router decides which routes it wraps: every route whose rule is
+// not view, self or repair (geekdojo/geekdojo-brain#1020; identity-authz
+// §5.2), so a route of an unknown class locks. With no gate installed, or
+// a gate that allows, next runs.
+func (s *Service) ControlLock(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.controlLocked(w, r) {
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
-// controlLocked writes the lock's refusal and reports true when r is
-// control and the gate refuses it.
+// controlLocked writes the lock's refusal and reports true when the gate
+// refuses.
 func (s *Service) controlLocked(w http.ResponseWriter, r *http.Request) bool {
 	s.control.mu.RLock()
 	gate, log := s.control.gate, s.control.log
 	s.control.mu.RUnlock()
-	if gate == nil || !isControl(r) {
+	if gate == nil {
 		return false
 	}
 	err := gate(r.Context())

@@ -61,15 +61,22 @@ func (w *Waiting) Count(ctx context.Context) (int, error) {
 	}
 	n := 0
 	for _, a := range all {
-		if !a.Enabled || holders[a.ID] {
-			continue
-		}
 		r, designated := reason[a.ID]
-		if r == ReasonWaiting || a.AppRole == "" && !designated {
+		if isWaiting(a.Enabled, holders[a.ID], a.AppRole, r, designated) {
 			n++
 		}
 	}
 	return n, nil
+}
+
+// isWaiting is the one waiting rule, which Count and Directory both read: an
+// enabled account holding no console role, with either no app access and no
+// designation, or a waiting designation (reason, when designated).
+func isWaiting(enabled, holdsRole bool, app AppLevel, reason Reason, designated bool) bool {
+	if !enabled || holdsRole {
+		return false
+	}
+	return reason == ReasonWaiting || app == "" && !designated
 }
 
 // Full reports whether WaitingCap accounts are waiting (policy.Waiting). An

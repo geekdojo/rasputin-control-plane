@@ -250,7 +250,7 @@ func TestWireAccounts_TC994_AccountChanges(t *testing.T) {
 	}
 	var none requestsSink
 	off.installRequests(&none)
-	if none.n != 0 || len(off.userSinks(convergeSinks{}).user) != 0 || off.actions() != nil {
+	if none.n != 0 || len(off.drainSinks(convergeSinks{}).user) != 0 || len(off.drainSinks(convergeSinks{}).admin) != 0 || off.actions() != nil {
 		t.Error("outside keycloak the account changes were wired")
 	}
 	d.mode = identityModeKeycloak
@@ -281,7 +281,59 @@ func TestWireAccounts_TC994_AccountChanges(t *testing.T) {
 	if got.n != 1 {
 		t.Errorf("SetAccountRequests called %d times", got.n)
 	}
-	if s := w.userSinks(convergeSinks{}); len(s.user) != 1 || s.user[0] != w.observer {
-		t.Errorf("user sinks %v, want the observer", s.user)
+	// geekdojo/geekdojo-brain#1020: the notifier joins the drain's user and
+	// admin sinks beside the observer.
+	if s := w.drainSinks(convergeSinks{}); len(s.user) != 2 || s.user[0] != w.observer || s.user[1] != w.notifier ||
+		len(s.admin) != 1 || s.admin[0] != w.notifier {
+		t.Errorf("user sinks %v, admin sinks %v, want the observer and the notifier", s.user, s.admin)
+	}
+}
+
+// pageSink records what installAccountsPage gives the api.
+type pageSink struct {
+	acks      apipkg.AccountAcker
+	directory apipkg.AccountsDirectory
+	groups    apipkg.AccountGroups
+	notifier  apipkg.AccountsNotifier
+}
+
+func (p *pageSink) SetResetAcks(a apipkg.AccountAcker) { p.acks = a }
+func (p *pageSink) SetAccountsDirectory(d apipkg.AccountsDirectory, g apipkg.AccountGroups) {
+	p.directory, p.groups = d, g
+}
+func (p *pageSink) SetAccountsNotifier(n apipkg.AccountsNotifier) { p.notifier = n }
+
+// geekdojo/geekdojo-brain#1020: under keycloak the api gets the reset's
+// acknowledgement, the people, the groups and the notifier, the one the
+// drain feeds; outside keycloak, none of it; the door reader stands in when the doors
+// are off.
+func TestWireAccounts_TC1020_AccountsPage(t *testing.T) {
+	d, _ := accountsFixture(t, filepath.Join(t.TempDir(), "rasputin.db"))
+	d.mode = identityModeOff
+	off, err := wireAccounts(t.Context(), d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var none pageSink
+	off.installAccountsPage(&none)
+	if none.acks != nil || none.directory != nil || none.notifier != nil {
+		t.Error("outside keycloak the Accounts page was wired")
+	}
+	d.mode = identityModeKeycloak
+	w, err := wireAccounts(t.Context(), d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got pageSink
+	w.installAccountsPage(&got)
+	if got.acks != w.acks || got.directory != w.directory || got.groups != w.users || got.notifier != w.notifier || w.notifier == nil {
+		t.Errorf("installed %+v", got)
+	}
+	if up, err := accountsDoors(nil).DoorUp(t.Context(), "home"); up || err != nil {
+		t.Errorf("doors off: %v, %v", up, err)
+	}
+	m := &doorMetrics{}
+	if accountsDoors(m) != apipkg.DoorReader(m) {
+		t.Error("the built door metrics are not the reader")
 	}
 }

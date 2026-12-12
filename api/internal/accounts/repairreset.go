@@ -3,8 +3,6 @@ package accounts
 import (
 	"cmp"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -156,8 +154,7 @@ func (r *RepairResets) Targets(ctx context.Context) ([]RepairTarget, error) {
 // repairToken is the confirmation's token for the target: it changes when
 // the account's sign-in name does.
 func repairToken(t RepairTarget) string {
-	sum := sha256.Sum256([]byte(RepairResetKind + "\n" + t.ID + "\n" + t.Username))
-	return hex.EncodeToString(sum[:])
+	return stateToken(RepairResetKind, t.ID, t.Username)
 }
 
 // Confirm is the target id names and its token, or ErrNotRepairTarget; a

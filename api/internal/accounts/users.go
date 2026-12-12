@@ -117,6 +117,12 @@ func (u *Users) Read(ctx context.Context, sub string) (Person, error) {
 	if err != nil {
 		return Person{}, err
 	}
+	return personOf(rep), nil
+}
+
+// personOf is the Person a representation describes: Read's, and each of
+// Directory's rows (geekdojo/geekdojo-brain#1020).
+func personOf(rep map[string]any) Person {
 	p := Person{}
 	p.Username, _ = rep["username"].(string)
 	p.Email, _ = rep["email"].(string)
@@ -134,7 +140,7 @@ func (u *Users) Read(ctx context.Context, sub string) (Person, error) {
 			p.RequiredActions = append(p.RequiredActions, s)
 		}
 	}
-	return p, nil
+	return p
 }
 
 // appRoleOf is a representation's rasputin_app_role, "" when absent.
@@ -426,11 +432,28 @@ func (u *Users) listed(ctx context.Context) ([]map[string]any, error) {
 // ConsoleRoleHolders is the ids of every account holding one of the
 // console's roles directly. A full page of any role's holders is an error.
 func (u *Users) ConsoleRoleHolders(ctx context.Context) (map[string]bool, error) {
+	roles, err := u.RolesByAccount(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]bool, len(roles))
+	for sub := range roles {
+		out[sub] = true
+	}
+	return out, nil
+}
+
+// RolesByAccount is every account holding one of the console's roles
+// directly, by id, with the highest role it holds
+// (geekdojo/geekdojo-brain#1020). A full page of any role's holders, or a
+// holder with no id, is an error.
+func (u *Users) RolesByAccount(ctx context.Context) (map[string]string, error) {
 	id, err := u.consoleClientID(ctx)
 	if err != nil {
 		return nil, err
 	}
-	out := map[string]bool{}
+	out := map[string]string{}
+	// authz.RoleNames is highest first, so the first role seen is kept.
 	for _, role := range authz.RoleNames() {
 		var users []struct {
 			ID string `json:"id"`
@@ -447,7 +470,9 @@ func (u *Users) ConsoleRoleHolders(ctx context.Context) (map[string]bool, error)
 			if x.ID == "" {
 				return nil, fmt.Errorf("accounts: a %s role holder has no id", role)
 			}
-			out[x.ID] = true
+			if _, ok := out[x.ID]; !ok {
+				out[x.ID] = role
+			}
 		}
 	}
 	return out, nil
@@ -476,10 +501,14 @@ func (u *Users) EmailInUse(ctx context.Context, email string) (bool, error) {
 	return false, nil
 }
 
-// Credential is one of an account's credentials: its id and its type.
+// Credential is one of an account's credentials: its id, its type, and
+// the identity service's credentialData, a JSON string (the recovery codes'
+// remaining and total count, geekdojo/geekdojo-brain#1020). It is never
+// sent to a browser or a log.
 type Credential struct {
-	ID   string `json:"id"`
-	Type string `json:"type"`
+	ID             string `json:"id"`
+	Type           string `json:"type"`
+	CredentialData string `json:"credentialData"`
 }
 
 // CredentialList is the account's credentials, each with its id.
@@ -527,4 +556,68 @@ func (u *Users) AddConsoleRole(ctx context.Context, sub, role string) error {
 		return fmt.Errorf("accounts: give the account the %s role: %w", role, err)
 	}
 	return nil
+}
+
+// Listed is one account as Directory lists it: its id, its createdTimestamp
+// and the Person its representation describes (personOf).
+type Listed struct {
+	ID      string
+	Created int64
+	Person
+}
+
+// Directory lists every account with its display name and email as stored,
+// for the Accounts page (geekdojo/geekdojo-brain#1020), from the same
+// unfiltered listing People reads. A full page, or an account with no id,
+// is an error.
+func (u *Users) Directory(ctx context.Context) ([]Listed, error) {
+	reps, err := u.listed(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Listed, 0, len(reps))
+	for _, rep := range reps {
+		l := Listed{Person: personOf(rep)}
+		l.ID, _ = rep["id"].(string)
+		if ts, ok := rep["createdTimestamp"].(float64); ok {
+			l.Created = int64(ts)
+		}
+		out = append(out, l)
+	}
+	return out, nil
+}
+
+// Locked reports whether the identity service's attack detection holds the
+// account, by a temporary lockout or the permanent backstop: the
+// brute-force record's disabled field (register row T292).
+func (u *Users) Locked(ctx context.Context, sub string) (bool, error) {
+	if sub == "" {
+		return false, errors.New("accounts: no account id")
+	}
+	var rec struct {
+		Disabled bool `json:"disabled"`
+	}
+	if _, err := u.d.Admin.Admin(ctx, http.MethodGet, u.realmPath()+"/attack-detection/brute-force/users/"+url.PathEscape(sub), nil, &rec); err != nil {
+		return false, fmt.Errorf("accounts: read the account's lock: %w", err)
+	}
+	return rec.Disabled, nil
+}
+
+// LastSignIn is the time of the account's newest stored LOGIN event, unix
+// milliseconds, 0 when none is stored (register row T293).
+func (u *Users) LastSignIn(ctx context.Context, sub string) (int64, error) {
+	if sub == "" {
+		return 0, errors.New("accounts: no account id")
+	}
+	var evs []struct {
+		Time int64 `json:"time"`
+	}
+	path := u.realmPath() + "/events?user=" + url.QueryEscape(sub) + "&type=LOGIN&first=0&max=1"
+	if _, err := u.d.Admin.Admin(ctx, http.MethodGet, path, nil, &evs); err != nil {
+		return 0, fmt.Errorf("accounts: read the account's last sign-in: %w", err)
+	}
+	if len(evs) == 0 {
+		return 0, nil
+	}
+	return evs[0].Time, nil
 }

@@ -1956,7 +1956,7 @@ func main() {
 	// The recoveries' readings on the fact of this start (F-874-02).
 	storeRecov.start(ctx)
 	identityState.start(ctx)
-	identityState.startEvents(ctx, identityW, setupStore, doorTable, doorErr, acct.userSinks(consoleSI.adminSinks(identityConv.eventSinks())), markersW, logger) // the sign-in history drain, marked for this start (#985)
+	identityState.startEvents(ctx, identityW, setupStore, doorTable, doorErr, acct.drainSinks(consoleSI.adminSinks(identityConv.eventSinks())), markersW, logger) // the sign-in history drain, marked for this start (#985)
 	defer sched.Stop()
 	// firewall.dns_forward runs the moment the primary LAN address changes, and
 	// once at start for the address this boot came up on. Every control-plane
@@ -2014,8 +2014,13 @@ func main() {
 	if acct.resetter != nil { // the administrator's password reset (#992), under keycloak only
 		srv.SetResetter(acct.resetter)
 	}
-	acct.installWaiting(srv)  // how many people wait for access (#990), under keycloak only
-	acct.installRequests(srv) // every account change (#994), under keycloak only
+	acct.installWaiting(srv)                                   // how many people wait for access (#990), under keycloak only
+	acct.installRequests(srv)                                  // every account change (#994), under keycloak only
+	acct.installAccountsPage(srv)                              // the Accounts page's reads, socket and reset acknowledgement (#1020), under keycloak only
+	if acct.directory != nil && identityState.monitor != nil { // the Accounts page's status strip (#1020)
+		srv.SetAccountsStatus(apipkg.AccountsStatusDeps{Identity: identityState.monitor, Doors: accountsDoors(doorM),
+			HomeHost: doorTable.Home.Host, AppHost: doorTable.App.Host, Apps: accounts.NoAppSignIns{}})
+	}
 	srv.SetNodeTrust(nodeTrust)
 	srv.SetComposeStash(composeStash)
 	// The backup-target ledger, for GET/POST /api/backup/targets, and the

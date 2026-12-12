@@ -20,12 +20,10 @@
 // (Set.PermitsKindRoute), which the router decides through Permits before the
 // handler runs.
 //
-// The control lock's view, control and self classifier is
-// api/internal/auth/controllock.go (isControl, selfPrefix, viewSockets). It
-// still decides by method and path, not by the route's rule. Re-keying
-// isControl to "the route's Requirement class is ClassControl", so that
-// Accounts reads (AccountsRead) are refused under the control lock too and
-// viewSockets and selfPrefix give way to the route rules, is owned by
-// geekdojo/geekdojo-brain#1020 (Identity 6.2), the first issue that registers
-// an Accounts read.
+// The control lock (api/internal/auth/controllock.go, ControlLock) is keyed
+// to these route classes (geekdojo/geekdojo-brain#1020, Identity 6.2;
+// identity-authz.md §5.2): the router wraps every route whose rule is not
+// view, self or a repair session's in it, so Accounts reads (AccountsRead)
+// lock with every other control route, and a route of an unknown class
+// locks too.
 package authz

@@ -134,6 +134,12 @@ type accountsWiring struct {
 	// signIn are the first account's give and the require-a-second-step
 	// setup the console's sign-in takes (geekdojo/geekdojo-brain#1167).
 	signIn signInAccounts
+	// acks decides the acknowledgements, directory lists the people, and
+	// notifier tells the open Accounts pages of a change, in process
+	// (geekdojo/geekdojo-brain#1020).
+	acks      *accounts.Acks
+	directory *accounts.Directory
+	notifier  *accounts.Notifier
 }
 
 // signInAccounts are the accounts' parts of the console's sign-in
@@ -270,8 +276,18 @@ func wireAccounts(ctx context.Context, d accountsDeps) (accountsWiring, error) {
 	if err != nil {
 		return accountsWiring{}, err
 	}
+	// No tile declares its app sign-in yet (Identity 7.5,
+	// geekdojo/geekdojo-brain#1025 and #1029), so no sentence names an app.
+	acks, err := accounts.NewAcks(accounts.AcksDeps{Facts: roleAccounts, Apps: accounts.NoAppSignIns{}})
+	if err != nil {
+		return accountsWiring{}, err
+	}
+	directory, err := accounts.NewDirectory(accounts.DirectoryDeps{Users: users, Designations: d.designations})
+	if err != nil {
+		return accountsWiring{}, err
+	}
 	requests, err := accounts.NewRequests(accounts.RequestsDeps{Authorizer: d.kinds, Runner: d.runner, Held: held, Facts: roleAccounts,
-		Credentials: users, Clock: d.clock, Log: d.log})
+		Credentials: users, Clock: d.clock, Acks: acks, Log: d.log})
 	if err != nil {
 		return accountsWiring{}, err
 	}
@@ -314,6 +330,7 @@ func wireAccounts(ctx context.Context, d accountsDeps) (accountsWiring, error) {
 		requests: requests, freshAction: freshAction, changes: changes, definitions: definitions,
 		grantWaiting: grantWaiting, lock: lock, facts: facts, checker: checker,
 		repairResets: repairResets, repairReset: repairReset,
+		acks: acks, directory: directory, notifier: accounts.NewNotifier(),
 		signIn: signInAccounts{firstAdmins: d.firstAdmins, firstAdmin: firstAdmin, setup: mfaSetup, codesSetup: codesSetup,
 			requireMFA: requireMFA, roles: users}}, nil
 }
@@ -344,13 +361,34 @@ func (w accountsWiring) installRequests(srv interface{ SetAccountRequests(apipkg
 	}
 }
 
-// userSinks adds the designation observer to the drain's user sinks
-// (F-994-01), under keycloak only.
-func (w accountsWiring) userSinks(sinks convergeSinks) convergeSinks {
+// drainSinks adds the designation observer to the drain's user sinks
+// (F-994-01), and the accounts notifier to its user and admin sinks
+// (geekdojo/geekdojo-brain#1020), under keycloak only.
+func (w accountsWiring) drainSinks(sinks convergeSinks) convergeSinks {
 	if w.observer != nil {
-		sinks.user = append(append([]events.UserSink(nil), sinks.user...), w.observer)
+		sinks.user = append(append([]events.UserSink(nil), sinks.user...), w.observer, w.notifier)
+		sinks.admin = append(append([]events.AdminSink(nil), sinks.admin...), w.notifier)
 	}
 	return sinks
+}
+
+// accountsPage is what the Accounts page's routes take from the accounts
+// (geekdojo/geekdojo-brain#1020).
+type accountsPage interface {
+	SetResetAcks(a apipkg.AccountAcker)
+	SetAccountsDirectory(d apipkg.AccountsDirectory, g apipkg.AccountGroups)
+	SetAccountsNotifier(n apipkg.AccountsNotifier)
+}
+
+// installAccountsPage gives the api the reset's acknowledgement, the people
+// list, the groups and the notifier, under keycloak only; until then their
+// routes answer 503 identity_not_ready.
+func (w accountsWiring) installAccountsPage(srv accountsPage) {
+	if w.directory != nil {
+		srv.SetResetAcks(w.acks)
+		srv.SetAccountsDirectory(w.directory, w.users)
+		srv.SetAccountsNotifier(w.notifier)
+	}
 }
 
 // doorWaiting, doorEmails and apiWaiting are the count and the in-use email
