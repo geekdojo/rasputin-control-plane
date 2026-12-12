@@ -10,7 +10,10 @@ import {
   signInReturn,
   type SignInReturn,
 } from '../components/SignInLauncher';
+import SettingsLayout from '../app/(authed)/settings/layout';
 import SettingsPage from '../app/(authed)/settings/page';
+import SettingsClusterPage from '../app/(authed)/settings/cluster/page';
+import SettingsNodeAccessPage from '../app/(authed)/settings/node-access/page';
 
 // TC-989-31 (issue TC-07): the console's launcher holds no credential field;
 // its one SIGN IN control goes to /api/auth/signin; it shows one sentence for
@@ -146,16 +149,27 @@ describe('TC-990-27 the create-account link', () => {
 });
 
 describe('TC-989-31 Settings', () => {
-  test('renders no Passkeys section', async () => {
-    const api = stubFetch((call) => (call.url.includes('/api/') ? json(404, { error: 'not found' }) : undefined));
-    cleanups.push(api.restore);
-    const r = await render(<SettingsPage />);
-    cleanups.push(r.unmount);
-    const text = r.container.textContent ?? '';
-    assert.ok(text.includes('SETTINGS'), 'the page rendered');
-    assert.ok(!/PASSKEYS/.test(text), 'Settings shows a Passkeys section');
-    assert.ok(!text.includes('ADD PASSKEY'));
-    // TC-990-27: and no call reaches the retired register routes.
-    assert.ok(!api.calls.some((c) => c.url.includes('/api/auth/register/')), 'Settings called register/*');
-  });
+  // All three Settings tabs (geekdojo/geekdojo-brain#1019, TC-1019-02).
+  for (const [name, Page] of [
+    ['PROFILE', SettingsPage],
+    ['CLUSTER', SettingsClusterPage],
+    ['NODE ACCESS', SettingsNodeAccessPage],
+  ] as const) {
+    test(`renders no Passkeys section (${name})`, async () => {
+      const api = stubFetch((call) => (call.url.includes('/api/') ? json(404, { error: 'not found' }) : undefined));
+      cleanups.push(api.restore);
+      const r = await render(
+        <SettingsLayout>
+          <Page />
+        </SettingsLayout>,
+      );
+      cleanups.push(r.unmount);
+      const text = r.container.textContent ?? '';
+      assert.ok(text.includes('SETTINGS'), 'the page rendered');
+      assert.ok(!/PASSKEYS/.test(text), 'Settings shows a Passkeys section');
+      assert.ok(!text.includes('ADD PASSKEY'));
+      // TC-990-27: and no call reaches the retired register routes.
+      assert.ok(!api.calls.some((c) => c.url.includes('/api/auth/register/')), 'Settings called register/*');
+    });
+  }
 });

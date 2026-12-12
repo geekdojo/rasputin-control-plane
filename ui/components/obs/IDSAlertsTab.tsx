@@ -128,7 +128,7 @@ export function IDSAlertsTab({ node, range, obsEnabled }: IDSAlertsTabProps) {
     return (
       <Hint style={{ color: DIM }}>
         Metrics &amp; logs are off. Intrusion alerts are still recorded to the control plane&apos;s
-        disk, but showing them here needs log collection turned on — do that in Settings.
+        disk, but showing them here needs log collection turned on — do that in Settings → Cluster.
       </Hint>
     );
   }

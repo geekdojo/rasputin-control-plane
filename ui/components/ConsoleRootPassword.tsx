@@ -23,6 +23,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import {
+  errorSentence,
   getConsoleRootPassword,
   pushConsoleRootPassword,
   setConsoleRootPassword,
@@ -39,6 +40,8 @@ import {
 import { taskHref } from '../lib/task-focus';
 import { Btn, DIM, FG, HAIR, Hint, Input } from './kit';
 import { ACCENT, MONO } from './ui-theme';
+
+const READ_FAILED = "Rasputin couldn't read the console root password's status.";
 
 const OK = '#4ade80';
 const WARN = '#facc15';
@@ -73,7 +76,7 @@ export function ConsoleRootPassword({
         if (alive) setStatus(s);
       })
       .catch((e) => {
-        if (alive) setErr(String(e));
+        if (alive) setErr(errorSentence(e, READ_FAILED));
       });
     return () => {
       alive = false;
@@ -86,7 +89,7 @@ export function ConsoleRootPassword({
     try {
       setStatus(await getConsoleRootPassword());
     } catch (e) {
-      setErr(String(e));
+      setErr(errorSentence(e, READ_FAILED));
     }
   }, []);
 
@@ -107,7 +110,7 @@ export function ConsoleRootPassword({
       await refresh();
       onSaved?.();
     } catch (e) {
-      setErr(String(e));
+      setErr(errorSentence(e, "The console root password wasn't saved."));
     } finally {
       setBusy(null);
     }
@@ -124,7 +127,7 @@ export function ConsoleRootPassword({
       setJobId(pushed.jobId ?? null);
       await refresh();
     } catch (e) {
-      setErr(String(e));
+      setErr(errorSentence(e, "The console root password wasn't applied to the nodes again."));
     } finally {
       setBusy(null);
     }

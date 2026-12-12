@@ -2,6 +2,7 @@
 import { button, click, json, render, stubFetch } from './dom';
 import assert from 'node:assert/strict';
 import { afterEach, describe, test } from 'node:test';
+import SettingsLayout from '../app/(authed)/settings/layout';
 import SettingsPage from '../app/(authed)/settings/page';
 import { PRE_UPDATE_PROMPT } from '../lib/bridge';
 import { spyNavigation, stubPasskey } from './passkey-stub';
@@ -24,7 +25,7 @@ describe('TC-1005-28 the pre-update prompt on /settings', () => {
       [ME, false],
     ] as const) {
       const api = stubFetch(({ url }) => (url.endsWith('/api/auth/me') ? json(200, me) : undefined));
-      const r = await render(<SettingsPage />);
+      const r = await render(<SettingsLayout><SettingsPage /></SettingsLayout>);
       const text = r.container.textContent ?? '';
       assert.ok(text.includes('SETTINGS'), 'the page rendered');
       assert.equal(text.includes(PRE_UPDATE_PROMPT), shown, JSON.stringify(me));
@@ -47,7 +48,7 @@ describe('TC-1005-28 the pre-update prompt on /settings', () => {
       return undefined;
     });
     cleanups.push(api.restore);
-    const r = await render(<SettingsPage />);
+    const r = await render(<SettingsLayout><SettingsPage /></SettingsLayout>);
     cleanups.push(r.unmount);
     await click(button(r.container, 'SET YOUR PASSWORD'));
     assert.equal(pk.calls(), 1, 'the ceremony ran');

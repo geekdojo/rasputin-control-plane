@@ -173,8 +173,9 @@ export async function listEvents(jobId: string): Promise<JobEvent[]> {
 }
 
 // openJobsWS subscribes to rasputin.job.> live events. Returns a close fn.
-export function openJobsWS(onEvent: (ev: JobEvent) => void): () => void {
-  return openWS<JobEvent>('/ws/jobs', onEvent);
+// onOpen fires on every (re)connect, so a caller can re-read what it waits on.
+export function openJobsWS(onEvent: (ev: JobEvent) => void, onOpen?: () => void): () => void {
+  return openWS<JobEvent>('/ws/jobs', onEvent, onOpen);
 }
 
 export async function listNodes(): Promise<Node[]> {

@@ -21,7 +21,7 @@ export default function StorageLayout({ children }: { children: React.ReactNode 
   return (
     <PageShell>
       <PageHeader icon={Database} title="STORAGE" />
-      <PageTabs tabs={TABS} />
+      <PageTabs label="Storage" tabs={TABS} />
       <div style={{ flex: 1, overflowY: 'auto', padding: '16px 20px' }}>{children}</div>
     </PageShell>
   );

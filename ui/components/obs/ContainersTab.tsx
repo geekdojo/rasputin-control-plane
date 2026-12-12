@@ -63,7 +63,7 @@ export function ContainersTab({ node, obsEnabled }: ContainersTabProps) {
     return (
       <Hint>
         Metrics &amp; logs are off, so container activity isn&apos;t being collected. Turn them on in
-        Settings.
+        Settings → Cluster.
       </Hint>
     );
   }

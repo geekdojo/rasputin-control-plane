@@ -9,7 +9,7 @@ import { Check, ChevronDown, Copy, ExternalLink, X } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import type { CSSProperties, ElementType, ReactNode } from 'react';
-import { forwardRef, useState } from 'react';
+import { forwardRef, useEffect, useRef, useState } from 'react';
 import { ModalPortal, useModalChrome } from './modal';
 import { ACCENT, accentA, DIM, MONO } from './ui-theme';
 
@@ -65,46 +65,72 @@ export function PageBody({ children, style }: { children: ReactNode; style?: CSS
 // Active-state detection picks the LONGEST href that matches the current
 // pathname — so when the overview is at `/firewall` and a sibling at
 // `/firewall/port-forwards`, only the more-specific one lights up.
-export type PageTab = { label: string; href: string; external?: boolean };
+//
+// The strip is a labelled <nav> (the side nav is a nav too, and two unlabelled
+// navs can't be told apart), the current tab carries aria-current="page", and
+// on a narrow screen the strip scrolls sideways and keeps the current tab in
+// view. `badge` adds " (n)" to a tab's text when n is above 0; the secondary
+// variant is the smaller, untinted strip for tabs nested inside a tab.
+export type PageTab = { label: string; href: string; external?: boolean; badge?: number };
+export type PageTabsVariant = 'primary' | 'secondary';
 
-export function PageTabs({ tabs }: { tabs: PageTab[] }) {
+export function PageTabs({
+  tabs,
+  label,
+  variant = 'primary',
+}: {
+  tabs: PageTab[];
+  label: string;
+  variant?: PageTabsVariant;
+}) {
   const pathname = usePathname() ?? '';
   const activeHref = longestMatch(pathname, tabs);
+  const navRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    navRef.current?.querySelector('[aria-current="page"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [activeHref]);
+  const secondary = variant === 'secondary';
   return (
-    <div
+    <nav
+      ref={navRef}
+      aria-label={label}
       style={{
         display: 'flex',
         gap: 0,
-        padding: '0 20px',
-        borderBottom: `1px solid ${HAIR}`,
+        padding: secondary ? '0 12px' : '0 20px',
+        borderBottom: `1px solid ${secondary ? HAIR_SOFT : HAIR}`,
         flexShrink: 0,
+        overflowX: 'auto',
+        whiteSpace: 'nowrap',
       }}
     >
       {tabs.map((t) => (
-        <Tab key={t.href} tab={t} active={t.href === activeHref} />
+        <Tab key={t.href} tab={t} active={t.href === activeHref} secondary={secondary} />
       ))}
-    </div>
+    </nav>
   );
 }
 
-function Tab({ tab, active }: { tab: PageTab; active: boolean }) {
+function Tab({ tab, active, secondary }: { tab: PageTab; active: boolean; secondary: boolean }) {
   const [hover, setHover] = useState(false);
   const color = active ? ACCENT : tab.external ? DIM : '#a4b3cc';
+  const activeBg = secondary ? 'transparent' : accentA(0.06);
   const base: CSSProperties = {
     display: 'inline-flex',
     alignItems: 'center',
     gap: 6,
-    padding: '10px 14px',
+    padding: secondary ? '6px 10px' : '10px 14px',
     color,
-    fontSize: 10,
+    fontSize: secondary ? 9 : 10,
     fontFamily: MONO,
     letterSpacing: '0.1em',
-    background: hover && !active ? 'rgba(var(--rasp-fg-rgb),0.06)' : active ? accentA(0.06) : 'transparent',
-    borderBottom: active ? `2px solid ${ACCENT}` : '2px solid transparent',
+    background: hover && !active ? 'rgba(var(--rasp-fg-rgb),0.06)' : active ? activeBg : 'transparent',
+    borderBottom: active ? `${secondary ? 1 : 2}px solid ${ACCENT}` : `${secondary ? 1 : 2}px solid transparent`,
     textDecoration: 'none',
     cursor: 'pointer',
     transition: 'background 0.15s, color 0.15s',
   };
+  const text = tab.badge && tab.badge > 0 ? `${tab.label} (${tab.badge})` : tab.label;
   if (tab.external) {
     return (
       <a
@@ -115,7 +141,7 @@ function Tab({ tab, active }: { tab: PageTab; active: boolean }) {
         onMouseEnter={() => setHover(true)}
         onMouseLeave={() => setHover(false)}
       >
-        {tab.label}
+        {text}
         <ExternalLink size={10} />
       </a>
     );
@@ -123,11 +149,12 @@ function Tab({ tab, active }: { tab: PageTab; active: boolean }) {
   return (
     <Link
       href={tab.href}
+      aria-current={active ? 'page' : undefined}
       style={base}
       onMouseEnter={() => setHover(true)}
       onMouseLeave={() => setHover(false)}
     >
-      {tab.label}
+      {text}
     </Link>
   );
 }
@@ -157,8 +184,20 @@ export const sectionLabelStyle: CSSProperties = {
   marginBottom: 10,
 };
 
-export function SectionLabel({ children, style }: { children: ReactNode; style?: CSSProperties }) {
-  return <div style={{ ...sectionLabelStyle, ...style }}>{children}</div>;
+// `id` makes the label a deep-link anchor. The signed-in layout shows LOADING
+// until the session is read, so the anchor is not in the document the browser
+// scrolls on arrival: a label whose id the location's hash names scrolls
+// itself into view when it mounts.
+export function SectionLabel({ children, style, id }: { children: ReactNode; style?: CSSProperties; id?: string }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (id && window.location.hash === `#${id}`) ref.current?.scrollIntoView({ block: 'start' });
+  }, [id]);
+  return (
+    <div ref={ref} id={id} style={{ ...sectionLabelStyle, ...style }}>
+      {children}
+    </div>
+  );
 }
 
 export const hintStyle: CSSProperties = { color: DIM, fontSize: 10, fontFamily: MONO, lineHeight: 1.6, margin: 0 };

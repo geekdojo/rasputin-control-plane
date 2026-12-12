@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import {
@@ -14,6 +14,7 @@ import {
 import { getMe, logout, type CurrentUser } from '../../lib/auth';
 import { countOnLan } from '../../lib/node-presence';
 import { watchSessionEnd } from '../../lib/session-end';
+import { SetupStateContext } from '../../lib/setup-state-context';
 import type { Alert, Node, SetupState } from '../../lib/types';
 import { HudBackground } from '../../components/HudBackground';
 import { SideNav } from '../../components/SideNav';
@@ -28,6 +29,10 @@ export default function AuthedLayout({ children }: { children: React.ReactNode }
   const [nodes, setNodes] = useState<Node[]>([]);
   const [tasksRunning, setTasksRunning] = useState(0);
   const [alerts, setAlerts] = useState<Alert[]>([]);
+  // A page that changes the setup state (Settings' mode and name) hands the
+  // api's reply here, so the side nav and top bar follow it with no reload
+  // and no re-fetch (geekdojo/geekdojo-brain#242).
+  const setupState = useMemo(() => ({ publish: setSetup }), []);
 
   useEffect(() => {
     getMe()
@@ -208,7 +213,7 @@ export default function AuthedLayout({ children }: { children: React.ReactNode }
       <div style={{ position: 'relative', zIndex: 1, flex: 1, display: 'flex', overflow: 'hidden' }}>
         <SideNav hideFirewall={setup?.mode === 'lan_peer'} />
         <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-          {children}
+          <SetupStateContext.Provider value={setupState}>{children}</SetupStateContext.Provider>
         </div>
       </div>
     </div>
