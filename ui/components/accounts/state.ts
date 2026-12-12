@@ -87,3 +87,35 @@ export function emailAppsSentence(apps: string[], p: PersonRow): string | null {
   const name = personName(p);
   return `${listWords(apps)} won't sign ${name} in until ${name}'s email address is confirmed.`;
 }
+
+/**
+ * The strip's word for each identity-service state the api can return
+ * (api/internal/identitystate/state.go's State constants, and "unknown" when
+ * the state could not be read). Fixed copy, never the api's slug: a slug can
+ * carry an engine word (F-1020-24). An unrecognised value reads NOT READY,
+ * the api's own fallback sentence.
+ */
+export const IDENTITY_WORD: Record<string, string> = {
+  ready: 'READY',
+  starting: 'STARTING',
+  upgrading: 'UPGRADING',
+  paused: 'PAUSED',
+  'database-down': 'DATABASE DOWN',
+  held: 'HELD',
+  'out-of-memory': 'OUT OF MEMORY',
+  failed: 'FAILED',
+  unreachable: 'UNREACHABLE',
+  blank: 'DATA MISSING',
+  'apps-paused': 'APPS PAUSED',
+  'history-behind': 'HISTORY BEHIND',
+  'features-mismatch': 'FEATURES MISMATCH',
+  'features-unchecked': 'FEATURES UNCHECKED',
+  'realm-unchecked': 'DATA UNCHECKED',
+  unknown: 'UNKNOWN',
+};
+
+export const IDENTITY_FALLBACK = 'NOT READY';
+
+export function identityWord(state: string): string {
+  return Object.hasOwn(IDENTITY_WORD, state) ? IDENTITY_WORD[state] : IDENTITY_FALLBACK;
+}

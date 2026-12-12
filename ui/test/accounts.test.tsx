@@ -2,8 +2,8 @@
 import { button, click, json, render, settle, type, type Call } from './dom';
 import assert from 'node:assert/strict';
 import { afterEach, describe, test } from 'node:test';
-import { act } from 'react';
-import { PathnameContext } from 'next/dist/shared/lib/hooks-client-context.shared-runtime';
+import { act, useMemo, useState } from 'react';
+import { PathnameContext, SearchParamsContext } from 'next/dist/shared/lib/hooks-client-context.shared-runtime';
 import SettingsLayout from '../app/(authed)/settings/layout';
 import SettingsAccountsPage from '../app/(authed)/settings/accounts/page';
 import MeshLayout from '../app/(authed)/mesh/layout';
@@ -443,6 +443,41 @@ describe('TC-1020-05 no name or email in any URL', () => {
       for (const p of people) assert.ok(!plain.includes(p.toLowerCase()), `${u} carries ${p}`);
     }
     for (const u of m.navigated) assert.match(u, /^\/settings\/accounts(\?id=[0-9a-f]+)?$/);
+  });
+});
+
+// F-1020-28: the drawer follows ?id=. The recording router does not move the
+// URL, so the test moves it as the browser would: a push landing, then Back,
+// then Forward.
+describe('F-1020-28 the drawer follows the URL', () => {
+  test('browser Back closes an open drawer and Forward reopens it', async () => {
+    let setQuery: (q: string) => void = () => {};
+    function UrlDriven() {
+      const [q, setQ] = useState('');
+      setQuery = setQ;
+      const params = useMemo(() => new URLSearchParams(q), [q]);
+      return (
+        <SearchParamsContext.Provider value={params}>
+          <AccountsScreen go={() => {}} />
+        </SearchParamsContext.Provider>
+      );
+    }
+    const m = await mountWith('/settings/accounts', accountsRoute(apiState()), <UrlDriven />);
+    cleanups.push(m.unmount);
+    const drawer = () => document.querySelector(`[role="dialog"][aria-label="${KIM.username}"]`);
+    const browserTo = async (q: string) => {
+      await act(async () => setQuery(q));
+      await settle();
+    };
+
+    await openDrawer(m, KIM.username);
+    assert.deepEqual(m.navigated, [`/settings/accounts?id=${KIM.id}`]);
+    await browserTo(`id=${KIM.id}`);
+    assert.ok(drawer(), 'the push landing keeps the drawer open');
+    await browserTo('');
+    assert.ok(!drawer(), 'Back closes the drawer');
+    await browserTo(`id=${KIM.id}`);
+    assert.ok(drawer(), 'Forward reopens it');
   });
 });
 

@@ -3,14 +3,15 @@
 // The Accounts status strip (ui.md §2.1): the sign-in service's state, each
 // door's host and state, the number of people, and the number waiting for
 // access, read from GET /api/accounts/waiting (F-990-03). Every state is a
-// word.
+// word; the sign-in state's word is fixed copy (identityWord, F-1020-24).
 
 import { StatusStrip, Tok } from '../kit';
 import type { AccountsStatus } from '../../lib/accounts';
+import { identityWord } from './state';
 
 const DOOR_LABEL: Record<string, string> = { home: 'HOME', app: 'APPS' };
 
-/** A state as the strip reads it: "database-down" reads DATABASE DOWN. */
+/** A door's state (up, down or unknown) as the strip reads it. */
 function word(state: string): string {
   return state.replace(/-/g, ' ').toUpperCase();
 }
@@ -29,7 +30,7 @@ export function AccountsStrip({
       {status && (
         <>
           <span>
-            SIGN-IN <Tok>{word(status.identity)}</Tok>
+            SIGN-IN <Tok>{identityWord(status.identity)}</Tok>
           </span>
           {status.doors.map((d) => (
             <span key={d.name}>

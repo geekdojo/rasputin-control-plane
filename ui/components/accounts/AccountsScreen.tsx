@@ -29,7 +29,17 @@ export function AccountsScreen({ go = goTo }: { go?: (next: string) => void }) {
   const deps = useMemo(() => ({ follow, go }), [follow, go]);
   const change = useAccountChange(deps);
   const [me, setMe] = useState<string | null>(null);
-  const [openId, setOpenId] = useState<string | null>(search.get('id'));
+  // The drawer follows ?id=: opening pushes it, and when the URL changes
+  // under the page (browser Back or Forward), the open person follows the URL
+  // (F-1020-28). Adjusted during render, React's pattern for state that
+  // tracks a prop.
+  const idParam = search.get('id');
+  const [openId, setOpenId] = useState<string | null>(idParam);
+  const [seenIdParam, setSeenIdParam] = useState<string | null>(idParam);
+  if (idParam !== seenIdParam) {
+    setSeenIdParam(idParam);
+    setOpenId(idParam);
+  }
   const [giving, setGiving] = useState<PersonRow | null>(null);
 
   useEffect(() => {
