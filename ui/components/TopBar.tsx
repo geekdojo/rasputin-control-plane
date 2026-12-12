@@ -4,11 +4,14 @@ import { AlertTriangle, CheckCircle, Clock, LogOut, Network, Server } from 'luci
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import type { ElementType } from 'react';
+import { PROFILE_PATH, roleBadge } from '../lib/access';
+import { Badge } from './kit';
 import { accentA, MONO } from './ui-theme';
 
 const SPONSOR_URL = 'https://github.com/sponsors/geekdojo';
 
-interface TopBarProps {
+/** The console shell's cluster summary. The account shell passes none. */
+export interface TopBarSummary {
   clusterName: string;
   nodesOnline: number;
   /** Nodes Headscale reports currently on the tailnet. undefined = undetermined. */
@@ -17,7 +20,13 @@ interface TopBarProps {
   alertsCrit: number;
   alertsWarn: number;
   tasksRunning: number;
-  user?: string;
+}
+
+interface TopBarProps {
+  /** The cluster summary; without it the bar shows RASPUTIN and no stat. */
+  summary?: TopBarSummary;
+  /** The signed-in person: the name links to Profile, beside the role badge. */
+  me?: { name: string; role: unknown };
   onLogout?: () => void;
 }
 
@@ -38,7 +47,14 @@ interface Stat {
   href?: string; // when set, the stat renders as a Link that routes there
 }
 
-export function TopBar({
+// The summary's stats. LAN reachability and mesh membership are two
+// independent properties. This used to read "NODES ONLINE 24 / 24" while two
+// thirds of the fleet had been off the tailnet for weeks — the count was
+// correct, the NAME was not, and the name was load-bearing
+// (geekdojo/geekdojo-brain#202). So: say which property is being counted, and
+// give mesh its own tile rather than folding two facts into one number that
+// can only be right about one of them.
+function summaryStats({
   clusterName,
   nodesOnline,
   nodesOnMesh,
@@ -46,28 +62,11 @@ export function TopBar({
   alertsCrit,
   alertsWarn,
   tasksRunning,
-  user,
-  onLogout,
-}: TopBarProps) {
-  // Render the clock only after mount to avoid SSR/CSR hydration mismatch.
-  const [time, setTime] = useState('');
-  useEffect(() => {
-    const tick = () => setTime(new Date().toUTCString().replace(' GMT', ' UTC'));
-    tick();
-    const t = setInterval(tick, 1000);
-    return () => clearInterval(t);
-  }, []);
-
+}: TopBarSummary): Stat[] {
   const allOnline = nodesTotal > 0 && nodesOnline === nodesTotal;
-  // LAN reachability and mesh membership are two independent properties. This
-  // used to read "NODES ONLINE 24 / 24" while two thirds of the fleet had been
-  // off the tailnet for weeks — the count was correct, the NAME was not, and
-  // the name was load-bearing (geekdojo/geekdojo-brain#202). So: say which
-  // property is being counted, and give mesh its own tile rather than folding
-  // two facts into one number that can only be right about one of them.
   const meshKnown = nodesOnMesh !== undefined;
   const allOnMesh = meshKnown && nodesTotal > 0 && nodesOnMesh === nodesTotal;
-  const stats: Stat[] = [
+  return [
     { label: 'CLUSTER', value: clusterName || 'RASPUTIN', icon: Server },
     {
       label: 'NODES ON LAN',
@@ -98,6 +97,20 @@ export function TopBar({
     })(),
     { label: 'TASKS RUNNING', value: String(tasksRunning), icon: Clock, href: '/tasks' },
   ];
+}
+
+export function TopBar({ summary, me, onLogout }: TopBarProps) {
+  // Render the clock only after mount to avoid SSR/CSR hydration mismatch.
+  const [time, setTime] = useState('');
+  useEffect(() => {
+    const tick = () => setTime(new Date().toUTCString().replace(' GMT', ' UTC'));
+    tick();
+    const t = setInterval(tick, 1000);
+    return () => clearInterval(t);
+  }, []);
+
+  const stats = summary ? summaryStats(summary) : [];
+  const badge = me ? roleBadge(me.role) : null;
 
   return (
     <header
@@ -216,7 +229,7 @@ export function TopBar({
       </span>
 
       {/* User + sign out */}
-      {user && (
+      {me && (
         <div
           style={{
             display: 'flex',
@@ -243,16 +256,20 @@ export function TopBar({
           >
             SPONSOR
           </a>
-          <span
+          <Link
+            href={PROFILE_PATH}
+            title="Your profile"
             style={{
               color: 'var(--rasp-dim)',
               fontSize: 10,
               letterSpacing: '0.04em',
               whiteSpace: 'nowrap',
+              textDecoration: 'none',
             }}
           >
-            {user}
-          </span>
+            {me.name}
+          </Link>
+          {badge && <Badge title="Your role">{badge}</Badge>}
           <button
             onClick={onLogout}
             title="Sign out"

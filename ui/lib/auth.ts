@@ -2,14 +2,20 @@ const BASE = process.env.NEXT_PUBLIC_API_BASE ?? '';
 
 /**
  * The signed-in person (GET /api/auth/me): their account's subject, sign-in
- * name and console roles. preUpdate is set only for a session from before
- * the sign-in update (geekdojo/geekdojo-brain#1005); needsPassword says its
- * account has not chosen its first password yet.
+ * name and console roles. capabilities is what the session may do, the
+ * console's only rendering input (lib/access.ts reads it, failing closed on
+ * a malformed value); role is the most privileged console role, null
+ * without one, shown as the top bar's badge (geekdojo/geekdojo-brain#1022).
+ * preUpdate is set only for a session from before the sign-in update
+ * (geekdojo/geekdojo-brain#1005); needsPassword says its account has not
+ * chosen its first password yet.
  */
 export interface CurrentUser {
   sub: string;
   name: string;
   roles: string[];
+  capabilities: string[];
+  role: 'admin' | 'operator' | 'viewer' | null;
   preUpdate?: { needsPassword: boolean };
 }
 
