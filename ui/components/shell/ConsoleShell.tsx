@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import { getSetupState, listAlerts, listJobs, listNodes, openInventoryWS, openJobsWS } from '../../lib/api';
-import { firstRunBannerShown, routeAllowed } from '../../lib/access';
+import { firstRunBannerShown, routeAllowed, waitingShown } from '../../lib/access';
 import type { CurrentUser } from '../../lib/auth';
 import { countOnLan } from '../../lib/node-presence';
 import { SetupStateContext } from '../../lib/setup-state-context';
@@ -13,11 +13,13 @@ import { SideNav } from '../SideNav';
 import { TopBar } from '../TopBar';
 import { ACCENT, accentA, MONO } from '../ui-theme';
 import { NoAccess } from './NoAccess';
+import { useWaitingCount, WaitingContext } from './waiting';
 
 /**
  * The console shell (geekdojo/geekdojo-brain#1022, ui.md §7): a signed-in
  * person with view. It holds the cluster summary, the side nav, the
- * first-run banner (for system only) and the setup state, and renders the
+ * first-run banner (for system only), the setup state and the waiting count
+ * behind the ACCOUNTS (n) badge and the Settings dot, and renders the
  * route's page when the person's capabilities allow it, NoAccess otherwise.
  */
 export function ConsoleShell({
@@ -39,6 +41,9 @@ export function ConsoleShell({
   // api's reply here, so the side nav and top bar follow it with no reload
   // and no re-fetch (geekdojo/geekdojo-brain#242).
   const setupState = useMemo(() => ({ publish: setSetup }), []);
+  // The people waiting for access, for the ACCOUNTS (n) badge and the
+  // Settings dot (ui.md §1.3): read only for a person who may open ACCOUNTS.
+  const waiting = useWaitingCount(waitingShown(me));
 
   // Re-fetched on every route change, not just layout mount: the App
   // Router keeps this layout alive across client-side navigations, so a
@@ -176,10 +181,12 @@ export function ConsoleShell({
       )}
 
       <div style={{ position: 'relative', zIndex: 1, flex: 1, display: 'flex', overflow: 'hidden' }}>
-        <SideNav hideFirewall={setup?.mode === 'lan_peer'} />
+        <SideNav hideFirewall={setup?.mode === 'lan_peer'} waiting={waiting} />
         <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
           <SetupStateContext.Provider value={setupState}>
-            {routeAllowed(me, path) ? children : <NoAccess />}
+            <WaitingContext.Provider value={waiting}>
+              {routeAllowed(me, path) ? children : <NoAccess />}
+            </WaitingContext.Provider>
           </SetupStateContext.Provider>
         </div>
       </div>

@@ -92,15 +92,17 @@ export async function listGroups(): Promise<Group[]> {
 
 /**
  * Opens /ws/accounts. onChange fires on each accounts.changed frame, onOpen on
- * every (re)connect. Returns a close function.
+ * every (re)connect, and onDrop when the socket closes unexpectedly, before
+ * it reconnects. Returns a close function.
  */
-export function openAccountsWS(onChange: () => void, onOpen: () => void): () => void {
+export function openAccountsWS(onChange: () => void, onOpen: () => void, onDrop?: () => void): () => void {
   return openWS<{ type?: string }>(
     '/ws/accounts',
     (frame) => {
       if (frame?.type === 'accounts.changed') onChange();
     },
     onOpen,
+    onDrop,
   );
 }
 

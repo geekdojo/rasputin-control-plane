@@ -8,6 +8,7 @@ import {
   sameAccess,
   settingsTabsFor,
   shellFor,
+  waitingShown,
   type Me,
 } from '../lib/access';
 import type { CurrentUser } from '../lib/auth';
@@ -92,6 +93,18 @@ describe('TC-1022-04 access.ts against the role-by-surface table', () => {
     assert.equal(firstRunBannerShown(admin, null, '/'), false);
     assert.equal(firstRunBannerShown(admin, { completed: false }, '/setup'), false);
   });
+});
+
+describe('TC-1022-26 waitingShown is the ACCOUNTS tab rule', () => {
+  // The ACCOUNTS (n) badge and the Settings dot show for admin and the
+  // pre-update session with the admin list, and for no other TC-1022-04 row.
+  const shown = ['admin', 'pre-update'];
+  for (const row of TABLE) {
+    test(row.name, () => {
+      assert.equal(waitingShown(row.me), shown.includes(row.name), 'waitingShown');
+      assert.equal(waitingShown(row.me), routeAllowed(row.me, '/settings/accounts'), 'the ACCOUNTS tab rule');
+    });
+  }
 });
 
 describe('landingFor, roleBadge and sameAccess', () => {

@@ -3,9 +3,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import { sameAccess, shellFor } from '../../lib/access';
+import { openMeWS } from '../../lib/api';
 import { getMe, logout, type CurrentUser } from '../../lib/auth';
 import { MeContext } from '../../lib/me-context';
-import { openMeWS } from '../../lib/me-ws';
 import { ACCESS_REFUSED_EVENT, SIGN_IN_PAGE, watchSessionEnd } from '../../lib/session-end';
 import { AccountShell } from '../../components/shell/AccountShell';
 import { ConsoleShell } from '../../components/shell/ConsoleShell';

@@ -59,10 +59,13 @@ export function shellFor(me: Me): Shell {
 /** PROFILE, the one page the account shell renders. */
 export const PROFILE_PATH = '/settings';
 
+/** The ACCOUNTS tab (components/settings/routes.ts). */
+const ACCOUNTS_PATH = '/settings/accounts';
+
 // What each route needs, matched by the longest prefix on a path-segment
 // boundary. Every path not listed needs view.
 const ROUTE_NEEDS: ReadonlyArray<readonly [string, Capability]> = [
-  ['/settings/accounts', 'iam'],
+  [ACCOUNTS_PATH, 'iam'],
   ['/settings/cluster', 'view'],
   ['/settings/node-access', 'view'],
   [PROFILE_PATH, 'self'],
@@ -91,6 +94,15 @@ export function routeAllowed(me: Me, path: string): boolean {
     default:
       return false;
   }
+}
+
+/**
+ * True when me sees the ACCOUNTS (n) badge and the Settings dot (ui.md §1.3):
+ * exactly when me may open the ACCOUNTS tab, so the two never drift apart.
+ * It is also what GET /api/accounts/waiting and /ws/accounts need (iam).
+ */
+export function waitingShown(me: Me): boolean {
+  return routeAllowed(me, ACCOUNTS_PATH);
 }
 
 /** The tabs me may open, in their order. */

@@ -119,7 +119,11 @@ export interface Call {
   body?: string;
 }
 
-export type Route = (call: Call) => Response | undefined;
+/**
+ * Answers a recorded call. A promise lets a test decide when, and in what
+ * order, answers arrive; undefined leaves the call to the 404 default.
+ */
+export type Route = (call: Call) => Response | Promise<Response> | undefined;
 
 export function json(status: number, body?: unknown): Response {
   return new Response(status === 204 || body === undefined ? null : JSON.stringify(body), {

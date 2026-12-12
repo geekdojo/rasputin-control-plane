@@ -51,10 +51,20 @@ function isActive(pathname: string, href: string): boolean {
   return pathname === href || pathname.startsWith(href + '/');
 }
 
-function NavButton({ item, active }: { item: NavItem; active: boolean }) {
+/**
+ * The Settings link's accessible name: the waiting count rides in it, so a
+ * screen reader hears what the dot shows (ui.md §1.3).
+ */
+export function settingsLabel(waiting: number): string {
+  return `Settings, ${waiting} ${waiting === 1 ? 'person' : 'people'} waiting`;
+}
+
+function NavButton({ item, active, waiting }: { item: NavItem; active: boolean; waiting?: number | null }) {
   const Icon = item.icon;
+  const waitingLabel = typeof waiting === 'number' && waiting > 0 ? settingsLabel(waiting) : undefined;
 
   const base = {
+    position: 'relative',
     width: 48,
     height: 48,
     display: 'flex',
@@ -82,20 +92,40 @@ function NavButton({ item, active }: { item: NavItem; active: boolean }) {
     <Link
       href={item.href}
       title={item.label}
+      aria-label={waitingLabel}
       style={{ ...base, textDecoration: 'none' }}
       onMouseEnter={(e) => hoverOn(e.currentTarget)}
       onMouseLeave={(e) => hoverOff(e.currentTarget)}
     >
       <Icon size={18} color={color} />
+      {waitingLabel && (
+        <span
+          data-waiting-dot=""
+          aria-hidden="true"
+          style={{
+            position: 'absolute',
+            top: 12,
+            right: 12,
+            width: 6,
+            height: 6,
+            borderRadius: '50%',
+            background: ACCENT,
+          }}
+        />
+      )}
     </Link>
   );
 }
 
+// waiting is the number of people waiting for access, which only the
+// console shell reads, and only for a person who may open ACCOUNTS: above
+// 0 it puts a dot on the Settings icon and the count in that link's name.
+//
 // hideFirewall drops the Firewall section entirely — set in "LAN peer" mode
 // (setup.mode === 'lan_peer'), where the existing router firewalls and
 // Rasputin has no firewall job, so WAN/rule/port-forward tabs would only
 // invite configuration for a device that can't act on it.
-export function SideNav({ hideFirewall = false }: { hideFirewall?: boolean }) {
+export function SideNav({ hideFirewall = false, waiting = null }: { hideFirewall?: boolean; waiting?: number | null }) {
   const pathname = usePathname() ?? '/';
   const nav = hideFirewall ? NAV.filter((item) => item.label !== 'Firewall') : NAV;
 
@@ -121,7 +151,12 @@ export function SideNav({ hideFirewall = false }: { hideFirewall?: boolean }) {
       </div>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 2, width: '100%' }}>
         {BOTTOM.map((item) => (
-          <NavButton key={item.label} item={item} active={isActive(pathname, item.href)} />
+          <NavButton
+            key={item.label}
+            item={item}
+            active={isActive(pathname, item.href)}
+            waiting={item.href === '/settings' ? waiting : null}
+          />
         ))}
       </div>
     </nav>

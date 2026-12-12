@@ -1,8 +1,8 @@
 // The DOM must exist before react-dom loads: keep this import first.
-import { button, click, json, render, settle, stubFetch, stubWebSocket, type Call, type Route } from './dom';
+import { button, click, json, render, settle, stubFetch, stubWebSocket, type Call, type Route, type StubSocket } from './dom';
 import assert from 'node:assert/strict';
 import { afterEach, describe, mock, test } from 'node:test';
-import type { ReactNode } from 'react';
+import { act, useEffect, useState, type ReactNode } from 'react';
 // Non-public Next paths, as in test/authed-layout.test.tsx (F-1005-32): Next
 // publishes no way to give a test its router or pathname; if an upgrade moves
 // these modules, the test build fails until the imports are updated.
@@ -11,13 +11,18 @@ import { PathnameContext, SearchParamsContext } from 'next/dist/shared/lib/hooks
 import AuthedLayout from '../app/(authed)/layout';
 import OverviewPage from '../app/(authed)/page';
 import AppsPage from '../app/(authed)/apps/page';
+import SettingsLayout from '../app/(authed)/settings/layout';
+import SettingsPage from '../app/(authed)/settings/page';
 import SettingsClusterPage from '../app/(authed)/settings/cluster/page';
 import SetupPage from '../app/(authed)/setup/page';
 import LoginPage from '../app/login/page';
-import { listBusTokens } from '../lib/api';
+import { errorSentence, listBusTokens } from '../lib/api';
+import type { CurrentUser } from '../lib/auth';
+import { MeContext } from '../lib/me-context';
+import { SETTINGS_TABS } from '../components/settings/routes';
 import { useMe } from '../lib/me-context';
 import { NO_ACCESS_SENTENCE } from '../components/shell/NoAccess';
-import { ME_ADMIN, ME_NONE, ME_OPERATOR, ME_VIEWER } from './me-fixtures';
+import { ADMIN_CAPS, ME_ADMIN, ME_NONE, ME_OPERATOR, ME_VIEWER, OPERATOR_CAPS, VIEWER_CAPS } from './me-fixtures';
 
 // The three shells and the signed-in layout that picks them
 // (geekdojo/geekdojo-brain#1022): every case renders the real layout over a
@@ -31,6 +36,7 @@ afterEach(async () => {
 const BANNER = "First-run setup isn't complete.";
 const STATS = ['NODES ON LAN', 'ON MESH', 'ALERTS', 'TASKS RUNNING'];
 const CLUSTER_CALLS = ['/api/nodes', '/api/jobs', '/api/alerts', '/api/setup/state'];
+const WAITING = '/api/accounts/waiting';
 
 function fakeRouter(): { router: AppRouterInstance; replaced: string[] } {
   const replaced: string[] = [];
@@ -126,6 +132,9 @@ describe('TC-1022-01 the account shell makes no cluster call', () => {
       for (const p of paths) assert.ok(p === '/api/auth/me' || p.startsWith('/api/me'), `a call to ${p}`);
       const sockets = ws.sockets.map((s) => new URL(s.url).pathname);
       assert.deepEqual(sockets, ['/ws/me']);
+      // Stage B: the waiting routes, named.
+      assert.ok(!paths.includes(WAITING), `a call to ${WAITING}`);
+      assert.ok(!sockets.includes('/ws/accounts'), 'a /ws/accounts socket');
     });
   }
 });
@@ -224,7 +233,8 @@ describe('TC-1022-11 no shell when the first me fails', () => {
       assert.ok(!text().includes(NO_ACCESS_SENTENCE), 'NoAccess rendered');
       assert.deepEqual(ws.sockets, [], 'a socket was opened');
       const paths = api.calls.map(pathOf);
-      for (const p of CLUSTER_CALLS) assert.ok(!paths.includes(p), `a call to ${p}`);
+      for (const p of [...CLUSTER_CALLS, WAITING]) assert.ok(!paths.includes(p), `a call to ${p}`);
+      assert.deepEqual(ws.on('/ws/accounts'), [], 'a /ws/accounts socket');
     });
   }
 });
@@ -334,4 +344,399 @@ describe('TC-1022-16 landing after sign-in', () => {
       }
     });
   }
+});
+
+// ----- Stage B: the Settings strip by capability, and the waiting badge -----
+
+/** The Settings strip's tab texts, in order. */
+const settingsTabs = (root: ParentNode) =>
+  Array.from(root.querySelectorAll('nav[aria-label="Settings"] a')).map((a) => (a.textContent ?? '').trim());
+
+/** The side nav's Settings link. */
+const settingsLink = (root: ParentNode) => sideNav(root)?.querySelector('a[href="/settings"]') ?? null;
+
+/** What the waiting count shows: the ACCOUNTS tab's text, the Settings link's name, the dot. */
+function badge(root: ParentNode) {
+  const link = settingsLink(root);
+  const dot = link?.querySelector('[data-waiting-dot]') ?? null;
+  return {
+    tab: settingsTabs(root).find((t) => t.startsWith('ACCOUNTS')) ?? null,
+    label: link?.getAttribute('aria-label') ?? null,
+    dot: dot !== null,
+    dotHidden: dot?.getAttribute('aria-hidden') ?? null,
+  };
+}
+
+const SHOWING_2 = { tab: 'ACCOUNTS (2)', label: 'Settings, 2 people waiting', dot: true, dotHidden: 'true' };
+const NOTHING = { tab: 'ACCOUNTS', label: null, dot: false, dotHidden: null };
+
+/** A promise the test resolves when it chooses, for answers that arrive out of order. */
+function deferred(): { promise: Promise<Response>; resolve: (r: Response) => void; reject: (e: unknown) => void } {
+  let resolve!: (r: Response) => void;
+  let reject!: (e: unknown) => void;
+  const promise = new Promise<Response>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+/** Settles an answer the test holds back, inside act. */
+async function answer(d: ReturnType<typeof deferred>, r: Response): Promise<void> {
+  await act(async () => d.resolve(r));
+  await settle();
+}
+
+/**
+ * Drops sock, checks what shows before any reconnect with beforeReconnect,
+ * then runs the reconnect timer openWS set, with the clock mocked: no wait.
+ */
+async function dropAndReconnect(sock: StubSocket, beforeReconnect: () => void = () => {}): Promise<void> {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    act(() => sock.drop());
+    beforeReconnect();
+    mock.timers.tick(30_000);
+  } finally {
+    mock.timers.reset();
+  }
+  await settle();
+}
+
+/**
+ * Renders the real layout and SettingsLayout at path as me(), with the
+ * waiting read answered by waiting() at each call.
+ */
+async function renderSettings(
+  path: string,
+  me: () => unknown,
+  waiting: () => Response | Promise<Response> = () => json(200, { waiting: 0 }),
+  page: ReactNode = <Sentinel name="page" />,
+  route: Route = () => undefined,
+) {
+  const l = await renderLayout(
+    path,
+    () => ({ body: me() }),
+    <SettingsLayout>{page}</SettingsLayout>,
+    (c) => (pathOf(c) === WAITING ? waiting() : route(c)),
+  );
+  const waitingReads = () => l.api.calls.filter((c) => pathOf(c) === WAITING).length;
+  return { ...l, waitingReads };
+}
+
+/** An admin on /settings/cluster whose ACCOUNTS tab reads (2). */
+async function adminShowing2() {
+  let me: unknown = ME_ADMIN;
+  let next: () => Response | Promise<Response> = () => json(200, { waiting: 2 });
+  const l = await renderSettings('/settings/cluster', () => me, () => next());
+  const [accounts] = l.ws.on('/ws/accounts');
+  assert.ok(accounts, 'the console shell opened /ws/accounts');
+  await accounts.open();
+  assert.deepEqual(badge(l.r.container), SHOWING_2);
+  return {
+    ...l,
+    accounts,
+    setMe: (m: unknown) => {
+      me = m;
+    },
+    setWaiting: (f: () => Response | Promise<Response>) => {
+      next = f;
+    },
+  };
+}
+
+describe('TC-1022-02 role-less Profile', () => {
+  test('a role-less account on /settings sees Profile and only the PROFILE tab', async () => {
+    const { r, api, ws, waitingReads } = await renderSettings('/settings', () => ME_NONE, undefined, <SettingsPage />);
+    assert.ok(r.container.querySelector('#appearance'), 'the Profile page mounted');
+    assert.deepEqual(settingsTabs(r.container), ['PROFILE']);
+    assert.ok(!(r.container.textContent ?? '').includes('PROFILE ('), 'a count on the strip');
+    for (const p of api.calls.map(pathOf)) assert.ok(p === '/api/auth/me' || p.startsWith('/api/me'), `a call to ${p}`);
+    assert.deepEqual(
+      ws.sockets.map((s) => new URL(s.url).pathname),
+      ['/ws/me'],
+    );
+    assert.equal(waitingReads(), 0, `a call to ${WAITING}`);
+    assert.deepEqual(ws.on('/ws/accounts'), [], 'a /ws/accounts socket');
+  });
+});
+
+describe('TC-1022-03 /settings/accounts renders NoAccess without iam', () => {
+  for (const path of ['/settings/accounts', '/settings/accounts/roles']) {
+    for (const [name, me, shell] of [
+      ['no role', ME_NONE, 'account'],
+      ['viewer', ME_VIEWER, 'console'],
+      ['operator', ME_OPERATOR, 'console'],
+      ['admin', ME_ADMIN, 'page'],
+    ] as const) {
+      test(`${name} on ${path}`, async () => {
+        const { r, text } = await renderSettings(path, () => me, undefined, <Sentinel name="accounts" />);
+        const mounted = text().includes('SENTINEL accounts');
+        assert.equal(mounted, shell === 'page', 'the page mounted');
+        assert.equal(text().includes(NO_ACCESS_SENTENCE), shell !== 'page', 'NoAccess');
+        assert.equal(sideNav(r.container) !== null, shell !== 'account', 'the side nav');
+        if (shell !== 'page') assert.ok(!settingsTabs(r.container).some((t) => t.startsWith('ACCOUNTS')), 'an ACCOUNTS tab');
+      });
+    }
+  }
+});
+
+describe('TC-1022-05 an unknown capability renders nothing that needs it', () => {
+  const ODD: CurrentUser = { ...ME_NONE, capabilities: ['self', 'View', 'IAM', 'system ', 'apps.hosts'] };
+  for (const path of ['/', '/settings']) {
+    test(`on ${path}`, async () => {
+      const { r, api, ws, text, waitingReads } = await renderSettings(path, () => ODD, undefined, <Sentinel name="page" />);
+      assert.equal(sideNav(r.container), null, 'a side nav');
+      if (path === '/') assert.ok(text().includes(NO_ACCESS_SENTENCE), 'NoAccess on /');
+      else assert.deepEqual(settingsTabs(r.container), ['PROFILE']);
+      for (const p of api.calls.map(pathOf)) assert.ok(p === '/api/auth/me' || p.startsWith('/api/me'), `a call to ${p}`);
+      assert.equal(waitingReads(), 0, `a call to ${WAITING}`);
+      assert.deepEqual(ws.on('/ws/accounts'), [], 'a /ws/accounts socket');
+    });
+  }
+});
+
+/** A page whose call the api refuses with 403, showing the sentence; it counts its mounts. */
+let refusedMounts = 0;
+function RefusedPage() {
+  const [sentence, setSentence] = useState('');
+  useEffect(() => {
+    refusedMounts++;
+  }, []);
+  return (
+    <>
+      <p>SENTINEL refused</p>
+      <button type="button" onClick={() => listBusTokens().catch((e) => setSentence(errorSentence(e, 'fallback')))}>
+        TRY
+      </button>
+      <p>{sentence}</p>
+    </>
+  );
+}
+
+const REFUSED = "You can't manage accounts.";
+const refuse403: Route = (c) => (pathOf(c) === '/api/bus/tokens' ? json(403, { error: REFUSED }) : undefined);
+
+describe('TC-1022-06 a capability removed mid-session is followed after a 403', () => {
+  test('case 1: an admin on /settings/accounts loses iam', async () => {
+    let me: unknown = ME_ADMIN;
+    const { r, text, meReads } = await renderSettings('/settings/accounts', () => me, undefined, <RefusedPage />, refuse403);
+    assert.ok(text().includes('SENTINEL refused'));
+    assert.ok(settingsTabs(r.container).includes('ACCOUNTS'));
+    me = { ...ME_ADMIN, capabilities: ADMIN_CAPS.filter((c) => c !== 'iam') };
+    const reads = meReads();
+    await click(button(r.container, 'TRY'));
+    assert.equal(meReads(), reads + 1, 'one me re-read after the 403');
+    assert.ok(!text().includes('SENTINEL refused'), 'the page stayed mounted');
+    assert.ok(text().includes(NO_ACCESS_SENTENCE), 'NoAccess');
+    assert.ok(!settingsTabs(r.container).some((t) => t.startsWith('ACCOUNTS')), 'the ACCOUNTS tab');
+  });
+
+  test('case 2: an operator on /apps keeps the page and sees the sentence', async () => {
+    refusedMounts = 0;
+    const { r, text, meReads } = await renderLayout('/apps', () => ({ body: ME_OPERATOR }), <RefusedPage />, refuse403);
+    assert.equal(refusedMounts, 1);
+    const reads = meReads();
+    await click(button(r.container, 'TRY'));
+    assert.equal(meReads(), reads + 1, 'one me re-read after the 403');
+    assert.ok(text().includes(REFUSED), 'the refused sentence');
+    assert.equal(refusedMounts, 1, 'the page was remounted');
+  });
+});
+
+describe('TC-1022-08 a /ws/me frame that grants view swaps in the console shell', () => {
+  test('a role-less person on /settings becomes a viewer', async () => {
+    let me: unknown = ME_NONE;
+    const { r, api, ws } = await renderSettings('/settings', () => me);
+    assert.equal(sideNav(r.container), null);
+    me = { ...ME_NONE, capabilities: VIEWER_CAPS, role: 'viewer' };
+    const before = api.calls.length;
+    await ws.on('/ws/me')[0].message({ type: 'me.changed' });
+    assert.ok(sideNav(r.container), 'the side nav');
+    assert.deepEqual(settingsTabs(r.container), ['PROFILE', 'CLUSTER', 'NODE ACCESS']);
+    assert.equal(ws.on('/ws/jobs').length, 1, '/ws/jobs');
+    assert.equal(ws.on('/ws/inventory').length, 1, '/ws/inventory');
+    assert.ok(api.calls.slice(before).map(pathOf).includes('/api/nodes'), '/api/nodes after the swap');
+    assert.deepEqual(ws.on('/ws/accounts'), [], 'a viewer opened /ws/accounts');
+  });
+});
+
+describe('TC-1022-14 the Settings strip per role, through SettingsLayout and MeContext', () => {
+  for (const [name, me, want] of [
+    ['admin', ME_ADMIN, ['PROFILE', 'ACCOUNTS', 'CLUSTER', 'NODE ACCESS']],
+    ['operator', ME_OPERATOR, ['PROFILE', 'CLUSTER', 'NODE ACCESS']],
+    ['viewer', ME_VIEWER, ['PROFILE', 'CLUSTER', 'NODE ACCESS']],
+    ['no role', ME_NONE, ['PROFILE']],
+    ['the default null', undefined, []],
+  ] as const) {
+    test(name, async () => {
+      assert.ok(SETTINGS_TABS.some((t) => t.href === '/settings/accounts'), 'the tab list holds ACCOUNTS');
+      const ws = stubWebSocket();
+      cleanups.push(ws.restore);
+      const api = stubFetch(() => undefined);
+      cleanups.push(api.restore);
+      const layout = (
+        <SettingsLayout>
+          <p>PAGE</p>
+        </SettingsLayout>
+      );
+      const r = await render(
+        <PathnameContext.Provider value="/settings">
+          {me === undefined ? layout : <MeContext.Provider value={me}>{layout}</MeContext.Provider>}
+        </PathnameContext.Provider>,
+      );
+      cleanups.push(r.unmount);
+      assert.deepEqual(settingsTabs(r.container), want);
+      assert.ok(!settingsTabs(r.container).some((t) => t.includes('(')), 'a count on a tab');
+      assert.ok(!api.calls.some((c) => pathOf(c) === WAITING), `a call to ${WAITING}`);
+      assert.deepEqual(ws.on('/ws/accounts'), [], 'a /ws/accounts socket');
+    });
+  }
+});
+
+describe('TC-1022-27 the count shows and follows /ws/accounts', () => {
+  test('an admin on /settings/cluster', async () => {
+    let n = 2;
+    const { r, ws, waitingReads } = await renderSettings('/settings/cluster', () => ME_ADMIN, () => json(200, { waiting: n }));
+    const accounts = ws.on('/ws/accounts');
+    assert.equal(accounts.length, 1, 'one /ws/accounts socket');
+    assert.equal(waitingReads(), 0, 'a waiting read before the first onopen');
+    assert.deepEqual(badge(r.container), NOTHING);
+
+    await accounts[0].open();
+    assert.equal(waitingReads(), 1, 'one read per onopen');
+    assert.deepEqual(badge(r.container), SHOWING_2);
+
+    n = 1;
+    await accounts[0].message({ type: 'accounts.changed' });
+    assert.equal(waitingReads(), 2, 'one read per frame');
+    assert.deepEqual(badge(r.container), { tab: 'ACCOUNTS (1)', label: 'Settings, 1 person waiting', dot: true, dotHidden: 'true' });
+
+    n = 0;
+    await accounts[0].message({ type: 'accounts.changed' });
+    assert.equal(waitingReads(), 3, 'one read per frame');
+    assert.deepEqual(badge(r.container), NOTHING);
+    assert.equal(ws.on('/ws/accounts').length, 1, 'one /ws/accounts socket');
+  });
+});
+
+describe('TC-1022-28 who calls the waiting routes', () => {
+  for (const [name, me] of [
+    ['operator', ME_OPERATOR],
+    ['viewer', ME_VIEWER],
+  ] as const) {
+    for (const path of ['/', '/settings']) {
+      test(`case 1: ${name} on ${path}`, async () => {
+        const { r, ws, waitingReads } = await renderSettings(path, () => me);
+        await ws.on('/ws/me')[0].open();
+        assert.equal(waitingReads(), 0, `a call to ${WAITING}`);
+        assert.deepEqual(ws.on('/ws/accounts'), [], 'a /ws/accounts socket');
+        assert.equal(badge(r.container).dot, false, 'the dot');
+        assert.equal(badge(r.container).tab, null, 'an ACCOUNTS tab');
+      });
+    }
+  }
+
+  test('case 3: an admin loses iam', async () => {
+    const { r, ws, accounts, setMe, waitingReads } = await adminShowing2();
+    setMe({ ...ME_ADMIN, capabilities: OPERATOR_CAPS, role: 'operator' });
+    await ws.on('/ws/me')[0].message({ type: 'me.changed' });
+    const reads = waitingReads();
+    assert.ok(accounts.closeCalls > 0, '/ws/accounts was closed');
+    assert.equal(badge(r.container).dot, false, 'the dot');
+    assert.equal(settingsLink(r.container)?.getAttribute('aria-label') ?? null, null, 'the Settings name');
+    assert.equal(settingsLink(r.container)?.getAttribute('title'), 'Settings');
+    await ws.on('/ws/me')[0].message({ type: 'me.changed' });
+    assert.equal(waitingReads(), reads, 'a later waiting read');
+    assert.equal(ws.on('/ws/accounts').length, 1, 'a second /ws/accounts socket');
+  });
+
+  test('case 4: an admin loses every role', async () => {
+    const { r, ws, accounts, setMe, waitingReads, text } = await adminShowing2();
+    setMe(ME_NONE);
+    const reads = waitingReads();
+    await ws.on('/ws/me')[0].message({ type: 'me.changed' });
+    assert.equal(sideNav(r.container), null, 'the account shell');
+    assert.ok(text().includes('PROFILE'));
+    assert.ok(accounts.closeCalls > 0, '/ws/accounts was closed');
+    await ws.on('/ws/me')[0].message({ type: 'me.changed' });
+    assert.equal(waitingReads(), reads, 'a later waiting read');
+    assert.equal(ws.on('/ws/accounts').length, 1, 'a later /ws/accounts socket');
+  });
+
+  test('case 5: a viewer gains iam', async () => {
+    let me: unknown = ME_VIEWER;
+    const { r, ws, waitingReads } = await renderSettings('/', () => me, () => json(200, { waiting: 2 }));
+    assert.deepEqual(ws.on('/ws/accounts'), []);
+    me = { ...ME_VIEWER, capabilities: ADMIN_CAPS, role: 'admin' };
+    await ws.on('/ws/me')[0].message({ type: 'me.changed' });
+    const accounts = ws.on('/ws/accounts');
+    assert.equal(accounts.length, 1, 'one /ws/accounts socket');
+    assert.equal(waitingReads(), 0, 'a read before onopen');
+    await accounts[0].open();
+    assert.equal(badge(r.container).dot, true, 'the dot');
+    assert.equal(badge(r.container).label, 'Settings, 2 people waiting');
+  });
+});
+
+describe('TC-1022-29 the waiting count fails closed', () => {
+  const failures: Array<[string, () => Response | Promise<Response>]> = [
+    ['500', () => json(500, { error: 'x' })],
+    ['423 signin_rules_differ', () => json(423, { error: "Sign-in rules don't match.", code: 'signin_rules_differ' })],
+    ['a network failure', () => Promise.reject(new TypeError('Failed to fetch'))],
+    ['403', () => json(403, { error: "You can't manage accounts." })],
+  ];
+  for (const [name, fail] of failures) {
+    test(`(a) a frame's re-read answering ${name}`, async () => {
+      const { r, accounts, setWaiting, meReads } = await adminShowing2();
+      const reads = meReads();
+      setWaiting(fail);
+      await accounts.message({ type: 'accounts.changed' });
+      assert.deepEqual(badge(r.container), NOTHING);
+      assert.equal(meReads(), reads + (name === '403' ? 1 : 0), 'me re-reads');
+    });
+  }
+
+  test('(b) a dropped socket hides the count at once; the reconnect reads it again', async () => {
+    const { r, ws, accounts, setWaiting } = await adminShowing2();
+    setWaiting(() => json(200, { waiting: 3 }));
+    await dropAndReconnect(accounts, () => assert.deepEqual(badge(r.container), NOTHING, 'before the reconnect'));
+    const again = ws.on('/ws/accounts');
+    assert.equal(again.length, 2, '/ws/accounts reconnected');
+    assert.deepEqual(badge(r.container), NOTHING, 'before the reconnect opens');
+    await again[1].open();
+    assert.deepEqual(badge(r.container), { tab: 'ACCOUNTS (3)', label: 'Settings, 3 people waiting', dot: true, dotHidden: 'true' });
+  });
+
+  test('(c) a read that outlives a drop shows nothing', async () => {
+    const { r, ws, accounts, setWaiting } = await adminShowing2();
+    const old = deferred();
+    setWaiting(() => old.promise);
+    await accounts.message({ type: 'accounts.changed' });
+    await dropAndReconnect(accounts);
+    // The old read answers after the drop, while no newer read has started.
+    await answer(old, json(200, { waiting: 5 }));
+    assert.deepEqual(badge(r.container), NOTHING, 'the read from before the drop');
+    const fresh = deferred();
+    setWaiting(() => fresh.promise);
+    await ws.on('/ws/accounts')[1].open();
+    assert.deepEqual(badge(r.container), NOTHING, 'before the read after the reconnect answers');
+    await answer(fresh, json(200, { waiting: 3 }));
+    assert.equal(badge(r.container).tab, 'ACCOUNTS (3)');
+  });
+
+  test('(d) reads that finish out of order: the newer count shows', async () => {
+    const { r, accounts, setWaiting } = await adminShowing2();
+    const first = deferred();
+    const second = deferred();
+    setWaiting(() => first.promise);
+    await accounts.message({ type: 'accounts.changed' });
+    setWaiting(() => second.promise);
+    await accounts.message({ type: 'accounts.changed' });
+    await answer(second, json(200, { waiting: 4 }));
+    assert.equal(badge(r.container).tab, 'ACCOUNTS (4)');
+    await answer(first, json(200, { waiting: 7 }));
+    assert.equal(badge(r.container).tab, 'ACCOUNTS (4)', 'the older read overwrote the newer');
+    assert.equal(badge(r.container).label, 'Settings, 4 people waiting');
+  });
 });
