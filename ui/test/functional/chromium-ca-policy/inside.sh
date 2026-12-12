@@ -16,6 +16,12 @@ set -u
 cmd_file="$1"
 : "${OUT:?}" "${TOKEN:?}"
 
+# Everything here runs as root, and Chromium creates its net log readable by
+# its owner only. On native Linux Docker the host test, which runs as another
+# user, then can't read it, so every exit path (fail() included) opens $OUT to
+# all readers. Docker Desktop on a Mac maps ownership and hides this.
+trap 'chmod -R a+rX "$OUT"' EXIT
+
 fail() {
   echo "FAILED STEP $1${2:+: $2}"
   exit 1
