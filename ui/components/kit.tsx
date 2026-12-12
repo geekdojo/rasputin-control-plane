@@ -58,6 +58,30 @@ export function PageBody({ children, style }: { children: ReactNode; style?: CSS
   return <div style={{ flex: 1, overflowY: 'auto', padding: '16px 20px', ...style }}>{children}</div>;
 }
 
+// StatusStrip — the one-line facts strip under a page header (Mesh's login
+// server and backend, Accounts' sign-in state, doors and counts). Wraps on a
+// narrow screen; the caller supplies the spans.
+export function StatusStrip({ children }: { children: ReactNode }) {
+  return (
+    <div
+      style={{
+        display: 'flex',
+        alignItems: 'center',
+        gap: 14,
+        flexWrap: 'wrap',
+        padding: '8px 20px',
+        borderBottom: `1px solid ${HAIR}`,
+        flexShrink: 0,
+        color: DIM,
+        fontSize: 9,
+        fontFamily: MONO,
+      }}
+    >
+      {children}
+    </div>
+  );
+}
+
 // Horizontal tab strip for sub-routed domain navigation (firewall, mesh, etc.).
 // Renders below PageHeader; each tab is a real Next.js route so the URL stays
 // the source of truth (bookmarkable, browser-back works, deep-linkable).

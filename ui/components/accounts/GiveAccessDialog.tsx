@@ -1,0 +1,117 @@
+'use client';
+
+// GIVE ACCESS (ui.md §2.2, D14, C12): the person's sign-in name and email,
+// "This email address is theirs.", apps and devices (default User), the
+// Rasputin role (default None) and groups. Every grant is its own Job, sent as
+// one batch so one fresh sign-in covers every privileged grant (plan,
+// "Separate requests for each grant" rejected).
+
+import { useEffect, useState } from 'react';
+import { Btn, Drawer, FG, Hint } from '../kit';
+import { MONO } from '../ui-theme';
+import { errorSentence } from '../../lib/api';
+import { listGroups, requestChanges, type Change, type Group, type PersonRow } from '../../lib/accounts';
+import { AccessChoices, rowLabel } from './AccessChoices';
+import { ChangeOutcome } from './ChangeOutcome';
+import { emailAppsSentence } from './state';
+import { useAccountChange, type ChangeDeps } from './useAccountChange';
+
+const GROUPS_FAILED = "Rasputin couldn't read the groups. Access can still be given without them.";
+
+/** The changes a GIVE ACCESS sends, in order. */
+export function giveAccessChanges(
+  id: string,
+  choice: { apps: string; role: string; groupIds: string[]; emailTheirs: boolean },
+): Change[] {
+  const out: Change[] = [];
+  if (choice.apps) out.push({ kind: 'accounts.grant_access', spec: { accountId: id, level: choice.apps } });
+  if (choice.role) out.push({ kind: 'accounts.set_roles', spec: { accountId: id, role: choice.role } });
+  if (choice.groupIds.length) out.push({ kind: 'accounts.set_groups', spec: { accountId: id, groupIds: choice.groupIds } });
+  if (choice.emailTheirs) out.push({ kind: 'accounts.confirm_email', spec: { accountId: id } });
+  return out;
+}
+
+export function GiveAccessDialog({
+  person,
+  emailApps,
+  onClose,
+  deps,
+}: {
+  person: PersonRow;
+  emailApps: string[];
+  onClose: () => void;
+  deps: ChangeDeps;
+}) {
+  const [apps, setApps] = useState('user');
+  const [role, setRole] = useState('');
+  const [emailTheirs, setEmailTheirs] = useState(false);
+  const [groups, setGroups] = useState<Group[]>([]);
+  const [groupsErr, setGroupsErr] = useState<string | null>(null);
+  const [chosen, setChosen] = useState<string[]>([]);
+  const change = useAccountChange(deps);
+
+  useEffect(() => {
+    let live = true;
+    listGroups().then(
+      (gs) => live && setGroups(gs),
+      (e: unknown) => live && setGroupsErr(errorSentence(e, GROUPS_FAILED)),
+    );
+    return () => {
+      live = false;
+    };
+  }, []);
+
+  const changes = giveAccessChanges(person.id, { apps, role, groupIds: chosen, emailTheirs });
+  const appsNote = !person.emailConfirmed && !emailTheirs ? emailAppsSentence(emailApps, person) : null;
+
+  return (
+    <Drawer title={`GIVE ACCESS TO ${person.username}`} onClose={onClose}>
+      <div style={{ flex: 1, overflowY: 'auto', padding: '16px 20px', fontFamily: MONO }}>
+        <p style={{ color: FG, fontSize: 11, margin: '0 0 14px' }}>
+          {person.username}
+          {person.email ? ` · ${person.email}` : ''}
+        </p>
+        {person.email && !person.emailConfirmed && (
+          <div style={{ marginBottom: 12 }}>
+            <p style={rowLabel}>EMAIL</p>
+            <label style={{ display: 'flex', gap: 8, color: FG, fontSize: 11 }}>
+              <input type="checkbox" aria-label="This email address is theirs." checked={emailTheirs} onChange={(e) => setEmailTheirs(e.target.checked)} />
+              This email address is theirs.
+            </label>
+            <Hint>Apps receive it only once this is ticked. Not needed to give access.</Hint>
+            {appsNote && <Hint>{appsNote}</Hint>}
+          </div>
+        )}
+        <AccessChoices person={person} apps={apps} role={role} onApps={setApps} onRole={setRole} />
+        {(groups.length > 0 || groupsErr) && (
+          <fieldset style={{ border: 'none', padding: 0, margin: '0 0 12px' }}>
+            <legend style={rowLabel}>GROUPS</legend>
+            {groupsErr && <Hint warn>{groupsErr}</Hint>}
+            {groups.map((g) => (
+              <label key={g.id} style={{ display: 'inline-flex', gap: 6, marginRight: 14, color: FG, fontSize: 11 }}>
+                <input
+                  type="checkbox"
+                  aria-label={`Group ${g.name}`}
+                  checked={chosen.includes(g.id)}
+                  onChange={(e) => setChosen((c) => (e.target.checked ? [...c, g.id] : c.filter((x) => x !== g.id)))}
+                />
+                {g.name}
+              </label>
+            ))}
+          </fieldset>
+        )}
+        <ChangeOutcome change={change} />
+      </div>
+      <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', padding: '12px 20px' }}>
+        <Btn onClick={onClose}>CANCEL</Btn>
+        <Btn
+          variant="primary"
+          disabled={change.busy || changes.length === 0}
+          onClick={() => change.run((token) => requestChanges(changes, token))}
+        >
+          GIVE ACCESS
+        </Btn>
+      </div>
+    </Drawer>
+  );
+}

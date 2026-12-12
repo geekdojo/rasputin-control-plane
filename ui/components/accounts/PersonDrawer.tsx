@@ -1,0 +1,189 @@
+'use client';
+
+// The person drawer (ui.md §2.2), opened on ?id=<opaque id>: the account's
+// facts, change access, CONFIRM EMAIL, CHANGE EMAIL, RESET PASSWORD, REMOVE
+// SECOND STEPS, UNLOCK, SIGN OUT EVERYWHERE, DISABLE or ENABLE, and DELETE.
+// Each is a Job, or a fresh sign-in first; the destructive ones answer 409
+// with a consequence sentence to confirm. Your own role can't be changed here,
+// and the api refuses it too.
+
+import { useState, type ReactNode } from 'react';
+import { Btn, DIM, Drawer, FG, Input } from '../kit';
+import { MONO } from '../ui-theme';
+import { requestChange, requestChanges, resetPassword, type Change, type PersonRow } from '../../lib/accounts';
+import { AccessChoices, rowLabel } from './AccessChoices';
+import { ChangeOutcome } from './ChangeOutcome';
+import { appsWord, lastSignInWords, personState, roleWord, signInWords } from './state';
+import { useAccountChange, type AccountChange, type ChangeDeps } from './useAccountChange';
+
+/** The changes SAVE ACCESS sends: only what differs from the person's access. */
+export function accessChanges(p: PersonRow, apps: string, role: string): Change[] {
+  const out: Change[] = [];
+  if (apps !== p.appAccess) {
+    out.push(
+      apps
+        ? { kind: 'accounts.grant_access', spec: { accountId: p.id, level: apps } }
+        : { kind: 'accounts.revoke_access', spec: { accountId: p.id } },
+    );
+  }
+  if (role !== p.role) out.push({ kind: 'accounts.set_roles', spec: { accountId: p.id, role } });
+  return out;
+}
+
+const SECOND_STEPS = ['passkey', 'otp', 'recovery_codes'];
+
+function Fact({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div style={{ display: 'flex', gap: 12, marginBottom: 6, fontSize: 11, fontFamily: MONO }}>
+      <span style={{ color: DIM, minWidth: 120, fontSize: 9, letterSpacing: '0.1em' }}>{label}</span>
+      <span style={{ color: FG }}>{children}</span>
+    </div>
+  );
+}
+
+function AccessBlock({ person, own, change }: { person: PersonRow; own: boolean; change: AccountChange }) {
+  const [apps, setApps] = useState(person.appAccess);
+  const [role, setRole] = useState(person.role);
+  const changes = accessChanges(person, apps, own ? person.role : role);
+  return (
+    <section style={{ margin: '16px 0' }}>
+      <p style={rowLabel}>ACCESS</p>
+      <AccessChoices person={person} apps={apps} role={role} onApps={setApps} onRole={setRole} roleLocked={own} />
+      <Btn
+        variant="primary"
+        small
+        disabled={change.busy || changes.length === 0}
+        onClick={() => change.run((token) => requestChanges(changes, token))}
+      >
+        SAVE ACCESS
+      </Btn>
+    </section>
+  );
+}
+
+export function PersonDrawer({
+  person,
+  me,
+  deps,
+  onClose,
+}: {
+  person: PersonRow;
+  /** The signed-in person's account id. */
+  me: string | null;
+  deps: ChangeDeps;
+  onClose: () => void;
+}) {
+  const change = useAccountChange(deps);
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const id = person.id;
+  const own = me === id;
+  const one = (kind: string) => () => change.run((token) => requestChange({ kind, spec: { accountId: id } }, token));
+  const state = personState(person);
+
+  return (
+    <Drawer title={person.username} onClose={onClose}>
+      <div style={{ flex: 1, overflowY: 'auto', padding: '16px 20px', fontFamily: MONO }}>
+        <ChangeOutcome change={change} />
+        <Fact label="SIGN-IN NAME">{person.username}</Fact>
+        <Fact label="NAME">{person.displayName || '-'}</Fact>
+        <Fact label="EMAIL">
+          {person.email || '-'}
+          {person.email ? (person.emailConfirmed ? ' (CONFIRMED)' : ' (NOT CONFIRMED)') : ''}
+        </Fact>
+        <Fact label="STATE">{state}</Fact>
+        {person.designated && (
+          <Fact label="STARTS AT NEXT SIGN-IN">
+            {[person.designated.role && roleWord(person.designated.role), person.designated.appAccess && `APPS ${appsWord(person.designated.appAccess)}`]
+              .filter(Boolean)
+              .join(', ') || '-'}
+          </Fact>
+        )}
+        <Fact label="SIGN-IN">{signInWords(person.signIn)}</Fact>
+        {person.codes && (
+          <Fact label="RECOVERY CODES">
+            {person.codes.remaining} of {person.codes.total} left
+          </Fact>
+        )}
+        <Fact label="LAST SIGN-IN">{lastSignInWords(person.lastSignIn)}</Fact>
+
+        <AccessBlock key={`${person.appAccess}/${person.role}`} person={person} own={own} change={change} />
+
+        <section style={{ margin: '16px 0' }}>
+          <p style={rowLabel}>EMAIL</p>
+          {person.email && !person.emailConfirmed && (
+            <div style={{ marginBottom: 8 }}>
+              <Btn small disabled={change.busy} onClick={one('accounts.confirm_email')}>
+                THIS EMAIL ADDRESS IS THEIRS
+              </Btn>
+            </div>
+          )}
+          <div style={{ display: 'flex', gap: 8 }}>
+            <Input aria-label="New email address" type="email" value={email} onChange={(e) => setEmail(e.target.value)} />
+            <Btn
+              small
+              disabled={change.busy || !email.trim()}
+              onClick={() =>
+                change.run((token) => requestChange({ kind: 'accounts.set_email', spec: { accountId: id }, value: email.trim() }, token))
+              }
+            >
+              CHANGE EMAIL
+            </Btn>
+          </div>
+        </section>
+
+        <section style={{ margin: '16px 0' }}>
+          <p style={rowLabel}>PASSWORD</p>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <Input
+              aria-label="Temporary password"
+              type="password"
+              autoComplete="new-password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+            />
+            <Btn
+              small
+              disabled={change.busy || !password}
+              onClick={() => {
+                const typed = password;
+                setPassword('');
+                void change.run((token) => resetPassword(id, typed, token));
+              }}
+            >
+              RESET PASSWORD
+            </Btn>
+          </div>
+        </section>
+
+        <section style={{ margin: '16px 0', display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+          {person.locked && (
+            <Btn small disabled={change.busy} onClick={one('accounts.unlock')}>
+              UNLOCK
+            </Btn>
+          )}
+          {(person.signIn ?? []).some((k) => SECOND_STEPS.includes(k)) && (
+            <Btn small disabled={change.busy} onClick={one('accounts.remove_second_steps')}>
+              REMOVE SECOND STEPS
+            </Btn>
+          )}
+          <Btn small disabled={change.busy} onClick={one('accounts.sign_out')}>
+            SIGN OUT EVERYWHERE
+          </Btn>
+          {person.enabled ? (
+            <Btn small variant="danger" disabled={change.busy} onClick={one('accounts.disable')}>
+              DISABLE
+            </Btn>
+          ) : (
+            <Btn small disabled={change.busy} onClick={one('accounts.enable')}>
+              ENABLE
+            </Btn>
+          )}
+          <Btn small variant="danger" disabled={change.busy} onClick={one('accounts.delete')}>
+            DELETE
+          </Btn>
+        </section>
+      </div>
+    </Drawer>
+  );
+}

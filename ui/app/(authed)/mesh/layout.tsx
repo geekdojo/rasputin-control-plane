@@ -14,6 +14,7 @@ import {
   PageHeader,
   PageShell,
   PageTabs,
+  StatusStrip,
   Tok,
   type PageTab,
 } from '../../../components/kit';
@@ -26,6 +27,22 @@ const TABS: PageTab[] = [
   { label: 'ROUTES', href: '/mesh/routes' },
   { label: 'ADVANCED', href: '/mesh/advanced' },
 ];
+
+/**
+ * The strip's word for the api's mesh backend value (api/internal/mesh: each
+ * Client's Backend()). The real coordinator's value is the engine's name,
+ * which a page never shows (Feature #951, F-1020-32), so every value maps to
+ * fixed copy and an unrecognised one reads unknown.
+ */
+const BACKEND_WORD: Record<string, string> = {
+  headscale: 'real',
+  mock: 'mock',
+  unavailable: 'unavailable',
+};
+
+function backendWord(backend: string): string {
+  return Object.hasOwn(BACKEND_WORD, backend) ? BACKEND_WORD[backend] : 'unknown';
+}
 
 export default function MeshLayout({ children }: { children: React.ReactNode }) {
   const [env, setEnv] = useState<MeshStateEnvelope | null>(null);
@@ -92,26 +109,13 @@ export default function MeshLayout({ children }: { children: React.ReactNode }) 
         }
       />
       {env && (
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: 14,
-            flexWrap: 'wrap',
-            padding: '8px 20px',
-            borderBottom: `1px solid ${HAIR}`,
-            flexShrink: 0,
-            color: DIM,
-            fontSize: 9,
-            fontFamily: MONO,
-          }}
-        >
+        <StatusStrip>
           <span>
             login server: <Tok>{env.loginServer}</Tok> · user: <Tok>{env.defaultUser}</Tok> · backend:{' '}
-            <Tok>{env.backend}</Tok>
+            <Tok>{backendWord(env.backend)}</Tok>
           </span>
           {err && <span style={{ color: '#f87171', fontSize: 10 }}>{err}</span>}
-        </div>
+        </StatusStrip>
       )}
       {env?.backend === 'mock' && (
         <div

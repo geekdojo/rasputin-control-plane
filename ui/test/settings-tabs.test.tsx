@@ -14,6 +14,7 @@ import { PathnameContext, SearchParamsContext } from 'next/dist/shared/lib/hooks
 import AuthedLayout from '../app/(authed)/layout';
 import SettingsLayout from '../app/(authed)/settings/layout';
 import SettingsPage from '../app/(authed)/settings/page';
+import SettingsAccountsPage from '../app/(authed)/settings/accounts/page';
 import SettingsClusterPage from '../app/(authed)/settings/cluster/page';
 import SettingsNodeAccessPage from '../app/(authed)/settings/node-access/page';
 import SetupPage from '../app/(authed)/setup/page';
@@ -31,6 +32,7 @@ import { PRE_UPDATE_PROMPT } from '../lib/bridge';
 import type { Node } from '../lib/types';
 import { scanSource } from './console-scan';
 import { forbiddenList, UI_ROOT } from './forbidden-list';
+import { accountsRoute, apiState } from './accounts-harness';
 
 // geekdojo/geekdojo-brain#1019 (Settings splits into PROFILE, CLUSTER and
 // NODE ACCESS) and geekdojo/geekdojo-brain#242 (a mode change updates the
@@ -84,7 +86,8 @@ function api(over?: Route): Route {
     if (u.endsWith('/api/bmc/config')) return json(200, { backend: '' });
     if (u.endsWith('/api/nodes')) return json(200, NODES);
     if (u.endsWith('/api/alerts') || /\/api\/jobs(\?|$)/.test(u)) return json(200, []);
-    return undefined;
+    // The ACCOUNTS tab's reads (geekdojo/geekdojo-brain#1020).
+    return accountsRoute(apiState())(c);
   };
 }
 
@@ -105,6 +108,7 @@ function fakeRouter(): { router: AppRouterInstance; navigated: string[] } {
 
 const PAGES: Record<string, ComponentType> = {
   '/settings': SettingsPage,
+  '/settings/accounts': SettingsAccountsPage,
   '/settings/cluster': SettingsClusterPage,
   '/settings/node-access': SettingsNodeAccessPage,
 };
@@ -212,22 +216,22 @@ function isSentence(s: string): boolean {
 
 const writes = (calls: Call[], suffix: string) => calls.filter((c) => c.method !== 'GET' && c.url.endsWith(suffix));
 
-describe('TC-1019-01 every section is in its home, on exactly three tabs', () => {
+describe('TC-1019-01 every section is in its home, on the four tabs (ACCOUNTS added by #1020)', () => {
   const homes: Record<string, string[]> = {
     '/settings': ['appearance'],
+    '/settings/accounts': ['people'],
     '/settings/cluster': ['name', 'deployment-mode', 'network-dns', 'metrics-and-logs'],
     '/settings/node-access': ['console-root-password', 'ssh-key', 'bmc'],
   };
 
   for (const [route, ids] of Object.entries(homes)) {
-    test(`${route} holds ${ids.join(', ')} and the strip reads PROFILE, CLUSTER, NODE ACCESS`, async () => {
+    test(`${route} holds ${ids.join(', ')} and the strip reads PROFILE, ACCOUNTS, CLUSTER, NODE ACCESS`, async () => {
       const { r } = await mountTab(route);
       assert.deepEqual(anchorsIn(r.container), ids);
       const tabs = Array.from(r.container.querySelectorAll('nav[aria-label="Settings"] a')).map((a) =>
         (a.textContent ?? '').trim(),
       );
-      assert.deepEqual(tabs, ['PROFILE', 'CLUSTER', 'NODE ACCESS']);
-      assert.ok(!(r.container.textContent ?? '').includes('ACCOUNTS'));
+      assert.deepEqual(tabs, ['PROFILE', 'ACCOUNTS', 'CLUSTER', 'NODE ACCESS']);
     });
   }
 
@@ -323,6 +327,7 @@ describe('TC-1019-04 the tab list is the same in every build, and no tab is empt
     assert.equal(dev, load('production'));
     assert.deepEqual(JSON.parse(dev), [
       { label: 'PROFILE', href: '/settings' },
+      { label: 'ACCOUNTS', href: '/settings/accounts' },
       { label: 'CLUSTER', href: '/settings/cluster' },
       { label: 'NODE ACCESS', href: '/settings/node-access' },
     ]);
@@ -478,6 +483,7 @@ describe('TC-1019-08 tab strips are labelled navigation and mark the current tab
   test('the Settings strip marks only the current tab', async () => {
     for (const [route, current] of [
       ['/settings', 'PROFILE'],
+      ['/settings/accounts', 'ACCOUNTS'],
       ['/settings/cluster', 'CLUSTER'],
       ['/settings/node-access', 'NODE ACCESS'],
     ] as const) {

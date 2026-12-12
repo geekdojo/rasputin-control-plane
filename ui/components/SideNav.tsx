@@ -11,7 +11,6 @@ import {
   Settings,
   ShieldAlert,
   Store,
-  UserCog,
   Zap,
 } from 'lucide-react';
 import Link from 'next/link';
@@ -22,11 +21,11 @@ import { ACCENT, accentA, MONO } from './ui-theme';
 interface NavItem {
   icon: ElementType;
   label: string;
-  href?: string; // omitted → section not built yet (rendered disabled)
+  href: string;
 }
 
-// Primary nav. Items without an href are part of the design but not yet
-// implemented — shown disabled so the shell matches the design without 404s.
+// Primary nav. Every item is a built section with its own route: IAM left
+// when Accounts arrived as a Settings tab (geekdojo/geekdojo-brain#1020, C21).
 const NAV: NavItem[] = [
   { icon: LayoutGrid, label: 'Nodes', href: '/' },
   { icon: LayoutDashboard, label: 'Apps', href: '/apps' },
@@ -38,7 +37,6 @@ const NAV: NavItem[] = [
   { icon: Database, label: 'Storage', href: '/storage' },
   { icon: ShieldAlert, label: 'Firewall', href: '/firewall' },
   { icon: GitBranch, label: 'Mesh', href: '/mesh' },
-  { icon: UserCog, label: 'IAM' },
   { icon: Zap, label: 'Updates', href: '/updates' },
   { icon: ClipboardList, label: 'Tasks', href: '/tasks' },
 ];
@@ -48,14 +46,12 @@ const BOTTOM: NavItem[] = [
   { icon: Settings, label: 'Settings', href: '/settings' },
 ];
 
-function isActive(pathname: string, href?: string): boolean {
-  if (!href) return false;
+function isActive(pathname: string, href: string): boolean {
   if (href === '/') return pathname === '/';
   return pathname === href || pathname.startsWith(href + '/');
 }
 
 function NavButton({ item, active }: { item: NavItem; active: boolean }) {
-  const enabled = Boolean(item.href);
   const Icon = item.icon;
 
   const base = {
@@ -69,8 +65,7 @@ function NavButton({ item, active }: { item: NavItem; active: boolean }) {
     borderTop: 'none',
     borderRight: 'none',
     borderBottom: 'none',
-    cursor: enabled ? 'pointer' : 'not-allowed',
-    opacity: enabled ? 1 : 0.35,
+    cursor: 'pointer',
     transition: 'background 0.15s, border-color 0.15s',
   } as const;
 
@@ -83,17 +78,9 @@ function NavButton({ item, active }: { item: NavItem; active: boolean }) {
     if (!active) el.style.background = 'transparent';
   };
 
-  if (!enabled) {
-    return (
-      <div title={`${item.label} — coming soon`} style={base}>
-        <Icon size={18} color={color} />
-      </div>
-    );
-  }
-
   return (
     <Link
-      href={item.href!}
+      href={item.href}
       title={item.label}
       style={{ ...base, textDecoration: 'none' }}
       onMouseEnter={(e) => hoverOn(e.currentTarget)}
