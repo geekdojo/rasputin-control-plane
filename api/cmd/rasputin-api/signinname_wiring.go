@@ -70,3 +70,22 @@ func signinNameFanout(inner metrics.Sink, vm *obs.VMSink, r *signinname.Responde
 	}
 	return sink
 }
+
+// signinNamePublished is auth.SignInName over the home sign-in name's state
+// (geekdojo/geekdojo-brain#1023): /api/auth/status's signInNameUp. The name
+// is up only while the responder publishes it (signinname.StateOK); no
+// responder, a refused one, probing, a conflict or an unpublished name all
+// read down, as does a nil state.
+type signinNamePublished struct {
+	state signinNameState
+	now   func() time.Time
+}
+
+// Published reports whether sso-<cid>.local is published now.
+func (p signinNamePublished) Published() bool {
+	if p.state == nil {
+		return false
+	}
+	s, ok := p.state.MetricState(p.now())
+	return ok && s == string(signinname.StateOK)
+}

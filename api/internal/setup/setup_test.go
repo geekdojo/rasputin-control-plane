@@ -2,8 +2,11 @@ package setup
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -118,11 +121,9 @@ func TestStore_GetTime_GarbageValueErrors(t *testing.T) {
 type probesState struct {
 	hasUsers        bool
 	trustConfigured bool
-	meshEnrolled    bool
 	hasFirewallNode bool
 	consoleRootSet  bool
 	hasUsersErr     error
-	meshErr         error
 	consoleErr      error
 }
 
@@ -134,9 +135,6 @@ func buildService(t *testing.T, ps *probesState, selfNodeID string) *Service {
 			return ps.hasUsers, ps.hasUsersErr
 		},
 		TrustConfigured: func() bool { return ps.trustConfigured },
-		MeshEnrolled: func(ctx context.Context, nodeID string) (bool, error) {
-			return ps.meshEnrolled, ps.meshErr
-		},
 		HasFirewallNode: func(ctx context.Context) (bool, error) {
 			return ps.hasFirewallNode, nil
 		},
@@ -169,10 +167,7 @@ func TestService_GetState_EmptyShowsAllStepsUndone(t *testing.T) {
 	if state.InstallName != "" {
 		t.Errorf("InstallName should be empty, got %q", state.InstallName)
 	}
-	if state.SelfNodeID != "self-1" {
-		t.Errorf("SelfNodeID: got %q", state.SelfNodeID)
-	}
-	for _, id := range []string{"passkey", "install_name", "remote_access", "trust"} {
+	for _, id := range []string{StepAdminAccount, "install_name", "trust"} {
 		st, ok := findStep(state.Steps, id)
 		if !ok {
 			t.Errorf("missing step %q", id)
@@ -186,7 +181,7 @@ func TestService_GetState_EmptyShowsAllStepsUndone(t *testing.T) {
 
 func TestService_GetState_StepDoneFlagsTrackProbes(t *testing.T) {
 	ctx := context.Background()
-	ps := &probesState{hasUsers: true, trustConfigured: true, meshEnrolled: true}
+	ps := &probesState{hasUsers: true, trustConfigured: true}
 	svc := buildService(t, ps, "self")
 	// SetInstallName flips the install_name step to done.
 	if err := svc.SetInstallName(ctx, "My Cluster"); err != nil {
@@ -197,7 +192,7 @@ func TestService_GetState_StepDoneFlagsTrackProbes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetState: %v", err)
 	}
-	for _, id := range []string{"passkey", "install_name", "remote_access", "trust"} {
+	for _, id := range []string{StepAdminAccount, "install_name", "trust"} {
 		st, _ := findStep(state.Steps, id)
 		if !st.Done {
 			t.Errorf("step %q should be done", id)
@@ -240,7 +235,7 @@ func TestService_GetState_CompletedOnlyAfterMarkCompleted(t *testing.T) {
 
 func TestService_GetState_RequiredStepStillUndoneKeepsCompletedFalse(t *testing.T) {
 	ctx := context.Background()
-	// passkey probe is false → required step "passkey" is undone.
+	// users probe is false → required step admin_account is undone.
 	ps := &probesState{hasUsers: false}
 	svc := buildService(t, ps, "self")
 	if err := svc.SetInstallName(ctx, "X"); err != nil {
@@ -255,18 +250,6 @@ func TestService_GetState_RequiredStepStillUndoneKeepsCompletedFalse(t *testing.
 	}
 }
 
-func TestService_GetState_NoSelfNodeIDSkipsMeshProbe(t *testing.T) {
-	ps := &probesState{meshEnrolled: true} // probe would return true
-	svc := buildService(t, ps, "")         // …but selfNodeID is empty.
-	st, err := svc.GetState(context.Background())
-	if err != nil {
-		t.Fatalf("GetState: %v", err)
-	}
-	if st.MeshEnrolled {
-		t.Errorf("MeshEnrolled should be false when selfNodeID is empty")
-	}
-}
-
 func TestService_GetState_NilProbesAreSafe(t *testing.T) {
 	// Probes that the wiring code doesn't populate must default to false,
 	// not panic. main wires them all in prod; tests shouldn't depend on it.
@@ -276,7 +259,7 @@ func TestService_GetState_NilProbesAreSafe(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetState: %v", err)
 	}
-	if st.HasUsers || st.TrustConfigured || st.MeshEnrolled {
+	if st.HasUsers || st.TrustConfigured {
 		t.Errorf("nil probes should produce false flags, got %+v", st)
 	}
 }
@@ -433,7 +416,7 @@ func TestService_GetState_ModeStepRequiredAndBlocksCompletion(t *testing.T) {
 	}
 }
 
-// A failing users probe fails GetState. Showing the passkey step as undone
+// A failing users probe fails GetState. Showing the administrator step as undone
 // would present a configured installation as a fresh one.
 func TestService_GetState_HasUsersProbeErrorFailsClosed(t *testing.T) {
 	ps := &probesState{hasUsersErr: errors.New("db gone")}
@@ -533,4 +516,88 @@ func mustSteps(t *testing.T, svc *Service, ctx context.Context) []Step {
 		t.Fatal(err)
 	}
 	return state.Steps
+}
+
+// ============================================================================
+// TC-1023-14: the wizard's steps after geekdojo/geekdojo-brain#1023. The
+// passkey step is the administrator account's, done when first run is over
+// (HasUsers, register row C03); the remote-access step and its state are gone;
+// and a cluster whose wizard an earlier release completed stays completed.
+// ============================================================================
+
+func TestService_GetState_TC1023_14_Steps(t *testing.T) {
+	ctx := context.Background()
+	for _, hasUsers := range []bool{false, true} {
+		svc := buildService(t, &probesState{hasUsers: hasUsers}, "self-1")
+		st, err := svc.GetState(ctx)
+		if err != nil {
+			t.Fatalf("GetState: %v", err)
+		}
+		var ids []string
+		for _, s := range st.Steps {
+			ids = append(ids, s.ID)
+			for what, text := range map[string]string{"title": s.Title, "detail": s.Detail} {
+				if strings.Contains(strings.ToLower(text), "passkey") {
+					t.Errorf("step %s's %s names a passkey: %q", s.ID, what, text)
+				}
+			}
+		}
+		if want := []string{"admin_account", "install_name", "deployment_mode", "console_root", "trust"}; !slices.Equal(ids, want) {
+			t.Fatalf("step ids %v, want %v", ids, want)
+		}
+		admin, _ := findStep(st.Steps, "admin_account")
+		if admin.Title != "Administrator account" || admin.Detail != "The first account created is the administrator." || !admin.Required {
+			t.Errorf("admin_account %+v", admin)
+		}
+		if admin.Done != hasUsers {
+			t.Errorf("HasUsers %v: admin_account done %v", hasUsers, admin.Done)
+		}
+	}
+}
+
+// TC-1023-14: a HasUsers error fails GetState, so the administrator step is
+// never shown undone on a configured installation.
+func TestService_GetState_TC1023_14_HasUsersError(t *testing.T) {
+	svc := buildService(t, &probesState{hasUsersErr: errors.New("db gone")}, "self-1")
+	if st, err := svc.GetState(context.Background()); err == nil || st != nil {
+		t.Fatalf("GetState = %+v, %v; want only an error", st, err)
+	}
+}
+
+// TC-1023-14: a previous release's completed cluster (users, a name, a mode
+// and completedAt in the settings table) is still completed, and the JSON
+// carries no remote-access state.
+func TestService_GetState_TC1023_14_UpgradeStaysCompleted(t *testing.T) {
+	ctx := context.Background()
+	store := newStore(t)
+	for k, v := range map[string]string{KeyInstallName: "Mu", KeyMode: string(ModeLANPeer)} {
+		if err := store.Set(ctx, k, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.SetTime(ctx, KeyWizardCompletedAt, time.UnixMilli(1717000000000).UTC()); err != nil {
+		t.Fatal(err)
+	}
+	yes := func(context.Context) (bool, error) { return true, nil }
+	svc := NewService(store, Probes{HasUsers: yes}, "cp-1", "mu.local", "mu")
+	st, err := svc.GetState(ctx)
+	if err != nil {
+		t.Fatalf("GetState: %v", err)
+	}
+	if !st.Completed {
+		t.Errorf("the upgraded cluster's wizard reads incomplete: %+v", st.Steps)
+	}
+	raw, err := json.Marshal(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"meshEnrolled", "selfNodeId"} {
+		if _, ok := m[k]; ok {
+			t.Errorf("the state carries %q: %s", k, raw)
+		}
+	}
 }

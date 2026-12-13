@@ -80,8 +80,11 @@ func viewOf(p Principal) meView {
 // GET /api/auth/status — open. firstRun drives the launcher's CREATE THE
 // FIRST ACCOUNT and the restore page (no first-run claim and no pre-update
 // operator exist, C03); ready says whether a sign-in can start now;
-// user is the signed-in person, only with a live console session. It never
-// reports how many accounts exist. An error reading firstRun is a 500.
+// user is the signed-in person, only with a live console session. With the
+// sign-in installed it also says wrongHost (this Host can't sign in),
+// signInAt (the console's address) and signInNameUp (the sign-in name is
+// published). It never reports how many accounts exist. An error reading
+// firstRun is a 500.
 func (s *Service) handleStatus(w http.ResponseWriter, r *http.Request) {
 	firstRun, err := s.FirstRun(r.Context())
 	if err != nil {
@@ -90,6 +93,14 @@ func (s *Service) handleStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	si := s.signin()
 	resp := map[string]any{"firstRun": firstRun, "ready": si != nil && si.Ready(r.Context())}
+	if si != nil {
+		// Present only with the sign-in installed
+		// (geekdojo/geekdojo-brain#1023): the host predicate Begin uses,
+		// where to sign in instead, and whether the sign-in name answers.
+		resp["wrongHost"] = !si.consoleHost(r)
+		resp["signInAt"] = "https://" + si.d.ConsoleHost
+		resp["signInNameUp"] = s.signInNameUp()
+	}
 	p, cookie, outcome, err := s.resolve(r)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())

@@ -12,6 +12,7 @@ import {
   type RepairState,
 } from '../lib/repair';
 import RepairPage from '../app/repair/page';
+import { loginView, type LoginView } from '../lib/login';
 
 // geekdojo/geekdojo-brain#321: the /login repair link and the /repair page.
 
@@ -20,27 +21,39 @@ afterEach(async () => {
   while (cleanups.length) await cleanups.pop()?.();
 });
 
-describe('TC-321-24 where the repair link is offered', () => {
-  test('repairLinkShown: not ready, or reached by an IPv4 or IPv6 address', () => {
-    assert.equal(repairLinkShown(false, 'ci.local'), true);
-    assert.equal(repairLinkShown(true, '192.0.2.1'), true);
-    assert.equal(repairLinkShown(true, '[fe80::1]'), true);
-    assert.equal(repairLinkShown(true, 'fe80::1'), true);
-    assert.equal(repairLinkShown(true, 'ci.local'), false);
+// TC-321-24, revised by TC-1023-10 (F-1023-02): the link is offered in the
+// /login states where signing in can't work from here, and the api's
+// wrong-host fact is its only input about the address.
+describe('TC-321-24 TC-1023-10 where the repair link is offered', () => {
+  const TABLE: Array<[LoginView, boolean]> = [
+    ['not-ready', true],
+    ['wrong-host', true],
+    ['name-down', true],
+    ['ready', false],
+    ['first-run', false],
+  ];
+
+  test('repairLinkShown: not-ready, wrong-host and name-down only', () => {
+    for (const [view, shown] of TABLE) assert.equal(repairLinkShown(view), shown, view);
+  });
+
+  test('an IP-literal address the api says is not wrong-host shows no link', () => {
+    const view = loginView({ ready: true, firstRun: false, wrongHost: false, signInNameUp: true });
+    assert.equal(view, 'ready');
+    assert.equal(repairLinkShown(view), false);
+    // isIPLiteral stays exported for the trust page.
+    assert.equal(isIPLiteral('192.0.2.1'), true);
+    assert.equal(isIPLiteral('[fe80::1]'), true);
     assert.equal(isIPLiteral('192.0.2.300'), false);
     assert.equal(isIPLiteral('1.2.3'), false);
     assert.equal(isIPLiteral('cafe.local'), false);
   });
 
   test('the link renders exactly then, and goes to /repair', async () => {
-    for (const [ready, host, shown] of [
-      [false, 'ci.local', true],
-      [true, '192.0.2.1', true],
-      [true, 'ci.local', false],
-    ] as const) {
-      const r = await render(<RepairLink ready={ready} hostname={host} />);
+    for (const [view, shown] of TABLE) {
+      const r = await render(<RepairLink view={view} />);
       const links = Array.from(r.container.querySelectorAll('a'));
-      assert.equal(links.length, shown ? 1 : 0, `${ready} ${host}`);
+      assert.equal(links.length, shown ? 1 : 0, view);
       if (shown) {
         assert.equal(links[0].getAttribute('href'), '/repair');
         assert.equal((links[0].textContent ?? '').trim(), REPAIR_LINK_SENTENCE);

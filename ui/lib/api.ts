@@ -1201,10 +1201,6 @@ export function setDeploymentMode(mode: DeploymentMode): Promise<SetupState> {
   });
 }
 
-export function setupEnrollSelf(): Promise<Job> {
-  return jsonFetch<Job>('/api/setup/mesh', { method: 'POST' });
-}
-
 // ----- Operator SSH key -----------------------------------------------------
 
 // The one operator SSH public key the Add-node wizard prefills. It is written

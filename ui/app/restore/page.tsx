@@ -7,8 +7,9 @@
 // The shape is the operator's question order: which disk, which generation,
 // which secret. The key is unwrapped here, checked against the disk, sent
 // once, and zeroed — lib/restore.ts. Then the api restarts onto the restored
-// identity and this page waits for it to come back with operators, which is
-// the only observable proof that the restored database is the one serving.
+// identity and this page waits for it to come back past first run and ready to
+// sign in (components/RestoreWaiting.tsx), which is the only observable proof
+// that the restored database is the one serving.
 //
 // Copy rules: this phase restores IDENTITY ONLY. The app-volume gap is named,
 // by volume, on the chosen generation and again on the result. A page that
@@ -20,21 +21,16 @@ import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useState } from 'react';
 import { listRestoreCandidates } from '../../lib/api';
 import { ArchiveKeyError, canonicalRecoveryCode, type CustodyPath } from '../../lib/archive-key';
-import { getStatus } from '../../lib/auth';
 import { appVolumeGap, clusterIdMismatch, generationHeadline, restoreFromGeneration } from '../../lib/restore';
 import type { RestoreCandidate, RestoreCandidatesResponse, RestoreGeneration, RestoreReport } from '../../lib/types';
 import { Badge, Btn, DIM, FG, HAIR, HAIR_SOFT, Hint, Input, LinkBtn, PANEL, SectionLabel, Tok } from '../../components/kit';
 import { MONO } from '../../components/ui-theme';
 import { formatDiskSize } from '../../components/storage/format';
+import { RestoreWaiting } from '../../components/RestoreWaiting';
 
 const DANGER = '#f87171';
 const WARN = '#facc15';
 const OK_GREEN = '#4ade80';
-
-// How long to wait for the restarted api to answer with operators before
-// telling the operator to look at the box. A restart is seconds; the clock
-// gate on an appliance with no NTP can hold the HTTPS listener for longer.
-const RESTART_DEADLINE_MS = 4 * 60 * 1000;
 
 type Phase =
   | { kind: 'loading' }
@@ -42,9 +38,8 @@ type Phase =
   | { kind: 'error'; detail: string }
   | { kind: 'pick'; data: RestoreCandidatesResponse }
   | { kind: 'submitting'; data: RestoreCandidatesResponse }
-  | { kind: 'restarting'; report: RestoreReport; startedAt: number }
-  | { kind: 'restored'; report: RestoreReport }
-  | { kind: 'restart-timeout'; report: RestoreReport };
+  | { kind: 'restarting'; report: RestoreReport }
+  | { kind: 'restored'; report: RestoreReport };
 
 export default function RestorePage() {
   const router = useRouter();
@@ -80,37 +75,6 @@ export default function RestorePage() {
     load();
   }, [load]);
 
-  // After a restore the api exits and comes back on the restored database.
-  // Poll the open status endpoint until it reports operators — the restored
-  // ones — or the deadline passes.
-  useEffect(() => {
-    if (phase.kind !== 'restarting') return;
-    const { report, startedAt } = phase;
-    let cancelled = false;
-    const tick = async () => {
-      if (cancelled) return;
-      try {
-        const s = await getStatus();
-        if (!s.firstRun) {
-          setPhase({ kind: 'restored', report });
-          return;
-        }
-      } catch {
-        // Down while it restarts; keep polling.
-      }
-      if (Date.now() - startedAt > RESTART_DEADLINE_MS) {
-        setPhase({ kind: 'restart-timeout', report });
-        return;
-      }
-      setTimeout(tick, 2000);
-    };
-    const t = setTimeout(tick, 2000);
-    return () => {
-      cancelled = true;
-      clearTimeout(t);
-    };
-  }, [phase]);
-
   async function submit() {
     if (phase.kind !== 'pick' || !candidate || !generation) return;
     setErr(null);
@@ -124,7 +88,7 @@ export default function RestorePage() {
       const resp = await restoreFromGeneration(candidate, generation, secret);
       setPassphrase('');
       setRecoveryCode('');
-      setPhase({ kind: 'restarting', report: resp.report, startedAt: Date.now() });
+      setPhase({ kind: 'restarting', report: resp.report });
     } catch (e) {
       setErr(humanError(e));
       setPhase({ kind: 'pick', data });
@@ -226,7 +190,7 @@ export default function RestorePage() {
               controlplane is restarting to come up on it — this page will notice when it is back.
             </p>
             <ReportSummary report={phase.report} />
-            <p style={{ color: DIM, fontSize: 11, margin: 0 }}>WAITING FOR THE CONTROLPLANE…</p>
+            <RestoreWaiting onRestored={() => setPhase({ kind: 'restored', report: phase.report })} />
           </>
         )}
 
@@ -235,30 +199,16 @@ export default function RestorePage() {
             <SectionLabel>RESTORED</SectionLabel>
             <p style={{ color: FG, fontSize: 11, lineHeight: 1.6, margin: 0 }}>
               This controlplane is now the cluster that wrote generation <Tok>{phase.report.generationId}</Tok>. Your
-              devices trust its certificate again, your passkeys work again, and your nodes reconnect with the tokens
-              they already hold. Sign in with the passkey you used before.
+              devices trust its certificate again, your accounts and their sign-in methods are back, and your nodes
+              reconnect with the tokens they already hold. Sign in as you did before.
             </p>
             <ReportSummary report={phase.report} />
             <Btn variant="primary" onClick={() => router.replace('/login')}>
-              SIGN IN WITH YOUR PASSKEY <ArrowRight size={12} />
+              SIGN IN <ArrowRight size={12} />
             </Btn>
           </>
         )}
 
-        {phase.kind === 'restart-timeout' && (
-          <>
-            <SectionLabel>STILL WAITING</SectionLabel>
-            <Hint warn>
-              The restore is staged but the controlplane has not come back with operators after several minutes. If it
-              is up, reload this page; if the service did not restart, restart it by hand — the restore applies on its
-              next start. Nothing on the backup disk was changed.
-            </Hint>
-            <ReportSummary report={phase.report} />
-            <Btn onClick={() => window.location.reload()}>
-              <RefreshCw size={12} /> RELOAD
-            </Btn>
-          </>
-        )}
       </div>
     </div>
   );
@@ -391,7 +341,7 @@ function Picker(props: {
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                 <ShieldAlert size={12} /> IDENTITY ONLY.
               </span>{' '}
-              This restores the database (users, passkeys, node tokens, app declarations), the mesh certificate authority
+              This restores the database (accounts and their sign-in methods, node tokens, app declarations), the mesh certificate authority
               and the mesh state.{' '}
               {appVolumeGap(generation) || 'This generation holds no app volumes.'}
               {generation.appVolumesAbsent.length > 0 && (

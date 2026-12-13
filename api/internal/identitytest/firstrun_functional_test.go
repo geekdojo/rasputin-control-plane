@@ -364,14 +364,14 @@ func TestFirstRun_AgainstPinnedKeycloak(t *testing.T) {
 	importBaseline(t, env)
 	r := newFirstRunRig(t, env)
 
-	var a, b person
+	var a, b, c person
 	t.Run("TC-990-29 a sign-up from a node or tailnet address is refused at the door", func(t *testing.T) { r.tc29(t) })
 	t.Run("TC-990-04 TS-31 a pre-update operator: not first run, and a sign-up claims nothing", func(t *testing.T) { r.tc04(t) })
-	t.Run("TC-990-01 TC-1167-20 IA-F1 TS-19 the account created first is the one administrator", func(t *testing.T) { a, b = r.tc01(t) })
+	t.Run("TC-990-01 TC-1167-20 TC-1023-23 IA-F1 TS-19 the account created first is the one administrator, resuming at its recovery codes", func(t *testing.T) { a, b, c = r.tc01(t) })
 	t.Run("TC-990-05 IA-F5 a role-less account holds self only; app and mesh sign-ins refused", func(t *testing.T) { r.tc05(t, b) })
 	t.Run("TC-990-03 TC-1167-18 the first account is administrator from creation, with no second step", func(t *testing.T) { r.tc03(t, a) })
 	t.Run("TC-1167-21 F-1167-01 a demotion of the first account is not undone at its next sign-in", func(t *testing.T) { r.tc1167_21(t, a) })
-	t.Run("TC-990-24 TC-1167-20 the recovery codes are a default action during first run only; a later sign-up holds no role", func(t *testing.T) { r.tc24(t) })
+	t.Run("TC-990-24 TC-1167-20 TC-1023-23 the recovery codes are a default action during first run only; a later sign-up holds no role; a pending one survives", func(t *testing.T) { r.tc24(t, c) })
 	t.Run("TC-990-11 T250 T251 T252", func(t *testing.T) { r.tc11(t, a) })
 	t.Run("TC-990-19 F-991-12 a removed and an in-use email get the same answer", func(t *testing.T) { r.tc19(t, a) })
 	t.Run("TC-990-20 #1145 a listed password is refused at sign-up", func(t *testing.T) { r.tc20(t) })
@@ -447,15 +447,26 @@ func (r *firstRunRig) tc04(t *testing.T) {
 // runs first; then A finishes. One first_admin row names A, given once A's
 // callback completes; no designation is written; B's session holds no role
 // and A's holds the administrator's capabilities.
-func (r *firstRunRig) tc01(t *testing.T) (person, person) {
+//
+// TC-1023-23 (a): A leaves at the recovery-codes page, while status still
+// reads first run, and finishes from a new client with a fresh sign-in,
+// which resumes at the same page. C registers after A and before any claim
+// and leaves at the same page; TC-990-24 resumes it after converge.
+func (r *firstRunRig) tc01(t *testing.T) (person, person, person) {
 	if !r.recoveryDefault(t) {
 		t.Error("during first run the recovery codes are not a default action")
 	}
 	a := r.newPerson(t, "tc990-01-a")
 	b := r.newPerson(t, "tc990-01-b")
-	aCodes := r.register(t, a, r.openForm(t, a), "")
-	if aCodes.pageID() != "login-login-recovery-authn-code-config" {
-		t.Fatalf("A's sign-up ended on %q, want the recovery-codes page", aCodes.pageID())
+	c := r.newPerson(t, "tc1023-23-c")
+	if got := r.register(t, a, r.openForm(t, a), ""); got.pageID() != "login-login-recovery-authn-code-config" {
+		t.Fatalf("A's sign-up ended on %q, want the recovery-codes page", got.pageID())
+	}
+	if got := r.register(t, c, r.openForm(t, c), ""); got.pageID() != "login-login-recovery-authn-code-config" {
+		t.Fatalf("C's sign-up ended on %q, want the recovery-codes page", got.pageID())
+	}
+	if st := a.g.send(http.MethodGet, "https://"+ConsoleHost+"/api/auth/status", nil, nil); !strings.Contains(string(st.body), `"firstRun":true`) {
+		t.Errorf("status with A at its recovery codes: %s", st.body)
 	}
 	bCodes := r.register(t, b, r.openForm(t, b), "")
 	r.atConsole(t, b, r.saveCodes(t, b, bCodes))
@@ -466,7 +477,7 @@ func (r *firstRunRig) tc01(t *testing.T) (person, person) {
 	if roles, _ := r.users.ConsoleRoles(t.Context(), aID); len(roles) != 0 {
 		t.Errorf("A holds %v before its own callback", roles)
 	}
-	r.atConsole(t, a, r.saveCodes(t, a, aCodes))
+	a = r.resume(t, a)
 
 	if d := r.designated(t); len(d) != 0 {
 		t.Errorf("designations %+v, want none", d)
@@ -483,7 +494,23 @@ func (r *firstRunRig) tc01(t *testing.T) (person, person) {
 	if n := len(r.apiRec.Matching(slog.LevelInfo, "First run is over")); n != 1 {
 		t.Errorf("%d firstrun.claimed records, want 1", n)
 	}
-	return a, b
+	return a, b, c
+}
+
+// resume is TC-1023-23's fresh sign-in: p, who left a sign-up at the
+// recovery-codes page, signs in through the console's SIGN IN with p's
+// password from a new client (a fresh cookie jar), lands on that page
+// again, saves there and ends at the console. It returns p on the new
+// client, which holds p's session.
+func (r *firstRunRig) resume(t *testing.T, p person) person {
+	t.Helper()
+	p.g, _ = r.next(t)
+	got := p.g.signIn(consoleSignin(), p.name, p.pw)
+	if got.pageID() != "login-login-recovery-authn-code-config" {
+		t.Fatalf("%s: a fresh sign-in after leaving at the recovery codes reached %q (%d) %q, want the recovery-codes page", p.name, got.pageID(), got.status, errorText(got))
+	}
+	r.atConsole(t, p, r.saveCodes(t, p, got))
+	return p
 }
 
 // TC-990-05: B holds self only; its app sign-in and its private-network
@@ -638,9 +665,17 @@ func (r *firstRunRig) sessionsOf(t *testing.T, sub string) int {
 // TC-990-24: after the claim and converge's next run, the recovery codes
 // are no default action, and a new account's sign-up ends at the callback
 // with no recovery-codes page.
-func (r *firstRunRig) tc24(t *testing.T) {
+//
+// TC-1023-23 (b): C, who left its first-run sign-up at the recovery-codes
+// page in TC-990-01, still resumes there on a fresh sign-in once converge
+// has turned the default action off, and holds no role after.
+func (r *firstRunRig) tc24(t *testing.T, c person) {
+	if c.g == nil {
+		t.Fatal("TC-990-01 did not run")
+	}
 	r.converge(t)
-	if r.recoveryDefault(t) {
+	off := !r.recoveryDefault(t)
+	if !off {
 		t.Error("after the claim the recovery codes are still a default action")
 	}
 	p := r.newPerson(t, "tc990-24")
@@ -648,6 +683,13 @@ func (r *firstRunRig) tc24(t *testing.T) {
 	// TC-1167-20: a sign-up after the claim holds no role.
 	if roles, _ := r.users.ConsoleRoles(t.Context(), r.idOf(t, p.name)); len(roles) != 0 {
 		t.Errorf("a sign-up after the claim holds %v", roles)
+	}
+	if !off {
+		return // C's resume proves nothing while the default action is still on
+	}
+	r.resume(t, c)
+	if roles, _ := r.users.ConsoleRoles(t.Context(), r.idOf(t, c.name)); len(roles) != 0 {
+		t.Errorf("C, resumed after converge, holds %v", roles)
 	}
 }
 
