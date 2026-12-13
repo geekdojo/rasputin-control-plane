@@ -83,7 +83,7 @@ func (h meHistory) ForUser(_ context.Context, sub string, _ []string, _ int) ([]
 	// "-_8B" is a-pk's raw WebAuthn id, base64url; its credentialData holds
 	// it as "+/8B".
 	return []events.UserEvent{{Type: "UPDATE_CREDENTIAL", ClientID: flows.ConsoleClient, UserID: sub, PublicKeyCredentialID: "-_8B", Time: time.UnixMilli(10)},
-		{Type: "LOGIN", ClientID: flows.ConsoleClient, UserID: sub, PublicKeyCredentialID: "-_8B", Time: time.UnixMilli(20)}}, nil
+		{Type: "LOGIN", ClientID: flows.ConsoleClient, UserID: sub, PublicKeyCredentialID: "-_8B", WebAuthnSignIn: true, Time: time.UnixMilli(20)}}, nil
 }
 
 // specRunner records each submission: its kind, its submitter and its spec.

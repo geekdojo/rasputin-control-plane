@@ -32,17 +32,23 @@ func (a *pathAdmin) Admin(_ context.Context, method, path string, _, out any) (i
 // endpoint returns them, newest first: a passkey sign-in and the
 // registration that stored it, each naming the raw WebAuthn credential id
 // in public_key_credential_id (base64url) and carrying no credential_id
-// (WebAuthnAuthenticator.java:280-281, WebAuthnRegister.java:347-350).
+// (WebAuthnAuthenticator.java:280-281, WebAuthnRegister.java:347-350). Only
+// the sign-in carries web_authn_authenticator_user_verification_checked,
+// here "false" (the authenticator did not verify the user), which is still
+// a WebAuthn sign-in; the registration carries its label and aaguid.
 const historyFixture = `[
  {"id":"e2","time":2000,"type":"LOGIN","clientId":"rasputin-console","userId":"u/1",
-  "details":{"credential_type":"webauthn-passwordless","public_key_credential_id":"-_8A"}},
+  "details":{"credential_type":"webauthn-passwordless","public_key_credential_id":"-_8A",
+   "web_authn_authenticator_user_verification_checked":"false"}},
  {"id":"e1","time":1000,"type":"UPDATE_CREDENTIAL","clientId":"rasputin-account","userId":"u/1",
-  "details":{"credential_type":"webauthn-passwordless","public_key_credential_id":"-_8A"}}]`
+  "details":{"credential_type":"webauthn-passwordless","public_key_credential_id":"-_8A",
+   "public_key_credential_label":"key","public_key_credential_aaguid":"00000000-0000-0000-0000-000000000000"}}]`
 
 // TC-319-21: ForUser(sub, [LOGIN, UPDATE_CREDENTIAL], 100) asks for exactly
 // the person's events of those types, the sub escaped, and parses each
-// event's public_key_credential_id into PublicKeyCredentialID, as sent; a
-// read error is returned and never names the sub; bad arguments read
+// event's public_key_credential_id into PublicKeyCredentialID, as sent, and
+// marks the event carrying web_authn_authenticator_user_verification_checked,
+// whatever its value, as a WebAuthn sign-in; a read error is returned and never names the sub; bad arguments read
 // nothing.
 func TestHistory_TC319_21_ForUser(t *testing.T) {
 	a := &pathAdmin{body: historyFixture}
@@ -59,7 +65,8 @@ func TestHistory_TC319_21_ForUser(t *testing.T) {
 		t.Fatalf("paths %v, want [%s]", a.paths, want)
 	}
 	if len(evs) != 2 || evs[0].Type != "LOGIN" || evs[0].PublicKeyCredentialID != "-_8A" || evs[1].Type != "UPDATE_CREDENTIAL" ||
-		evs[1].PublicKeyCredentialID != "-_8A" || evs[1].ClientID != "rasputin-account" || !evs[0].Time.Equal(time.UnixMilli(2000)) {
+		evs[1].PublicKeyCredentialID != "-_8A" || evs[1].ClientID != "rasputin-account" || !evs[0].Time.Equal(time.UnixMilli(2000)) ||
+		!evs[0].WebAuthnSignIn || evs[1].WebAuthnSignIn {
 		t.Errorf("events %+v", evs)
 	}
 

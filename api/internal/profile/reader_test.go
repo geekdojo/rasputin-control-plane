@@ -172,21 +172,27 @@ func TestReader_TC319_03_Where(t *testing.T) {
 	}
 }
 
-// TC-319-04: "used" is the newest successful LOGIN whose WebAuthn id is the
-// credential's, padded or not and base64url against the stored standard
-// base64; a credential no sign-in matches has no usedAt, a failed sign-in
-// never counts, and a passkey whose data does not parse is never used.
+// TC-319-04: "used" is the newest successful WebAuthn sign-in whose WebAuthn
+// id is the credential's, padded or not and base64url against the stored
+// standard base64; a credential no sign-in matches has no usedAt, a failed
+// sign-in never counts, a passkey whose data does not parse is never used,
+// and the LOGIN that ends the sign-in in which a passkey was registered
+// (its id, no web_authn_authenticator_user_verification_checked) is not a
+// use: pk's newer one would make it 8000, idle's would give it one.
 func TestReader_TC319_04_UsedAt(t *testing.T) {
 	u := &fakeUsers{people: map[string]accounts.Person{"A": {}}, creds: map[string][]accounts.Credential{"A": {
 		webauthnCred("pk", "webauthn-passwordless", "+u++Ag=="), webauthnCred("idle", "webauthn", "+/8B"),
 		{ID: "bad", Type: "webauthn-passwordless", CredentialData: `{"credentialId":"%%%"}`},
 	}}}
 	h := &fakeHistory{evs: []events.UserEvent{
-		{Type: "LOGIN", PublicKeyCredentialID: "-u--Ag==", Time: time.UnixMilli(1000)},
-		{Type: "LOGIN", PublicKeyCredentialID: "-u--Ag", Time: time.UnixMilli(5000)},
-		{Type: "LOGIN", Time: time.UnixMilli(7000)},
-		{Type: "LOGIN", PublicKeyCredentialID: "-_8B", Error: "invalid_user_credentials", Time: time.UnixMilli(9000)},
-		{Type: "LOGIN", PublicKeyCredentialID: "%%%", Time: time.UnixMilli(9500)},
+		{Type: "LOGIN", PublicKeyCredentialID: "-u--Ag==", WebAuthnSignIn: true, Time: time.UnixMilli(1000)},
+		{Type: "LOGIN", PublicKeyCredentialID: "-u--Ag", WebAuthnSignIn: true, Time: time.UnixMilli(5000)},
+		{Type: "LOGIN", WebAuthnSignIn: true, Time: time.UnixMilli(7000)},
+		// The registering sign-in's LOGIN names the new key but is no use of it.
+		{Type: "LOGIN", PublicKeyCredentialID: "-u--Ag", Time: time.UnixMilli(8000)},
+		{Type: "LOGIN", PublicKeyCredentialID: "-_8B", Time: time.UnixMilli(8500)},
+		{Type: "LOGIN", PublicKeyCredentialID: "-_8B", WebAuthnSignIn: true, Error: "invalid_user_credentials", Time: time.UnixMilli(9000)},
+		{Type: "LOGIN", PublicKeyCredentialID: "%%%", WebAuthnSignIn: true, Time: time.UnixMilli(9500)},
 	}}
 	r, _ := newReader(t, u, h)
 	cs, _ := r.Credentials(t.Context(), alice)

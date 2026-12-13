@@ -242,7 +242,10 @@ func eventWebAuthnID(id string) string {
 
 // history sets each passkey's and security key's Where, from the newest
 // registration event whose WebAuthn id is the credential's, and its UsedAt,
-// from the newest successful sign-in whose WebAuthn id is the credential's.
+// from the newest successful WebAuthn sign-in whose WebAuthn id is the
+// credential's. The LOGIN that ends a sign-in in which a passkey was
+// registered carries the new passkey's id but is not a WebAuthn sign-in
+// (UserEvent.WebAuthnSignIn), so it is never a use.
 // raw is each credential's raw WebAuthn id, by its place in out. A passkey
 // or security key no event matches is unknown and never used.
 func (r *Reader) history(ctx context.Context, sub string, out []Credential, raw []string) {
@@ -268,7 +271,9 @@ func (r *Reader) history(ctx context.Context, sub string, out []Credential, raw 
 				registered[id] = e
 			}
 		case eventLogin:
-			used[id] = max(used[id], ms)
+			if e.WebAuthnSignIn {
+				used[id] = max(used[id], ms)
+			}
 		}
 	}
 	for i := range out {

@@ -29,6 +29,11 @@ const detailCredentialType = "credential_type"
 // register row K-EVENTS-CREDENTIAL-ID, geekdojo/geekdojo-brain#319).
 const detailPublicKeyCredentialID = "public_key_credential_id"
 
+// detailUserVerificationChecked is the event detail Keycloak sets only on a
+// successful WebAuthn sign-in (WebAuthnConstants.USER_VERIFICATION_CHECKED);
+// its presence, not its value, is what UserEvent.WebAuthnSignIn reads.
+const detailUserVerificationChecked = "web_authn_authenticator_user_verification_checked"
+
 // pageSize is how many events one Admin API call asks for.
 const pageSize = 100
 
@@ -179,9 +184,10 @@ func (e userRep) event() UserEvent {
 	if err != nil {
 		ip = netip.Addr{}
 	}
+	_, webAuthnSignIn := e.Details[detailUserVerificationChecked]
 	return UserEvent{ID: e.key(), Time: time.UnixMilli(e.Time), Type: e.Type, ClientID: e.ClientID,
 		UserID: e.UserID, Error: e.Error, IP: ip, CredentialType: e.Details[detailCredentialType],
-		PublicKeyCredentialID: e.Details[detailPublicKeyCredentialID]}
+		PublicKeyCredentialID: e.Details[detailPublicKeyCredentialID], WebAuthnSignIn: webAuthnSignIn}
 }
 
 // adminRep is Keycloak's AdminEventRepresentation, the fields the drain

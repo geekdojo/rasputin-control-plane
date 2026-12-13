@@ -52,6 +52,14 @@ type UserEvent struct {
 	// identity service's credential record id, and is never logged
 	// (geekdojo/geekdojo-brain#319).
 	PublicKeyCredentialID string
+	// WebAuthnSignIn is whether the event carries the
+	// web_authn_authenticator_user_verification_checked detail, which
+	// Keycloak 26.8.2 sets only when a WebAuthn sign-in succeeds
+	// (WebAuthnAuthenticator.java:279-281), never on a registration
+	// (WebAuthnRegister.java:347-350). The LOGIN that ends a sign-in in which
+	// a passkey was registered carries that passkey's PublicKeyCredentialID
+	// too, so only this tells a passkey sign-in from it.
+	WebAuthnSignIn bool
 }
 
 // AdminEvent is one stored admin event.
