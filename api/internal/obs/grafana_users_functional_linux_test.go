@@ -31,6 +31,17 @@ import (
 // besides dashWaitUser.
 const usersFuncSubject = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d"
 
+// usersFuncOrgAdmin is a second account subject, seeded as an org Admin that
+// stays one. Grafana refuses any org role change that would leave the org
+// with no Admin (org.ErrLastOrgAdmin, checked on every UpdateOrgUser at
+// v13.3.1, orgimpl/store.go validateOneAdminLeftInOrg), and its auth-proxy
+// sign-in fails with a bare 401 when that refusal comes from the org-role
+// sync. Once the cleanup has removed admin, usersFuncSubject would be the
+// org's last Admin, so this row keeps the sync-down in TC-1003-11 legal.
+// A real cluster never holds a subject-keyed Admin: every release created
+// proxy users as auto_assign_org_role = Viewer and sent no role header.
+const usersFuncOrgAdmin = "f0e1d2c3-b4a5-4c6d-8e7f-a0b1c2d3e4f5"
+
 // usersFuncNames are the rows the last stable release left keyed by
 // something other than a subject: the server-admin row from before initial
 // admin creation was turned off, a sign-in name, and the shared fallback.
@@ -169,14 +180,15 @@ func TestGrafanaUsers_NameKeyedRowsRemovedOnUpgrade(t *testing.T) {
 
 	// Grafana 11.5.1 creates the rows itself, from header-only requests, as
 	// v2026.11.3's api sent them.
-	for _, login := range append(slices.Clone(usersFuncNames), usersFuncSubject) {
+	for _, login := range append(slices.Clone(usersFuncNames), usersFuncSubject, usersFuncOrgAdmin) {
 		if code, body := grafanaGet(t, before, "/api/user", login); code != http.StatusOK {
 			t.Fatalf("precondition: 11.5.1 /api/user as %s = %d %s", login, code, body)
 		}
 	}
 
 	// With 11.5.1 still running: admin is a server admin, as Grafana's own
-	// initial admin was, and admin and the subject are org Admins.
+	// initial admin was, and admin, the subject and usersFuncOrgAdmin are org
+	// Admins.
 	db := openGrafanaDB(t, stateDir)
 	seeded := readGrafanaUsers(t, db)
 	adminRow, ok := userByLogin(seeded, "admin")
@@ -187,12 +199,16 @@ func TestGrafanaUsers_NameKeyedRowsRemovedOnUpgrade(t *testing.T) {
 	if !ok {
 		t.Fatalf("precondition: no subject row in %+v", seeded)
 	}
+	orgAdminRow, ok := userByLogin(seeded, usersFuncOrgAdmin)
+	if !ok {
+		t.Fatalf("precondition: no second subject row in %+v", seeded)
+	}
 	for _, stmt := range []struct {
 		q    string
 		args []any
 	}{
 		{`UPDATE "user" SET is_admin = 1 WHERE id = ?`, []any{adminRow.ID}},
-		{`UPDATE org_user SET role = 'Admin' WHERE org_id = 1 AND user_id IN (?, ?)`, []any{adminRow.ID, subjectRow.ID}},
+		{`UPDATE org_user SET role = 'Admin' WHERE org_id = 1 AND user_id IN (?, ?, ?)`, []any{adminRow.ID, subjectRow.ID, orgAdminRow.ID}},
 	} {
 		if _, err := db.Exec(stmt.q, stmt.args...); err != nil {
 			t.Fatalf("seed: %s: %v", stmt.q, err)
@@ -210,7 +226,7 @@ func TestGrafanaUsers_NameKeyedRowsRemovedOnUpgrade(t *testing.T) {
 	if r, _ := userByLogin(seeded, "admin"); !r.IsGrafanaAdmin {
 		t.Fatalf("precondition: admin is_admin not set: %+v", r)
 	}
-	for _, id := range []int64{adminRow.ID, subjectRow.ID} {
+	for _, id := range []int64{adminRow.ID, subjectRow.ID, orgAdminRow.ID} {
 		if role, ok := orgRole(t, db, id); !ok || role != "Admin" {
 			t.Fatalf("precondition: org role of user %d = %q (%v), want Admin", id, role, ok)
 		}
