@@ -57,8 +57,6 @@ function setupState(over: Record<string, unknown> = {}) {
     installName: 'old-name',
     hasUsers: true,
     trustConfigured: true,
-    meshEnrolled: true,
-    selfNodeId: 'cp-1',
     mode: 'router',
     firewallCapable: true,
     ...over,
