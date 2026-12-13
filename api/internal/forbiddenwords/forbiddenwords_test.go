@@ -6,19 +6,10 @@ import (
 	"testing"
 )
 
-func write(t *testing.T, body string) string {
-	t.Helper()
-	p := filepath.Join(t.TempDir(), "list.json")
-	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return p
-}
-
 // The rule: case-insensitive from a word start, a multi-word entry across
 // any white space, and nothing in the middle of a word.
 func TestHits(t *testing.T) {
-	l, err := Load(write(t, `{"words":["realm","Touch ID"]}`))
+	l, err := Parse([]byte(`{"words":["realm","Touch ID"]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,21 +28,25 @@ func TestHits(t *testing.T) {
 }
 
 // A list that is missing, doesn't parse or holds no word is an error.
-func TestLoadRefuses(t *testing.T) {
-	for name, path := range map[string]string{
-		"missing":  filepath.Join(t.TempDir(), "none.json"),
-		"bad json": write(t, `{"words":`),
-		"empty":    write(t, `{"words":[]}`),
+func TestParseRefuses(t *testing.T) {
+	for name, body := range map[string][]byte{
+		"missing":  nil,
+		"bad json": []byte(`{"words":`),
+		"empty":    []byte(`{"words":[]}`),
 	} {
-		if _, err := Load(path); err == nil {
-			t.Errorf("%s: Load accepted it", name)
+		if _, err := Parse(body); err == nil {
+			t.Errorf("%s: Parse accepted it", name)
 		}
 	}
 }
 
-// The repo's own list loads.
-func TestLoadRepoList(t *testing.T) {
-	l, err := Load(filepath.Join("..", "..", "..", "ui", "forbidden-words.json"))
+// The repo's own list parses.
+func TestParseRepoList(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("..", "..", "..", "ui", "forbidden-words.json"))
+	if err != nil {
+		t.Fatalf("the repo list: %v", err)
+	}
+	l, err := Parse(b)
 	if err != nil || len(l.Words) == 0 {
 		t.Fatalf("the repo list: %v, %d words", err, len(l.Words))
 	}

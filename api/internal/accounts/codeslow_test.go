@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -267,7 +268,11 @@ func TestCodesWatch_TC330_12_Failures(t *testing.T) {
 
 // TC-330-13: no forbidden word in any title.
 func TestCodesWatch_TC330_13_ForbiddenWords(t *testing.T) {
-	l, err := forbiddenwords.Load(filepath.Join("..", "..", "..", "ui", "forbidden-words.json"))
+	b, err := os.ReadFile(filepath.Join("..", "..", "..", "ui", "forbidden-words.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := forbiddenwords.Parse(b)
 	if err != nil {
 		t.Fatal(err)
 	}

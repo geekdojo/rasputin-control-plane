@@ -12,7 +12,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"regexp"
 	"strings"
 )
@@ -23,12 +22,12 @@ type List struct {
 	res   []*regexp.Regexp
 }
 
-// Load reads the list at path. A list that is missing, doesn't parse or
-// holds no word is an error.
-func Load(path string) (List, error) {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return List{}, fmt.Errorf("forbiddenwords: read the list: %w", err)
+// Parse reads the list from its bytes; the caller reads the file, so the
+// package does no file I/O. A list that is missing (no bytes), doesn't parse
+// or holds no word is an error.
+func Parse(b []byte) (List, error) {
+	if len(b) == 0 {
+		return List{}, errors.New("forbiddenwords: the list is missing")
 	}
 	var l List
 	if err := json.Unmarshal(b, &l); err != nil {

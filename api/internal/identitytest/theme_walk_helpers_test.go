@@ -56,7 +56,11 @@ type forbiddenWords = forbiddenwords.List
 
 func loadForbiddenWords(t *testing.T) forbiddenWords {
 	t.Helper()
-	f, err := forbiddenwords.Load(filepath.Join(uiDir, "forbidden-words.json"))
+	b, err := os.ReadFile(filepath.Join(uiDir, "forbidden-words.json"))
+	if err != nil {
+		t.Fatalf("the forbidden-words list: %v", err)
+	}
+	f, err := forbiddenwords.Parse(b)
 	if err != nil {
 		t.Fatalf("the forbidden-words list: %v", err)
 	}
