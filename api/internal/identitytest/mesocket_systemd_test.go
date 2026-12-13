@@ -20,6 +20,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/cookiejar"
+	"net/netip"
 	"net/url"
 	"slices"
 	"strings"
@@ -56,8 +57,10 @@ func TestIdentitySystemd_MeSocketOnGrant(t *testing.T) {
 	// The administrator's own grant must be drained before they sign in,
 	// so it cannot touch the session the sign-in makes.
 	s.awaitGrantDrained(ctx, admin, adminID)
-	adminC := s.consoleClient(s.signInGoAs(ctx, meSocketAdmin, adminPw))
-	rolelessCookie := s.signInGoAs(ctx, meSocketRoleless, rolelessPw)
+	// Each signs in from its own source (F-1022-18): the door holds one
+	// credential post per source until a drain pass has read its answer.
+	adminC := s.consoleClient(s.signInGoAs(ctx, netip.MustParseAddr("127.0.0.2"), meSocketAdmin, adminPw))
+	rolelessCookie := s.signInGoAs(ctx, netip.MustParseAddr("127.0.0.3"), meSocketRoleless, rolelessPw)
 	rolelessC := s.consoleClient(rolelessCookie)
 
 	// 1. R opens /ws/me and reads me: self only, no role.

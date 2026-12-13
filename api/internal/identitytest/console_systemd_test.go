@@ -36,6 +36,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/cookiejar"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/exec"
@@ -634,8 +635,22 @@ func (s *consoleStack) client(jar http.CookieJar) *http.Client {
 	return s.clientAt("127.0.0.1:"+s.port, jar)
 }
 
+// clientFrom is client dialing from the loopback source address local, so
+// each sign-in can post from its own source: the door admits one credential
+// post per source at a time, until a drain pass that started after the
+// identity service answered it has ended (policy.Throttle.Admit).
+func (s *consoleStack) clientFrom(local netip.Addr, jar http.CookieJar) *http.Client {
+	return s.dialing("127.0.0.1:"+s.port, local, jar)
+}
+
 // clientAt is client dialing addr for every name.
 func (s *consoleStack) clientAt(addr string, jar http.CookieJar) *http.Client {
+	return s.dialing(addr, netip.Addr{}, jar)
+}
+
+// dialing is client dialing addr for every name, from local when it is
+// valid and from the kernel's choice otherwise.
+func (s *consoleStack) dialing(addr string, local netip.Addr, jar http.CookieJar) *http.Client {
 	pool := x509.NewCertPool()
 	if b, err := os.ReadFile(filepath.Join(s.dataDir, "trust", "mesh-ca.pem")); err == nil {
 		pool.AppendCertsFromPEM(b)
@@ -652,6 +667,9 @@ func (s *consoleStack) clientAt(addr string, jar http.CookieJar) *http.Client {
 		return err
 	}
 	dialer := &net.Dialer{Timeout: 30 * time.Second}
+	if local.IsValid() {
+		dialer.LocalAddr = &net.TCPAddr{IP: local.AsSlice()}
+	}
 	tr := &http.Transport{
 		Proxy: nil,
 		// Every request dials addr, whatever its URL's host: ci.local and
@@ -906,13 +924,16 @@ func (s *consoleStack) awaitGrantDrained(ctx context.Context, admin *idclient.Se
 // route and returns the session cookie's value.
 func (s *consoleStack) signInGo(ctx context.Context, pw secret.Value) string {
 	s.t.Helper()
-	return s.signInGoAs(ctx, consoleFixture, pw)
+	return s.signInGoAs(ctx, netip.MustParseAddr("127.0.0.1"), consoleFixture, pw)
 }
 
-// signInGoAs is signInGo for the account name.
-func (s *consoleStack) signInGoAs(ctx context.Context, name string, pw secret.Value) string {
+// signInGoAs is signInGo for the account name, posting from the loopback
+// source address from. Two sign-ins in one test post from two sources: one
+// source's next credential post is refused 429 busy until a drain pass has
+// read the previous one's answer, which a sequential client can outrun.
+func (s *consoleStack) signInGoAs(ctx context.Context, from netip.Addr, name string, pw secret.Value) string {
 	s.t.Helper()
-	c := s.client(nil)
+	c := s.clientFrom(from, nil)
 	jar, pages, err := signin.ConsoleSignIn(ctx, signin.Console{Origin: "https://" + consoleCID + ".local", Transport: c.Transport, Logger: s.cfg.Logger},
 		name, pw)
 	if err != nil {
