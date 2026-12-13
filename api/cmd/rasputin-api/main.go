@@ -968,11 +968,18 @@ func main() {
 	if err != nil {
 		log.Fatalf("rasputin-api: first account: %v", err)
 	}
+	// /ws/me's hub and the console store that signals it (#1022): the
+	// role-change sink and the accounts revoker take that store.
+	me, err := wireMe(consoleSessions)
+	if err != nil {
+		log.Fatalf("rasputin-api: %v", err)
+	}
 	authCfg := auth.Config{
 		RPDisplayName: envOr("RASPUTIN_RP_NAME", "Rasputin"),
 		RPID:          rpIDFromEnv(),
 		RPOrigins:     consoleRPOrigins(ctx, logger, doorTable, doorsOn), // never a sign-in door's origin (#986)
 		Sessions:      consoleSessions,
+		MeEvents:      me.hub,
 	}
 	// Say what this node believes its identity IS, on startup, verbatim.
 	//
@@ -1343,7 +1350,7 @@ func main() {
 	// (#1167) read the same outage state.
 	clockFact := &clockSyncFact{read: readClockSync, log: logger}
 	acct, err := wireAccounts(ctx, accountsDeps{mode: identityW.mode, admin: identityW.session, dbPath: dbPath, mac: mac,
-		console: consoleSessions, moved: authStore, kinds: kindPolicy, runner: runner, listDir: identityDenylists,
+		console: me.console, moved: authStore, kinds: kindPolicy, runner: runner, listDir: identityDenylists,
 		designations: designations, markers: markersW, firstAdmins: firstAdmins, clock: clockFact, lock: accountsLock, log: logger})
 	if err != nil {
 		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: accounts", "err", err.Error())
@@ -1422,7 +1429,7 @@ func main() {
 	}
 	consoleSI, err := consoleSignInWiring(ctx, consoleSignInDeps{mode: identityW.mode, doorsOn: doorsOn, table: doorTable,
 		host: consoleHost(), client: identityW.client, session: identityW.session, ready: consoleReady,
-		sessions: consoleSessions, identity: acct.sessions, actions: acct.actions(),
+		sessions: consoleSessions, me: me, identity: acct.sessions, actions: acct.actions(),
 		firstRun: authStore, claimer: acct.claimer(), observer: acct.signInObserver(), accounts: acct.signIn, clock: clockFact,
 		now: time.Now, log: logger})
 	if err != nil {

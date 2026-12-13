@@ -118,9 +118,13 @@ func TestConsoleSignInWiring_OnlyUnderKeycloakWithDoors(t *testing.T) {
 	for _, mode := range []string{identityModeOff, identityModeMock, identityModeKeycloak} {
 		for _, doorsOn := range []bool{false, true} {
 			svc, sessions := consoleAuth(t)
+			me, err := wireMe(sessions)
+			if err != nil {
+				t.Fatal(err)
+			}
 			w, err := consoleSignInWiring(t.Context(), consoleSignInDeps{mode: mode, doorsOn: doorsOn, table: table, host: "ci.local",
 				client: idclient.Disabled{Kind: idclient.ErrDisabled}, session: &recordingAdmin{}, ready: readyNow{},
-				sessions: sessions, identity: sessionsEnder(), firstRun: notFirstRun{}, claimer: noClaimer{}, observer: noObserver{},
+				sessions: sessions, me: me, identity: sessionsEnder(), firstRun: notFirstRun{}, claimer: noClaimer{}, observer: noObserver{},
 				accounts: fakeSignInAccounts(), clock: syncedClock{}, now: time.Now, log: slog.New(slog.DiscardHandler)})
 			if err != nil {
 				t.Fatalf("%s doors=%v: %v", mode, doorsOn, err)

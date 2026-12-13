@@ -7,7 +7,8 @@
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { getSetupState } from '../../lib/api';
-import { getStatus, type AuthStatus } from '../../lib/auth';
+import { landingFor } from '../../lib/access';
+import { getStatus, type AuthStatus, type CurrentUser } from '../../lib/auth';
 import { DIM, FG, HAIR, PANEL } from '../../components/kit';
 import { MONO } from '../../components/ui-theme';
 import { SignInLauncher, signInReturn, type SignInReturn } from '../../components/SignInLauncher';
@@ -15,13 +16,15 @@ import { RepairLink } from '../../components/RepairLink';
 import { BridgeOffer } from '../../components/profile/PreUpdateSignIn';
 import { repairSessionLive } from '../../lib/repair';
 
-async function postAuthDestination(): Promise<string> {
-  try {
-    const s = await getSetupState();
-    return s.completed ? '/' : '/setup';
-  } catch {
-    return '/';
-  }
+// Where a signed-in person goes: Profile without view, so a new account
+// never reads the setup state (geekdojo/geekdojo-brain#1022); otherwise / or
+// /setup, and / when the setup state can't be read.
+function postAuthDestination(user: CurrentUser): Promise<string> {
+  return landingFor(user, () =>
+    getSetupState()
+      .then((s) => s.completed)
+      .catch(() => true),
+  );
 }
 
 export default function LoginPage() {
@@ -38,7 +41,7 @@ export default function LoginPage() {
     getStatus()
       .then(async (s) => {
         setStatus(s);
-        if (s.user) router.replace(await postAuthDestination());
+        if (s.user) router.replace(await postAuthDestination(s.user));
       })
       .catch((e) => setErr(String(e)));
     // A browser holding a live break-glass repair session (#321) belongs on

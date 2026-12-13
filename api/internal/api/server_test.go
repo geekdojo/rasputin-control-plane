@@ -102,6 +102,9 @@ type apiFixture struct {
 	secretState     *fakeAppStoreState
 	secretDeleter   *fakeAppSecretDeleter
 	hasFirewallNode bool
+	// meEvents is the auth service's /ws/me hub, as main.go wires one
+	// (geekdojo/geekdojo-brain#1022); nil under newAPIFixtureNoMeEvents.
+	meEvents *auth.MeEvents
 }
 
 // fakeMeshClient is a minimal in-memory mesh Client implementation just
@@ -161,6 +164,18 @@ func (f *fakeMeshClient) CreatePreAuthKey(_ context.Context, in mesh.CreatePreAu
 }
 
 func newAPIFixture(t *testing.T) *apiFixture {
+	t.Helper()
+	return newAPIFixtureMe(t, auth.NewMeEvents())
+}
+
+// newAPIFixtureNoMeEvents is the fixture with no /ws/me hub wired: a
+// wiring defect /ws/me answers 503 to.
+func newAPIFixtureNoMeEvents(t *testing.T) *apiFixture {
+	t.Helper()
+	return newAPIFixtureMe(t, nil)
+}
+
+func newAPIFixtureMe(t *testing.T, meEvents *auth.MeEvents) *apiFixture {
 	t.Helper()
 	ctx := context.Background()
 	dir := t.TempDir()
@@ -268,6 +283,7 @@ func newAPIFixture(t *testing.T) *apiFixture {
 		RPDisplayName: "Test", RPID: "localhost",
 		RPOrigins: []string{"http://localhost:3000"},
 		Sessions:  consoleSessions,
+		MeEvents:  meEvents,
 	})
 	if err != nil {
 		t.Fatalf("auth NewService: %v", err)
@@ -370,6 +386,7 @@ func newAPIFixture(t *testing.T) *apiFixture {
 	f.setupSvc = setupSvc
 	f.busKey = busKey
 	f.logs = logs
+	f.meEvents = meEvents
 	return f
 }
 

@@ -406,6 +406,9 @@ func (s *Server) routes() *routeMux {
 	gate("POST /api/accounts/{id}/reset-password", needs(authz.NeedControl(authz.IAM)), s.handleResetPassword)
 	// A person adds a sign-in method to their own account (#1150).
 	gate("POST /api/me/sign-in-methods", needs(authz.NeedSelf()), s.handleAddSignInMethod)
+	// A person's own access changed: read me again (#1022). Self, so it
+	// passes the control lock.
+	gate("GET /ws/me", needs(authz.NeedSelf()), s.handleMeWS)
 	// Every account change (#994): the request names its kind, so the
 	// router checks Self and the runner decides the kind.
 	gate("POST /api/accounts/jobs", anyJob(), s.handleAccountJob)

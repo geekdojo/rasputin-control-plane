@@ -119,7 +119,11 @@ export interface Call {
   body?: string;
 }
 
-export type Route = (call: Call) => Response | undefined;
+/**
+ * Answers a recorded call. A promise lets a test decide when, and in what
+ * order, answers arrive; undefined leaves the call to the 404 default.
+ */
+export type Route = (call: Call) => Response | Promise<Response> | undefined;
 
 export function json(status: number, body?: unknown): Response {
   return new Response(status === 204 || body === undefined ? null : JSON.stringify(body), {
@@ -146,4 +150,71 @@ export function stubFetch(route: Route): { calls: Call[]; restore: () => void } 
     return route(call) ?? json(404, { error: 'not found' });
   }) as typeof fetch;
   return { calls, restore: () => (globalThis.fetch = real) };
+}
+
+/**
+ * A WebSocket the test drives: it records its url and every close() call,
+ * and never connects by itself. open(), message() and drop() fire the
+ * handlers the code under test set, inside act().
+ */
+export class StubSocket {
+  readonly url: string;
+  closeCalls = 0;
+  onopen: ((e: Event) => void) | null = null;
+  onmessage: ((e: MessageEvent) => void) | null = null;
+  onclose: ((e: CloseEvent) => void) | null = null;
+  onerror: ((e: Event) => void) | null = null;
+
+  constructor(url: string | URL) {
+    this.url = String(url);
+  }
+
+  close(): void {
+    this.closeCalls++;
+  }
+
+  /** Fires onopen and lets what it starts settle. */
+  async open(): Promise<void> {
+    await act(async () => this.onopen?.(new Event('open')));
+    await settle();
+  }
+
+  /** Delivers body as one JSON frame and lets what it starts settle. */
+  async message(body: unknown): Promise<void> {
+    await act(async () => this.onmessage?.({ data: JSON.stringify(body) } as MessageEvent));
+    await settle();
+  }
+
+  /** Fires onclose, as a dropped connection does. */
+  drop(): void {
+    this.onclose?.({ code: 1006, reason: '' } as CloseEvent);
+  }
+}
+
+/**
+ * Replaces the global WebSocket with StubSocket, recording every socket
+ * created, in order. Returns the list, a lookup of the sockets on a path,
+ * and a restore.
+ */
+export function stubWebSocket(): {
+  sockets: StubSocket[];
+  on: (path: string) => StubSocket[];
+  restore: () => void;
+} {
+  const g = globalThis as unknown as { WebSocket: unknown };
+  const real = g.WebSocket;
+  const sockets: StubSocket[] = [];
+  g.WebSocket = class extends StubSocket {
+    constructor(url: string | URL) {
+      super(url);
+      sockets.push(this);
+    }
+  };
+  return {
+    sockets,
+    on: (path) => sockets.filter((s) => new URL(s.url).pathname === path),
+    restore: () => {
+      g.WebSocket = real;
+    },
+  };
 }

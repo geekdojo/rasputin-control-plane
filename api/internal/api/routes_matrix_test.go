@@ -54,6 +54,8 @@ var signinSessionRoutes = map[string]string{
 var idorProbes = map[string]func(t *testing.T){
 	// TC-1150-13: the sign-in method a person adds is their own.
 	"POST /api/me/sign-in-methods": probeSignInMethodsIDOR,
+	// TC-1022-23: /ws/me hears only the caller's own account's changes.
+	"GET /ws/me": probeMeWSIDOR,
 }
 
 // wantClass is every gated pattern at this change and its class, written out
@@ -72,6 +74,8 @@ var wantClass = map[string]string{
 	"POST /api/accounts/jobs":                "anyjob",
 	// TC-1150-13: a person adds a sign-in method to their own account.
 	"POST /api/me/sign-in-methods": "self",
+	// TC-1022-23: a person's own access changed (geekdojo/geekdojo-brain#1022).
+	"GET /ws/me": "self",
 	// TC-990-25: how many people wait for access (geekdojo/geekdojo-brain#990).
 	"GET /api/accounts/waiting": "control:iam",
 	// TC-1020-19: the Accounts page's reads and its socket.
@@ -350,8 +354,8 @@ func TestRouteClasses_TC1002_02_EveryRouteIsClassified(t *testing.T) {
 	if got := classProblems(real, openRoutes, signinSessionRoutes); len(got) != 0 {
 		t.Errorf("routes() class problems:\n%s", strings.Join(got, "\n"))
 	}
-	if n := len(real.rules); n != 124 { // #1020 adds the four Accounts reads
-		t.Errorf("%d rules recorded, want 124", n)
+	if n := len(real.rules); n != 125 { // #1020 adds the four Accounts reads, #1022 /ws/me
+		t.Errorf("%d rules recorded, want 125", n)
 	}
 }
 

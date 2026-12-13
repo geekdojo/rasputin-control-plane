@@ -117,6 +117,9 @@ type consoleSignInDeps struct {
 	session  adminSession
 	ready    auth.Readiness
 	sessions *auth.ConsoleSessions
+	// me is /ws/me's wiring (geekdojo/geekdojo-brain#1022): the role-change
+	// sink is built over its signalling store.
+	me meWiring
 	// identity ends a person's identity sessions after a reset (#991's
 	// sessions.Ender); actions are the fresh-sign-in actions by kind (#992's
 	// accounts.reset_password).
@@ -226,7 +229,7 @@ func consoleSignInWiring(ctx context.Context, d consoleSignInDeps) (consoleSignI
 	if err != nil {
 		return consoleSignIn{}, err
 	}
-	sink, err := auth.NewRoleChangeSink(d.sessions, d.accounts.roles, d.log)
+	sink, err := d.me.roleChangeSink(d.accounts.roles, d.log)
 	if err != nil {
 		return consoleSignIn{}, fmt.Errorf("console sign-in: %w", err)
 	}

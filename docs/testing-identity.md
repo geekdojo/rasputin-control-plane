@@ -370,6 +370,7 @@ Then run the self-test as above.
 | TC-979-02 | `TestIdentitySystemd_OutOfMemory` (CI, root step) |
 | TC-979-04 | `TestIdentitySystemd_FullPartition` (CI, root step) |
 | TC-1008-26 | `TestIdentitySystemd_PreUpdateCopy` (CI, root step) |
+| TC-1022-25 | `TestIdentitySystemd_MeSocketOnGrant` (CI, root step) |
 | TC-1127-15 | `TestRecoverAdminTrigger_AgainstPinnedKeycloak`, subtest TC-1127-15 (CI) |
 | TC-1127-16 | `TestRecoverAdminTrigger_AgainstPinnedKeycloak`, subtest TC-1127-16 (CI) |
 | TC-1127-17 | `TestRecoverAdminTrigger_AgainstPinnedKeycloak`, subtest TC-1127-17 (CI) |
@@ -762,6 +763,17 @@ the pinned identity service.
   enrolled with an authenticator app, signs in through the launcher and so ends the repair
   session and retires the outstanding code; so does an api restart. It also needs
   util-linux's `script` and `setpriv`.
+- **`TestIdentitySystemd_MeSocketOnGrant`** (`mesocket_systemd_test.go`, TC-1022-25,
+  geekdojo/geekdojo-brain#1022), in the same step, on its own console stack. It proves that a
+  real grant reaches an open `/ws/me`: an administrator and a role-less account are made through
+  the Admin API, and both sign in through the Go client. The role-less person opens
+  `wss://ci.local/ws/me` and reads `/api/auth/me` (`self` only, `role` null). The administrator
+  gives them viewer through the GIVE ACCESS request (the batch form of
+  `POST /api/accounts/jobs`), a real `accounts.set_roles` Job with no fresh sign-in. Once the
+  Job has succeeded, the socket holds `{"type":"me.changed"}`, and `/api/auth/me` with the same
+  cookie holds `view` and `role: "viewer"`: the session was rewritten, not ended. Every wait is
+  on a fact (the Job's state, the frame). It deletes both accounts at the end. Run it with the
+  root command under "How to run it" above; `-test.run '^TestIdentitySystemd_'` includes it.
 
 On a Mac, `scripts/identity-on-mac.sh` runs the second test in hold mode
 (`RASPUTIN_CONSOLE_RIG=hold`) in a container with systemd as PID 1, signs the fixture in with

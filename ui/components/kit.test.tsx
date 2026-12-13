@@ -1,5 +1,6 @@
 // The DOM must exist before react-dom loads: keep this import first.
 import { json, render, settle } from '../test/dom';
+import { ADMIN_CAPS } from '../test/me-fixtures';
 import assert from 'node:assert/strict';
 import { afterEach, describe, test } from 'node:test';
 import { act, useState } from 'react';
@@ -127,7 +128,7 @@ describe('TC-1019-10 SectionLabel id and landing on a deep link', () => {
       const url = String(input);
       if (url.endsWith('/api/auth/me')) {
         await me;
-        return json(200, { sub: 's', name: 'b-1', roles: ['admin'], capabilities: [] });
+        return json(200, { sub: 's', name: 'b-1', roles: ['admin'], capabilities: ADMIN_CAPS, role: 'admin' });
       }
       return json(404, { error: 'not found' });
     }) as typeof fetch;

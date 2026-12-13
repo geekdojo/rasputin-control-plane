@@ -1384,7 +1384,17 @@ export function setBackupSchedule(req: BackupScheduleRequest): Promise<BackupSch
 // state, so any events missed while the socket was down (a reconnect gap, a
 // laptop sleep, a proxy idle-timeout) are caught up instead of leaving the UI
 // stale until the next event.
-export function openWS<T>(path: string, onEvent: (ev: T) => void, onOpen?: () => void): () => void {
+//
+// onDrop fires when the socket closes unexpectedly, before the reconnect is
+// scheduled: a caller that shows a live value hides it then, since nothing
+// says it still holds while the socket is down. It never fires for the
+// returned close.
+export function openWS<T>(
+  path: string,
+  onEvent: (ev: T) => void,
+  onOpen?: () => void,
+  onDrop?: () => void,
+): () => void {
   let ws: WebSocket | null = null;
   let closed = false;
   let backoff = 1000;
@@ -1409,6 +1419,7 @@ export function openWS<T>(path: string, onEvent: (ev: T) => void, onOpen?: () =>
     ws.onclose = (e) => {
       if (closed) return;
       console.warn(`ws closed ${path} (code=${e.code} reason=${e.reason}); reconnecting in ${backoff}ms`);
+      onDrop?.();
       setTimeout(connect, backoff);
       backoff = Math.min(backoff * 2, 30_000);
     };
@@ -1420,6 +1431,21 @@ export function openWS<T>(path: string, onEvent: (ev: T) => void, onOpen?: () =>
     closed = true;
     if (ws) ws.close();
   };
+}
+
+// openMeWS opens /ws/me, the api's "your access changed, read me again"
+// stream (geekdojo/geekdojo-brain#1022). Each frame is {"type":"me.changed"}
+// and carries nothing else. onChange fires on each such frame and on every
+// (re)connect, so a frame missed while the socket was down is caught up by
+// the caller's re-read of GET /api/auth/me.
+export function openMeWS(onChange: () => void): () => void {
+  return openWS<{ type?: unknown } | null>(
+    '/ws/me',
+    (frame) => {
+      if (frame?.type === 'me.changed') onChange();
+    },
+    onChange,
+  );
 }
 
 function wsURL(path: string): string {

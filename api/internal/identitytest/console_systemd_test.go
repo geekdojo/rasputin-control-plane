@@ -36,6 +36,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/cookiejar"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/exec"
@@ -117,6 +118,8 @@ type consoleStack struct {
 	pair    *systemdPair
 	// fixturePassword is the synthetic fixture's password.
 	fixturePassword secret.Value
+	// firstMade is whether the stack's first account exists (account).
+	firstMade bool
 	// httpsHost is the address the api's https listener binds, 127.0.0.1;
 	// empty is every address (consoleStackOpts.allAddrs).
 	httpsHost string
@@ -632,8 +635,22 @@ func (s *consoleStack) client(jar http.CookieJar) *http.Client {
 	return s.clientAt("127.0.0.1:"+s.port, jar)
 }
 
+// clientFrom is client dialing from the loopback source address local, so
+// each sign-in can post from its own source: the door admits one credential
+// post per source at a time, until a drain pass that started after the
+// identity service answered it has ended (policy.Throttle.Admit).
+func (s *consoleStack) clientFrom(local netip.Addr, jar http.CookieJar) *http.Client {
+	return s.dialing("127.0.0.1:"+s.port, local, jar)
+}
+
 // clientAt is client dialing addr for every name.
 func (s *consoleStack) clientAt(addr string, jar http.CookieJar) *http.Client {
+	return s.dialing(addr, netip.Addr{}, jar)
+}
+
+// dialing is client dialing addr for every name, from local when it is
+// valid and from the kernel's choice otherwise.
+func (s *consoleStack) dialing(addr string, local netip.Addr, jar http.CookieJar) *http.Client {
 	pool := x509.NewCertPool()
 	if b, err := os.ReadFile(filepath.Join(s.dataDir, "trust", "mesh-ca.pem")); err == nil {
 		pool.AppendCertsFromPEM(b)
@@ -650,6 +667,9 @@ func (s *consoleStack) clientAt(addr string, jar http.CookieJar) *http.Client {
 		return err
 	}
 	dialer := &net.Dialer{Timeout: 30 * time.Second}
+	if local.IsValid() {
+		dialer.LocalAddr = &net.TCPAddr{IP: local.AsSlice()}
+	}
 	tr := &http.Transport{
 		Proxy: nil,
 		// Every request dials addr, whatever its URL's host: ci.local and
@@ -706,26 +726,39 @@ func (s *consoleStack) awaitReady(ctx context.Context, admin *idclient.Session) 
 
 // fixture makes the synthetic fixture account with a password and the
 // console's viewer role, and returns its subject. Not admin or operator:
-// checkJobRefusals needs a viewer. The stack is at first run, and the first
-// sign-in's callback gives administrator to the realm's earliest-created
-// account (geekdojo/geekdojo-brain#1167, TC-1167-06), so an account that
-// never signs in is created strictly earlier and takes the claim.
+// checkJobRefusals needs a viewer.
 func (s *consoleStack) fixture(t *testing.T, admin *idclient.Session) string {
+	t.Helper()
+	id, pw := s.account(t, admin, consoleFixture, "viewer")
+	s.fixturePassword = pw
+	return id
+}
+
+// account makes a synthetic account name with a password and, unless role
+// is "", that console role, and returns its subject and password
+// (geekdojo/geekdojo-brain#1022: a stack holds more than one). The stack is
+// at first run, and the first sign-in's callback gives administrator to the
+// realm's earliest-created account (geekdojo/geekdojo-brain#1167,
+// TC-1167-06), so before the stack's first account an account that never
+// signs in is created strictly earlier and takes the claim, once per stack.
+func (s *consoleStack) account(t *testing.T, admin *idclient.Session, name, role string) (string, secret.Value) {
 	t.Helper()
 	pw, err := randomSecret(s.cfg.Rand)
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.fixturePassword = pw
 	ctx := t.Context()
-	s.firstAccount(t, admin)
+	if !s.firstMade {
+		s.firstAccount(t, admin)
+		s.firstMade = true
+	}
 	resp, err := admin.Admin(ctx, http.MethodPost, "/admin/realms/"+baselineRealm+"/users", map[string]any{
-		"username": consoleFixture, "enabled": true, "email": consoleFixture + "@console.invalid", "emailVerified": true,
+		"username": name, "enabled": true, "email": name + "@console.invalid", "emailVerified": true,
 		"firstName": "Console", "lastName": "Fixture",
 		"credentials": []map[string]any{{"type": "password", "value": string(pw.Reveal()), "temporary": false}},
 	}, nil)
 	if err != nil {
-		t.Fatalf("create the fixture: %v", err)
+		t.Fatalf("create %s: %v", name, err)
 	}
 	id := resp.Location[strings.LastIndex(resp.Location, "/")+1:]
 	// The stack is at first run, so the identity service gives every new
@@ -736,17 +769,20 @@ func (s *consoleStack) fixture(t *testing.T, admin *idclient.Session) string {
 	userPath := "/admin/realms/" + baselineRealm + "/users/" + id
 	var rep map[string]any
 	if _, err := admin.Admin(ctx, http.MethodGet, userPath, nil, &rep); err != nil {
-		t.Fatalf("read the fixture: %v", err)
+		t.Fatalf("read %s: %v", name, err)
 	}
 	rep["requiredActions"] = []string{}
 	if _, err := admin.Admin(ctx, http.MethodPut, userPath, rep, nil); err != nil {
-		t.Fatalf("clear the fixture's required actions: %v", err)
+		t.Fatalf("clear %s's required actions: %v", name, err)
 	}
 	var after struct {
 		RequiredActions []string `json:"requiredActions"`
 	}
 	if _, err := admin.Admin(ctx, http.MethodGet, userPath, nil, &after); err != nil || len(after.RequiredActions) != 0 {
-		t.Fatalf("the fixture's required actions are %v (%v), want none", after.RequiredActions, err)
+		t.Fatalf("%s's required actions are %v (%v), want none", name, after.RequiredActions, err)
+	}
+	if role == "" {
+		return id, pw
 	}
 	var clients []struct {
 		ID string `json:"id"`
@@ -754,14 +790,14 @@ func (s *consoleStack) fixture(t *testing.T, admin *idclient.Session) string {
 	if _, err := admin.Admin(ctx, http.MethodGet, "/admin/realms/"+baselineRealm+"/clients?clientId="+baselineConsole, nil, &clients); err != nil || len(clients) != 1 {
 		t.Fatalf("the console client: %v", err)
 	}
-	var role map[string]any
-	if _, err := admin.Admin(ctx, http.MethodGet, "/admin/realms/"+baselineRealm+"/clients/"+clients[0].ID+"/roles/viewer", nil, &role); err != nil {
+	var rr map[string]any
+	if _, err := admin.Admin(ctx, http.MethodGet, "/admin/realms/"+baselineRealm+"/clients/"+clients[0].ID+"/roles/"+role, nil, &rr); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := admin.Admin(ctx, http.MethodPost, "/admin/realms/"+baselineRealm+"/users/"+id+"/role-mappings/clients/"+clients[0].ID, []any{role}, nil); err != nil {
+	if _, err := admin.Admin(ctx, http.MethodPost, "/admin/realms/"+baselineRealm+"/users/"+id+"/role-mappings/clients/"+clients[0].ID, []any{rr}, nil); err != nil {
 		t.Fatal(err)
 	}
-	return id
+	return id, pw
 }
 
 // firstAccountName is the account the stack creates before the fixture, so
@@ -888,9 +924,18 @@ func (s *consoleStack) awaitGrantDrained(ctx context.Context, admin *idclient.Se
 // route and returns the session cookie's value.
 func (s *consoleStack) signInGo(ctx context.Context, pw secret.Value) string {
 	s.t.Helper()
-	c := s.client(nil)
+	return s.signInGoAs(ctx, netip.MustParseAddr("127.0.0.1"), consoleFixture, pw)
+}
+
+// signInGoAs is signInGo for the account name, posting from the loopback
+// source address from. Two sign-ins in one test post from two sources: one
+// source's next credential post is refused 429 busy until a drain pass has
+// read the previous one's answer, which a sequential client can outrun.
+func (s *consoleStack) signInGoAs(ctx context.Context, from netip.Addr, name string, pw secret.Value) string {
+	s.t.Helper()
+	c := s.clientFrom(from, nil)
 	jar, pages, err := signin.ConsoleSignIn(ctx, signin.Console{Origin: "https://" + consoleCID + ".local", Transport: c.Transport, Logger: s.cfg.Logger},
-		consoleFixture, pw)
+		name, pw)
 	if err != nil {
 		s.t.Fatalf("the console sign-in (pages %v): %v", pages, err)
 	}

@@ -10,6 +10,8 @@ import MeshLayout from '../app/(authed)/mesh/layout';
 import { AccountsScreen } from '../components/accounts/AccountsScreen';
 import { READ_FAILED } from '../components/accounts/useAccounts';
 import { SideNav } from '../components/SideNav';
+import { MeContext } from '../lib/me-context';
+import { ME_ADMIN } from './me-fixtures';
 import {
   accountsRoute,
   apiState,
@@ -486,9 +488,11 @@ describe('TC-1020-06 the tab and the screen together; the IAM item is gone (C21)
     const m = await mountWith(
       '/settings/accounts',
       accountsRoute(apiState()),
-      <SettingsLayout>
-        <SettingsAccountsPage />
-      </SettingsLayout>,
+      <MeContext.Provider value={ME_ADMIN}>
+        <SettingsLayout>
+          <SettingsAccountsPage />
+        </SettingsLayout>
+      </MeContext.Provider>,
     );
     cleanups.push(m.unmount);
     const tabs = Array.from(m.container.querySelectorAll('nav[aria-label="Settings"] a'));

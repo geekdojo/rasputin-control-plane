@@ -1,5 +1,6 @@
 // The DOM must exist before react-dom loads: keep this import first.
 import { button, click, json, render, settle, stubFetch, type, type Call, type Route } from './dom';
+import { ADMIN_CAPS } from './me-fixtures';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { readdirSync, readFileSync } from 'node:fs';
@@ -13,6 +14,8 @@ import { AppRouterContext, type AppRouterInstance } from 'next/dist/shared/lib/a
 import { PathnameContext, SearchParamsContext } from 'next/dist/shared/lib/hooks-client-context.shared-runtime';
 import AuthedLayout from '../app/(authed)/layout';
 import SettingsLayout from '../app/(authed)/settings/layout';
+import type { CurrentUser } from '../lib/auth';
+import { MeContext } from '../lib/me-context';
 import SettingsPage from '../app/(authed)/settings/page';
 import SettingsAccountsPage from '../app/(authed)/settings/accounts/page';
 import SettingsClusterPage from '../app/(authed)/settings/cluster/page';
@@ -45,7 +48,7 @@ afterEach(async () => {
   while (cleanups.length) await cleanups.pop()?.();
 });
 
-const ME = { sub: 's', name: 'b-1', roles: ['admin'], capabilities: [] };
+const ME: CurrentUser = { sub: 's', name: 'b-1', roles: ['admin'], capabilities: ADMIN_CAPS, role: 'admin' };
 
 function setupState(over: Record<string, unknown> = {}) {
   return {
@@ -140,7 +143,13 @@ async function mountTab(location: string, route: Route = api(), opts: { authed?:
       <Page />
     </SettingsLayout>
   );
-  return mountAt(location, route, opts.authed ? <AuthedLayout>{tab}</AuthedLayout> : tab);
+  // The signed-in layout provides me; a standalone mount provides the same
+  // admin me, so the strip shows every tab (geekdojo/geekdojo-brain#1022).
+  return mountAt(
+    location,
+    route,
+    opts.authed ? <AuthedLayout>{tab}</AuthedLayout> : <MeContext.Provider value={ME}>{tab}</MeContext.Provider>,
+  );
 }
 
 const ALL_ANCHORS = Object.values(SETTINGS_SECTIONS).flat();
