@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"os"
+	"path/filepath"
 
 	"github.com/google/uuid"
 	_ "modernc.org/sqlite"
@@ -38,8 +40,13 @@ import (
 // Grafana's write lock rather than failing on it. Grafana's journal mode is
 // left alone, as carryDatasourceUIDs leaves it.
 //
+// When it deletes rows it writes one INFO record to logger with the counts
+// and the database's file name, never a login; when it deletes nothing, or
+// fails, it logs nothing (a failure is the caller's to report). A nil logger
+// skips the record: the composition root does not pass one yet.
+//
 // An error names the step that failed, never a login.
-func removeNameKeyedGrafanaUsers(ctx context.Context, dbPath string) (users, memberships int64, err error) {
+func removeNameKeyedGrafanaUsers(ctx context.Context, logger *slog.Logger, dbPath string) (users, memberships int64, err error) {
 	const prefix = "grafana name-keyed users"
 	if _, err := os.Stat(dbPath); errors.Is(err, fs.ErrNotExist) {
 		return 0, 0, nil // Grafana has never run here: nobody to remove.
@@ -87,6 +94,11 @@ func removeNameKeyedGrafanaUsers(ctx context.Context, dbPath string) (users, mem
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, 0, fmt.Errorf("%s: commit: %w", prefix, err)
+	}
+	if logger != nil {
+		logger.LogAttrs(ctx, slog.LevelInfo, "obs supervisor: removed Grafana users not keyed by an account id",
+			slog.Int64("users", users), slog.Int64("org_memberships", memberships),
+			slog.String("db", filepath.Base(dbPath)))
 	}
 	return users, memberships, nil
 }

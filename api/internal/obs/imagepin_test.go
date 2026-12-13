@@ -59,6 +59,7 @@ func TestUnpinnedOverrideRefusesConstruction(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := DockerComposeSupervisorConfig{
+				Log:           discardLog,
 				StateDir:      t.TempDir(),
 				EnableLoki:    &f,
 				EnableGrafana: &f,
@@ -81,6 +82,7 @@ func TestUnpinnedOverrideRefusesConstruction(t *testing.T) {
 func TestUnpinnedOverridesAreAllReported(t *testing.T) {
 	f := false
 	_, err := NewDockerComposeSupervisor(DockerComposeSupervisorConfig{
+		Log:           discardLog,
 		StateDir:      t.TempDir(),
 		VMImage:       "victoriametrics/victoria-metrics:latest",
 		LokiImage:     "grafana/loki:latest",
@@ -148,6 +150,7 @@ func newPullFailSupervisor(t *testing.T, runner CmdRunner) *DockerComposeSupervi
 	host, port := splitHostPort(t, srv.URL)
 	f := false
 	sup, err := NewDockerComposeSupervisor(DockerComposeSupervisorConfig{
+		Log:           discardLog,
 		StateDir:      t.TempDir(),
 		VMListenAddr:  host + ":" + port,
 		Runner:        runner,

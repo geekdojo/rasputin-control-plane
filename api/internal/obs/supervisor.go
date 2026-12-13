@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -347,6 +348,12 @@ type DockerComposeSupervisorConfig struct {
 	// PullTimeout caps how long `docker compose pull` is allowed to run.
 	// Defaults to 5 minutes.
 	PullTimeout time.Duration
+
+	// Log receives the supervisor's structured records: today, the one
+	// INFO record Start's Grafana user cleanup writes when it deletes rows
+	// (geekdojo/geekdojo-brain#1003). Wired at the composition root; until
+	// that wiring lands a nil Log means the record is skipped.
+	Log *slog.Logger
 }
 
 // EVERY image reference below is digest-pinned, name:tag@sha256:... . The tag
@@ -733,7 +740,7 @@ func (s *DockerComposeSupervisor) Start(ctx context.Context) error {
 		if err := carryDatasourceUIDs(ctx, grafanaDB); err != nil {
 			return err
 		}
-		if _, _, err := removeNameKeyedGrafanaUsers(ctx, grafanaDB); err != nil {
+		if _, _, err := removeNameKeyedGrafanaUsers(ctx, s.cfg.Log, grafanaDB); err != nil {
 			return err
 		}
 	}

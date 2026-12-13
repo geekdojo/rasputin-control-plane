@@ -79,6 +79,7 @@ func grafanaFuncSupervisor(t *testing.T, stateDir string, socket bool) *DockerCo
 	t.Helper()
 	off := false
 	sup, err := NewDockerComposeSupervisor(DockerComposeSupervisorConfig{
+		Log:          discardLog,
 		StateDir:     stateDir,
 		ProjectName:  grafanaFuncProject,
 		VMListenAddr: "127.0.0.1:19314",

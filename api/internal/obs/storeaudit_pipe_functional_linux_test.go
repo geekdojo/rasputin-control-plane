@@ -337,6 +337,7 @@ func TestStoreAuditPipe_AgainstRealAlloyAndLoki(t *testing.T) {
 	start := func(t *testing.T, auditLog, idsDir string) *DockerComposeSupervisor {
 		t.Helper()
 		sup, err := NewDockerComposeSupervisor(DockerComposeSupervisorConfig{
+			Log:                discardLog,
 			StateDir:           stateDir,
 			ProjectName:        storeAuditFuncProject,
 			ControlPlaneNodeID: storeAuditFuncNodeID,

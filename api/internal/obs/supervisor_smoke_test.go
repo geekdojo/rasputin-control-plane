@@ -78,6 +78,7 @@ func TestObsSupervisor_LiveLifecycle(t *testing.T) {
 	})
 
 	sup, err := NewDockerComposeSupervisor(DockerComposeSupervisorConfig{
+		Log:           discardLog,
 		StateDir:      stateDir,
 		ProjectName:   obsSmokeProject,
 		VMListenAddr:  listenAddr,

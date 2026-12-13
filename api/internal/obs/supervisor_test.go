@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -20,6 +21,10 @@ import (
 
 	"github.com/geekdojo/rasputin-control-plane/proto"
 )
+
+// discardLog is the supervisor's logger in every test that does not read
+// its records.
+var discardLog = slog.New(slog.DiscardHandler)
 
 // ============================================================================
 // fakeCompose — programmable CmdRunner for the docker-compose supervisor
@@ -125,14 +130,14 @@ func (v *stubVM) handler() http.Handler {
 // ============================================================================
 
 func TestNewDockerComposeSupervisor_RequiresStateDir(t *testing.T) {
-	if _, err := NewDockerComposeSupervisor(DockerComposeSupervisorConfig{}); err == nil {
+	if _, err := NewDockerComposeSupervisor(DockerComposeSupervisorConfig{Log: discardLog}); err == nil {
 		t.Fatal("expected error when StateDir empty")
 	}
 }
 
 func TestNewDockerComposeSupervisor_AppliesDefaults(t *testing.T) {
 	dir := t.TempDir()
-	sup, err := NewDockerComposeSupervisor(DockerComposeSupervisorConfig{StateDir: dir})
+	sup, err := NewDockerComposeSupervisor(DockerComposeSupervisorConfig{StateDir: dir, Log: discardLog})
 	if err != nil {
 		t.Fatalf("NewDockerComposeSupervisor: %v", err)
 	}
@@ -160,6 +165,7 @@ func TestStart_HappyPath(t *testing.T) {
 	host, port := splitHostPort(t, srv.URL)
 	f := false
 	sup, err := NewDockerComposeSupervisor(DockerComposeSupervisorConfig{
+		Log:           discardLog,
 		StateDir:      dir,
 		VMListenAddr:  host + ":" + port,
 		Runner:        fake.run,
@@ -210,6 +216,7 @@ func TestStart_PullFailureIsRecoverableWhenTheImagesArePresent(t *testing.T) {
 	host, port := splitHostPort(t, srv.URL)
 	f := false
 	sup, err := NewDockerComposeSupervisor(DockerComposeSupervisorConfig{
+		Log:           discardLog,
 		StateDir:      dir,
 		VMListenAddr:  host + ":" + port,
 		Runner:        fake.run,
@@ -243,6 +250,7 @@ func TestStart_UpFailurePropagates(t *testing.T) {
 	fake.errOnSub["up"] = errors.New("compose error")
 
 	sup, err := NewDockerComposeSupervisor(DockerComposeSupervisorConfig{
+		Log:      discardLog,
 		StateDir: dir,
 		Runner:   fake.run,
 	})
@@ -264,6 +272,7 @@ func TestStart_HealthTimeout(t *testing.T) {
 	fake := newFakeCompose()
 	host, port := splitHostPort(t, srv.URL)
 	sup, err := NewDockerComposeSupervisor(DockerComposeSupervisorConfig{
+		Log:           discardLog,
 		StateDir:      dir,
 		VMListenAddr:  host + ":" + port,
 		Runner:        fake.run,
@@ -286,6 +295,7 @@ func TestStop_InvokesComposeStop(t *testing.T) {
 	dir := t.TempDir()
 	fake := newFakeCompose()
 	sup, err := NewDockerComposeSupervisor(DockerComposeSupervisorConfig{
+		Log:      discardLog,
 		StateDir: dir, Runner: fake.run,
 	})
 	if err != nil {
@@ -307,6 +317,7 @@ func TestHealthy(t *testing.T) {
 	dir := t.TempDir()
 	host, port := splitHostPort(t, srv.URL)
 	sup, err := NewDockerComposeSupervisor(DockerComposeSupervisorConfig{
+		Log:          discardLog,
 		StateDir:     dir,
 		VMListenAddr: host + ":" + port,
 		Runner:       newFakeCompose().run,
@@ -326,6 +337,7 @@ func TestHealthy(t *testing.T) {
 
 func TestRenderCompose_ContainsExpectedServices(t *testing.T) {
 	sup, _ := NewDockerComposeSupervisor(DockerComposeSupervisorConfig{
+		Log:         discardLog,
 		StateDir:    t.TempDir(),
 		VMRetention: "30d",
 	})
@@ -359,6 +371,7 @@ func TestRenderCompose_ContainsExpectedServices(t *testing.T) {
 func TestRenderCompose_CadvisorDisabledOmitsMounts(t *testing.T) {
 	f := false
 	sup, _ := NewDockerComposeSupervisor(DockerComposeSupervisorConfig{
+		Log:            discardLog,
 		StateDir:       t.TempDir(),
 		EnableCadvisor: &f,
 	})
@@ -373,7 +386,7 @@ func TestRenderCompose_CadvisorDisabledOmitsMounts(t *testing.T) {
 }
 
 func TestRenderAlloyConfig_DefaultIncludesCadvisor(t *testing.T) {
-	sup, _ := NewDockerComposeSupervisor(DockerComposeSupervisorConfig{StateDir: t.TempDir()})
+	sup, _ := NewDockerComposeSupervisor(DockerComposeSupervisorConfig{StateDir: t.TempDir(), Log: discardLog})
 	body, err := sup.renderAlloyConfig()
 	if err != nil {
 		t.Fatalf("render alloy: %v", err)
@@ -396,6 +409,7 @@ func TestRenderAlloyConfig_NodeIDLabel(t *testing.T) {
 	// With ControlPlaneNodeID set, the controlplane's own remote-write stamps
 	// external_labels{node_id} so its containers filter uniformly (§3.10 p5).
 	sup, _ := NewDockerComposeSupervisor(DockerComposeSupervisorConfig{
+		Log:                discardLog,
 		StateDir:           t.TempDir(),
 		ControlPlaneNodeID: "cp-1",
 	})
@@ -413,7 +427,7 @@ func TestRenderAlloyConfig_NodeIDLabel(t *testing.T) {
 func TestRenderAlloyConfig_NoNodeIDLabelWhenUnset(t *testing.T) {
 	// Empty ControlPlaneNodeID (dev / no self-id) omits the block entirely,
 	// rather than tagging every sample with node_id="".
-	sup, _ := NewDockerComposeSupervisor(DockerComposeSupervisorConfig{StateDir: t.TempDir()})
+	sup, _ := NewDockerComposeSupervisor(DockerComposeSupervisorConfig{StateDir: t.TempDir(), Log: discardLog})
 	body, _ := sup.renderAlloyConfig()
 	if strings.Contains(string(body), "external_labels") {
 		t.Errorf("expected no external_labels when node id unset\n%s", body)
@@ -426,6 +440,7 @@ func TestRenderAlloyConfig_LokiWriteCarriesNodeID(t *testing.T) {
 	// this was the "empty for every node" bug).
 	tr := true
 	sup, _ := NewDockerComposeSupervisor(DockerComposeSupervisorConfig{
+		Log:                discardLog,
 		StateDir:           t.TempDir(),
 		ControlPlaneNodeID: "cp-1",
 		EnableLoki:         &tr,
@@ -447,6 +462,7 @@ func TestRenderAlloyConfig_LokiWriteCarriesNodeID(t *testing.T) {
 func TestRenderAlloyConfig_CadvisorDisabled(t *testing.T) {
 	f := false
 	sup, _ := NewDockerComposeSupervisor(DockerComposeSupervisorConfig{
+		Log:            discardLog,
 		StateDir:       t.TempDir(),
 		EnableCadvisor: &f,
 	})
@@ -458,6 +474,7 @@ func TestRenderAlloyConfig_CadvisorDisabled(t *testing.T) {
 
 func TestRenderCompose_IDSMountPresentWhenEnabled(t *testing.T) {
 	sup, _ := NewDockerComposeSupervisor(DockerComposeSupervisorConfig{
+		Log:       discardLog,
 		StateDir:  t.TempDir(),
 		IDSLogDir: "/var/lib/rasputin/obs/ids-alerts",
 	})
@@ -476,6 +493,7 @@ func TestRenderCompose_IDSMountAbsentWithoutLogDir(t *testing.T) {
 	// explicitly true. The pipe is meaningless without a source path.
 	tr := true
 	sup, _ := NewDockerComposeSupervisor(DockerComposeSupervisorConfig{
+		Log:           discardLog,
 		StateDir:      t.TempDir(),
 		EnableIDSPipe: &tr,
 	})
@@ -487,6 +505,7 @@ func TestRenderCompose_IDSMountAbsentWithoutLogDir(t *testing.T) {
 
 func TestRenderAlloyConfig_IDSPipePresentWhenEnabled(t *testing.T) {
 	sup, _ := NewDockerComposeSupervisor(DockerComposeSupervisorConfig{
+		Log:       discardLog,
 		StateDir:  t.TempDir(),
 		IDSLogDir: "/var/lib/rasputin/obs/ids-alerts",
 	})
@@ -515,6 +534,7 @@ func TestRenderAlloyConfig_IDSPipeAbsentWhenLokiOff(t *testing.T) {
 	// write to a non-running Loki.
 	f := false
 	sup, _ := NewDockerComposeSupervisor(DockerComposeSupervisorConfig{
+		Log:        discardLog,
 		StateDir:   t.TempDir(),
 		EnableLoki: &f,
 		IDSLogDir:  "/var/lib/rasputin/obs/ids-alerts",
@@ -533,6 +553,7 @@ func TestStart_WritesAlloyConfig(t *testing.T) {
 	host, port := splitHostPort(t, srv.URL)
 	f := false
 	sup, _ := NewDockerComposeSupervisor(DockerComposeSupervisorConfig{
+		Log:           discardLog,
 		StateDir:      dir,
 		VMListenAddr:  host + ":" + port,
 		Runner:        newFakeCompose().run,
@@ -551,6 +572,7 @@ func TestStart_WritesAlloyConfig(t *testing.T) {
 
 func TestVMBaseURL(t *testing.T) {
 	sup, _ := NewDockerComposeSupervisor(DockerComposeSupervisorConfig{
+		Log:          discardLog,
 		StateDir:     t.TempDir(),
 		VMListenAddr: "192.0.2.1:9000",
 	})
@@ -782,6 +804,7 @@ func splitHostPort(t *testing.T, urlStr string) (string, string) {
 // reachable. Appliances pass an absolute dataDir, so only dev ever hit it.
 func TestNewDockerComposeSupervisor_MakesIDSLogDirAbsolute(t *testing.T) {
 	sup, err := NewDockerComposeSupervisor(DockerComposeSupervisorConfig{
+		Log:       discardLog,
 		StateDir:  t.TempDir(),
 		IDSLogDir: "data/obs/ids-alerts",
 	})
@@ -799,7 +822,7 @@ func TestNewDockerComposeSupervisor_MakesIDSLogDirAbsolute(t *testing.T) {
 func TestNewDockerComposeSupervisor_EmptyIDSLogDirStaysEmpty(t *testing.T) {
 	// Empty means "no IDS pipe" — Abs("") would turn it into the cwd and
 	// silently mount the whole working directory into Alloy.
-	sup, err := NewDockerComposeSupervisor(DockerComposeSupervisorConfig{StateDir: t.TempDir()})
+	sup, err := NewDockerComposeSupervisor(DockerComposeSupervisorConfig{StateDir: t.TempDir(), Log: discardLog})
 	if err != nil {
 		t.Fatalf("NewDockerComposeSupervisor: %v", err)
 	}
@@ -818,7 +841,7 @@ func TestNewDockerComposeSupervisor_EmptyIDSLogDirStaysEmpty(t *testing.T) {
 // partition it shares with the SQLite DB, whose writes then fail. That's the
 // wedge class the 2026-06-21 growpart incident proved.
 func TestRenderCompose_VMReservesFreeDiskSpace(t *testing.T) {
-	sup, err := NewDockerComposeSupervisor(DockerComposeSupervisorConfig{StateDir: t.TempDir()})
+	sup, err := NewDockerComposeSupervisor(DockerComposeSupervisorConfig{StateDir: t.TempDir(), Log: discardLog})
 	if err != nil {
 		t.Fatalf("NewDockerComposeSupervisor: %v", err)
 	}
@@ -838,6 +861,7 @@ func TestRenderCompose_VMReservesFreeDiskSpace(t *testing.T) {
 
 func TestRenderCompose_VMFreeDiskSpaceOverride(t *testing.T) {
 	sup, err := NewDockerComposeSupervisor(DockerComposeSupervisorConfig{
+		Log:                discardLog,
 		StateDir:           t.TempDir(),
 		VMMinFreeDiskSpace: "512MB",
 	})
@@ -857,7 +881,7 @@ func TestRenderCompose_VMFreeDiskSpaceOverride(t *testing.T) {
 // is silently ignored, which is exactly how this stays broken.
 func TestWriteLokiConfig_HasRetentionAndCompactor(t *testing.T) {
 	dir := t.TempDir()
-	sup, err := NewDockerComposeSupervisor(DockerComposeSupervisorConfig{StateDir: dir})
+	sup, err := NewDockerComposeSupervisor(DockerComposeSupervisorConfig{StateDir: dir, Log: discardLog})
 	if err != nil {
 		t.Fatalf("NewDockerComposeSupervisor: %v", err)
 	}
@@ -886,6 +910,7 @@ func TestWriteLokiConfig_HasRetentionAndCompactor(t *testing.T) {
 func TestWriteLokiConfig_RetentionOverride(t *testing.T) {
 	dir := t.TempDir()
 	sup, err := NewDockerComposeSupervisor(DockerComposeSupervisorConfig{
+		Log:           discardLog,
 		StateDir:      dir,
 		LokiRetention: "168h",
 	})
@@ -905,7 +930,7 @@ func TestWriteLokiConfig_RetentionOverride(t *testing.T) {
 }
 
 func TestNewDockerComposeSupervisor_SizeCapDefaults(t *testing.T) {
-	sup, err := NewDockerComposeSupervisor(DockerComposeSupervisorConfig{StateDir: t.TempDir()})
+	sup, err := NewDockerComposeSupervisor(DockerComposeSupervisorConfig{StateDir: t.TempDir(), Log: discardLog})
 	if err != nil {
 		t.Fatalf("NewDockerComposeSupervisor: %v", err)
 	}
@@ -927,6 +952,7 @@ func TestRenderCompose_ConfigDigestChangesWithConfig(t *testing.T) {
 	render := func(retention string) string {
 		dir := t.TempDir()
 		sup, err := NewDockerComposeSupervisor(DockerComposeSupervisorConfig{
+			Log:           discardLog,
 			StateDir:      dir,
 			LokiRetention: retention,
 		})
@@ -1010,7 +1036,7 @@ func TestConfigHash_StableForSameContent(t *testing.T) {
 // missed. Assert BOTH non-root data dirs are world-writable.
 func TestPrepareHostDirs_NonRootDataDirsAreWritable(t *testing.T) {
 	dir := t.TempDir()
-	sup, err := NewDockerComposeSupervisor(DockerComposeSupervisorConfig{StateDir: dir})
+	sup, err := NewDockerComposeSupervisor(DockerComposeSupervisorConfig{StateDir: dir, Log: discardLog})
 	if err != nil {
 		t.Fatalf("NewDockerComposeSupervisor: %v", err)
 	}
@@ -1037,6 +1063,7 @@ func TestPrepareHostDirs_NoLokiDirWhenDisabled(t *testing.T) {
 	dir := t.TempDir()
 	f := false
 	sup, err := NewDockerComposeSupervisor(DockerComposeSupervisorConfig{
+		Log:        discardLog,
 		StateDir:   dir,
 		EnableLoki: &f,
 	})
@@ -1058,7 +1085,7 @@ func TestPrepareHostDirs_NoLokiDirWhenDisabled(t *testing.T) {
 // and the Containers tab is empty. Bench-observed 2026-07-17. Masked on dev
 // because Docker/Rancher Desktop keep the default data-root.
 func TestRenderCompose_MountsDiscoveredDockerDataRoot(t *testing.T) {
-	sup, err := NewDockerComposeSupervisor(DockerComposeSupervisorConfig{StateDir: t.TempDir()})
+	sup, err := NewDockerComposeSupervisor(DockerComposeSupervisorConfig{StateDir: t.TempDir(), Log: discardLog})
 	if err != nil {
 		t.Fatalf("NewDockerComposeSupervisor: %v", err)
 	}
@@ -1081,7 +1108,7 @@ func TestRenderCompose_MountsDiscoveredDockerDataRoot(t *testing.T) {
 func TestRenderCompose_DockerDataRootFallsBackToDefault(t *testing.T) {
 	// No Start / no discovery → the previous behavior (default path) so dev
 	// and CI are unchanged.
-	sup, _ := NewDockerComposeSupervisor(DockerComposeSupervisorConfig{StateDir: t.TempDir()})
+	sup, _ := NewDockerComposeSupervisor(DockerComposeSupervisorConfig{StateDir: t.TempDir(), Log: discardLog})
 	body, _ := sup.renderCompose()
 	if !strings.Contains(string(body), "/var/lib/docker:/var/lib/docker:ro") {
 		t.Errorf("expected default data-root mount when undiscovered:\n%s", body)
@@ -1104,6 +1131,7 @@ func TestDiscoverDockerDataRoot(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var gotArgs []string
 			sup, _ := NewDockerComposeSupervisor(DockerComposeSupervisorConfig{
+				Log:      discardLog,
 				StateDir: t.TempDir(),
 				Runner: func(_ context.Context, _ string, args ...string) ([]byte, error) {
 					gotArgs = args
@@ -1136,6 +1164,7 @@ const journalTestDir = "/var/lib/rasputin/journal"
 func journalSup(t *testing.T, journalDir string, loki bool) *DockerComposeSupervisor {
 	t.Helper()
 	sup, err := NewDockerComposeSupervisor(DockerComposeSupervisorConfig{
+		Log:                discardLog,
 		StateDir:           t.TempDir(),
 		ControlPlaneNodeID: "cp-1",
 		EnableLoki:         &loki,

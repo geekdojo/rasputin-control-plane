@@ -16,6 +16,7 @@ const storeAuditTestLog = "/var/lib/rasputin/openbao-audit/audit.log"
 func storeAuditSup(t *testing.T, auditLog string, loki bool) *DockerComposeSupervisor {
 	t.Helper()
 	sup, err := NewDockerComposeSupervisor(DockerComposeSupervisorConfig{
+		Log:                discardLog,
 		StateDir:           t.TempDir(),
 		ControlPlaneNodeID: "cp-1",
 		EnableLoki:         &loki,

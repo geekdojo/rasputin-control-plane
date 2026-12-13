@@ -10,7 +10,7 @@ import (
 // TC-758-36: a supervisor built without a Runner runs compose through the one
 // shared runner, not a private copy.
 func TestNewDockerComposeSupervisor_DefaultRunnerIsExecrun(t *testing.T) {
-	s, err := NewDockerComposeSupervisor(DockerComposeSupervisorConfig{StateDir: t.TempDir()})
+	s, err := NewDockerComposeSupervisor(DockerComposeSupervisorConfig{StateDir: t.TempDir(), Log: discardLog})
 	if err != nil {
 		t.Fatalf("NewDockerComposeSupervisor: %v", err)
 	}

@@ -6,6 +6,8 @@ import (
 	"database/sql"
 	"errors"
 	"io/fs"
+	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -18,6 +20,24 @@ const (
 	usersTestSubject = "3f9a1c2e-5b7d-4e8f-a0b1-c2d3e4f5a6b7"
 	usersTestOther   = "9e8d7c6b-5a49-4382-b1a0-f9e8d7c6b5a4"
 )
+
+// removedUsersMsg is the one record the cleanup writes when it deletes rows.
+const removedUsersMsg = "obs supervisor: removed Grafana users not keyed by an account id"
+
+// usersTestLogins are the fixture logins no record may carry.
+var usersTestLogins = []string{"admin", "alice", "rasputin-operator"}
+
+// recordText is a record's message and every attribute, for a search for
+// values that must not be logged.
+func recordText(r slog.Record) string {
+	var b strings.Builder
+	b.WriteString(r.Message)
+	r.Attrs(func(a slog.Attr) bool {
+		b.WriteString(" " + a.Key + "=" + a.Value.String())
+		return true
+	})
+	return b.String()
+}
 
 // fixtureUser is one Grafana user row, with one org_user membership.
 type fixtureUser struct {
@@ -94,7 +114,7 @@ func dumpGrafanaUsers(t *testing.T, path string) (users, orgUsers, cache []strin
 
 // TC-1003-08: the name-keyed rows and their memberships go; the subject's
 // row (same id), its membership, a service account and every other table's
-// rows stay. The INFO record's assertions arrive with the logger (commit 4).
+// rows stay; one INFO record carries the counts and no login.
 func TestTC1003_08_RemoveNameKeyedGrafanaUsers(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "grafana.db")
 	grafanaUsersDB(t, path, []fixtureUser{
@@ -106,7 +126,8 @@ func TestTC1003_08_RemoveNameKeyedGrafanaUsers(t *testing.T) {
 	})
 	_, _, cacheBefore := dumpGrafanaUsers(t, path)
 
-	users, memberships, err := removeNameKeyedGrafanaUsers(context.Background(), path)
+	rec := &logRecords{}
+	users, memberships, err := removeNameKeyedGrafanaUsers(context.Background(), slog.New(rec), path)
 	if err != nil || users != 3 || memberships != 3 {
 		t.Fatalf("removeNameKeyedGrafanaUsers = (%d, %d, %v), want (3, 3, nil)", users, memberships, err)
 	}
@@ -122,17 +143,46 @@ func TestTC1003_08_RemoveNameKeyedGrafanaUsers(t *testing.T) {
 	if !slices.Equal(gotCache, cacheBefore) {
 		t.Errorf("cache_data changed: %q, was %q", gotCache, cacheBefore)
 	}
+
+	recs := rec.atOrAbove(slog.LevelDebug)
+	if len(recs) != 1 {
+		t.Fatalf("records = %d (%v), want exactly one", len(recs), recs)
+	}
+	r := recs[0]
+	if r.Level != slog.LevelInfo || r.Message != removedUsersMsg {
+		t.Errorf("record = %v %q, want INFO %q", r.Level, r.Message, removedUsersMsg)
+	}
+	wantAttrs := map[string]string{"users": "3", "org_memberships": "3", "db": "grafana.db"}
+	if got := attrsOf(r); !maps.Equal(got, wantAttrs) {
+		t.Errorf("attrs = %v, want %v", got, wantAttrs)
+	}
+	text := recordText(r)
+	for _, login := range usersTestLogins {
+		if strings.Contains(text, login) {
+			t.Errorf("record %q carries the login %q", text, login)
+		}
+	}
 }
 
 // TC-1003-09: nothing to do writes nothing: no database (and none created),
 // a database with no user table, and one holding only subjects and service
-// accounts. The no-record assertions arrive with the logger (commit 4).
+// accounts; none of them logs anything.
 func TestTC1003_09_RemoveNameKeyedGrafanaUsers_NothingToDo(t *testing.T) {
 	ctx := context.Background()
+	// run calls the cleanup with a capturing logger and fails on any record.
+	run := func(t *testing.T, path string) (int64, int64, error) {
+		t.Helper()
+		rec := &logRecords{}
+		users, memberships, err := removeNameKeyedGrafanaUsers(ctx, slog.New(rec), path)
+		if recs := rec.atOrAbove(slog.LevelDebug); len(recs) != 0 {
+			t.Errorf("records = %v, want none", recs)
+		}
+		return users, memberships, err
+	}
 
 	t.Run("no database", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "grafana.db")
-		users, memberships, err := removeNameKeyedGrafanaUsers(ctx, path)
+		users, memberships, err := run(t, path)
 		if err != nil || users != 0 || memberships != 0 {
 			t.Fatalf("= (%d, %d, %v), want (0, 0, nil)", users, memberships, err)
 		}
@@ -152,7 +202,7 @@ func TestTC1003_09_RemoveNameKeyedGrafanaUsers_NothingToDo(t *testing.T) {
 		}
 		_ = db.Close()
 		before, _ := os.ReadFile(path)
-		users, memberships, err := removeNameKeyedGrafanaUsers(ctx, path)
+		users, memberships, err := run(t, path)
 		if err != nil || users != 0 || memberships != 0 {
 			t.Fatalf("= (%d, %d, %v), want (0, 0, nil)", users, memberships, err)
 		}
@@ -170,7 +220,7 @@ func TestTC1003_09_RemoveNameKeyedGrafanaUsers_NothingToDo(t *testing.T) {
 		})
 		u0, o0, c0 := dumpGrafanaUsers(t, path)
 		before, _ := os.ReadFile(path)
-		users, memberships, err := removeNameKeyedGrafanaUsers(ctx, path)
+		users, memberships, err := run(t, path)
 		if err != nil || users != 0 || memberships != 0 {
 			t.Fatalf("= (%d, %d, %v), want (0, 0, nil)", users, memberships, err)
 		}
@@ -185,8 +235,7 @@ func TestTC1003_09_RemoveNameKeyedGrafanaUsers_NothingToDo(t *testing.T) {
 }
 
 // TC-1003-10: a cleanup failure names the step, never a login, and stops
-// Start before compose up. The no-record assertion arrives with the logger
-// (commit 4).
+// Start before compose up; no deletion record is logged.
 func TestTC1003_10_RemoveNameKeyedGrafanaUsers_FailureStopsStart(t *testing.T) {
 	const prefix = "grafana name-keyed users:"
 
@@ -195,9 +244,13 @@ func TestTC1003_10_RemoveNameKeyedGrafanaUsers_FailureStopsStart(t *testing.T) {
 		if err := os.WriteFile(path, []byte("alice: this is not a sqlite database, it is long enough to have a header"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		_, _, err := removeNameKeyedGrafanaUsers(context.Background(), path)
+		rec := &logRecords{}
+		_, _, err := removeNameKeyedGrafanaUsers(context.Background(), slog.New(rec), path)
 		if err == nil || !strings.HasPrefix(err.Error(), prefix) || strings.Contains(err.Error(), "alice") {
 			t.Fatalf("err = %v, want one starting %q that names no login", err, prefix)
+		}
+		if recs := rec.atOrAbove(slog.LevelDebug); len(recs) != 0 {
+			t.Errorf("records = %v, want none", recs)
 		}
 	})
 
@@ -225,7 +278,9 @@ func TestTC1003_10_RemoveNameKeyedGrafanaUsers_FailureStopsStart(t *testing.T) {
 
 		fake := newFakeCompose()
 		off := false
+		rec := &logRecords{}
 		sup, err := NewDockerComposeSupervisor(DockerComposeSupervisorConfig{
+			Log:              slog.New(rec),
 			StateDir:         dir,
 			Runner:           fake.run,
 			UseGrafanaSocket: &off,
@@ -245,5 +300,22 @@ func TestTC1003_10_RemoveNameKeyedGrafanaUsers_FailureStopsStart(t *testing.T) {
 		if subs := fake.subcommands(); slices.Contains(subs, "up") {
 			t.Errorf("compose ran %v; want no up after a cleanup failure", subs)
 		}
+		for _, r := range rec.atOrAbove(slog.LevelDebug) {
+			if r.Message == removedUsersMsg {
+				t.Errorf("a deletion was logged after a failed cleanup: %s", recordText(r))
+			}
+		}
 	})
+}
+
+// Until the composition root passes the supervisor a logger, a nil one skips
+// the deletion record and the cleanup still runs. Goes with the nil guard
+// when NewDockerComposeSupervisor starts refusing a nil Log.
+func TestRemoveNameKeyedGrafanaUsers_NilLoggerSkipsTheRecord(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "grafana.db")
+	grafanaUsersDB(t, path, []fixtureUser{{login: "alice"}, {login: usersTestSubject}})
+	users, memberships, err := removeNameKeyedGrafanaUsers(context.Background(), nil, path)
+	if err != nil || users != 1 || memberships != 1 {
+		t.Fatalf("= (%d, %d, %v), want (1, 1, nil)", users, memberships, err)
+	}
 }

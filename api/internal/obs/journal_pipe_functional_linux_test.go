@@ -309,6 +309,7 @@ func TestOutcomeJournalPipe_AgainstRealAlloyAndLoki(t *testing.T) {
 	// Step 2.
 	off := false
 	sup, err := NewDockerComposeSupervisor(DockerComposeSupervisorConfig{
+		Log:                discardLog,
 		StateDir:           stateDir,
 		ProjectName:        journalFuncProject,
 		ControlPlaneNodeID: journalFuncNodeID,

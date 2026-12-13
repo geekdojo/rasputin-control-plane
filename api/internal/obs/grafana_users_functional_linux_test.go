@@ -14,9 +14,12 @@ import (
 	"database/sql"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -130,8 +133,7 @@ func orgMemberships(t *testing.T, db *sql.DB, userID int64) int {
 // leftover admin and name-keyed rows go on the upgrade Start, with Grafana
 // still running and nothing done by hand), TC-1003-14 (a later Start on the
 // cleaned database writes nothing) and TC-1003-11 (the role header syncs a
-// seeded Admin down to Viewer at the pin). The log-record assertions of
-// TC-1003-03 and TC-1003-14 arrive with the supervisor's logger.
+// seeded Admin down to Viewer at the pin).
 func TestGrafanaUsers_NameKeyedRowsRemovedOnUpgrade(t *testing.T) {
 	requireDocker(t)
 	stateDir := funcStateDir(t)
@@ -202,6 +204,8 @@ func TestGrafanaUsers_NameKeyedRowsRemovedOnUpgrade(t *testing.T) {
 	// --- AFTER: the current supervisor at the current pin, same state dir,
 	// with no Stop in between: the api's first Start after the update.
 	after := grafanaFuncSupervisor(t, stateDir, true)
+	upgradeLog := &logRecords{}
+	after.cfg.Log = slog.New(upgradeLog)
 	if err := after.Start(ctx); err != nil {
 		t.Fatalf("start (current pin): %v\n%s", err, grafanaProvisioningDiagnostics(after))
 	}
@@ -222,6 +226,37 @@ func TestGrafanaUsers_NameKeyedRowsRemovedOnUpgrade(t *testing.T) {
 		}
 	})
 
+	t.Run("TC-1003-03 one deletion record, counting the rows removed, with no login", func(t *testing.T) {
+		kept := map[int64]bool{}
+		for _, r := range readGrafanaUsers(t, db) {
+			kept[r.ID] = true
+		}
+		var removed int
+		for _, r := range seeded {
+			if !kept[r.ID] {
+				removed++
+			}
+		}
+		var recs []slog.Record
+		for _, r := range upgradeLog.atOrAbove(slog.LevelDebug) {
+			if r.Message == removedUsersMsg {
+				recs = append(recs, r)
+			}
+		}
+		if len(recs) != 1 {
+			t.Fatalf("deletion records = %d (%v), want exactly one", len(recs), recs)
+		}
+		if got := attrsOf(recs[0])["users"]; got != strconv.Itoa(removed) {
+			t.Errorf("record users = %q, want %d (rows removed, from the database before and after)", got, removed)
+		}
+		text := recordText(recs[0])
+		for _, login := range usersFuncNames {
+			if strings.Contains(text, login) {
+				t.Errorf("record %q carries the login %q", text, login)
+			}
+		}
+	})
+
 	t.Run("TC-1003-03 the dashboard still lists", func(t *testing.T) {
 		waitForProvisionedDashboard(t, after, 3*time.Minute)
 	})
@@ -233,8 +268,15 @@ func TestGrafanaUsers_NameKeyedRowsRemovedOnUpgrade(t *testing.T) {
 				t.Errorf("Grafana 13.3.1 holds a person row not keyed by a subject: %+v", r)
 			}
 		}
+		again := &logRecords{}
+		after.cfg.Log = slog.New(again)
 		if err := after.Start(ctx); err != nil {
 			t.Fatalf("second Start: %v", err)
+		}
+		for _, r := range again.atOrAbove(slog.LevelDebug) {
+			if r.Message == removedUsersMsg {
+				t.Errorf("the second Start logged a deletion: %v", attrsOf(r))
+			}
 		}
 		if rowsAfter := readGrafanaUsers(t, db); !slices.Equal(rowsBefore, rowsAfter) {
 			t.Errorf("user rows changed across the second Start:\n before %+v\n after  %+v", rowsBefore, rowsAfter)

@@ -102,6 +102,7 @@ func TestObsProxyGrafanaUI_OverSocket(t *testing.T) {
 
 	on, off := true, false
 	sup, err := obs.NewDockerComposeSupervisor(obs.DockerComposeSupervisorConfig{
+		Log:              slog.New(slog.DiscardHandler),
 		StateDir:         stateDir,
 		ProjectName:      proxyFuncProject,
 		VMListenAddr:     "127.0.0.1:19316",

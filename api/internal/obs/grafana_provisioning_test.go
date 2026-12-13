@@ -215,7 +215,7 @@ func checkRef(v any, byUID, byName map[string]provisionedDatasource, hasDefault 
 func renderGrafanaProvisioning(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	sup, err := NewDockerComposeSupervisor(DockerComposeSupervisorConfig{StateDir: dir})
+	sup, err := NewDockerComposeSupervisor(DockerComposeSupervisorConfig{StateDir: dir, Log: discardLog})
 	if err != nil {
 		t.Fatalf("NewDockerComposeSupervisor: %v", err)
 	}
@@ -403,7 +403,7 @@ func TestRenderCompose_GrafanaDigestCoversProvisioning(t *testing.T) {
 	// input, so only the file contents may differ between renders.
 	dir := t.TempDir()
 	digest := func(files []grafanaFile) string {
-		sup, err := NewDockerComposeSupervisor(DockerComposeSupervisorConfig{StateDir: dir})
+		sup, err := NewDockerComposeSupervisor(DockerComposeSupervisorConfig{StateDir: dir, Log: discardLog})
 		if err != nil {
 			t.Fatalf("NewDockerComposeSupervisor: %v", err)
 		}

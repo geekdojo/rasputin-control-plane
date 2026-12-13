@@ -21,6 +21,7 @@ func socketSup(t *testing.T, stateDir string) *DockerComposeSupervisor {
 	t.Helper()
 	on := true
 	sup, err := NewDockerComposeSupervisor(DockerComposeSupervisorConfig{
+		Log:              discardLog,
 		StateDir:         stateDir,
 		UseGrafanaSocket: &on,
 	})
@@ -34,6 +35,7 @@ func tcpSup(t *testing.T, stateDir string) *DockerComposeSupervisor {
 	t.Helper()
 	off := false
 	sup, err := NewDockerComposeSupervisor(DockerComposeSupervisorConfig{
+		Log:              discardLog,
 		StateDir:         stateDir,
 		UseGrafanaSocket: &off,
 	})
@@ -193,6 +195,7 @@ func TestGrafanaBaseURLAndTransport(t *testing.T) {
 
 	off := false
 	dis, _ := NewDockerComposeSupervisor(DockerComposeSupervisorConfig{
+		Log:           discardLog,
 		StateDir:      t.TempDir(),
 		EnableGrafana: &off,
 	})
@@ -293,6 +296,7 @@ func TestPrepareGrafanaSocketDir_RefusesSymlinkAndFile(t *testing.T) {
 func TestPrepareGrafanaSocketDir_RefusesRelativePath(t *testing.T) {
 	on := true
 	sup, err := NewDockerComposeSupervisor(DockerComposeSupervisorConfig{
+		Log:              discardLog,
 		StateDir:         t.TempDir(),
 		UseGrafanaSocket: &on,
 	})
@@ -346,6 +350,7 @@ func TestStart_PreparesSocketDirBeforeCompose(t *testing.T) {
 	var sawDirAtCompose os.FileMode
 	var dir string
 	sup, err := NewDockerComposeSupervisor(DockerComposeSupervisorConfig{
+		Log:              discardLog,
 		StateDir:         state,
 		UseGrafanaSocket: &on,
 		HealthTimeout:    1, // fail fast; we only care about ordering
@@ -426,6 +431,7 @@ func TestGrafanaReady_ProbesOverTheSocket(t *testing.T) {
 
 	on := true
 	sup, err := NewDockerComposeSupervisor(DockerComposeSupervisorConfig{
+		Log:              discardLog,
 		StateDir:         t.TempDir(),
 		UseGrafanaSocket: &on,
 		GrafanaSocketDir: dir,
@@ -452,6 +458,7 @@ func TestCheckGrafanaSocket_Tripwire(t *testing.T) {
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	on := true
 	sup, err := NewDockerComposeSupervisor(DockerComposeSupervisorConfig{
+		Log:              discardLog,
 		StateDir:         t.TempDir(),
 		UseGrafanaSocket: &on,
 		GrafanaSocketDir: dir,
