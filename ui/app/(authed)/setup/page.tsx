@@ -3,7 +3,9 @@
 import { Check, Circle, Rocket } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { completeSetup, getJob, getSetupState, setDeploymentMode, setInstallName, setupEnrollSelf } from '../../../lib/api';
+import { ApiError, completeSetup, getSetupState, setDeploymentMode, setInstallName } from '../../../lib/api';
+import { listPeople } from '../../../lib/accounts';
+import { signInWords } from '../../../components/accounts/state';
 import type { DeploymentMode, SetupState, SetupStep } from '../../../lib/types';
 import { Badge, Btn, DIM, FG, HAIR, PageBody, PageHeader, PageShell, PANEL } from '../../../components/kit';
 import { ACCENT, MONO } from '../../../components/ui-theme';
@@ -53,46 +55,6 @@ export default function SetupPage() {
     }
   }
 
-  async function handleEnroll() {
-    setBusy('remote_access');
-    setErr(null);
-    try {
-      const job = await setupEnrollSelf();
-      // Poll the enroll job to a terminal state so a failed enrollment
-      // surfaces here instead of silently leaving the step un-done (the
-      // first Mu wizard run failed agent-side and showed nothing).
-      // Budget must cover a REAL enrollment, not just the mock: on hardware
-      // the agent restarts tailscaled, waits for the daemon, runs `tailscale
-      // up`, and only then returns the tailnet id the record step needs —
-      // ~10-30s on an N100 (bench 2026-06-18: a 7s budget expired first, so
-      // the step showed un-done even though the job later succeeded). Poll up
-      // to ~60s; if it's still running after that, say so rather than leave a
-      // silently-stale circle.
-      let terminal = false;
-      for (let i = 0; i < 60; i++) {
-        await new Promise((r) => setTimeout(r, 1000));
-        const j = await getJob(job.id);
-        if (j.status === 'failed' || j.status === 'cancelled') {
-          setErr(`Enrollment failed${j.error ? `: ${j.error}` : ' — see the Tasks panel for details.'}`);
-          terminal = true;
-          break;
-        }
-        if (j.status === 'succeeded') {
-          terminal = true;
-          break;
-        }
-      }
-      if (!terminal) {
-        setErr('Enrollment is still running — it may finish shortly. Check the Tasks panel, then refresh this page.');
-      }
-      await refresh();
-    } catch (e) {
-      setErr(String(e));
-    } finally {
-      setBusy(null);
-    }
-  }
-
   async function handleComplete() {
     setBusy('complete');
     setErr(null);
@@ -131,7 +93,6 @@ export default function SetupPage() {
                   state={state}
                   busy={busy}
                   onSaveName={handleSaveName}
-                  onEnroll={handleEnroll}
                   onSetMode={handleSetMode}
                   onRefresh={refresh}
                 />
@@ -167,7 +128,6 @@ function StepCard({
   state,
   busy,
   onSaveName,
-  onEnroll,
   onSetMode,
   onRefresh,
 }: {
@@ -175,7 +135,6 @@ function StepCard({
   state: SetupState;
   busy: string | null;
   onSaveName: (name: string) => void;
-  onEnroll: () => void;
   onSetMode: (mode: DeploymentMode) => void;
   onRefresh: () => void;
 }) {
@@ -205,7 +164,6 @@ function StepCard({
         state={state}
         busy={busy}
         onSaveName={onSaveName}
-        onEnroll={onEnroll}
         onSetMode={onSetMode}
         onRefresh={onRefresh}
       />
@@ -228,7 +186,6 @@ function StepBody({
   state,
   busy,
   onSaveName,
-  onEnroll,
   onSetMode,
   onRefresh,
 }: {
@@ -236,19 +193,12 @@ function StepBody({
   state: SetupState;
   busy: string | null;
   onSaveName: (name: string) => void;
-  onEnroll: () => void;
   onSetMode: (mode: DeploymentMode) => void;
   onRefresh: () => void;
 }) {
   switch (step.id) {
-    case 'passkey':
-      return step.done ? (
-        <Hint>An operator passkey is registered.</Hint>
-      ) : (
-        <Hint>
-          Visit <Mono>/login</Mono> to register the first passkey, then come back here.
-        </Hint>
-      );
+    case 'admin_account':
+      return <AdminAccountStep />;
     case 'install_name':
       return <InstallNameForm installName={state.installName} busy={busy === 'install_name'} onSave={onSaveName} />;
     case 'deployment_mode':
@@ -258,22 +208,6 @@ function StepBody({
       // surface renders compact. Saving re-derives the wizard state, which
       // is what ticks this step.
       return <ConsoleRootPassword compact onSaved={onRefresh} />;
-    case 'remote_access':
-      return state.selfNodeId === '' ? (
-        <Hint warn>
-          <Mono>RASPUTIN_SELF_NODE_ID</Mono> is not set on the api process. Set it (the node id this api represents in inventory) and restart — then this step can run.
-        </Hint>
-      ) : step.done ? (
-        <Hint>
-          This node is enrolled in the mesh as <Mono>{state.selfNodeId}</Mono>.
-        </Hint>
-      ) : (
-        <div>
-          <Btn disabled={busy === 'remote_access'} onClick={onEnroll}>
-            {busy === 'remote_access' ? 'ENROLLING…' : `ENROLL ${state.selfNodeId.toUpperCase()} IN MESH`}
-          </Btn>
-        </div>
-      );
     case 'trust':
       return step.done ? (
         <Hint>Update signing is verified — OS updates are checked for authenticity before they install.</Hint>
@@ -290,6 +224,37 @@ function StepBody({
     default:
       return null;
   }
+}
+
+/** The administrator account card's sentence when the accounts can't be read. */
+export const ADMIN_UNCHECKED = "Rasputin can't check the administrator account right now.";
+
+/**
+ * The administrators and how each signs in (geekdojo/geekdojo-brain#1023):
+ * one line per account with the admin role. A read the api refuses (403)
+ * adds nothing; any other failure says it can't check, never "none".
+ */
+function AdminAccountStep() {
+  const [rows, setRows] = useState<string[] | null>(null);
+  const [unchecked, setUnchecked] = useState(false);
+  useEffect(() => {
+    listPeople()
+      .then((people) => setRows(people.filter((p) => p.role === 'admin').map((p) => `${p.username}: ${signInWords(p.signIn)}`)))
+      .catch((e: unknown) => setUnchecked(!(e instanceof ApiError && e.status === 403)));
+  }, []);
+  if (unchecked) return <Hint warn>{ADMIN_UNCHECKED}</Hint>;
+  if (!rows || rows.length === 0) return null;
+  return (
+    <ul style={{ listStyle: 'none', margin: 0, padding: 0 }}>
+      {rows.map((r) => (
+        <li key={r}>
+          <Hint>
+            <Mono>{r}</Mono>
+          </Hint>
+        </li>
+      ))}
+    </ul>
+  );
 }
 
 function DeploymentModeStep({

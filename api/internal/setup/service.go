@@ -6,6 +6,10 @@ import (
 	"time"
 )
 
+// StepAdminAccount is the administrator account's step: the first account
+// created is the administrator (geekdojo/geekdojo-brain#1023, ADR-0013).
+const StepAdminAccount = "admin_account"
+
 // Step is one cell on the wizard's progress board. Done is derived live;
 // callers should not cache it across requests.
 type Step struct {
@@ -24,8 +28,6 @@ type State struct {
 	InstallName     string     `json:"installName"`
 	HasUsers        bool       `json:"hasUsers"`
 	TrustConfigured bool       `json:"trustConfigured"`
-	MeshEnrolled    bool       `json:"meshEnrolled"`
-	SelfNodeID      string     `json:"selfNodeId"`
 	// Mode is the operator-chosen deployment topology ("" until picked).
 	Mode Mode `json:"mode"`
 	// FirewallCapable reports whether a firewall-capable node is registered,
@@ -69,8 +71,8 @@ type Probes struct {
 	// root CA cert. False means every OS update artifact is refused —
 	// there is no unverified mode to fall back to.
 	TrustConfigured func() bool
-	// MeshEnrolled reports whether the api's self node is recorded as a
-	// Rasputin-kind device in the mesh tailnet.
+	// MeshEnrolled is no longer read: the wizard has no remote-access step
+	// (geekdojo/geekdojo-brain#1023). It goes with main's wiring of it.
 	MeshEnrolled func(ctx context.Context, selfNodeID string) (bool, error)
 	// HasFirewallNode reports whether a firewall-role node is registered in
 	// inventory. Drives the deployment-mode hardware gate — the router and
@@ -118,8 +120,8 @@ func (s *Service) ClusterID() string { return s.clusterID }
 // keys in the shared table (e.g. the BMC selection handlers).
 func (s *Service) Store() *Store { return s.store }
 
-// GetState computes the live wizard state. Cheap — one settings lookup
-// plus three probe calls.
+// GetState computes the live wizard state. Cheap — three settings lookups
+// plus four probe calls.
 //
 // GetState is for display. It is never an authorization input: a gate that
 // depends on first run reads auth.Service.FirstRun directly. HasUsers is
@@ -146,10 +148,6 @@ func (s *Service) GetState(ctx context.Context) (*State, error) {
 	if s.probes.TrustConfigured != nil {
 		trustConfigured = s.probes.TrustConfigured()
 	}
-	meshEnrolled := false
-	if s.probes.MeshEnrolled != nil && s.selfNodeID != "" {
-		meshEnrolled, _ = s.probes.MeshEnrolled(ctx, s.selfNodeID)
-	}
 	firewallCapable := false
 	if s.probes.HasFirewallNode != nil {
 		firewallCapable, _ = s.probes.HasFirewallNode(ctx)
@@ -164,12 +162,14 @@ func (s *Service) GetState(ctx context.Context) (*State, error) {
 	}
 
 	steps := []Step{
+		// Done is HasUsers, first run being over (register row C03), so a
+		// wizard completed before this step was renamed stays completed.
 		{
-			ID:       "passkey",
-			Title:    "Register a passkey",
+			ID:       StepAdminAccount,
+			Title:    "Administrator account",
 			Done:     hasUsers,
 			Required: true,
-			Detail:   "At least one operator must register a passkey before the system can be administered.",
+			Detail:   "The first account created is the administrator.",
 		},
 		{
 			ID:       "install_name",
@@ -191,13 +191,6 @@ func (s *Service) GetState(ctx context.Context) (*State, error) {
 			Done:     consoleRootSet,
 			Required: false,
 			Detail:   "Root's console login is locked until you set a password here. Setting one gives you a way in at a node's physical console or serial-over-LAN when the mesh and LAN SSH are both unavailable. Saving it applies it to every node in the cluster, and you can change it later in Settings.",
-		},
-		{
-			ID:       "remote_access",
-			Title:    "Set up remote access",
-			Done:     meshEnrolled,
-			Required: false,
-			Detail:   "Enrolls the controlplane node into the private mesh so you can reach this UI from outside the LAN.",
 		},
 		{
 			ID:       "trust",
@@ -229,8 +222,6 @@ func (s *Service) GetState(ctx context.Context) (*State, error) {
 		InstallName:     installName,
 		HasUsers:        hasUsers,
 		TrustConfigured: trustConfigured,
-		MeshEnrolled:    meshEnrolled,
-		SelfNodeID:      s.selfNodeID,
 		Mode:            Mode(mode),
 		FirewallCapable: firewallCapable,
 		ConsoleRootSet:  consoleRootSet,

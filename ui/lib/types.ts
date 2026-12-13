@@ -1157,8 +1157,6 @@ export interface SetupState {
   installName: string;
   hasUsers: boolean;
   trustConfigured: boolean;
-  meshEnrolled: boolean;
-  selfNodeId: string;
   // Chosen deployment mode ('' until picked).
   mode: DeploymentMode;
   // Whether a firewall-capable node is registered — i.e. whether the router

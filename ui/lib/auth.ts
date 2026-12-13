@@ -25,11 +25,20 @@ export interface CurrentUser {
  * CREATE THE FIRST ACCOUNT and a restore), whether a sign-in can start now,
  * and the signed-in person when there is one. It never reports how many
  * accounts exist.
+ *
+ * While the console sign-in is installed it also says whether this page was
+ * reached at an address sign-in can't use (wrongHost), the address to use
+ * instead (signInAt), and whether the sign-in name is published on the
+ * network (signInNameUp) (geekdojo/geekdojo-brain#1023). lib/login.ts picks
+ * /login's state from them.
  */
 export interface AuthStatus {
   firstRun: boolean;
   ready: boolean;
   user?: CurrentUser;
+  wrongHost?: boolean;
+  signInAt?: string;
+  signInNameUp?: boolean;
 }
 
 async function jsonFetch<T>(input: string, init?: RequestInit): Promise<T> {

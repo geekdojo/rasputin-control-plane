@@ -18,6 +18,7 @@ import (
 	idclient "github.com/geekdojo/rasputin-control-plane/api/internal/identity/client"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/events"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/sessions"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/signinname"
 )
 
 // recordingAdmin records each Admin API call the ender makes.
@@ -219,3 +220,44 @@ func TestSidEnder(t *testing.T) {
 
 // sessionsEnder is #991's ender over an Admin API that records.
 func sessionsEnder() sessions.Ender { return sessions.Ender{Admin: &recordingAdmin{}} }
+
+// askedState is a signinNameState that answers state and records the time
+// it was asked with.
+type askedState struct {
+	state string
+	asked []time.Time
+}
+
+func (a *askedState) MetricState(now time.Time) (string, bool) {
+	a.asked = append(a.asked, now)
+	return a.state, true
+}
+
+// TC-1023-13 (the adapter): the name is up only while the responder says
+// signinname.StateOK at the injected clock's time; a typed nil responder,
+// a nil state, a conflict and an unpublished name read down.
+func TestSigninNamePublished(t *testing.T) {
+	at := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return at }
+	var none *signinname.Responder
+	if (signinNamePublished{state: none, now: clock}).Published() {
+		t.Error("a typed nil responder reads published")
+	}
+	if (signinNamePublished{now: clock}).Published() {
+		t.Error("a nil state reads published")
+	}
+	for state, want := range map[string]bool{
+		string(signinname.StateConflict):    false,
+		string(signinname.StateUnpublished): false,
+		"":                                  false,
+		string(signinname.StateOK):          true,
+	} {
+		a := &askedState{state: state}
+		if got := (signinNamePublished{state: a, now: clock}).Published(); got != want {
+			t.Errorf("state %q: published %v, want %v", state, got, want)
+		}
+		if !slices.Equal(a.asked, []time.Time{at}) {
+			t.Errorf("state %q: asked at %v, want once at the clock's %v", state, a.asked, at)
+		}
+	}
+}

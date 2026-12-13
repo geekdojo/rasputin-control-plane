@@ -988,6 +988,7 @@ func (s *consoleStack) signInBrowser(ctx context.Context, pw secret.Value) strin
 	tb := newTab(t, s.browser(ctx), "https://"+consoleCID+".local")
 	tb.navigate("https://" + consoleCID + ".local/login")
 	tb.step(chromedp.WaitVisible(chromedp.CSS(`a[href="/api/auth/signin"]`)), "wait for the launcher's SIGN IN")
+	firstRunLogin(tb)
 	if got := tb.submit(chromedp.Click(chromedp.CSS(`a[href="/api/auth/signin"]`)), "press SIGN IN"); got != "login-login" {
 		t.Fatalf("SIGN IN led to %q", got)
 	}
@@ -1027,6 +1028,26 @@ func (s *consoleStack) signInBrowser(ctx context.Context, pw secret.Value) strin
 	}
 	t.Fatal("the browser holds no console session")
 	return ""
+}
+
+// firstRunLogin is TC-1023-22's /login at first run (F-1023-01): the stack
+// has no first administrator yet, so the launcher shows the first-run
+// sentence beside SIGN IN, CREATE THE FIRST ACCOUNT and RESTORE FROM BACKUP.
+func firstRunLogin(tb *tab) {
+	tb.t.Helper()
+	if text := evalT[string](tb, `document.body.innerText`); !strings.Contains(text, "The first account becomes the administrator.") {
+		tb.t.Errorf("/login at first run shows no first-run sentence: %q", text)
+	}
+	for href, label := range map[string]string{
+		"/api/auth/signin": "SIGN IN",
+		"/api/auth/signup": "CREATE THE FIRST ACCOUNT",
+		"/restore":         "RESTORE FROM BACKUP",
+	} {
+		got := evalT[[]string](tb, `Array.from(document.querySelectorAll('a[href="`+href+`"]')).map((a) => a.textContent.trim())`)
+		if len(got) != 1 || !strings.HasPrefix(got[0], label) {
+			tb.t.Errorf("/login at first run: links to %s read %q, want one %s", href, got, label)
+		}
+	}
 }
 
 // checkMe asserts /api/auth/me answers 200 with the fixture's subject and

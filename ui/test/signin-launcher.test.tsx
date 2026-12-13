@@ -97,6 +97,11 @@ describe('TC-989-31 the launcher', () => {
   test('the not-ready sentence and no SIGN IN while not ready', async () => {
     const r = await render(<SignInLauncher ready={false} firstRun={false} returned={null} />);
     cleanups.push(r.unmount);
+    // TC-1023-21: the not-ready sentence is the api's own (sites.go).
+    assert.equal(
+      NOT_READY_SENTENCE,
+      "Sign-in isn't available right now. Try again in a moment. If it stays like this, tell whoever runs this cluster.",
+    );
     assert.ok(r.container.textContent?.includes(NOT_READY_SENTENCE));
     assert.equal(r.container.querySelectorAll('a[href="/api/auth/signin"]').length, 0);
     assert.doesNotMatch(r.container.textContent ?? '', ENGINE_WORDS);
@@ -170,6 +175,31 @@ describe('TC-989-31 Settings', () => {
       assert.ok(!text.includes('ADD PASSKEY'));
       // TC-990-27: and no call reaches the retired register routes.
       assert.ok(!api.calls.some((c) => c.url.includes('/api/auth/register/')), 'Settings called register/*');
+    });
+  }
+});
+
+// TC-1023-21: the launcher's new props give the same links as the status
+// facts they stand for: a view of first-run, ready or not-ready matches
+// ready and firstRun alone.
+describe('TC-1023-21 the launcher with a view', () => {
+  const links = (c: Element) =>
+    Array.from(c.querySelectorAll('a'))
+      .map((a) => `${a.getAttribute('href')} ${(a.textContent ?? '').trim()}`)
+      .sort();
+  for (const [view, ready, firstRun] of [
+    ['first-run', true, true],
+    ['ready', true, false],
+    ['not-ready', false, true],
+    ['not-ready', false, false],
+  ] as const) {
+    test(`${view}${firstRun ? ' at first run' : ''}`, async () => {
+      const bare = await render(<SignInLauncher ready={ready} firstRun={firstRun} returned={null} />);
+      const want = links(bare.container);
+      await bare.unmount();
+      const r = await render(<SignInLauncher ready={ready} firstRun={firstRun} returned={null} view={view} onTryAgain={() => {}} />);
+      cleanups.push(r.unmount);
+      assert.deepEqual(links(r.container), want);
     });
   }
 });

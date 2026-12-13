@@ -1,10 +1,11 @@
 // Package setup hosts the first-run wizard's backend. The wizard is the
-// operator's "first hour" experience — passkey registration, naming the
-// installation, opt-in remote access, PKI trust verification.
+// operator's "first hour" experience — the administrator account, naming
+// the installation, the deployment mode, the console root password, PKI
+// trust verification.
 //
 // Design choice: **the wizard's step state is derived, not stored.** Each
 // step's "done" status is computed by looking at the relevant subsystem
-// (auth has users? mesh has enrolled this node? PKI has a trust root?).
+// (is first run over? is a console root password set? PKI has a trust root?).
 // This makes the wizard idempotent and re-runnable. The operator can
 // revisit /setup any time and see the current state.
 //

@@ -3,6 +3,8 @@
 // lists: GET /api/repair/ways without a session, GET /api/repair/state with
 // one. A repair session's cookie is HttpOnly; nothing here reads it.
 
+import type { LoginView } from './login';
+
 const BASE = process.env.NEXT_PUBLIC_API_BASE ?? '';
 
 /** The repair link's sentence on /login. */
@@ -13,7 +15,7 @@ export function whatHappensNext(signInAt: string): string {
   return `Once sign-in is running, sign in normally at ${signInAt}.`;
 }
 
-/** Whether host is an IPv4 or IPv6 address rather than a name. */
+/** Whether host is an IPv4 or IPv6 address rather than a name (the trust page's). */
 export function isIPLiteral(host: string): boolean {
   const h = host.replace(/^\[|\]$/g, '');
   if (h.includes(':')) return /^[0-9a-f:.]+(%.+)?$/i.test(h);
@@ -22,11 +24,12 @@ export function isIPLiteral(host: string): boolean {
 }
 
 /**
- * Whether /login offers the repair link: while sign-in isn't ready, or when
- * the console was reached by its address, where sign-in can't work.
+ * Whether /login offers the repair link: in the states where signing in
+ * can't work from here (lib/login.ts). The api decides wrong-host; the
+ * browser's own address is no input (geekdojo/geekdojo-brain#1023).
  */
-export function repairLinkShown(ready: boolean, hostname: string): boolean {
-  return !ready || isIPLiteral(hostname);
+export function repairLinkShown(view: LoginView): boolean {
+  return view === 'not-ready' || view === 'wrong-host' || view === 'name-down';
 }
 
 /** One way to make a repair code on this control plane. */
