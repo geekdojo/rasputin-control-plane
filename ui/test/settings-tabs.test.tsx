@@ -1,5 +1,5 @@
 // The DOM must exist before react-dom loads: keep this import first.
-import { button, click, json, render, settle, stubFetch, type, type Call, type Route } from './dom';
+import { button, click, json, render, settle, stubFetch, stubWebSocket, type, type Call, type Route } from './dom';
 import { ADMIN_CAPS } from './me-fixtures';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -13,6 +13,7 @@ import { act, type ComponentType, type ReactNode } from 'react';
 import { AppRouterContext, type AppRouterInstance } from 'next/dist/shared/lib/app-router-context.shared-runtime';
 import { PathnameContext, SearchParamsContext } from 'next/dist/shared/lib/hooks-client-context.shared-runtime';
 import AuthedLayout from '../app/(authed)/layout';
+import ProfilePage from '../app/(authed)/profile/page';
 import SettingsLayout from '../app/(authed)/settings/layout';
 import type { CurrentUser } from '../lib/auth';
 import { MeContext } from '../lib/me-context';
@@ -36,12 +37,16 @@ import type { Node } from '../lib/types';
 import { scanSource } from './console-scan';
 import { forbiddenList, UI_ROOT } from './forbidden-list';
 import { accountsRoute, apiState } from './accounts-harness';
+import { ME_PROFILE, profileRoute } from './profile-fixtures';
 
-// geekdojo/geekdojo-brain#1019 (Settings splits into PROFILE, CLUSTER and
-// NODE ACCESS) and geekdojo/geekdojo-brain#242 (a mode change updates the
-// side nav without a reload): TC-1019-01 to TC-1019-08 and TC-1019-12 to
-// TC-1019-17. Every render and click goes through test/dom.ts, which runs the
-// forbidden-words DOM scan (TC-1019-17).
+// geekdojo/geekdojo-brain#1019 (Settings splits into tabs: ACCOUNTS, added by
+// #1020, CLUSTER and NODE ACCESS) and geekdojo/geekdojo-brain#242 (a mode
+// change updates the side nav without a reload): TC-1019-01 to TC-1019-08 and
+// TC-1019-12 to TC-1019-17. Profile, with APPEARANCE and the pre-update
+// prompt, left Settings for /profile (geekdojo/geekdojo-brain#319), and bare
+// /settings replaces itself with /settings/cluster. Every render and click
+// goes through test/dom.ts, which runs the forbidden-words DOM scan
+// (TC-1019-17).
 
 const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => {
@@ -223,24 +228,30 @@ function isSentence(s: string): boolean {
 
 const writes = (calls: Call[], suffix: string) => calls.filter((c) => c.method !== 'GET' && c.url.endsWith(suffix));
 
-describe('TC-1019-01 every section is in its home, on the four tabs (ACCOUNTS added by #1020)', () => {
+describe('TC-1019-01 every section is in its home, on the three tabs (ACCOUNTS added by #1020)', () => {
   const homes: Record<string, string[]> = {
-    '/settings': ['appearance'],
     '/settings/accounts': ['people'],
     '/settings/cluster': ['name', 'deployment-mode', 'network-dns', 'metrics-and-logs'],
     '/settings/node-access': ['console-root-password', 'ssh-key', 'bmc'],
   };
 
   for (const [route, ids] of Object.entries(homes)) {
-    test(`${route} holds ${ids.join(', ')} and the strip reads PROFILE, ACCOUNTS, CLUSTER, NODE ACCESS`, async () => {
+    test(`${route} holds ${ids.join(', ')} and the strip reads ACCOUNTS, CLUSTER, NODE ACCESS`, async () => {
       const { r } = await mountTab(route);
       assert.deepEqual(anchorsIn(r.container), ids);
       const tabs = Array.from(r.container.querySelectorAll('nav[aria-label="Settings"] a')).map((a) =>
         (a.textContent ?? '').trim(),
       );
-      assert.deepEqual(tabs, ['PROFILE', 'ACCOUNTS', 'CLUSTER', 'NODE ACCESS']);
+      assert.deepEqual(tabs, ['ACCOUNTS', 'CLUSTER', 'NODE ACCESS']);
     });
   }
+
+  test('bare /settings holds no section and replaces itself with /settings/cluster', async () => {
+    const { r, navigated } = await mountTab('/settings');
+    assert.deepEqual(anchorsIn(r.container), []);
+    assert.ok(!r.container.querySelector('#appearance'), 'APPEARANCE is still on /settings');
+    assert.deepEqual(navigated, ['replace /settings/cluster']);
+  });
 
   test('no section appears on more than one tab', () => {
     const seen = Object.values(homes).flat();
@@ -249,21 +260,18 @@ describe('TC-1019-01 every section is in its home, on the four tabs (ACCOUNTS ad
   });
 });
 
-describe('TC-1019-02 PROFILE holds APPEARANCE and the pre-update prompt; no tab manages passkeys', () => {
-  test('a pre-update session sees the prompt and APPEARANCE', async () => {
-    const { r, text } = await mountTab(
-      '/settings',
-      api(({ url }) => (url.endsWith('/api/auth/me') ? json(200, { ...ME, preUpdate: { needsPassword: true } }) : undefined)),
-    );
-    assert.ok(text().includes(PRE_UPDATE_PROMPT));
-    assert.ok(r.container.querySelector('#appearance'));
-  });
-
-  test('an ordinary session sees APPEARANCE and no prompt', async () => {
-    const { r, text } = await mountTab('/settings');
-    assert.ok(!text().includes(PRE_UPDATE_PROMPT));
-    assert.ok(r.container.querySelector('#appearance'));
-  });
+describe('TC-1019-02 no Settings tab holds the pre-update prompt or manages passkeys (both are on /profile)', () => {
+  for (const route of Object.keys(PAGES)) {
+    test(`${route} shows no pre-update prompt, even to a pre-update session`, async () => {
+      // The signed-in layout reads this me, as a real session would.
+      const { text } = await mountTab(
+        route,
+        api(({ url }) => (url.endsWith('/api/auth/me') ? json(200, { ...ME, preUpdate: { needsPassword: true } }) : undefined)),
+        { authed: true },
+      );
+      assert.ok(!text().includes(PRE_UPDATE_PROMPT));
+    });
+  }
 
   for (const route of Object.keys(PAGES)) {
     test(`${route} has no passkey UI and calls no register route`, async () => {
@@ -303,6 +311,12 @@ describe('TC-1019-03 every Settings link resolves to a tab and an anchor that re
     const hrefs = SETTINGS_TABS.map((t) => t.href);
     for (const { file, href } of links) {
       const [p, anchor] = href.split('#');
+      // Bare /settings (the side nav's Settings link) is the entry point that
+      // replaces itself with /settings/cluster (TC-1019-01); it takes no anchor.
+      if (p === '/settings') {
+        assert.equal(anchor, undefined, `${file}: ${href} anchors into /settings, which holds no section`);
+        continue;
+      }
       assert.ok(hrefs.includes(p), `${file}: ${href} is not a Settings tab`);
       if (anchor) assert.ok(SETTINGS_SECTIONS[p].includes(anchor), `${file}: #${anchor} is not on ${p}`);
     }
@@ -333,7 +347,6 @@ describe('TC-1019-04 the tab list is the same in every build, and no tab is empt
     const dev = load('development');
     assert.equal(dev, load('production'));
     assert.deepEqual(JSON.parse(dev), [
-      { label: 'PROFILE', href: '/settings' },
       { label: 'ACCOUNTS', href: '/settings/accounts' },
       { label: 'CLUSTER', href: '/settings/cluster' },
       { label: 'NODE ACCESS', href: '/settings/node-access' },
@@ -489,7 +502,6 @@ describe('TC-1019-07 NAME renames the cluster in the top bar, through the shared
 describe('TC-1019-08 tab strips are labelled navigation and mark the current tab', () => {
   test('the Settings strip marks only the current tab', async () => {
     for (const [route, current] of [
-      ['/settings', 'PROFILE'],
       ['/settings/accounts', 'ACCOUNTS'],
       ['/settings/cluster', 'CLUSTER'],
       ['/settings/node-access', 'NODE ACCESS'],
@@ -887,9 +899,17 @@ describe('TC-1019-16 the copy', () => {
     }
   });
 
-  test('APPEARANCE says Rasputin, and that sign-in pages always use Mission Control', async () => {
-    const { r } = await mountTab('/settings');
-    const text = sectionText(r.container, 'appearance');
+  test('APPEARANCE, on /profile, says Rasputin, and that sign-in pages always use Mission Control', async () => {
+    const ws = stubWebSocket();
+    cleanups.push(ws.restore);
+    const { r } = await mountAt(
+      '/profile',
+      profileRoute(),
+      <MeContext.Provider value={ME_PROFILE}>
+        <ProfilePage />
+      </MeContext.Provider>,
+    );
+    const text = r.container.querySelector('#appearance')?.closest('section')?.textContent ?? '';
     assert.ok(text.includes('Choose how Rasputin looks.'), text);
     assert.ok(text.includes('Sign-in pages always use Mission Control.'), text);
     assert.ok(!text.includes('the control plane'));
