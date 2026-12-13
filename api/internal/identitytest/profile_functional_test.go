@@ -138,11 +138,13 @@ func (r *methodsRig) profilePasskey(t *testing.T) *profilePasskey {
 // browser holding no credential, adds a passkey through Profile's launcher
 // (PrepareMethod passkey) with Chromium's virtual authenticator. The
 // realm's account count is unchanged; Profile's credential list holds the
-// passkey with where "home" and no usedAt, read from the registration's
-// UPDATE_CREDENTIAL event by its public_key_credential_id matched to the
-// stored credentialData's credentialId; after a one-tap passkey sign-in at
-// the console the passkey's usedAt is set, read from the LOGIN event's
-// public_key_credential_id.
+// passkey with where "home", read from the registration's UPDATE_CREDENTIAL
+// event by its public_key_credential_id matched to the stored
+// credentialData's credentialId; after a one-tap passkey sign-in at the
+// console the passkey's usedAt is set, and newer than before it, read from
+// that LOGIN event's public_key_credential_id. (The registration's own
+// LOGIN, which ends the sign-in the passkey was added in, carries the new
+// passkey's id too, so usedAt may already be set before the one-tap.)
 func (c *profilePasskey) tc22(t *testing.T) {
 	r := c.r
 	c.name = "tc319-22"
@@ -170,9 +172,10 @@ func (c *profilePasskey) tc22(t *testing.T) {
 		t.Fatal(err)
 	}
 	pk := passkeyOf(t, creds)
-	if pk.Where != "home" || pk.UsedAt != nil {
-		t.Errorf("the new passkey: where %q, usedAt %v; want home and never used", pk.Where, pk.UsedAt)
+	if pk.Where != "home" {
+		t.Errorf("K-EVENTS-CREDENTIAL-ID: the new passkey: where %q, want home", pk.Where)
 	}
+	usedBefore := pk.UsedAt
 
 	signedOut(t, tb)
 	if id := openForPasskey(t, tb, a, consoleSignin()); id != "login-login" {
@@ -189,6 +192,8 @@ func (c *profilePasskey) tc22(t *testing.T) {
 	}
 	if pk := passkeyOf(t, creds); pk.UsedAt == nil {
 		t.Error("K-EVENTS-CREDENTIAL-ID: after a passkey sign-in the passkey's usedAt is still unset")
+	} else if usedBefore != nil && *pk.UsedAt <= *usedBefore {
+		t.Errorf("K-EVENTS-CREDENTIAL-ID: after a passkey sign-in usedAt is %d, not newer than %d before it", *pk.UsedAt, *usedBefore)
 	}
 }
 
