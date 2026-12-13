@@ -41,7 +41,7 @@ func TestChanges_OwnAccountAndReturn(t *testing.T) {
 	}
 	p := auth.Principal{Sub: "A", Session: auth.SessionRef{SID: "sid1"}}
 	ans, err := c.RemoveCredential(t.Context(), p, "mine", "tok")
-	if err != nil || ans.Fresh == nil || ans.Fresh.Return != auth.ProfilePath {
+	if err != nil || ans.Fresh == nil || ans.Fresh.Return != auth.ConsoleProfilePath {
 		t.Fatalf("RemoveCredential = %+v, %v; want a fresh sign-in returning to Profile", ans, err)
 	}
 	var s map[string]any

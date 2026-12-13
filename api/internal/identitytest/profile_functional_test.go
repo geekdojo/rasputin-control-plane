@@ -263,8 +263,8 @@ func (r *accountsRig) tc319Remove(t *testing.T) {
 	if err != nil || ans.Fresh == nil {
 		t.Fatalf("the confirmed request: %+v, %v; want a fresh sign-in", ans, err)
 	}
-	if ans.Fresh.Return != auth.ProfilePath {
-		t.Errorf("the fresh sign-in returns to %q, want %q", ans.Fresh.Return, auth.ProfilePath)
+	if ans.Fresh.Return != auth.ConsoleProfilePath {
+		t.Errorf("the fresh sign-in returns to %q, want %q", ans.Fresh.Return, auth.ConsoleProfilePath)
 	}
 	req := httptest.NewRequest(http.MethodDelete, "https://"+ConsoleHost+"/api/me/credentials/"+app, nil)
 	req = req.WithContext(auth.WithPrincipal(req.Context(), p))
@@ -309,8 +309,8 @@ func (r *accountsRig) tc319Remove(t *testing.T) {
 	}
 	r.settle(t)
 	a = g.submit(a, "kc-otp-login-form", map[string]string{"otp": r.otpCode(t, otp)})
-	if a.at == nil || a.at.Path != auth.ProfilePath {
-		t.Fatalf("the fresh sign-in ended at %v, want %s", a.at, auth.ProfilePath)
+	if a.at == nil || a.at.Path != auth.ConsoleProfilePath {
+		t.Fatalf("the fresh sign-in ended at %v, want %s", a.at, auth.ConsoleProfilePath)
 	}
 	r.runner.Wait()
 	js := r.removeJobs(t, id)

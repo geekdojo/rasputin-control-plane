@@ -72,7 +72,13 @@ func (s *Server) handleMeWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer cancel()
-	serveSignals(w, r, s.wsAcceptOptions(), signals, meChangedFrame)
+	accept := s.wsAcceptOptions()
+	if p.Session.Kind.Account() {
+		// An account session's socket is the app door's
+		// (geekdojo/geekdojo-brain#319): its origin alone.
+		accept = &websocket.AcceptOptions{OriginPatterns: s.auth.AccountOrigins().WebSocketOriginPatterns()}
+	}
+	serveSignals(w, r, accept, signals, meChangedFrame)
 }
 
 // serveSignals is serveWS writing frame once per signal: a signal that

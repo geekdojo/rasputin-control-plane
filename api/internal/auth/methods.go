@@ -31,9 +31,22 @@ const (
 	MethodRecoveryCodes    Method = "recovery_codes"
 )
 
-// ProfilePath is where a person's own change from Profile lands after its
-// fresh sign-in (geekdojo/geekdojo-brain#319): the console's Profile page.
-const ProfilePath = "/profile"
+// Where a person manages their own account (geekdojo/geekdojo-brain#319):
+// the console's Profile page, and "Your account" at the app door.
+const (
+	ConsoleProfilePath = "/profile"
+	AccountPath        = "/account"
+)
+
+// ProfilePath is where a person's own change lands after its fresh sign-in:
+// the page of the session's kind it was started from, Profile for a
+// console session and "Your account" for an account session.
+func ProfilePath(k SessionKind) string {
+	if k.Account() {
+		return AccountPath
+	}
+	return ConsoleProfilePath
+}
 
 // methodSpec is a method's action kind (the fresh sign-in's
 // ?action=<kind>) and the Keycloak required action it runs.
@@ -87,15 +100,6 @@ func ParseMethod(s string) (Method, error) {
 type ClockFact interface {
 	Synced(ctx context.Context) bool
 }
-
-// Where a sign-in method's return lands: Profile, where the person started
-// it (geekdojo/geekdojo-brain#319, TC-319-36), with the launcher's sentence
-// key for a cancelled or failed one. Profile shows the same sentences.
-const (
-	methodDone            = ProfilePath
-	signinMethodCancelled = ProfilePath + "?signin=method-cancelled"
-	methodFailed          = ProfilePath + "?signin=action-failed"
-)
 
 // PrepareMethod holds the fresh sign-in that adds m to the account r is
 // signed in as, under the browser's pending cookie (replacing any record
@@ -165,7 +169,7 @@ func (s *SignIn) takeCodesBack(ctx context.Context, sub string) {
 }
 
 // Issued answers the doors whether this sign-in issued the kc_action in a:
-// only for rasputin-console, only under the state of a begun, unexpired
+// only for its own client (rasputin-console or rasputin-account), only under the state of a begun, unexpired
 // sign-in that carries exactly that action, and only once. CONFIGURE_TOTP
 // is forwarded only while the clock fact holds, read afresh. Anything else
 // is false. It never returns an error.
@@ -190,13 +194,14 @@ func (s *SignIn) Issued(ctx context.Context, a policy.ActionRequest) (bool, erro
 // (geekdojo/geekdojo-brain#1167). A cancelled or failed one takes back the
 // recovery-codes action PrepareMethod added.
 func (s *SignIn) methodReturn(ctx context.Context, rec *pendingSignin, p Principal, q map[string][]string) CallbackResult {
-	outcome, level, loc := "error", slog.LevelWarn, methodFailed
+	land := s.d.Landing
+	outcome, level, loc := "error", slog.LevelWarn, land.Failed
 	if st := q["kc_action_status"]; len(st) == 1 {
 		switch st[0] {
 		case "success":
-			outcome, level, loc = "success", slog.LevelInfo, methodDone
+			outcome, level, loc = "success", slog.LevelInfo, land.MethodDone
 		case "cancelled":
-			outcome, level, loc = "cancelled", slog.LevelInfo, signinMethodCancelled
+			outcome, level, loc = "cancelled", slog.LevelInfo, land.Cancelled
 		}
 	}
 	attrs := []slog.Attr{slog.String("event", "signin.method_returned"), slog.String("method", string(rec.action.method)),
@@ -218,7 +223,43 @@ func (s *SignIn) methodReturn(ctx context.Context, rec *pendingSignin, p Princip
 	if err != nil {
 		s.log.LogAttrs(ctx, slog.LevelError, "Require a second step could not be turned on after its setup.",
 			slog.String("event", "require_mfa.enable_failed"), slog.String("sub", p.Sub), slog.String("kind", kindOf(err)))
-		return CallbackResult{Status: http.StatusSeeOther, Location: methodFailed}
+		return CallbackResult{Status: http.StatusSeeOther, Location: land.Failed}
 	}
 	return CallbackResult{Status: http.StatusSeeOther, Location: next}
+}
+
+// IssuedSet is the doors' issued-action set over every sign-in the api runs
+// (geekdojo/geekdojo-brain#319): a kc_action is asked of the sign-in whose
+// client the authorization request names, and of no other, so the console's
+// actions are honoured only for rasputin-console and the account's only for
+// rasputin-account.
+type IssuedSet struct{ byClient map[string]*SignIn }
+
+// NewIssuedSet is the set over sis. It refuses none, a nil one, or two for
+// one client.
+func NewIssuedSet(sis ...*SignIn) (*IssuedSet, error) {
+	if len(sis) == 0 {
+		return nil, errors.New("auth: NewIssuedSet: no sign-in")
+	}
+	by := make(map[string]*SignIn, len(sis))
+	for _, si := range sis {
+		if si == nil {
+			return nil, errNilDep("NewIssuedSet")
+		}
+		if _, dup := by[si.d.ClientID]; dup {
+			return nil, errors.New("auth: NewIssuedSet: two sign-ins for " + si.d.ClientID)
+		}
+		by[si.d.ClientID] = si
+	}
+	return &IssuedSet{byClient: by}, nil
+}
+
+// Issued is Issued on the sign-in of a's client; false for any other
+// client. It never returns an error.
+func (i *IssuedSet) Issued(ctx context.Context, a policy.ActionRequest) (bool, error) {
+	si, ok := i.byClient[a.Client]
+	if !ok {
+		return false, nil
+	}
+	return si.Issued(ctx, a)
 }

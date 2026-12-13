@@ -196,6 +196,31 @@ type fixture struct {
 	policySvc *policy.Service
 	breach    *fakeBreach
 	reset     *fakeResetDone
+	// account is the api's account mux (geekdojo/geekdojo-brain#319): it
+	// records each request the app door hands it.
+	account *fakeAccount
+}
+
+// fakeAccount is the account mux: it records each request's method, path
+// and cookies, and answers 299 so a test can tell it answered.
+type fakeAccount struct {
+	mu   sync.Mutex
+	reqs []*http.Request
+}
+
+const accountAnswered = 299
+
+func (a *fakeAccount) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	a.mu.Lock()
+	a.reqs = append(a.reqs, r)
+	a.mu.Unlock()
+	w.WriteHeader(accountAnswered)
+}
+
+func (a *fakeAccount) count() int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return len(a.reqs)
 }
 
 // fakeResetDone is the app door's reset return: it records each query it
@@ -256,7 +281,7 @@ func newFixture(t *testing.T) *fixture {
 			Tailnet:     []netip.Prefix{netip.MustParsePrefix("100.64.0.0/10"), netip.MustParsePrefix("fd7a:115c:a1e0::/48")},
 			Nodes:       []netip.Addr{netip.MustParseAddr("192.0.2.50")},
 		}},
-		waiting: &fakeWaiting{}, dirty: &countDirty{}, name: "Hoodoo Home", breach: &fakeBreach{}, reset: &fakeResetDone{},
+		waiting: &fakeWaiting{}, dirty: &countDirty{}, name: "Hoodoo Home", breach: &fakeBreach{}, reset: &fakeResetDone{}, account: &fakeAccount{},
 	}
 	f.th, err = policy.NewThrottle(policy.ThrottleDeps{Table: table, Now: func() time.Time { return f.now }})
 	if err != nil {
@@ -330,6 +355,7 @@ func (f *fixture) shared(t *testing.T) Shared {
 		IDs:         func() string { return "corr-" + strconv.FormatInt(f.ids.Add(1), 10) },
 		Breach:      f.breach,
 		ResetDone:   f.reset,
+		Account:     f.account,
 		Log:         log,
 	}
 }

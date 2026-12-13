@@ -157,6 +157,8 @@ func TestDoor_InboundCookies(t *testing.T) {
 	for _, n := range renamedCookies {
 		jar = append(jar, hostPrefix+n+"=host")
 	}
+	// TC-319-40: the account cookies are the api's own and never forwarded.
+	jar = append(jar, "__Host-rasputin-account=a", "__Host-rasputin-account-pending=p")
 	jar = append(jar, "rasputin-session=s", "__Host-rasputin-session=s", "__Secure-rasputin-x=s", "rasputin-repair=r",
 		"unknown=u", "KC_RESTART=second")
 	hdr := http.Header{"Cookie": {strings.Join(jar, "; ")}}

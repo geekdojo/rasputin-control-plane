@@ -21,6 +21,9 @@ type authFixture struct {
 	svc      *Service
 	clock    *testClock
 	sessions *ConsoleSessions
+	// accounts is the app door's account sessions, over the same database
+	// and clock (geekdojo/geekdojo-brain#319).
+	accounts *AccountSessions
 	// admins is the first account's row, over the same database and clock
 	// (geekdojo/geekdojo-brain#1167).
 	admins *FirstAdmins
@@ -44,16 +47,21 @@ func newAuthFixture(t *testing.T) *authFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
+	accounts, err := NewAccountSessions(store, clock.Now, rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
 	svc, err := NewService(store, Config{
 		RPDisplayName: "Rasputin Test",
 		RPID:          "localhost",
 		RPOrigins:     []string{"http://localhost:3000"},
 		Sessions:      sessions,
+		Accounts:      accounts,
 	})
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}
-	return &authFixture{ctx: ctx, dir: dir, store: store, svc: svc, clock: clock, sessions: sessions, admins: admins}
+	return &authFixture{ctx: ctx, dir: dir, store: store, svc: svc, clock: clock, sessions: sessions, accounts: accounts, admins: admins}
 }
 
 // mintUser creates and persists a User with a synthetic 16-byte id. Returns

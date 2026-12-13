@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/api/door"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/api/door/policy"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/auth"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/obs"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/storage"
@@ -238,7 +239,7 @@ func doorOpenRoutes(t *testing.T) (all map[string]string, doorPatterns map[strin
 func TestDoorRoutesAnswerAtTheirOwnDoor(t *testing.T) {
 	console, notFound := consoleWithUI(t)
 	r := newSitesRig(t, sitesOpts{console: console})
-	probed := 0
+	probed, atConsole := 0, 0
 	for _, d := range []struct {
 		kind, other door.Kind
 		host        string
@@ -249,6 +250,17 @@ func TestDoorRoutesAnswerAtTheirOwnDoor(t *testing.T) {
 			probed++
 			path := concretePath(rt.Pattern)
 			consoleBefore, upBefore := r.console.n.Load(), r.up.n.Load()
+			if rt.Kind == policy.RouteAccount {
+				// "Your account" (geekdojo/geekdojo-brain#319): the account
+				// mux answers, never the console or the identity service;
+				// the console serves its own routes at the same paths.
+				accountBefore := r.account.n.Load()
+				if a := r.do(d.host, d.host, rt.Methods[0], path, nil); a.status != accountAnswered || r.account.n.Load() != accountBefore+1 ||
+					r.console.n.Load() != consoleBefore || r.up.n.Load() != upBefore {
+					t.Errorf("%s %s at %s: %d, want the account mux's answer", rt.Methods[0], path, d.host, a.status)
+				}
+				continue
+			}
 			a := r.do(d.host, d.host, rt.Methods[0], path, nil)
 			relayed := r.up.n.Load() == upBefore+1
 			if a.status == http.StatusUnauthorized || a.status == http.StatusServiceUnavailable || r.console.n.Load() != consoleBefore ||
@@ -256,6 +268,7 @@ func TestDoorRoutesAnswerAtTheirOwnDoor(t *testing.T) {
 				t.Errorf("%s %s at %s: %d %q (relayed %v), want the door's answer", rt.Methods[0], path, d.host, a.status, a.pageID(), relayed)
 			}
 			a = r.do(sitesConsole, sitesConsole, http.MethodGet, path, nil)
+			atConsole++
 			if _, also := openRoutes["GET "+rt.Pattern]; also {
 				// The console serves the same path for its own door: the home
 				// reset client's return (geekdojo/geekdojo-brain#992).
@@ -281,8 +294,8 @@ func TestDoorRoutesAnswerAtTheirOwnDoor(t *testing.T) {
 	if want := len(door.Routes(door.Home)) + len(door.Routes(door.App)); probed != want || probed < 15 {
 		t.Fatalf("probed %d door patterns, want %d", probed, want)
 	}
-	if n := r.console.n.Load(); n != int64(probed) {
-		t.Errorf("the console saw %d requests, want only the %d at its own name", n, probed)
+	if n := r.console.n.Load(); n != int64(atConsole) {
+		t.Errorf("the console saw %d requests, want only the %d at its own name", n, atConsole)
 	}
 }
 

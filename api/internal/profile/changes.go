@@ -99,11 +99,12 @@ func (c *Changes) owns(ctx context.Context, p auth.Principal, id string) error {
 }
 
 // request decides in for p, from p's own identity session, and sends a
-// fresh sign-in it answers back to Profile.
+// fresh sign-in it answers back to the page of p's session's kind: Profile,
+// or "Your account" at the app door.
 func (c *Changes) request(ctx context.Context, p auth.Principal, in accounts.RequestInput) (accounts.Answer, error) {
 	ans, err := c.d.Requests.Request(ctx, p.Submitter(), p.Session.SID, in)
 	if err == nil && ans.Fresh != nil {
-		ans.Fresh.Return = auth.ProfilePath
+		ans.Fresh.Return = auth.ProfilePath(p.Session.Kind)
 	}
 	return ans, err
 }

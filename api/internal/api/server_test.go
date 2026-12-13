@@ -80,6 +80,7 @@ type apiFixture struct {
 	authSvc         *auth.Service
 	authStore       *auth.Store
 	sessions        *auth.ConsoleSessions
+	accounts        *auth.AccountSessions
 	jobsStore       *jobs.Store
 	runner          *jobs.Runner
 	inv             *inventory.Store
@@ -279,10 +280,15 @@ func newAPIFixtureMe(t *testing.T, meEvents *auth.MeEvents) *apiFixture {
 	if err != nil {
 		t.Fatalf("console sessions: %v", err)
 	}
+	accountSessions, err := auth.NewAccountSessions(authStore, time.Now, rand.Reader)
+	if err != nil {
+		t.Fatalf("account sessions: %v", err)
+	}
 	authSvc, err := auth.NewService(authStore, auth.Config{
 		RPDisplayName: "Test", RPID: "localhost",
 		RPOrigins: []string{"http://localhost:3000"},
 		Sessions:  consoleSessions,
+		Accounts:  accountSessions,
 		MeEvents:  meEvents,
 	})
 	if err != nil {
@@ -377,6 +383,7 @@ func newAPIFixtureMe(t *testing.T, meEvents *auth.MeEvents) *apiFixture {
 	f.handler = srv.Handler()
 	f.authSvc = authSvc
 	f.sessions = consoleSessions
+	f.accounts = accountSessions
 	f.runner = runner
 	f.verifier = verifier
 	f.bundleDir = bundleDir

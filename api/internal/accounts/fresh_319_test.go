@@ -30,9 +30,9 @@ func TestFreshAction_TC319_36_Return(t *testing.T) {
 	}
 	p := auth.Principal{Sub: "self"}
 	change := FreshChange{Kind: KindRemoveCredential, Spec: CredentialSpec{AccountID: "self", CredentialID: "c1"}}
-	if next, err := action.Run(t.Context(), p, &FreshPayload{Changes: []FreshChange{change}, Return: auth.ProfilePath}); err != nil ||
-		next != auth.ProfilePath {
-		t.Errorf("with Return: %q, %v; want %s", next, err, auth.ProfilePath)
+	if next, err := action.Run(t.Context(), p, &FreshPayload{Changes: []FreshChange{change}, Return: auth.ConsoleProfilePath}); err != nil ||
+		next != auth.ConsoleProfilePath {
+		t.Errorf("with Return: %q, %v; want %s", next, err, auth.ConsoleProfilePath)
 	}
 	if next, err := action.Run(t.Context(), p, &FreshPayload{Changes: []FreshChange{change}}); err != nil || next != "/tasks?id=job-9" {
 		t.Errorf("without Return: %q, %v; want /tasks?id=job-9", next, err)

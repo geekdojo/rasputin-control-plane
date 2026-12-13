@@ -267,7 +267,7 @@ func TestStartMethod_TC1150_04(t *testing.T) {
 		_, pending, _ := r.prepareMethod(rigSub, MethodPasskey)
 		w := recorder()
 		r.si.StartAction(w, methodRequest(bobSub, "/api/auth/signin?action=add_passkey", pending), "add_passkey")
-		if w.Code != http.StatusSeeOther || w.Header().Get("Location") != signinActionFailed {
+		if w.Code != http.StatusSeeOther || w.Header().Get("Location") != ConsoleLanding().key(keyActionFailed) {
 			t.Errorf("%d %s", w.Code, w.Header().Get("Location"))
 		}
 		if r.record(pending) != nil {

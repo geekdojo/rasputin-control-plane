@@ -91,11 +91,21 @@ type countingAccess struct {
 	level string
 	err   error
 	calls atomic.Int32
+	// roles are the account's console roles, which an account session's
+	// me shows for display (geekdojo/geekdojo-brain#319, TC-319-47);
+	// roleCalls counts their reads.
+	roles     []string
+	roleCalls atomic.Int32
 }
 
 func (a *countingAccess) Access(context.Context, string) (string, error) {
 	a.calls.Add(1)
 	return a.level, a.err
+}
+
+func (a *countingAccess) ConsoleRoles(context.Context, string) ([]string, error) {
+	a.roleCalls.Add(1)
+	return a.roles, a.err
 }
 
 // switchReady is the identity readiness fact a test turns on and off.
@@ -121,7 +131,7 @@ func TestMe_TC319_19_AppAccess(t *testing.T) {
 	}
 	reader, ready := &countingAccess{}, &switchReady{}
 	log, rec := logkittest.New()
-	if err := r.f.svc.SetAccess(reader, ready, log); err != nil {
+	if err := r.f.svc.SetAccess(reader, reader, ready, log); err != nil {
 		t.Fatal(err)
 	}
 	for _, level := range []string{AppAccessNone, AppAccessUser, AppAccessAdmin} {
@@ -170,7 +180,7 @@ func TestMe_TC319_19_AppAccess(t *testing.T) {
 	if reader.calls.Load() != before {
 		t.Error("the reader was called while the identity is not ready")
 	}
-	if err := r.f.svc.SetAccess(nil, ready, log); err == nil {
+	if err := r.f.svc.SetAccess(nil, reader, ready, log); err == nil {
 		t.Error("SetAccess accepted a nil reader")
 	}
 }

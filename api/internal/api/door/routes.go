@@ -45,6 +45,9 @@ var (
 	get      = []string{"GET"}
 	post     = []string{"POST"}
 	getPost  = []string{"GET", "POST"}
+	getPatch = []string{"GET", "PATCH"}
+	patchDel = []string{"PATCH", "DELETE"}
+	put      = []string{"PUT"}
 )
 
 // oidc is a path under the realm's openid-connect protocol.
@@ -75,6 +78,25 @@ var routes = []Route{
 	{"/resources/{v}/common/keycloak/{file...}", get, both, policy.RouteTheme, "the shared theme files the login theme build lists, at the resource version learned from the running service only"},
 	{signinPrefix + "{file...}", get, both, policy.RouteSignin, "the door's own page styles and images, served from memory and never forwarded"},
 	{"/api/auth/reset-done", get, appOnly, policy.RouteResetDone, "the app door's reset client returns here; it ends the person's sessions and mints none"},
+	// "Your account" (geekdojo/geekdojo-brain#319): served by the api's
+	// account mux (Config.Account), which is the list's other half
+	// (api.accountRoutes). Every route but the sign-in's own and the page's
+	// answers 401 without an account session; the mux's own gate decides.
+	{"/api/auth/status", get, appOnly, policy.RouteAccount, "the account sign-in's state; it reads the account session, if any, and grants nothing"},
+	{"/api/auth/me", get, appOnly, policy.RouteAccount, "the signed-in account, 401 without an account session"},
+	{"/api/auth/logout", post, appOnly, policy.RouteAccount, "ends the account session the request carries"},
+	{"/api/auth/signin", get, appOnly, policy.RouteAccount, "starts the account sign-in at this door, which is how a session is made"},
+	{"/api/auth/callback", get, appOnly, policy.RouteAccount, "the account sign-in's return, checked by its state, PKCE and ID token"},
+	{"/api/me", getPatch, appOnly, policy.RouteAccount, "the caller's own account, behind the account session"},
+	{"/api/me/credentials", get, appOnly, policy.RouteAccount, "the caller's own sign-in methods, behind the account session"},
+	{"/api/me/credentials/{id}", patchDel, appOnly, policy.RouteAccount, "renames or removes the caller's own sign-in method, behind the account session"},
+	{"/api/me/require-mfa", put, appOnly, policy.RouteAccount, "the caller's own require-a-second-step setting, behind the account session"},
+	{"/api/me/sessions/end-others", post, appOnly, policy.RouteAccount, "signs the caller out everywhere else, behind the account session"},
+	{"/api/me/sign-in-methods", post, appOnly, policy.RouteAccount, "adds a sign-in method to the caller's own account, behind the account session"},
+	{"/ws/me", get, appOnly, policy.RouteAccount, "tells an open Your account page to read again, behind the account session"},
+	{"/account", get, appOnly, policy.RouteAccount, "the Your account page, which holds no data until its reads are signed in"},
+	{"/_next/{file...}", get, appOnly, policy.RouteAccount, "the Your account page's own script and style files, which hold no data"},
+	{"/{$}", get, appOnly, policy.RouteAccount, "sends the browser to Your account"},
 }
 
 // Routes are the routes door serves.

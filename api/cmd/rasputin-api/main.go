@@ -956,9 +956,16 @@ func main() {
 	if err != nil {
 		log.Fatalf("rasputin-api: first account: %v", err)
 	}
-	// /ws/me's hub and the console store that signals it (#1022): the
-	// role-change sink and the accounts revoker take that store.
-	me, err := wireMe(consoleSessions)
+	// The app door's account sessions (geekdojo/geekdojo-brain#319): "Your
+	// account", in the same database.
+	accountSessions, err := auth.NewAccountSessions(authStore, time.Now, cryptorand.Reader)
+	if err != nil {
+		log.Fatalf("rasputin-api: account sessions: %v", err)
+	}
+	// /ws/me's hub and the store over both session stores that signals it
+	// (#1022, #319): the role-change sink, the reset returns, the accounts
+	// revoker and Profile take that store.
+	me, err := wireMe(consoleSessions, accountSessions)
 	if err != nil {
 		log.Fatalf("rasputin-api: %v", err)
 	}
@@ -967,6 +974,7 @@ func main() {
 		RPID:          rpIDFromEnv(),
 		RPOrigins:     consoleRPOrigins(ctx, logger, doorTable, doorsOn), // never a sign-in door's origin (#986)
 		Sessions:      consoleSessions,
+		Accounts:      accountSessions,
 		MeEvents:      me.hub,
 	}
 	// Say what this node believes its identity IS, on startup, verbatim.
@@ -1425,6 +1433,18 @@ func main() {
 		os.Exit(1)
 	}
 	consoleSI.install(authSvc)
+	// "Your account"'s sign-in at the app door, under the same conditions
+	// (#319).
+	accountSI, err := accountSignInWiring(ctx, accountSignInDeps{mode: identityW.mode, doorsOn: doorsOn, table: doorTable,
+		client: identityW.client, session: identityW.session, ready: consoleReady, sessions: accountSessions,
+		actions: acct.actions(), accounts: acct.signIn, clock: clockFact, now: time.Now, log: logger})
+	if err == nil {
+		err = installAccountSignIn(authSvc, accountSI)
+	}
+	if err != nil {
+		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: account sign-in", "err", err.Error())
+		os.Exit(1)
+	}
 	// identity.recover_admin's trigger (#1127): due only once the restored
 	// alert's holder is set below, and then on its fact.
 	adminEntry, adminTrigger, err := identityAdminTrigger(identityW.mode, identityState.monitor, identityW.session, jobStore,
@@ -2021,7 +2041,7 @@ func main() {
 			HomeHost: doorTable.Home.Host, AppHost: doorTable.App.Host, Apps: accounts.NoAppSignIns{}})
 	}
 	// Profile's reads and changes, and me's appAccess (#319), under keycloak only.
-	profileD := profileDeps{idw: identityW, acct: acct, table: doorTable, tableErr: doorErr, sessions: consoleSessions,
+	profileD := profileDeps{idw: identityW, acct: acct, table: doorTable, tableErr: doorErr, doorsOn: doorsOn, sessions: me.console,
 		clock: clockFact, log: logger}
 	if identityState.monitor != nil {
 		profileD.ready = identityState.monitor
@@ -2385,7 +2405,8 @@ func main() {
 			installName:   func(ctx context.Context) (string, error) { return setupStore.Get(ctx, setup.KeyInstallName) },
 			dirty:         identityW.dirty, now: time.Now, ids: cryptorand.Text, log: logger, removed: acct.removed,
 			network: doorNet, waiting: acct.doorWaiting(), emails: acct.doorEmails(),
-			resetDone: consoleSI.appResetDone(), actions: consoleSI.doorActions(),
+			resetDone: consoleSI.appResetDone(), actions: consoleSI.doorActions(accountSI),
+			account: accountHandler(ctx, srv, accountSI, logger),
 		})
 		if doorM != nil {
 			doorM.setDoors(homeDoor, appDoorH, identityState.events.doorThrottle())

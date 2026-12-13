@@ -8,12 +8,32 @@ import (
 	"github.com/geekdojo/rasputin-control-plane/api/internal/authz"
 )
 
-// SessionRef names the console session a request was authenticated by: the
+// SessionKind is which door's session a request carried
+// (geekdojo/geekdojo-brain#319): a console session from the home door, or
+// an account session from the app door ("Your account").
+type SessionKind string
+
+// The two kinds of session.
+const (
+	// SessionConsole is a console session (ConsoleSessions), and a
+	// pre-update one.
+	SessionConsole SessionKind = "console"
+	// SessionAccount is an app-door account session (AccountSessions): it
+	// carries no roles, so it holds self only.
+	SessionAccount SessionKind = "account"
+)
+
+// Account reports whether k is an account session. Any other kind,
+// including none, is the console's.
+func (k SessionKind) Account() bool { return k == SessionAccount }
+
+// SessionRef names the session a request was authenticated by: its kind, the
 // identity service's session id it was signed in under, and when it began.
 // A pre-update session (preupdate.go, geekdojo/geekdojo-brain#1005) has no
 // SID: PreUpdate marks it, and NeedsPassword says its moved account has not
 // set its first password yet.
 type SessionRef struct {
+	Kind          SessionKind
 	SID           string
 	CreatedAt     time.Time
 	PreUpdate     bool

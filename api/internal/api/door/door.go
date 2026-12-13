@@ -104,7 +104,10 @@ type Config struct {
 	Breach Breach
 	// ResetDone answers the app door's reset return (RouteResetDone).
 	ResetDone ResetDone
-	Log       *slog.Logger
+	// Account is the api's account mux, which serves "Your account" at the
+	// app door (RouteAccount, geekdojo/geekdojo-brain#319).
+	Account http.Handler
+	Log     *slog.Logger
 }
 
 // Handler is one door.
@@ -155,6 +158,8 @@ func New(cfg Config) (*Handler, error) {
 		missing = "Breach"
 	case cfg.ResetDone == nil:
 		missing = "ResetDone"
+	case cfg.Account == nil:
+		missing = "Account"
 	case cfg.Log == nil:
 		missing = "Log"
 	}
@@ -206,6 +211,7 @@ type Shared struct {
 	IDs           func() string
 	Breach        Breach
 	ResetDone     ResetDone
+	Account       http.Handler
 	Log           *slog.Logger
 }
 
@@ -214,7 +220,7 @@ func Build(table doors.Table, s Shared) (home, app *Handler, err error) {
 	cfg := func(d doors.Door, k Kind) Config {
 		return Config{Door: d, Kind: k, ConsoleOrigin: s.ConsoleOrigin, Policy: s.Policy, Throttle: s.Throttle,
 			Transport: s.Transport, Upstream: s.Upstream, Theme: s.Theme, Assets: s.Assets, Version: s.Version,
-			InstallName: s.InstallName, Dirty: s.Dirty, IDs: s.IDs, Breach: s.Breach, ResetDone: s.ResetDone, Log: s.Log}
+			InstallName: s.InstallName, Dirty: s.Dirty, IDs: s.IDs, Breach: s.Breach, ResetDone: s.ResetDone, Account: s.Account, Log: s.Log}
 	}
 	if home, err = New(cfg(table.Home, Home)); err != nil {
 		return nil, nil, err
@@ -351,6 +357,11 @@ func (h *Handler) route(rt Route) http.HandlerFunc {
 		case policy.RouteResetDone:
 			_, sentence := h.cfg.ResetDone.Finish(r.Context(), r.URL.Query())
 			h.InfoPage(w, "Password reset", sentence, st.id)
+			return
+		case policy.RouteAccount:
+			// The api's account mux decides, with the request unchanged: its
+			// own session gate, origin allowlist and headers.
+			h.cfg.Account.ServeHTTP(w, r)
 			return
 		case policy.RouteTheme:
 			common := strings.Contains(rt.Pattern, "/common/keycloak/")

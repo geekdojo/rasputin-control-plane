@@ -3,7 +3,6 @@ package auth
 import (
 	"context"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -33,7 +32,7 @@ import (
 type ConsoleSessions struct {
 	db   *sql.DB
 	now  func() time.Time
-	rand io.Reader
+	rows sessionRows
 }
 
 // consoleSessionsSchema is created by OpenStore with the rest of the schema.
@@ -65,7 +64,7 @@ func NewConsoleSessions(store *Store, now func() time.Time, rand io.Reader) (*Co
 	case rand == nil:
 		return nil, errors.New("auth: NewConsoleSessions: rand is nil")
 	}
-	return &ConsoleSessions{db: store.db, now: now, rand: rand}, nil
+	return &ConsoleSessions{db: store.db, now: now, rows: newSessionRows(store.db, consoleSessionsTable, now, rand)}, nil
 }
 
 // Claim commits the first-run claim, in a transaction of its own: a
@@ -106,14 +105,10 @@ func (c *ConsoleSessions) Create(ctx context.Context, p Principal) (secret.Value
 	if err != nil {
 		return secret.Value{}, fmt.Errorf("auth: console session roles: %w", err)
 	}
-	raw := make([]byte, sessionCookieBytes)
-	if _, err := io.ReadFull(c.rand, raw); err != nil {
+	cookie, err := newSessionCookie(c.rows.rand)
+	if err != nil {
 		return secret.Value{}, fmt.Errorf("auth: console session cookie: %w", err)
 	}
-	text := []byte(hex.EncodeToString(raw))
-	clear(raw)
-	cookie := secret.New(text)
-	clear(text)
 	now := c.now().UTC()
 	if _, err := c.db.ExecContext(ctx, `
         INSERT INTO console_sessions (token_hash, sub, sid, roles, name, created_at, last_active_at)
@@ -166,12 +161,9 @@ func (c *ConsoleSessions) Resolve(ctx context.Context, cookie secret.Value) (Pri
 	if err != nil {
 		return Principal{}, false, fmt.Errorf("auth: read console session: %w", err)
 	}
-	p.Session.CreatedAt = fromMs(createdAt)
-	if !c.now().UTC().Before(p.Session.CreatedAt.Add(sessionLifetime)) {
-		if _, err := c.db.ExecContext(ctx, `DELETE FROM console_sessions WHERE token_hash = ?`, h); err != nil {
-			return Principal{}, false, fmt.Errorf("auth: delete expired console session: %w", err)
-		}
-		return Principal{}, false, nil
+	p.Session.Kind, p.Session.CreatedAt = SessionConsole, fromMs(createdAt)
+	if expired, err := c.rows.expire(ctx, h, p.Session.CreatedAt); expired || err != nil {
+		return Principal{}, false, err
 	}
 	if err := json.Unmarshal([]byte(roles), &p.Roles); err != nil {
 		return Principal{}, false, fmt.Errorf("auth: console session roles: %w", err)
@@ -181,78 +173,45 @@ func (c *ConsoleSessions) Resolve(ctx context.Context, cookie secret.Value) (Pri
 
 // Touch records that the session cookie names was used now.
 func (c *ConsoleSessions) Touch(ctx context.Context, cookie secret.Value) error {
-	_, err := c.db.ExecContext(ctx, `UPDATE console_sessions SET last_active_at = ? WHERE token_hash = ?`,
-		ms(c.now().UTC()), hashCookie(cookie))
-	return err
+	return c.rows.touch(ctx, cookie)
 }
 
 // Delete ends the session cookie names and returns its sid, "" when there
 // was none.
 func (c *ConsoleSessions) Delete(ctx context.Context, cookie secret.Value) (string, error) {
-	h := hashCookie(cookie)
-	var sid string
-	err := c.db.QueryRowContext(ctx, `DELETE FROM console_sessions WHERE token_hash = ? RETURNING sid`, h).Scan(&sid)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
-	}
-	if err != nil {
-		return "", fmt.Errorf("auth: delete console session: %w", err)
-	}
-	return sid, nil
+	return c.rows.delete(ctx, cookie)
 }
 
 // EndBySID ends every session signed in under the identity session sid (a
 // back-channel logout) and returns how many it ended.
 func (c *ConsoleSessions) EndBySID(ctx context.Context, sid string) (int64, error) {
-	return c.end(ctx, `DELETE FROM console_sessions WHERE sid = ?`, sid)
+	return c.rows.endBySID(ctx, sid)
 }
 
 // EndBySub ends every session of the account sub (Identity 4.9 and 4.12's
 // account changes, and a role change whose roles can't be read) and returns
 // how many it ended.
 func (c *ConsoleSessions) EndBySub(ctx context.Context, sub string) (int64, error) {
-	return c.end(ctx, `DELETE FROM console_sessions WHERE sub = ?`, sub)
+	return c.rows.endBySub(ctx, sub)
 }
 
 // EndBySubExcept ends every session of the account sub but those signed in
 // under the identity session sid, the request's own ("sign out everywhere
 // else", geekdojo/geekdojo-brain#994), and returns how many it ended.
 func (c *ConsoleSessions) EndBySubExcept(ctx context.Context, sub, sid string) (int64, error) {
-	if sid == "" {
-		return 0, errors.New("auth: ending console sessions needs a session to keep")
-	}
-	return c.end(ctx, `DELETE FROM console_sessions WHERE sub = ? AND sid <> ?`, sub, sid)
-}
-
-func (c *ConsoleSessions) end(ctx context.Context, query, key string, more ...any) (int64, error) {
-	if key == "" {
-		return 0, errors.New("auth: ending console sessions needs a key")
-	}
-	res, err := c.db.ExecContext(ctx, query, append([]any{key}, more...)...)
-	if err != nil {
-		return 0, fmt.Errorf("auth: end console sessions: %w", err)
-	}
-	return res.RowsAffected()
+	return c.rows.endBySubExcept(ctx, sub, sid)
 }
 
 // CountBySub is how many live sessions the account sub holds: Profile's
 // "Signed in on N browsers" (geekdojo/geekdojo-brain#319). A row that has
 // reached sessionLifetime and is not yet tidied is not counted.
 func (c *ConsoleSessions) CountBySub(ctx context.Context, sub string) (int, error) {
-	var n int
-	err := c.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM console_sessions WHERE sub = ? AND created_at > ?`,
-		sub, ms(c.now().UTC().Add(-sessionLifetime))).Scan(&n)
-	if err != nil {
-		return 0, fmt.Errorf("auth: count console sessions: %w", err)
-	}
-	return n, nil
+	return c.rows.countBySub(ctx, sub)
 }
 
 // DeleteExpired removes every session that has reached sessionLifetime.
 func (c *ConsoleSessions) DeleteExpired(ctx context.Context) error {
-	_, err := c.db.ExecContext(ctx, `DELETE FROM console_sessions WHERE created_at <= ?`,
-		ms(c.now().UTC().Add(-sessionLifetime)))
-	return err
+	return c.rows.deleteExpired(ctx)
 }
 
 // hashCookie is the stored form of a cookie value.

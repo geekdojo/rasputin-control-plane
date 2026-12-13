@@ -75,10 +75,12 @@ func TestStatusAndMe(t *testing.T) {
 		keys = append(keys, k)
 	}
 	slices.Sort(keys)
-	// capabilities joined in geekdojo/geekdojo-brain#1000 (TC-1000-18), and
-	// role in geekdojo/geekdojo-brain#1022 (TC-1022-19).
-	if !slices.Equal(keys, []string{"capabilities", "name", "role", "roles", "sub"}) || me["sub"] != "sub-a" {
-		t.Errorf("me = %v, want exactly sub, name, roles, capabilities, role", me)
+	// capabilities joined in geekdojo/geekdojo-brain#1000 (TC-1000-18),
+	// role in geekdojo/geekdojo-brain#1022 (TC-1022-19), and session in
+	// geekdojo/geekdojo-brain#319 (TC-319-47).
+	if !slices.Equal(keys, []string{"capabilities", "name", "role", "roles", "session", "sub"}) || me["sub"] != "sub-a" ||
+		me["session"] != "console" {
+		t.Errorf("me = %v, want exactly sub, name, roles, capabilities, role, session console", me)
 	}
 	if w := get(r.h, "/api/auth/me"); w.Code != http.StatusUnauthorized {
 		t.Errorf("me without a session: %d", w.Code)

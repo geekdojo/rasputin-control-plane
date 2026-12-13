@@ -126,7 +126,7 @@ func TestTC1022_20_MeEventsHubConcurrent(t *testing.T) {
 func TestTC1022_21_WatchedSessions(t *testing.T) {
 	f := newAuthFixture(t)
 	hub := NewMeEvents()
-	w, err := NewWatchedSessions(f.sessions, hub)
+	w, err := NewWatchedSessions(f.sessions, f.accounts, hub)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -181,10 +181,13 @@ func TestTC1022_21_WatchedSessions(t *testing.T) {
 		})
 	}
 
-	if _, err := NewWatchedSessions(nil, hub); err == nil {
+	if _, err := NewWatchedSessions(nil, f.accounts, hub); err == nil {
 		t.Error("TC-1022-21: NewWatchedSessions accepted a nil store")
 	}
-	if _, err := NewWatchedSessions(f.sessions, nil); err == nil {
+	if _, err := NewWatchedSessions(f.sessions, nil, hub); err == nil {
+		t.Error("TC-1022-21: NewWatchedSessions accepted a nil account store")
+	}
+	if _, err := NewWatchedSessions(f.sessions, f.accounts, nil); err == nil {
 		t.Error("TC-1022-21: NewWatchedSessions accepted a nil hub")
 	}
 }

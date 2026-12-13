@@ -162,7 +162,13 @@ type sitesRig struct {
 	rec       *logkittest.Recorder
 	handler   http.Handler
 	ids       atomic.Int64
+	// account is the account mux the app door hands its account routes to
+	// (geekdojo/geekdojo-brain#319): it answers 299.
+	account *counted
 }
+
+// accountAnswered is the account mux stand-in's status.
+const accountAnswered = 299
 
 // consoleStandIn answers every request with "console", and at /ws/jobs
 // takes the connection over as a WebSocket would and echoes lines.
@@ -195,7 +201,8 @@ func newSitesRig(t *testing.T, o sitesOpts) *sitesRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := &sitesRig{t: t, table: table, up: newSitesUpstream(t), signal: &openSignal{sig: events.NewSignal(time.Now)}}
+	r := &sitesRig{t: t, table: table, up: newSitesUpstream(t), signal: &openSignal{sig: events.NewSignal(time.Now)},
+		account: newCounted(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(accountAnswered) }))}
 	if o.console == nil {
 		o.console = consoleStandIn()
 	}
@@ -250,7 +257,7 @@ func (r *sitesRig) buildDoors(log *slog.Logger) (http.Handler, http.Handler) {
 	}
 	home, app, err := door.Build(r.table, door.Shared{
 		ConsoleOrigin: "https://" + sitesConsole, Policy: pol, Throttle: th, Transport: r.up.srv.Client().Transport,
-		Upstream: up, Theme: allow, Version: v, Dirty: r.signal, Log: log,
+		Upstream: up, Theme: allow, Version: v, Dirty: r.signal, Account: r.account, Log: log,
 		Assets: fstest.MapFS{
 			"css/tokens.css": {Data: []byte(":root{}")}, "css/components.css": {Data: []byte(".b{}")},
 			"css/signin.css": {Data: []byte(".c{}")}, "img/favicon.svg": {Data: []byte("<svg/>")},
@@ -520,7 +527,22 @@ func TestSites_DoorHostsServeNoConsoleRoute(t *testing.T) {
 		{r.table.Home.Host, "https://" + sitesConsole},
 		{r.table.App.Host, "Sign in from the app you were using."},
 	} {
-		for _, path := range []string{"/", "/api/jobs", "/api/auth/status", "/healthz", "/ws/jobs", "/observability/x"} {
+		paths := []string{"/api/jobs", "/healthz", "/ws/jobs", "/observability/x"}
+		if d.host == r.table.Home.Host {
+			paths = append(paths, "/", "/api/auth/status")
+		} else {
+			// Revised on purpose by TC-319-40: the app door's / and
+			// /api/auth/status are "Your account"'s, served by the account
+			// mux, never the console.
+			for _, p := range []string{"/", "/api/auth/status"} {
+				before, console := r.account.n.Load(), r.console.n.Load()
+				if a := r.do(d.host, d.host, http.MethodGet, p, nil); a.status != accountAnswered || r.account.n.Load() != before+1 ||
+					r.console.n.Load() != console {
+					t.Errorf("%s at %s: %d, want the account mux's answer", p, d.host, a.status)
+				}
+			}
+		}
+		for _, path := range paths {
 			var hdr http.Header
 			if path == "/ws/jobs" {
 				hdr = ws

@@ -62,8 +62,9 @@ func resetReturns(table doors.Table, host string) (home, app string) {
 	return "https://" + host + auth.ResetDonePath, "https://" + table.App.Host + auth.ResetDonePath
 }
 
-// consoleConvergeInputs is the console client's redirect URI and back-channel
-// URL, and the reset clients' redirect URIs and starts, while the doors are
+// consoleConvergeInputs is the console's and the account's clients' redirect
+// URIs and back-channel URLs, and the reset clients' redirect URIs and
+// starts, while the doors are
 // on, and none otherwise: a client with neither can never complete a
 // sign-in or a reset, which is the closed state.
 func consoleConvergeInputs(doorsOn bool, host string, table doors.Table) consoleInputs {
@@ -76,8 +77,10 @@ func consoleConvergeInputs(doorsOn bool, host string, table doors.Table) console
 			flows.ConsoleClient: {"https://" + host + consoleCallbackPath},
 			resetHomeClient:     {home},
 			resetAppClient:      {app},
+			// "Your account" at the app door (geekdojo/geekdojo-brain#319).
+			accountClient: {accountRedirectURI(table)},
 		},
-		backchannel: map[string]string{flows.ConsoleClient: consoleBackchannelURL},
+		backchannel: map[string]string{flows.ConsoleClient: consoleBackchannelURL, accountClient: accountBackchannelURL},
 		resetHome:   auth.ResetStartURL(table.Home, resetHomeClient, home),
 		resetApp:    auth.ResetStartURL(table.App, resetAppClient, app),
 	}
@@ -182,14 +185,19 @@ func (w consoleSignIn) install(svc interface {
 	}
 }
 
-// doorActions is the sign-in as the doors' issued-action set, or nil when
-// none was built: the door policy then refuses to build, which keeps the
-// doors closed (geekdojo/geekdojo-brain#1150).
-func (w consoleSignIn) doorActions() policy.Actions {
-	if w.signIn == nil {
+// doorActions is the doors' issued-action set over the console's sign-in
+// and the account's (auth.IssuedSet, geekdojo/geekdojo-brain#319), or nil
+// when either was not built: the door policy then refuses to build, which
+// keeps the doors closed (geekdojo/geekdojo-brain#1150).
+func (w consoleSignIn) doorActions(account *auth.SignIn) policy.Actions {
+	if w.signIn == nil || account == nil {
 		return nil
 	}
-	return w.signIn
+	set, err := auth.NewIssuedSet(w.signIn, account)
+	if err != nil {
+		return nil
+	}
+	return set
 }
 
 // appResetDone is the app door's reset return, or nil when none was built
@@ -208,7 +216,7 @@ func consoleSignInWiring(ctx context.Context, d consoleSignInDeps) (consoleSignI
 	if d.mode != identityModeKeycloak || !d.doorsOn {
 		return consoleSignIn{}, nil
 	}
-	if d.client == nil || d.session == nil || d.ready == nil || d.sessions == nil || d.identity == nil || d.now == nil || d.log == nil || d.host == "" ||
+	if d.client == nil || d.session == nil || d.ready == nil || d.sessions == nil || d.me.console == nil || d.identity == nil || d.now == nil || d.log == nil || d.host == "" ||
 		d.firstRun == nil || d.claimer == nil || d.observer == nil || d.clock == nil || d.name == nil || !d.accounts.complete() {
 		return consoleSignIn{}, errors.New("console sign-in: a collaborator is nil under keycloak with the doors on")
 	}
@@ -218,10 +226,11 @@ func consoleSignInWiring(ctx context.Context, d consoleSignInDeps) (consoleSignI
 		return consoleSignIn{}, fmt.Errorf("console sign-in: %w", err)
 	}
 	si, err := auth.NewSignIn(auth.SignInDeps{
-		Door: home, ConsoleHost: d.host, ClientID: flows.ConsoleClient, Realm: identityRealm,
+		Door: home, Host: d.host, ClientID: flows.ConsoleClient, Realm: identityRealm,
 		Exchanger: d.client, Verifier: verifier, Ender: sidEnder{session: d.session}, Ready: d.ready,
-		Sessions: d.sessions, FirstRun: d.firstRun, Claimer: d.claimer, Observer: d.observer,
-		FirstAdmins: d.accounts.firstAdmins, FirstAdmin: d.accounts.firstAdmin,
+		Sessions: d.sessions, Cookies: auth.ConsoleCookies(), Landing: auth.ConsoleLanding(),
+		Console: &auth.ConsoleCallback{FirstRun: d.firstRun, Claimer: d.claimer, Claims: d.sessions, Observer: d.observer,
+			FirstAdmins: d.accounts.firstAdmins, FirstAdmin: d.accounts.firstAdmin},
 		Setup: d.accounts.setup, CodesSetup: d.accounts.codesSetup, RequireMFA: d.accounts.requireMFA,
 		Actions: d.actions, Clock: d.clock, Now: d.now, Rand: rand.Reader, Log: d.log,
 	})
@@ -253,7 +262,7 @@ func (d consoleSignInDeps) resetDone(ctx context.Context, door doors.Door, name,
 		return nil, fmt.Errorf("reset return (%s): %w", name, err)
 	}
 	rd, err := auth.NewResetDone(auth.ResetDoneDeps{Door: door, DoorName: name, ClientID: client, RedirectURI: redirect,
-		Realm: identityRealm, Exchanger: d.client, Verifier: v, Identity: d.identity, Console: d.sessions, Log: d.log})
+		Realm: identityRealm, Exchanger: d.client, Verifier: v, Identity: d.identity, Console: d.me.console, Log: d.log})
 	if err != nil {
 		return nil, fmt.Errorf("reset return (%s): %w", name, err)
 	}

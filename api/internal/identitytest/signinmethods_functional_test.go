@@ -135,7 +135,7 @@ func (r *methodsRig) passwordStep(t *testing.T, g *goClient, l launch, name stri
 // sentence key (none for ""), and that no console session was set.
 func landed(t *testing.T, g *goClient, a doorAnswer, key string) {
 	t.Helper()
-	if a.pageID() != consoleProfilePage || a.at == nil || a.at.Host != ConsoleHost || a.at.Path != auth.ProfilePath {
+	if a.pageID() != consoleProfilePage || a.at == nil || a.at.Host != ConsoleHost || a.at.Path != auth.ConsoleProfilePath {
 		t.Fatalf("ended on %q at %v (%d) %q, want the console's Profile", a.pageID(), a.at, a.status, errorText(a))
 	}
 	if got := a.at.Query().Get("signin"); got != key || (key == "" && a.at.RawQuery != "") {
