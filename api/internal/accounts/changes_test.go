@@ -220,7 +220,13 @@ func TestChanges_TC994_05_FreshAtTheCallback(t *testing.T) {
 		creds: []string{"password", "otp", "webauthn", "recovery-authn-codes"}, sessions: []string{"S1", "S2"}})
 	me := auth.Principal{Sub: "self", Session: auth.SessionRef{SID: "S1"}}
 	spec := `{"accountId":"self","credentialId":"id-otp-1"}`
-	ans, err := h.requests.Request(t.Context(), me.Submitter(), me.Session.SID, RequestInput{Kind: KindRemoveCredential, Spec: json.RawMessage(spec)})
+	// The acknowledgement first (TC-319-15): the request carries its token.
+	ack, err := h.requests.Request(t.Context(), me.Submitter(), me.Session.SID, RequestInput{Kind: KindRemoveCredential, Spec: json.RawMessage(spec)})
+	if err != nil || ack.Confirm == nil {
+		t.Fatalf("Request without a token: %+v, %v, want a confirmation", ack, err)
+	}
+	ans, err := h.requests.Request(t.Context(), me.Submitter(), me.Session.SID,
+		RequestInput{Kind: KindRemoveCredential, Spec: json.RawMessage(spec), StateToken: ack.Confirm.Token})
 	if err != nil || ans.Fresh == nil || ans.Job != nil || ans.Fresh.Key() != KindRemoveCredential || len(ans.Fresh.Changes) != 1 {
 		t.Fatalf("Request: %+v, %v", ans, err)
 	}

@@ -816,7 +816,15 @@ func openForPasskey(t *testing.T, tb *tab, _ webauthn.AuthenticatorID, u string)
 // first), and starting it aborts the button's request if the button was
 // pressed first, which the page then submits as a failure; so, when the
 // page starts one, the press waits for that fact.
-func pressPasskey(t *testing.T, tb *tab, _ webauthn.AuthenticatorID) string {
+func pressPasskey(t *testing.T, tb *tab, auth webauthn.AuthenticatorID) string {
+	t.Helper()
+	return pressPasskeyTo(t, tb, auth, "rasputin-stub")
+}
+
+// pressPasskeyTo is pressPasskey, waiting for the page landing instead of
+// the client's callback stub: the console's launcher, or the next step of
+// a fresh sign-in (geekdojo/geekdojo-brain#319).
+func pressPasskeyTo(t *testing.T, tb *tab, _ webauthn.AuthenticatorID, landing string) string {
 	t.Helper()
 	m := tb.mark()
 	ctx, cancel := context.WithTimeout(tb.ctx, stepTimeout)
@@ -831,7 +839,7 @@ func pressPasskey(t *testing.T, tb *tab, _ webauthn.AuthenticatorID) string {
 	}
 	steps = append(steps,
 		chromedp.Evaluate[chromedp.Void](`(() => { const b = document.getElementById('authenticateWebAuthnButton'); if (b) b.click(); })()`),
-		chromedp.WaitVisible(chromedp.CSS(`body[data-page-id="rasputin-stub"]`)),
+		chromedp.WaitVisible(chromedp.CSS(`body[data-page-id="`+landing+`"]`)),
 	)
 	_, err = chromedp.Run(ctx, chromedp.Steps(steps...))
 	reqs, errs := tb.since(m)

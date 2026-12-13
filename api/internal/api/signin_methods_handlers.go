@@ -18,9 +18,11 @@ import (
 const (
 	codeUnknownMethod = "unknown_method"
 	codeClockNotSet   = "clock_not_set"
+	codeNotSecondStep = "not_a_second_step"
 
 	msgInvalidMethodBody = "The request body must be a JSON object with a string field, method, and optionally a true or false field, requireMFA."
-	msgUnknownMethod     = "Choose a passkey, a security key, an authenticator app or recovery codes."
+	msgUnknownMethod     = "Choose a password, a passkey, a security key, an authenticator app or recovery codes."
+	msgNotSecondStep     = "Only a passkey, a security key, an authenticator app or recovery codes can set up a second step."
 	msgClockNotSet       = "Authenticator apps can be added once Rasputin's clock is set. Add a passkey or security key now, or try again later."
 	msgMethodNotReady    = "The sign-in service isn't ready, so nothing was started. Try again."
 
@@ -29,7 +31,9 @@ const (
 )
 
 // POST /api/me/sign-in-methods
-// Body: {"method": "passkey"|"security_key"|"authenticator_app"|"recovery_codes", "requireMFA": bool?}.
+// Body: {"method": "password"|"passkey"|"security_key"|"authenticator_app"|"recovery_codes", "requireMFA": bool?}.
+// The password changes the person's password (geekdojo/geekdojo-brain#319),
+// and never sets up a second step: with requireMFA it answers 400.
 // Answers 200 {"next": "/api/auth/signin?action=…"}. With requireMFA, the
 // setup also turns on "require a second step" at its successful end
 // (geekdojo/geekdojo-brain#1167); recovery codes asked for by an account
@@ -60,6 +64,8 @@ func (s *Server) handleAddSignInMethod(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"next": next})
 	case needs:
 		s.writeSetupNeeded(w, r, setup.Setup)
+	case errors.Is(err, auth.ErrNotSecondStep):
+		s.writeCodedError(w, r, http.StatusBadRequest, codeNotSecondStep, msgNotSecondStep, slog.String("cause", "password_require_mfa"))
 	case errors.Is(err, auth.ErrClockNotSet):
 		s.writeCodedError(w, r, http.StatusConflict, codeClockNotSet, msgClockNotSet, slog.String("cause", "authenticator_app"))
 	default:

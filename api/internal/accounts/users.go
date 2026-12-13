@@ -504,11 +504,15 @@ func (u *Users) EmailInUse(ctx context.Context, email string) (bool, error) {
 // Credential is one of an account's credentials: its id, its type, and
 // the identity service's credentialData, a JSON string (the recovery codes'
 // remaining and total count, geekdojo/geekdojo-brain#1020). It is never
-// sent to a browser or a log.
+// sent to a browser or a log. UserLabel is the name the person gave it and
+// CreatedDate when it was stored, unix milliseconds: Profile's list
+// (geekdojo/geekdojo-brain#319).
 type Credential struct {
 	ID             string `json:"id"`
 	Type           string `json:"type"`
 	CredentialData string `json:"credentialData"`
+	UserLabel      string `json:"userLabel"`
+	CreatedDate    int64  `json:"createdDate"`
 }
 
 // CredentialList is the account's credentials, each with its id.

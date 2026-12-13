@@ -203,3 +203,36 @@ func TestAcks_TC1020_12_FailsClosed(t *testing.T) {
 		t.Error("NewAcks accepted no collaborators")
 	}
 }
+
+// TC-319-15: remove_credential is acknowledged with Profile's sentence, and
+// its token is bound to its credential: X's token sent to remove Y, or sent
+// after the account's facts change, answers a new confirmation; X's token for
+// X with nothing changed passes.
+func TestAcks_TC319_15_RemoveCredentialToken(t *testing.T) {
+	f := &mapFacts{m: map[string]authz.AccountFacts{ackTarget: adminFacts()}}
+	a := newAcksFor(t, f, NoAppSignIns{})
+	spec := func(id string) []byte {
+		return []byte(`{"accountId":"` + ackTarget + `","credentialId":"` + id + `"}`)
+	}
+	if !Acknowledged(KindRemoveCredential) {
+		t.Fatal("remove_credential is not acknowledged")
+	}
+	x, err := a.Confirm(t.Context(), KindRemoveCredential, spec("X"), "")
+	if err != nil || x == nil || len(x.Token) != 64 ||
+		x.Sentence != "This sign-in method will be removed. You'll sign in again first, and it's removed when you do." {
+		t.Fatalf("X: %+v, %v", x, err)
+	}
+	if got, err := a.Confirm(t.Context(), KindRemoveCredential, spec("X"), x.Token); err != nil || got != nil {
+		t.Errorf("X's token for X: %+v, %v, want it to pass", got, err)
+	}
+	y, err := a.Confirm(t.Context(), KindRemoveCredential, spec("Y"), x.Token)
+	if err != nil || y == nil || y.Token == x.Token {
+		t.Errorf("X's token for Y: %+v, %v, want a new confirmation", y, err)
+	}
+	changed := adminFacts()
+	changed.Enabled = false
+	f.m[ackTarget] = changed
+	if got, err := a.Confirm(t.Context(), KindRemoveCredential, spec("X"), x.Token); err != nil || got == nil || got.Token == x.Token {
+		t.Errorf("X's token after the facts changed: %+v, %v, want a new confirmation", got, err)
+	}
+}

@@ -47,9 +47,9 @@ var ErrNoSecondStep = errors.New("markers: the account holds no second step")
 
 // The credential types (Keycloak 26.8.2's credential type names).
 const (
-	typeOTP          = "otp"
-	typeWebAuthn     = "webauthn"
-	typePasswordless = "webauthn-passwordless"
+	TypeOTP          = "otp"
+	TypeWebAuthn     = "webauthn"
+	TypePasswordless = "webauthn-passwordless"
 	// TypeRecoveryCodes is the recovery-codes credential type, the one
 	// home of the name.
 	TypeRecoveryCodes = "recovery-authn-codes"
@@ -130,7 +130,7 @@ func (w *Writer) UserEvent(ctx context.Context, e events.UserEvent) {
 	}
 	set := map[string]bool{}
 	switch e.CredentialType {
-	case typeWebAuthn, typePasswordless:
+	case TypeWebAuthn, TypePasswordless:
 		door, ok := w.d.DoorOf(e.ClientID)
 		if e.ClientID == "" || !ok {
 			w.log.LogAttrs(ctx, slog.LevelWarn, "A passkey was stored at a client no door serves, so no marker was set.",
@@ -139,7 +139,7 @@ func (w *Writer) UserEvent(ctx context.Context, e events.UserEvent) {
 		}
 		set[flows.WebAuthnMarker(door)] = true
 		set[flows.SecondStepMarker(door)] = true
-	case typeOTP:
+	case TypeOTP:
 		set[flows.MarkerSecondStepHome] = true
 		set[flows.MarkerSecondStepApp] = true
 	default:
@@ -196,7 +196,7 @@ func (w *Writer) BeforeRequire(ctx context.Context, userID string) error {
 // test BeforeRequire and the require-a-second-step check
 // (accounts.SetupNeeded) share.
 func IsSecondStep(credType string) bool {
-	return credType == typeOTP || credType == typeWebAuthn || credType == typePasswordless
+	return credType == TypeOTP || credType == TypeWebAuthn || credType == TypePasswordless
 }
 
 func (w *Writer) userPath(userID string) string {
@@ -296,8 +296,8 @@ func (w *Writer) AfterRemoval(ctx context.Context, userID string) error {
 	if err != nil {
 		return fmt.Errorf("markers: read the account: %w", err)
 	}
-	otp := slices.Contains(types, typeOTP)
-	passkey := slices.Contains(types, typeWebAuthn) || slices.Contains(types, typePasswordless)
+	otp := slices.Contains(types, TypeOTP)
+	passkey := slices.Contains(types, TypeWebAuthn) || slices.Contains(types, TypePasswordless)
 	want := map[string]bool{flows.MarkerSecondStepAny: otp || passkey}
 	for _, door := range []flows.Door{flows.DoorHome, flows.DoorApp} {
 		web := passkey && holds(attrs, flows.WebAuthnMarker(door), "true")

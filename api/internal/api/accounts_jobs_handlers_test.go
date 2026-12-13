@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -139,7 +140,13 @@ func TestAccountJobs_TC994_30_TheRoute(t *testing.T) {
 	if len(sub.jobs) != 3 {
 		t.Errorf("submitted %v", sub.jobs)
 	}
+	// The acknowledgement first (TC-319-15): the request carries its token.
 	w := postAccountJob(f, `{"kind":"accounts.remove_credential","spec":{"accountId":"sub-self","credentialId":"c1"}}`, me)
+	var ack confirmNeededBody
+	if w.Code != http.StatusConflict || json.Unmarshal(w.Body.Bytes(), &ack) != nil || ack.StateToken == "" {
+		t.Fatalf("remove_credential without a token: %d %s", w.Code, w.Body.String())
+	}
+	w = postAccountJob(f, `{"kind":"accounts.remove_credential","spec":{"accountId":"sub-self","credentialId":"c1"},"stateToken":"`+ack.StateToken+`"}`, me)
 	if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != `{"next":"/api/auth/signin?action=accounts.remove_credential"}` ||
 		!strings.Contains(w.Header().Get("Set-Cookie"), "pending") || len(sub.jobs) != 3 {
 		t.Errorf("remove_credential: %d %s, jobs %v", w.Code, w.Body.String(), sub.jobs)

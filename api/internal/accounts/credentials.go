@@ -45,20 +45,8 @@ func (c *Changes) removeCredential(ctx context.Context, _ *jobs.StepCtx, spec ch
 	if i < 0 {
 		return nil, refusal(StepChange, "no_credential", sentenceNoCredential)
 	}
-	typ := creds[i].Type
-	steps := 0
-	for _, cr := range creds {
-		if markers.IsSecondStep(cr.Type) {
-			steps++
-		}
-	}
-	switch {
-	case typ == typePassword:
-		return nil, refusal(StepChange, "password", sentencePassword)
-	case f.RequireMFA && typ == markers.TypeRecoveryCodes:
-		return nil, refusal(StepChange, "keep_codes", sentenceKeepCodes)
-	case f.RequireMFA && markers.IsSecondStep(typ) && steps <= 1:
-		return nil, refusal(StepChange, "keep_last_second_step", sentenceKeepLast)
+	if code, sentence := RemoveRefusal(creds[i].Type, creds, f.RequireMFA); code != "" {
+		return nil, refusal(StepChange, code, sentence)
 	}
 	if err := c.d.Users.DeleteCredential(ctx, sub, spec.CredentialID); err != nil {
 		return nil, written(err)
@@ -67,6 +55,31 @@ func (c *Changes) removeCredential(ctx context.Context, _ *jobs.StepCtx, spec ch
 		return nil, failStep(StepChange, sentenceMarkers, err)
 	}
 	return map[string]any{"outcome": outcomeRemoved}, nil
+}
+
+// RemoveRefusal is the one rule on removing a credential of type typ from
+// an account holding creds, whose "require a second step" setting is
+// requireMFA: the refusal's code and its sentence, or "" and "" when it may
+// be removed. The password is never removed; an account that requires a
+// second step keeps its recovery codes and its last second step. The job
+// decides by it under the lock, and Profile's list shows it
+// (geekdojo/geekdojo-brain#319, F-319-08).
+func RemoveRefusal(typ string, creds []Credential, requireMFA bool) (code, sentence string) {
+	steps := 0
+	for _, cr := range creds {
+		if markers.IsSecondStep(cr.Type) {
+			steps++
+		}
+	}
+	switch {
+	case typ == typePassword:
+		return "password", sentencePassword
+	case requireMFA && typ == markers.TypeRecoveryCodes:
+		return "keep_codes", sentenceKeepCodes
+	case requireMFA && markers.IsSecondStep(typ) && steps <= 1:
+		return "keep_last_second_step", sentenceKeepLast
+	}
+	return "", ""
 }
 
 // renameCredential gives one of the person's credentials the held label.

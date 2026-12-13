@@ -46,6 +46,10 @@ type UserEvent struct {
 	// CredentialType is the event's credential_type detail, "" when it has
 	// none: a credential event's type (otp, webauthn, ...).
 	CredentialType string
+	// CredentialID is the event's credential_id detail, "" when it has
+	// none: the credential a WebAuthn registration stored or a passkey
+	// sign-in used (geekdojo/geekdojo-brain#319).
+	CredentialID string
 }
 
 // AdminEvent is one stored admin event.

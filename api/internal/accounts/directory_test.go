@@ -169,10 +169,10 @@ func TestDirectory_TC1020_15_Facts(t *testing.T) {
 	}
 	// The creator's spelling of the counts is taken too; data that doesn't
 	// parse holds no count.
-	if c := codesOf(`{"remaining":4,"total":12}`); c == nil || *c != (Codes{Remaining: 4, Total: 12}) {
-		t.Errorf("codesOf(remaining, total) = %+v", c)
+	if c := CodesOf(`{"remaining":4,"total":12}`); c == nil || *c != (Codes{Remaining: 4, Total: 12}) {
+		t.Errorf("CodesOf(remaining, total) = %+v", c)
 	}
-	if codesOf(`not json`) != nil || codesOf(`{}`) != nil {
+	if CodesOf(`not json`) != nil || CodesOf(`{}`) != nil {
 		t.Error("codesOf read a count from nothing")
 	}
 }

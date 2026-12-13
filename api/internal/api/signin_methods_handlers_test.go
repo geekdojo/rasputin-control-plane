@@ -74,7 +74,9 @@ func pendingOf(w *httptest.ResponseRecorder) *http.Cookie {
 	return nil
 }
 
-// TC-1150-12: the self route's boundary. A role-less person's valid body
+// TC-1150-12 (its unknown-method sentence revised on purpose by TC-319-18,
+// which adds the password and its refusal with requireMFA): the self
+// route's boundary. A role-less person's valid body
 // answers 200 with next and sets the pending cookie; every refusal is its
 // code and sentence with a correlation id and one WARN record carrying it,
 // the route, the code and the cause, holds nothing, and no record or
@@ -116,7 +118,10 @@ func TestAddSignInMethod_TC1150_12(t *testing.T) {
 		{"number method", `{"method":1}`, 400, codeInvalidRequest, msgBody, "body", true, false},
 		{"another account", `{"method":"passkey","accountId":"` + sentinel + `"}`, 400, codeInvalidRequest, msgBody, "body", true, false},
 		{"over 1 KiB", `{"method":"` + sentinel + strings.Repeat("a", 1100) + `"}`, 400, codeInvalidRequest, msgBody, "body", true, false},
-		{"unknown method", `{"method":"` + sentinel + `"}`, 400, codeUnknownMethod, "Choose a passkey, a security key, an authenticator app or recovery codes.", "unknown_method", true, false},
+		{"unknown method", `{"method":"` + sentinel + `"}`, 400, codeUnknownMethod, "Choose a password, a passkey, a security key, an authenticator app or recovery codes.", "unknown_method", true, false},
+		// TC-319-18: the password never sets up a second step.
+		{"password with requireMFA", `{"method":"password","requireMFA":true}`, 400, "not_a_second_step",
+			"Only a passkey, a security key, an authenticator app or recovery codes can set up a second step.", "password_require_mfa", true, false},
 		{"clock not set", `{"method":"authenticator_app"}`, 409, codeClockNotSet, msgClock, "authenticator_app", false, false},
 		{"no sign-in", `{"method":"passkey"}`, 503, codeIdentityNotReady, "The sign-in service isn't ready, so nothing was started. Try again.", "no_signin", true, true},
 	}

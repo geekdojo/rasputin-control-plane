@@ -881,6 +881,7 @@ func accountsCases(t *testing.T, c *consoleRig) {
 	t.Run("TC-1020-24 /ws/accounts frames for a registration and a grant", r.tc1020Live)
 	t.Run("TC-1020-27 a designation, then the role", r.tc1020Designated)
 	t.Run("TC-1020-29 T293 last sign-in", r.tc1020LastSignIn)
+	t.Run("TC-319-24 TS-21 C18 Profile's removal waits for its fresh sign-in", r.tc319Remove)
 }
 
 // rolesOf is a /api/auth/me body's roles.

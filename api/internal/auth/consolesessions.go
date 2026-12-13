@@ -235,6 +235,19 @@ func (c *ConsoleSessions) end(ctx context.Context, query, key string, more ...an
 	return res.RowsAffected()
 }
 
+// CountBySub is how many live sessions the account sub holds: Profile's
+// "Signed in on N browsers" (geekdojo/geekdojo-brain#319). A row that has
+// reached sessionLifetime and is not yet tidied is not counted.
+func (c *ConsoleSessions) CountBySub(ctx context.Context, sub string) (int, error) {
+	var n int
+	err := c.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM console_sessions WHERE sub = ? AND created_at > ?`,
+		sub, ms(c.now().UTC().Add(-sessionLifetime))).Scan(&n)
+	if err != nil {
+		return 0, fmt.Errorf("auth: count console sessions: %w", err)
+	}
+	return n, nil
+}
+
 // DeleteExpired removes every session that has reached sessionLifetime.
 func (c *ConsoleSessions) DeleteExpired(ctx context.Context) error {
 	_, err := c.db.ExecContext(ctx, `DELETE FROM console_sessions WHERE created_at <= ?`,

@@ -54,7 +54,8 @@ func (f *Fresh) size() int {
 // FreshAction is the fresh-sign-in action of every fresh-gated account
 // kind (FreshKinds): once the person has signed in again it submits the
 // changes Requests decided, in order, each fresh kind marked fresh under its
-// job id, and sends the browser to the first job on the Tasks page. The
+// job id, and sends the browser to the payload's Return, or else to the
+// first job on the Tasks page (geekdojo/geekdojo-brain#319, F-319-11). The
 // sign-in has already checked that the same person signed in after the
 // action began.
 type FreshAction struct {
@@ -99,6 +100,9 @@ func (a *FreshAction) Run(ctx context.Context, p auth.Principal, payload auth.Ac
 		if first == "" {
 			first = j.ID
 		}
+	}
+	if pl.Return != "" {
+		return pl.Return, nil
 	}
 	return "/tasks?id=" + url.QueryEscape(first), nil
 }
