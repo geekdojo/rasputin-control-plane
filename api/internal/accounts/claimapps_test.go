@@ -123,15 +123,18 @@ func TestClaims_TC1021_02_ChosenApps(t *testing.T) {
 		t.Errorf("no ClaimApps, no client: %+v, %v", ans, err)
 	}
 
-	// The step refuses too, reading the apps with the lock held.
+	// The step refuses too, reading the apps with the lock held. The Job
+	// the no-client request started is done before the observer is set.
+	h.runner.Wait()
 	unlocked := 0
+	h.apps.mu.Lock()
 	h.apps.observe = func() {
 		if h.lock.mu.TryLock() {
 			h.lock.mu.Unlock()
 			unlocked++
 		}
 	}
-	h.runner.Wait()
+	h.apps.mu.Unlock()
 	before := len(h.log.only("put-profile"))
 	r := h.operatorSpec(t, adminSubmitter, KindDefineClaim, `{"name":"tier","kind":"text","clients":["app-a"]}`)
 	if r.job.Status != jobs.StatusFailed || r.job.Error != reserved || len(h.log.only("put-profile")) != before {
