@@ -16,9 +16,13 @@ import (
 // dashboard JSON.
 const starterDashboardUID = "rasputin-cluster-overview"
 
-// dashWaitUser is the name the waits below assert to Grafana's auth proxy.
-// It is an ordinary auto-signed-up Viewer, like every test's user.
-const dashWaitUser = "alice"
+// dashWaitUser is the user the waits below assert to Grafana's auth proxy.
+// It is an ordinary auto-signed-up Viewer, like every test's user, and an
+// account subject in form, as the api sends: the supervisor's Start removes
+// every person row not keyed by one (removeNameKeyedGrafanaUsers), so a
+// sign-in-name fixture would be deleted between two Starts and answered from
+// Grafana's auth-proxy cache with its deleted id (geekdojo/geekdojo-brain#1003).
+const dashWaitUser = "5d2e8f1a-7c4b-4a39-8e6d-1f0a2b3c4d5e"
 
 // waitForProvisionedDashboard waits until Grafana's own search lists the
 // starter dashboard. That is the checkable fact every test that reads a

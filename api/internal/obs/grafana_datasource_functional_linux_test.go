@@ -390,7 +390,7 @@ func TestGrafanaDatasourceUID_TransitionFromAutoUID(t *testing.T) {
 	waitForProvisionedDashboard(t, before, 3*time.Minute)
 	seedClusterMetrics(t, before)
 
-	dsBefore := frontendDatasources(t, before, "alice")["VictoriaMetrics"]
+	dsBefore := frontendDatasources(t, before, dashWaitUser)["VictoriaMetrics"]
 	if dsBefore.UID == "" || dsBefore.UID == vmDatasourceUID {
 		t.Fatalf("precondition: VictoriaMetrics uid = %q; want Grafana's derived uid", dsBefore.UID)
 	}
@@ -399,11 +399,11 @@ func TestGrafanaDatasourceUID_TransitionFromAutoUID(t *testing.T) {
 	// datasource Grafana does not have. (The browser renders this as
 	// "Datasource PBFA97CFB590B2093 was not found"; the API answers 404
 	// "Data source not found", measured on 11.5.1.)
-	qs := dashboardPanelQueries(t, before, "alice")
+	qs := dashboardPanelQueries(t, before, dashWaitUser)
 	if qs[0].dsUID != "PBFA97CFB590B2093" {
 		t.Fatalf("precondition: pre-fix dashboard points at %q", qs[0].dsUID)
 	}
-	code, body := runPanelQuery(t, before, "alice", qs[0])
+	code, body := runPanelQuery(t, before, dashWaitUser, qs[0])
 	if code != http.StatusNotFound || !strings.Contains(body, "Data source not found") {
 		t.Fatalf("precondition: the pre-fix panel query should fail with datasource-not-found, got %d %.400s", code, body)
 	}
@@ -419,7 +419,7 @@ func TestGrafanaDatasourceUID_TransitionFromAutoUID(t *testing.T) {
 	waitForGrafanaProvisioned(t, after, vmDatasourceUID, vmDatasourceUID, 3*time.Minute)
 
 	t.Run("datasource took the fixed uid in place", func(t *testing.T) {
-		all := frontendDatasources(t, after, "alice")
+		all := frontendDatasources(t, after, dashWaitUser)
 		ds := all["VictoriaMetrics"]
 		if ds.UID != vmDatasourceUID {
 			t.Fatalf("VictoriaMetrics uid = %q, want %q", ds.UID, vmDatasourceUID)
@@ -450,7 +450,7 @@ func TestGrafanaDatasourceUID_TransitionFromAutoUID(t *testing.T) {
 
 	t.Run("every panel returns data", func(t *testing.T) {
 		waitForProvisionedDashboard(t, after, 3*time.Minute)
-		assertPanelsReturnData(t, after, "alice")
+		assertPanelsReturnData(t, after, dashWaitUser)
 	})
 }
 

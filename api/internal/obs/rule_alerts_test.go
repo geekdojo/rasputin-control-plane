@@ -182,7 +182,7 @@ func TestRuleAlertSummaryCoversEveryRule(t *testing.T) {
 }
 
 func TestRenderCompose_VMAlertHasNoNotifier(t *testing.T) {
-	sup, _ := NewDockerComposeSupervisor(DockerComposeSupervisorConfig{StateDir: t.TempDir()})
+	sup, _ := NewDockerComposeSupervisor(DockerComposeSupervisorConfig{StateDir: t.TempDir(), Log: discardLog})
 	body, err := sup.renderCompose()
 	if err != nil {
 		t.Fatalf("render: %v", err)

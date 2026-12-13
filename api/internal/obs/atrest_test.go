@@ -19,6 +19,7 @@ func TestAtRestModes(t *testing.T) {
 	dir := t.TempDir()
 	tr := true
 	sup, err := NewDockerComposeSupervisor(DockerComposeSupervisorConfig{
+		Log:           discardLog,
 		StateDir:      dir,
 		Runner:        newFakeCompose().run,
 		EnableLoki:    &tr,

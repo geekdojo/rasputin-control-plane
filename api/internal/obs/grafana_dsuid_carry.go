@@ -41,25 +41,15 @@ var fixedDatasourceUIDs = []struct{ name, uid string }{
 // dbutil pragmas (WAL) would change it, and leave sidecar files Grafana's
 // unprivileged user cannot open.
 func carryDatasourceUIDs(ctx context.Context, dbPath string) error {
-	if _, err := os.Stat(dbPath); errors.Is(err, fs.ErrNotExist) {
-		return nil // Grafana has never run here: nothing to carry.
-	} else if err != nil {
+	db, err := openGrafanaDBIfTable(ctx, dbPath, "_pragma=busy_timeout(5000)", "data_source")
+	if err != nil {
 		return fmt.Errorf("grafana datasource uid carry: %w", err)
 	}
-	db, err := sql.Open("sqlite", "file:"+dbPath+"?_pragma=busy_timeout(5000)")
-	if err != nil {
-		return fmt.Errorf("grafana datasource uid carry: open %s: %w", dbPath, err)
+	if db == nil {
+		return nil // Grafana never got as far as its datasource table.
 	}
 	defer db.Close()
 
-	var tables int
-	if err := db.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'data_source'`).Scan(&tables); err != nil {
-		return fmt.Errorf("grafana datasource uid carry: read %s: %w", dbPath, err)
-	}
-	if tables == 0 {
-		return nil // Grafana never got as far as its datasource table.
-	}
 	for _, ds := range fixedDatasourceUIDs {
 		var old string
 		err := db.QueryRowContext(ctx,
@@ -80,4 +70,33 @@ func carryDatasourceUIDs(ctx context.Context, dbPath string) error {
 			ds.name, old, ds.uid, filepath.Base(dbPath))
 	}
 	return nil
+}
+
+// openGrafanaDBIfTable opens Grafana's own database at dbPath with the given
+// connection options and checks that it holds table. When the file does not
+// exist (Grafana has never run here) or the table does not (Grafana never got
+// that far), it returns a nil db and a nil error: there is nothing to change.
+// The caller closes a non-nil db. An error names the step that failed: stat,
+// open or read schema.
+func openGrafanaDBIfTable(ctx context.Context, dbPath, options, table string) (*sql.DB, error) {
+	if _, err := os.Stat(dbPath); errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	} else if err != nil {
+		return nil, fmt.Errorf("stat: %w", err)
+	}
+	db, err := sql.Open("sqlite", "file:"+dbPath+"?"+options)
+	if err != nil {
+		return nil, fmt.Errorf("open: %w", err)
+	}
+	var tables int
+	if err := db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?`, table).Scan(&tables); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("read schema: %w", err)
+	}
+	if tables == 0 {
+		_ = db.Close()
+		return nil, nil
+	}
+	return db, nil
 }

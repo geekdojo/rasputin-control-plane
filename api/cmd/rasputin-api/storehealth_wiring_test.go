@@ -284,7 +284,7 @@ func (r *recordingSetter) calls() []metrics.Sink {
 // testVMSink is a VM sink over a supervisor that never runs.
 func testVMSink(t *testing.T) *obs.VMSink {
 	t.Helper()
-	sup, err := obs.NewDockerComposeSupervisor(obs.DockerComposeSupervisorConfig{StateDir: t.TempDir()})
+	sup, err := obs.NewDockerComposeSupervisor(obs.DockerComposeSupervisorConfig{StateDir: t.TempDir(), Log: slog.New(slog.DiscardHandler)})
 	if err != nil {
 		t.Fatal(err)
 	}

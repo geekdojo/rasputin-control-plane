@@ -3582,6 +3582,7 @@ func mustWireObs(ctx context.Context, logger *slog.Logger, dataDir, selfNodeID s
 			"dir", filepath.Join(dataDir, storeaudit.DirName), "reason", reason)
 	}
 	sup, err := obs.NewDockerComposeSupervisor(obs.DockerComposeSupervisorConfig{
+		Log:                logger,
 		StateDir:           stateDir,
 		ControlPlaneNodeID: selfNodeID,
 		DockerBin:          obsDockerBin(),

@@ -540,7 +540,7 @@ func TestObsProxy_StripsPrefixedOwnCookies(t *testing.T) {
 	srv := &Server{obs: obs.NewStatus(sup, sink, nil)}
 	req := httptest.NewRequest(http.MethodGet, "/observability/api/search", nil)
 	req.Header.Set("Cookie", "__Host-rasputin-session=s3cret; grafana_session=g1; __Secure-rasputin-pending=p; rasputin-repair=r")
-	req = req.WithContext(auth.WithPrincipal(req.Context(), auth.Principal{Sub: "sub-alice", Name: "alice"}))
+	req = req.WithContext(auth.WithPrincipal(req.Context(), auth.Principal{Sub: "sub-alice", Name: "alice", Roles: []string{"viewer"}}))
 	w := httptest.NewRecorder()
 	srv.handleObservabilityProxy(w, req)
 	if w.Code != http.StatusOK {
