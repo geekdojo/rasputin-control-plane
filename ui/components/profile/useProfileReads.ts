@@ -9,19 +9,19 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { errorSentence } from '../../lib/api';
-import type { ProfileClient, ProfileCredential } from '../../lib/profile';
+import type { ProfileAccount, ProfileClient, ProfileCredential } from '../../lib/profile';
 import { PROFILE_UNREAD } from './copy';
-import type { ProfileAccountView, Watch } from './parts';
+import type { Watch } from './parts';
 
 export interface ProfileReads {
-  account: ProfileAccountView | null;
+  account: ProfileAccount | null;
   credentials: ProfileCredential[] | null;
   /** The sentence for a read that failed; null once one succeeds. */
   error: string | null;
 }
 
 export function useProfileReads(client: Pick<ProfileClient, 'getAccount' | 'listCredentials'>, watch: Watch): ProfileReads {
-  const [account, setAccount] = useState<ProfileAccountView | null>(null);
+  const [account, setAccount] = useState<ProfileAccount | null>(null);
   const [credentials, setCredentials] = useState<ProfileCredential[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const latest = useRef(0);

@@ -8,7 +8,11 @@
 import { postChange, type ChangeAnswer } from './accounts';
 import { jsonFetch } from './api';
 
-/** GET /api/me: YOUR ACCOUNT, the setting, the clock fact and the browser count. */
+/**
+ * GET /api/me: YOUR ACCOUNT, the setting, the clock fact and the browser
+ * count. appDoor is "Your account" at the app door
+ * (https://signin.<cid>.internal/account), null without a doors table.
+ */
 export interface ProfileAccount {
   name: string;
   displayName: string;
@@ -16,6 +20,7 @@ export interface ProfileAccount {
   requireMFA: boolean;
   clockSet: boolean;
   browsers: number;
+  appDoor?: string | null;
 }
 
 /** The sign-in methods Profile lists, and the five a person can add. */

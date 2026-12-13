@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { afterEach, describe, test } from 'node:test';
 import AccountPage from '../app/account/page';
 import { APP_PASSKEY_LINK, BANNER_NO_ACCESS, PASSKEY_NUDGE } from '../components/profile/copy';
-import type { AccountMe } from '../components/profile/parts';
+import type { CurrentUser } from '../lib/auth';
 import { SIGN_IN_SENTENCES, type SignInReturn } from '../components/SignInLauncher';
 import { win } from './dom-globals';
 import { spyNavigation } from './passkey-stub';
@@ -25,7 +25,7 @@ const NEXT = '/api/auth/signin?action=test';
 const ENDED = () => json(401, { error: 'Sign in again.' });
 
 /** Answers /api/auth/me with me() (a 401 for null), then Profile's reads, then over. */
-function accountRoute(me: () => AccountMe | null = () => ME_ACCOUNT, over: Route = () => undefined): Route {
+function accountRoute(me: () => CurrentUser | null = () => ME_ACCOUNT, over: Route = () => undefined): Route {
   const profile = profileRoute(() => ({ ...ACCOUNT, appDoor: APP_DOOR }), undefined, over);
   return (c) => {
     if (c.method === 'GET' && pathOf(c) === '/api/auth/me') {

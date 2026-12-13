@@ -56,7 +56,6 @@ import (
 	"golang.org/x/net/html"
 	"golang.org/x/net/html/atom"
 
-	"github.com/geekdojo/rasputin-control-plane/api/internal/atrest"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/auth"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/doors"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identitytest/signin"
@@ -142,7 +141,7 @@ type yourAccount struct {
 // platform virtual authenticator and no cookie.
 func (y *yourAccount) openTab(t *testing.T) {
 	t.Helper()
-	tb := newTab(t, y.s.appBrowser(y.ctx, y.door), y.origin)
+	tb := newTab(t, y.s.browser(y.ctx, y.door), y.origin)
 	tb.step(chromedp.ExposeFunc("rasputinCSPViolation", func(_ context.Context, v string) (bool, error) {
 		y.vmu.Lock()
 		defer y.vmu.Unlock()
@@ -161,56 +160,6 @@ func (y *yourAccount) openTab(t *testing.T) {
 	}
 	y.authID = addAuthenticator(t, tb, webauthn.AuthenticatorTransportInternal)
 	y.tab = tb
-}
-
-// appBrowser is the console stack's browser (browser) with the app door's
-// name mapped to the api's listener too and its leaf trusted by SPKI.
-func (s *consoleStack) appBrowser(ctx context.Context, app doors.Door) context.Context {
-	t := s.t
-	h, err := New(s.cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	e := &Env{h: h, log: s.cfg.Logger, root: filepath.Join(s.work, "browser-app")}
-	e.ctx, e.cancel = context.WithCancel(context.Background())
-	if err := atrest.EnsureSecretDir(e.root); err != nil {
-		t.Fatal(err)
-	}
-	e.frontLeaf.CertPath = filepath.Join(s.dataDir, "tls", "api", "leaf.pem")
-	for _, leaf := range []string{doors.HomeName, doors.AppName} {
-		spki, err := spkiHash(filepath.Join(s.dataDir, "tls", leaf, "leaf.pem"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		e.browserSPKI = append(e.browserSPKI, spki)
-	}
-	var rules []string
-	for _, host := range []string{consoleCID + ".local", "sso-" + consoleCID + ".local", app.Host} {
-		rules = append(rules, "MAP "+host+":443 127.0.0.1:"+s.port)
-	}
-	e.browserRules = strings.Join(rules, ",")
-	t.Cleanup(func() {
-		if err := e.Close(context.Background()); err != nil {
-			t.Errorf("the browser's teardown: %v", err)
-		}
-	})
-	bctx, _, err := e.Browser(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return bctx
-}
-
-// setCookie puts the session cookie name=value in the tab for origin.
-func setCookie(t *testing.T, tb *tab, origin, name, value string) {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(tb.ctx, stepTimeout)
-	defer cancel()
-	if _, err := chromedp.Call(ctx, network.SetCookies, network.SetCookiesParams{Cookies: []*network.CookieParam{{
-		Name: name, Value: value, URL: origin + "/", Path: "/", Secure: true, HTTPOnly: true, SameSite: network.CookieSameSiteLax,
-	}}}); err != nil {
-		t.Fatalf("Network.setCookies: %v", err)
-	}
 }
 
 // accountClient is a client of the app door's account mux holding the Go
@@ -317,7 +266,7 @@ func (y *yourAccount) tc52(t *testing.T) {
 	m := tb.mark()
 	tb.navigate(y.origin + auth.AccountPath)
 	tb.step(chromedp.WaitVisible(chromedp.CSS(`a[href="/api/auth/signin"]`)), "wait for SIGN IN, signed out")
-	setCookie(t, tb, y.origin, auth.AccountCookieName, y.cookie)
+	setCookies(t, tb, y.origin, &http.Cookie{Name: auth.AccountCookieName, Value: y.cookie})
 	tb.navigate(y.origin + auth.AccountPath)
 	tb.step(chromedp.WaitVisible(chromedp.CSS(`#sign-in-methods`)), "wait for SIGN-IN METHODS, signed in")
 	_, errs := tb.since(m)
@@ -431,59 +380,22 @@ func (y *yourAccount) tc53(t *testing.T) {
 	if got := tb.submit(chromedp.Click(chromedp.CSS(`a[href="/api/auth/signin"]`)), "press SIGN IN"); got != "login-login" {
 		t.Fatalf("SIGN IN opened %q", got)
 	}
-	pressPasskeyToAccount(t, tb)
+	// "Your account" carries no page id: wait for its YOUR ACCOUNT section,
+	// shown only signed in.
+	pressPasskeyUntil(t, tb, `#your-account`)
 	if pk := y.awaitPasskey(t, "the passkey sign-in read", func(c profile.Credential) bool { return c.UsedAt != nil }); pk.Where != "app" {
 		t.Errorf("after the sign-in the passkey reads where %q, want app", pk.Where)
 	}
 
 	// The console's Profile lists it as APP SIGN-IN.
 	console := "https://" + consoleCID + ".local"
-	setCookie(t, tb, console, auth.SessionCookieName, y.console)
+	setCookies(t, tb, console, &http.Cookie{Name: auth.SessionCookieName, Value: y.console})
 	tb.navigate(console + auth.ConsoleProfilePath)
 	row := fmt.Sprintf(`[data-credential=%q]`, y.passkey)
 	tb.step(chromedp.WaitVisible(chromedp.CSS(row)), "wait for the passkey's row on the console's Profile")
 	text := evalT[string](tb, `document.querySelector(`+fmt.Sprintf("%q", row)+`).textContent`)
 	if !strings.Contains(text, "APP SIGN-IN") || strings.Contains(text, "HOME SIGN-IN") {
 		t.Errorf("the console's Profile shows the passkey as %q, want APP SIGN-IN", text)
-	}
-}
-
-// pressPasskeyToAccount presses SIGN IN WITH A PASSKEY on the app door's
-// sign-in page, as pressPasskeyTo does, and waits for "Your account", which
-// carries no page id: its YOUR ACCOUNT section, shown only signed in. It
-// fails unless the page submitted exactly one passkey sign-in.
-func pressPasskeyToAccount(t *testing.T, tb *tab) {
-	t.Helper()
-	m := tb.mark()
-	ctx, cancel := context.WithTimeout(tb.ctx, stepTimeout)
-	defer cancel()
-	starts, err := chromedp.Run(ctx, chromedp.Evaluate[bool](startsConditionalJS, chromedp.EvalAwaitPromise))
-	if err != nil {
-		t.Fatalf("whether the page starts a conditional request: %v", err)
-	}
-	var steps []chromedp.Action[chromedp.Void]
-	if starts {
-		steps = append(steps, chromedp.WaitReady(chromedp.CSS(`html[data-rasputin-conditional]`)))
-	}
-	steps = append(steps,
-		chromedp.Evaluate[chromedp.Void](`(() => { const b = document.getElementById('authenticateWebAuthnButton'); if (b) b.click(); })()`),
-		chromedp.WaitVisible(chromedp.CSS(`#your-account`)),
-	)
-	_, err = chromedp.Run(ctx, chromedp.Steps(steps...))
-	reqs, errs := tb.since(m)
-	var sent []string
-	posts := 0
-	for _, r := range reqs {
-		sent = append(sent, fmt.Sprintf("%s %s %d %s", r.method, redactURL(r.url), r.status, r.failed))
-		if r.method == http.MethodPost && strings.Contains(r.url, "/login-actions/authenticate") {
-			posts++
-		}
-	}
-	if err != nil {
-		t.Fatalf("the passkey sign-in did not reach Your account (the page starts a conditional request: %t): %v; the requests since: %q; the console since: %q", starts, err, sent, errs)
-	}
-	if posts != 1 {
-		t.Fatalf("the passkey sign-in posted to login-actions/authenticate %d times, want once; the requests since: %q", posts, sent)
 	}
 }
 
