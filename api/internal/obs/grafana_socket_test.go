@@ -60,6 +60,9 @@ func TestGrafanaIni_SocketMode(t *testing.T) {
 		"[auth.proxy]",
 		"enabled = true",
 		"header_name = X-Webauth-User",
+		// TC-1003-07: Grafana syncs the organisation role from the header
+		// the api sets (geekdojo/geekdojo-brain#1003).
+		"\nheaders = Role:X-Webauth-Role\n",
 		// The UI's generated URLs must not become socket://… — see the
 		// comment in grafanaIniTmpl.
 		"root_url = http://%(domain)s/observability/",

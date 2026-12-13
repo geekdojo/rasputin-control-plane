@@ -340,9 +340,9 @@ func TestGrafanaSocket_TransitionFromPublishedPort(t *testing.T) {
 		if code, _ := grafanaGet(t, after, "/api/user", ""); code != http.StatusUnauthorized {
 			t.Errorf("/api/user with no header = %d, want 401", code)
 		}
-		assertStarterDashboard(t, after, "alice")
+		assertStarterDashboard(t, after, dashWaitUser)
 		// The provisioned datasources survived the switch.
-		code, body := grafanaGet(t, after, "/api/datasources", "alice")
+		code, body := grafanaGet(t, after, "/api/datasources", dashWaitUser)
 		// A Viewer cannot list datasources (403) — that is expected and
 		// is not what this asserts; it asserts Grafana answers rather
 		// than failing to route.

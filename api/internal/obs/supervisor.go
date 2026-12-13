@@ -729,7 +729,11 @@ func (s *DockerComposeSupervisor) Start(ctx context.Context) error {
 		if err := s.writeGrafanaConfig(); err != nil {
 			return err
 		}
-		if err := carryDatasourceUIDs(ctx, filepath.Join(s.cfg.StateDir, grafanaDataDir, "grafana.db")); err != nil {
+		grafanaDB := filepath.Join(s.cfg.StateDir, grafanaDataDir, "grafana.db")
+		if err := carryDatasourceUIDs(ctx, grafanaDB); err != nil {
+			return err
+		}
+		if _, _, err := removeNameKeyedGrafanaUsers(ctx, grafanaDB); err != nil {
 			return err
 		}
 	}
@@ -1235,8 +1239,11 @@ const GrafanaCSPTemplate = "script-src 'strict-dynamic' $NONCE; object-src 'none
 //     non-Linux developer fallback.
 //   - [auth.proxy] enabled = true + header_name = X-Webauth-User.
 //     The api validates the operator's session cookie, then forwards
-//     the request to Grafana with the user's name in this header.
-//     auto_sign_up creates the Grafana user on first sight.
+//     the request to Grafana with the account's opaque subject in this
+//     header, and the Grafana organisation role authz maps the console
+//     roles to (Viewer) in X-Webauth-Role, which `headers = Role:…`
+//     syncs on every login (geekdojo/geekdojo-brain#1003). No name or
+//     email is sent. auto_sign_up creates the Grafana user on first sight.
 //
 // Three things deliberately NOT here, which a reader of #453 will look for:
 //
@@ -1255,8 +1262,8 @@ const GrafanaCSPTemplate = "script-src 'strict-dynamic' $NONCE; object-src 'none
 //   - `auto_sign_up = false`. Operators are passkey users of the api, not
 //     of Grafana, so Grafana has never seen them before their first
 //     dashboard; turning this off would refuse every new operator. With
-//     the socket, the only caller that can assert a name is the api, and
-//     the api asserts the session's name — so auto_sign_up is no longer
+//     the socket, the only caller that can assert a user is the api, and
+//     the api asserts the session's subject — so auto_sign_up is no longer
 //     reachable by anyone else.
 //
 // allow_sign_up = false — no sneak path past the api's auth via Grafana's
@@ -1335,7 +1342,7 @@ sync_ttl = 60
 # Deliberately empty — a unix socket has no source IP to match. See the
 # comment on grafanaIniTmpl.
 whitelist =
-headers =
+headers = Role:X-Webauth-Role
 enable_login_token = false
 
 [log]
