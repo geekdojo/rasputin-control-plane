@@ -15,6 +15,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/cdproto/webauthn"
 	"github.com/chromedp/chromedp"
 
@@ -88,29 +89,18 @@ func passkeyOf(t *testing.T, creds []profile.Credential) profile.Credential {
 	return out[0]
 }
 
-// passkeyTab is a new Chrome tab, holding no cookie, whose virtual
-// authenticator holds cred: the same device, signed out.
-func (r *methodsRig) passkeyTab(t *testing.T, cred *webauthn.Credential) (*tab, webauthn.AuthenticatorID) {
-	t.Helper()
-	tb := newTab(t, r.browser, "https://"+ConsoleHost)
-	tb.beforeSubmit = r.settle
-	ctx, cancel := context.WithTimeout(tb.ctx, stepTimeout)
-	defer cancel()
-	if _, err := chromedp.Call(ctx, webauthn.Enable, webauthn.EnableParams{EnableUI: new(false)}); err != nil {
-		t.Fatal(err)
-	}
-	a := addAuthenticator(t, tb, webauthn.AuthenticatorTransportInternal)
-	importPasskey(t, tb, a, cred)
-	return tb, a
-}
-
-// importPasskey puts cred on the authenticator a of tb.
-func importPasskey(t *testing.T, tb *tab, a webauthn.AuthenticatorID, cred *webauthn.Credential) {
+// signedOut ends tb's console session in the browser: the console's
+// session cookie is deleted, so the next sign-in at the console starts
+// afresh in the tab whose authenticator holds the passkey, as the
+// stored-passkey sign-ins of the door and rules rigs do. The identity
+// service's own session does not answer it: the door sends every sign-in
+// with prompt=login.
+func signedOut(t *testing.T, tb *tab) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(tb.ctx, stepTimeout)
 	defer cancel()
-	if _, err := chromedp.Call(ctx, webauthn.AddCredential, webauthn.AddCredentialParams{AuthenticatorID: a, Credential: cred}); err != nil {
-		t.Fatalf("WebAuthn.addCredential: %v", err)
+	if _, err := chromedp.Call(ctx, network.DeleteCookies, network.DeleteCookiesParams{Name: auth.SessionCookieName, URL: "https://" + ConsoleHost + "/"}); err != nil {
+		t.Fatalf("Network.deleteCookies: %v", err)
 	}
 }
 
@@ -120,7 +110,10 @@ type profilePasskey struct {
 	id   string
 	name string
 	pw   secret.Value
-	cred *webauthn.Credential
+	// tab and auth are the browser and the authenticator that hold the
+	// passkey TC-319-22 registered; TC-319-23 signs in with it there.
+	tab  *tab
+	auth webauthn.AuthenticatorID
 }
 
 // TC-319-22 (AC1; K-EVENTS-CREDENTIAL-ID): a password-only account, in a
@@ -144,11 +137,10 @@ func (c *profilePasskey) tc22(t *testing.T) {
 	if n := r.peopleCount(t); n != before+1 {
 		t.Errorf("the account count went from %d to %d, want only the account the case made", before, n)
 	}
-	held := credentials(t, tb, a)
-	if len(held) != 1 {
+	if held := credentials(t, tb, a); len(held) != 1 {
 		t.Fatalf("the authenticator holds %d credentials, want 1", len(held))
 	}
-	c.cred = held[0]
+	c.tab, c.auth = tb, a
 	r.settle(t)
 	rd := r.profileReader(t)
 	p := auth.Principal{Sub: c.id, Name: c.name}
@@ -161,12 +153,12 @@ func (c *profilePasskey) tc22(t *testing.T) {
 		t.Errorf("the new passkey: where %q, usedAt %v; want home and never used", pk.Where, pk.UsedAt)
 	}
 
-	signedIn, sa := r.passkeyTab(t, c.cred)
-	if id := openForPasskey(t, signedIn, sa, consoleSignin()); id != "login-login" {
+	signedOut(t, tb)
+	if id := openForPasskey(t, tb, a, consoleSignin()); id != "login-login" {
 		t.Fatalf("the one-tap sign-in opened %q", id)
 	}
 	r.settle(t)
-	if got := pressPasskeyTo(t, signedIn, sa, consoleLoginPage); got != consoleLoginPage {
+	if got := pressPasskeyTo(t, tb, a, consoleLoginPage); got != consoleLoginPage {
 		t.Fatalf("the one-tap sign-in landed on %q", got)
 	}
 	r.settle(t)
@@ -179,19 +171,19 @@ func (c *profilePasskey) tc22(t *testing.T) {
 	}
 }
 
-// TC-319-23 (#992's passkey-then-change-password leg): in a browser that
-// signs in by the passkey, CHANGE PASSWORD through the launcher
+// TC-319-23 (#992's passkey-then-change-password leg): in the browser that
+// holds TC-319-22's passkey, given the launch's cookies, CHANGE PASSWORD through the launcher
 // (PrepareMethod password, kc_action=UPDATE_PASSWORD) asks for the passkey,
 // then the new password, and returns to the console; the new password
 // signs in and the old one is refused.
 func (c *profilePasskey) tc23(t *testing.T) {
 	r := c.r
-	if c.cred == nil {
+	if c.tab == nil {
 		t.Fatal("TC-319-22 registered no passkey")
 	}
 	l := r.mustPrepare(t, c.id, c.name, auth.MethodPassword)
-	tb, a := r.tabWithAuth(t, l, webauthn.AuthenticatorTransportInternal)
-	importPasskey(t, tb, a, c.cred)
+	tb, a := c.tab, c.auth
+	setLaunchCookies(t, tb, l)
 	if id := openForPasskey(t, tb, a, l.next); id != "login-login" {
 		t.Fatalf("the change's fresh sign-in opened %q", id)
 	}

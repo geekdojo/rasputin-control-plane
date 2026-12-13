@@ -164,6 +164,19 @@ func (r *methodsRig) tabWithAuth(t *testing.T, l launch, transport webauthn.Auth
 	t.Helper()
 	tb := newTab(t, r.browser, "https://"+ConsoleHost)
 	tb.beforeSubmit = r.settle
+	setLaunchCookies(t, tb, l)
+	ctx, cancel := context.WithTimeout(tb.ctx, stepTimeout)
+	defer cancel()
+	if _, err := chromedp.Call(ctx, webauthn.Enable, webauthn.EnableParams{EnableUI: new(false)}); err != nil {
+		t.Fatal(err)
+	}
+	return tb, addAuthenticator(t, tb, transport)
+}
+
+// setLaunchCookies puts l's console session and pending cookies in tb, on
+// the console's name.
+func setLaunchCookies(t *testing.T, tb *tab, l launch) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(tb.ctx, stepTimeout)
 	defer cancel()
 	var cookies []*network.CookieParam
@@ -174,10 +187,6 @@ func (r *methodsRig) tabWithAuth(t *testing.T, l launch, transport webauthn.Auth
 	if _, err := chromedp.Call(ctx, network.SetCookies, network.SetCookiesParams{Cookies: cookies}); err != nil {
 		t.Fatalf("Network.setCookies: %v", err)
 	}
-	if _, err := chromedp.Call(ctx, webauthn.Enable, webauthn.EnableParams{EnableUI: new(false)}); err != nil {
-		t.Fatal(err)
-	}
-	return tb, addAuthenticator(t, tb, transport)
 }
 
 // registerInTab follows l in tb, signs in as name, registers the key with
