@@ -217,7 +217,7 @@ describe('TC-1023-06 ?next=signup (F-1023-03)', () => {
   for (const [name, body] of cases) {
     for (const [who, user, dest] of [
       ['an administrator', ME_ADMIN, '/'],
-      ['a role-less account', ME_NONE, '/settings'],
+      ['a role-less account', ME_NONE, '/profile'],
     ] as const) {
       test(`${who}, signed in, ${name}: routed on, never to the sign-up`, async () => {
         const nav = spyNavigation();

@@ -154,8 +154,8 @@ func (c *profilePasskey) tc22(t *testing.T) {
 	tb, a := c.tab, c.auth
 	tb.t = t
 	setLaunchCookies(t, tb, l)
-	if page, search := r.registerInTab(t, tb, l, c.name, c.pw, "rasputin-passkey-this-device"); page != consoleLoginPage || search != "" {
-		t.Fatalf("the return landed on %q %q, want the launcher with no sentence", page, search)
+	if page, search := r.registerInTab(t, tb, l, c.name, c.pw, "rasputin-passkey-this-device"); page != consoleProfilePage || search != "" {
+		t.Fatalf("the return landed on %q %q, want Profile with no sentence", page, search)
 	}
 	if n := r.peopleCount(t); n != before+1 {
 		t.Errorf("the account count went from %d to %d, want only the account the case made", before, n)
@@ -222,8 +222,8 @@ func (c *profilePasskey) tc23(t *testing.T) {
 	t.Cleanup(next.Destroy)
 	r.settle(t)
 	if got := tb.fillAndSubmit(map[string]string{"password-new": string(next.Reveal()), "password-confirm": string(next.Reveal())},
-		"#kc-passwd-update-form input[type=submit]"); got != consoleLoginPage {
-		t.Fatalf("the new password led to %q, want the launcher", got)
+		"#kc-passwd-update-form input[type=submit]"); got != consoleProfilePage {
+		t.Fatalf("the new password led to %q, want Profile", got)
 	}
 	r.settle(t)
 	g, _ := r.next(t)

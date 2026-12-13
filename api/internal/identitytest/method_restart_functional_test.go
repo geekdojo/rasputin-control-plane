@@ -27,7 +27,7 @@ import (
 // its console session. Storing it completes the designation, and the
 // drain's grant gives admin and ends no identity session
 // (geekdojo/geekdojo-brain#1167), so the return's code is exchanged in the
-// same session: the person lands on the launcher with no restart and no
+// same session: the person lands on Profile with no restart and no
 // second sign-in, and its identity session is still listed. F-994-33's
 // restart stays in the code for a session something else ends; the grant
 // no longer does.
@@ -71,8 +71,8 @@ func (r *accountsRig) methodRestart(t *testing.T) {
 	otpSecret := totpSecretOf(t, a)
 	r.settle(t)
 	a = g.submit(a, "kc-totp-settings-form", map[string]string{"totp": r.otpCode(t, otpSecret), "userLabel": "Restart phone"})
-	if a.at == nil || a.at.Host != ConsoleHost || a.at.Path != "/login" || a.at.RawQuery != "" {
-		t.Fatalf("the return landed on %q at %v (%d) %q, want the console's launcher", a.pageID(), a.at, a.status, errorText(a))
+	if a.at == nil || a.at.Host != ConsoleHost || a.at.Path != auth.ProfilePath || a.at.RawQuery != "" {
+		t.Fatalf("the return landed on %q at %v (%d) %q, want the console's Profile", a.pageID(), a.at, a.status, errorText(a))
 	}
 	for _, rec := range r.apiRec.Records() {
 		if ev, _ := logkittest.Attr(rec, "event"); ev == "signin.restarted" {

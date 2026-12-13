@@ -131,12 +131,12 @@ func (r *methodsRig) passwordStep(t *testing.T, g *goClient, l launch, name stri
 	return g.submit(a, "kc-form-login", map[string]string{"username": name, "password": string(pw.Reveal())})
 }
 
-// landed asserts a Go client's answer is the console's launcher with the
+// landed asserts a Go client's answer is the console's Profile with the
 // sentence key (none for ""), and that no console session was set.
 func landed(t *testing.T, g *goClient, a doorAnswer, key string) {
 	t.Helper()
-	if a.pageID() != consoleLoginPage || a.at == nil || a.at.Host != ConsoleHost || a.at.Path != "/login" {
-		t.Fatalf("ended on %q at %v (%d) %q, want the console's launcher", a.pageID(), a.at, a.status, errorText(a))
+	if a.pageID() != consoleProfilePage || a.at == nil || a.at.Host != ConsoleHost || a.at.Path != auth.ProfilePath {
+		t.Fatalf("ended on %q at %v (%d) %q, want the console's Profile", a.pageID(), a.at, a.status, errorText(a))
 	}
 	if got := a.at.Query().Get("signin"); got != key || (key == "" && a.at.RawQuery != "") {
 		t.Errorf("landed on %s, want ?signin=%s", a.at, key)
@@ -384,7 +384,7 @@ func TestSignInMethods_AgainstPinnedKeycloak(t *testing.T) {
 // TC-1150-16 (revised by TC-1167-18): the first account, administrator from
 // its sign-up's callback with no designation, adds a passkey: the page right
 // after the password is the registration, the callback lands on the
-// launcher with no new session, no grant job is submitted, and it still
+// Profile with no new session, no grant job is submitted, and it still
 // holds admin.
 func (r *methodsRig) tc16(t *testing.T) {
 	a := r.newPerson(t, "tc1150-16")
@@ -401,8 +401,8 @@ func (r *methodsRig) tc16(t *testing.T) {
 	l := r.mustPrepare(t, id, a.name, auth.MethodPasskey)
 	tb := r.tabWith(t, l, webauthn.AuthenticatorTransportInternal)
 	page, search := r.registerInTab(t, tb, l, a.name, a.pw, "rasputin-passkey-this-device")
-	if page != consoleLoginPage || search != "" {
-		t.Fatalf("the return landed on %q %q, want the launcher with no sentence", page, search)
+	if page != consoleProfilePage || search != "" {
+		t.Fatalf("the return landed on %q %q, want Profile with no sentence", page, search)
 	}
 	if got := sessionInTab(t, tb); got != l.session.Value {
 		t.Error("the return replaced the console session cookie")
@@ -451,8 +451,8 @@ func (r *methodsRig) tc18(t *testing.T) {
 	l := r.mustPrepare(t, id, name, auth.MethodSecurityKey)
 	tb := r.tabWith(t, l, webauthn.AuthenticatorTransportUsb)
 	page, search := r.registerInTab(t, tb, l, name, pw, "rasputin-passkey-security-key")
-	if page != consoleLoginPage || search != "" {
-		t.Fatalf("the return landed on %q %q, want the launcher with no sentence", page, search)
+	if page != consoleProfilePage || search != "" {
+		t.Fatalf("the return landed on %q %q, want Profile with no sentence", page, search)
 	}
 	if got := sessionInTab(t, tb); got != l.session.Value {
 		t.Error("the return replaced the console session cookie")

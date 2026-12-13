@@ -1,9 +1,8 @@
 'use client';
 
-// /settings — three routed tabs (geekdojo/geekdojo-brain#1019):
-//   • PROFILE (/settings): APPEARANCE, and the pre-update prompt for a session
-//     from before the sign-in update (geekdojo/geekdojo-brain#1005; lib/bridge
-//     names /settings as its home).
+// /settings — Rasputin's settings, in routed tabs (geekdojo/geekdojo-brain#1019).
+// Profile is its own page, /profile (geekdojo/geekdojo-brain#319), and
+// /settings itself goes on to CLUSTER.
 //   • CLUSTER (/settings/cluster): NAME, DEPLOYMENT MODE, NETWORK DNS and
 //     METRICS & LOGS.
 //   • NODE ACCESS (/settings/node-access): CONSOLE ROOT PASSWORD, SSH KEY FOR

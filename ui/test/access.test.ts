@@ -3,7 +3,9 @@ import { describe, test } from 'node:test';
 import {
   firstRunBannerShown,
   landingFor,
+  PROFILE_PATH,
   roleBadge,
+  routeNeed,
   routeAllowed,
   sameAccess,
   settingsTabsFor,
@@ -18,13 +20,14 @@ function me(capabilities: unknown, extra: Partial<CurrentUser> = {}): CurrentUse
   return { sub: 's', name: 'n', roles: [], role: null, ...extra, capabilities } as CurrentUser;
 }
 
+// TC-319-26/27 (geekdojo/geekdojo-brain#319): Profile is /profile, not a
+// Settings tab, and /settings itself needs view (it goes on to CLUSTER).
 const TABS = [
-  { label: 'PROFILE', href: '/settings' },
   { label: 'ACCOUNTS', href: '/settings/accounts' },
   { label: 'CLUSTER', href: '/settings/cluster' },
   { label: 'NODE ACCESS', href: '/settings/node-access' },
 ];
-const ROUTES = ['/', '/apps', '/settings', '/settings/cluster', '/settings/node-access', '/settings/accounts'];
+const ROUTES = ['/', '/apps', '/profile', '/settings', '/settings/cluster', '/settings/node-access', '/settings/accounts'];
 
 interface Row {
   name: string;
@@ -35,8 +38,8 @@ interface Row {
   allowed: string[];
 }
 
-const ALL_TABS = ['PROFILE', 'ACCOUNTS', 'CLUSTER', 'NODE ACCESS'];
-const READ_TABS = ['PROFILE', 'CLUSTER', 'NODE ACCESS'];
+const ALL_TABS = ['ACCOUNTS', 'CLUSTER', 'NODE ACCESS'];
+const READ_TABS = ['CLUSTER', 'NODE ACCESS'];
 const READ_ROUTES = ROUTES.filter((r) => r !== '/settings/accounts');
 const refused = (name: string, m: Me): Row => ({ name, me: m, shell: 'account', banner: false, tabs: [], allowed: [] });
 
@@ -45,7 +48,7 @@ const TABLE: Row[] = [
   { name: 'admin', me: me(ADMIN_CAPS, { role: 'admin' }), shell: 'console', banner: true, tabs: ALL_TABS, allowed: ROUTES },
   { name: 'operator', me: me(OPERATOR_CAPS, { role: 'operator' }), shell: 'console', banner: false, tabs: READ_TABS, allowed: READ_ROUTES },
   { name: 'viewer', me: me(VIEWER_CAPS, { role: 'viewer' }), shell: 'console', banner: false, tabs: READ_TABS, allowed: READ_ROUTES },
-  { name: 'no role', me: me(['self']), shell: 'account', banner: false, tabs: ['PROFILE'], allowed: ['/settings'] },
+  { name: 'no role', me: me(['self']), shell: 'account', banner: false, tabs: [], allowed: ['/profile'] },
   {
     name: 'pre-update',
     me: me(ADMIN_CAPS, { role: 'admin', preUpdate: { needsPassword: true } }),
@@ -114,10 +117,17 @@ describe('landingFor, roleBadge and sameAccess', () => {
       reads++;
       return v;
     };
-    assert.equal(await landingFor(me(['self']), completed(true)), '/settings');
+    assert.equal(await landingFor(me(['self']), completed(true)), '/profile');
     assert.equal(reads, 0, 'a role-less landing read the setup state');
     assert.equal(await landingFor(me(ADMIN_CAPS), completed(true)), '/');
     assert.equal(await landingFor(me(VIEWER_CAPS), completed(false)), '/setup');
+  });
+
+  test('TC-319-26 routeNeed: /profile needs self, and bare /settings needs view', () => {
+    assert.equal(routeNeed('/profile'), 'self');
+    assert.equal(routeNeed('/settings'), 'view');
+    assert.equal(PROFILE_PATH, '/profile');
+    assert.equal(routeAllowed(me(['self']), '/settings'), false, 'the account shell renders NoAccess at /settings');
   });
 
   test('roleBadge names the three roles and nothing else', () => {
@@ -134,6 +144,11 @@ describe('landingFor, roleBadge and sameAccess', () => {
     assert.equal(sameAccess(a, me(ADMIN_CAPS.filter((c) => c !== 'iam'), { role: 'admin', name: 'x' })), false, 'a capability');
     assert.equal(sameAccess(a, me(ADMIN_CAPS, { role: 'operator', name: 'x' })), false, 'role');
     assert.equal(sameAccess(a, me(ADMIN_CAPS, { role: 'admin', name: 'y' })), false, 'name');
+    // TC-319-26: a change of app access is a change (the banner swaps).
+    const u = me(['self'], { name: 'x', appAccess: 'none' });
+    assert.equal(sameAccess(u, me(['self'], { name: 'x', appAccess: 'user' })), false, 'appAccess');
+    assert.equal(sameAccess(u, me(['self'], { name: 'x' })), false, 'appAccess read, then not');
+    assert.equal(sameAccess(u, me(['self'], { name: 'x', appAccess: 'none' })), true, 'the same appAccess');
     assert.equal(sameAccess(a, null), false);
     assert.equal(sameAccess(null, null), true);
   });

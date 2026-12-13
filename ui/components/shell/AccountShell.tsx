@@ -10,7 +10,7 @@ import { NoAccess } from './NoAccess';
 
 /**
  * The account shell (geekdojo/geekdojo-brain#1022, ui.md §7): a signed-in
- * person without view. It renders PROFILE at /settings and NoAccess on every
+ * person without view. It renders Profile at /profile and NoAccess on every
  * other route, never mounting that route's page, and has no side nav, no
  * cluster summary and no first-run banner, so it makes no cluster call. The
  * top bar shows RASPUTIN, the person, and SIGN OUT.

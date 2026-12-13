@@ -1,6 +1,6 @@
 'use client';
 
-// APPEARANCE on Settings → Profile: the theme picker. The choice is this
+// APPEARANCE on Profile (geekdojo/geekdojo-brain#319): the theme picker. The choice is this
 // device's; the sign-in pages never take it (their CSS sets no data-theme).
 
 import { Check } from 'lucide-react';
@@ -8,13 +8,12 @@ import { useState } from 'react';
 import { DIM, FG, HAIR, Hint, SectionLabel } from '../kit';
 import { accentA, ACCENT, MONO } from '../ui-theme';
 import { THEMES, useTheme, type ThemeMeta } from '../../lib/theme';
-import { SECTION } from './routes';
 
 export function AppearanceSection() {
   const { theme, setTheme } = useTheme();
   return (
-    <>
-      <SectionLabel id={SECTION.appearance}>APPEARANCE / THEME</SectionLabel>
+    <section>
+      <SectionLabel id="appearance">APPEARANCE / THEME</SectionLabel>
       <Hint style={{ marginBottom: 16 }}>
         Choose how Rasputin looks. Applies instantly and is remembered on this device. Sign-in pages always use
         Mission Control.
@@ -32,7 +31,7 @@ export function AppearanceSection() {
           <ThemeCard key={t.id} meta={t} selected={theme === t.id} onSelect={() => setTheme(t.id)} />
         ))}
       </div>
-    </>
+    </section>
   );
 }
 

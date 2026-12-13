@@ -56,8 +56,11 @@ export function shellFor(me: Me): Shell {
   return has(me, 'view') ? 'console' : 'account';
 }
 
-/** PROFILE, the one page the account shell renders. */
-export const PROFILE_PATH = '/settings';
+/**
+ * Profile, a top-nav page of its own (geekdojo/geekdojo-brain#319): the one
+ * page the account shell renders. Settings holds only Rasputin's settings.
+ */
+export const PROFILE_PATH = '/profile';
 
 /** The ACCOUNTS tab (components/settings/routes.ts). */
 const ACCOUNTS_PATH = '/settings/accounts';
@@ -130,8 +133,9 @@ export async function landingFor(me: Me, setupCompleted: () => Promise<boolean>)
 }
 
 /**
- * True when a and b render the same: the same known capabilities, role and
- * name. A re-read me that changed none of them replaces nothing.
+ * True when a and b render the same: the same known capabilities, role,
+ * name and app access. A re-read me that changed none of them replaces
+ * nothing; a change of app access swaps Profile's banner.
  */
 export function sameAccess(a: Me, b: Me): boolean {
   if (!a || !b) return !a && !b;
@@ -140,6 +144,7 @@ export function sameAccess(a: Me, b: Me): boolean {
   return (
     a.name === b.name &&
     (a.role ?? null) === (b.role ?? null) &&
+    (a.appAccess ?? null) === (b.appAccess ?? null) &&
     ca.size === cb.size &&
     [...ca].every((c) => cb.has(c))
   );

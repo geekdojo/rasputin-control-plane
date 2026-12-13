@@ -33,7 +33,7 @@ export function accessChanges(p: PersonRow, apps: string, role: string): Change[
 
 const SECOND_STEPS = ['passkey', 'otp', 'recovery_codes'];
 
-function Fact({ label, children }: { label: string; children: ReactNode }) {
+export function Fact({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div style={{ display: 'flex', gap: 12, marginBottom: 6, fontSize: 11, fontFamily: MONO }}>
       <span style={{ color: DIM, minWidth: 120, fontSize: 9, letterSpacing: '0.1em' }}>{label}</span>

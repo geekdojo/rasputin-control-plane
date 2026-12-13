@@ -3,7 +3,7 @@
 // a single-use grant to choose the account's first password and email. This
 // module runs the passkey ceremony in the browser and makes the bridge's API
 // calls; the pages that use it are /login (the offer), /login/bridge (CHOOSE
-// A PASSWORD) and /settings (the pre-update prompt).
+// A PASSWORD) and /profile (the pre-update prompt).
 
 import { startAuthentication, type PublicKeyCredentialRequestOptionsJSON } from '@simplewebauthn/browser';
 
@@ -11,7 +11,7 @@ const BASE = process.env.NEXT_PUBLIC_API_BASE ?? '';
 
 /** The /login offer's words. */
 export const BRIDGE_OFFER = 'Signed in here before this update? Continue with your passkey';
-/** The pre-update session's prompt on /settings. */
+/** The pre-update session's prompt on /profile. */
 export const PRE_UPDATE_PROMPT = "Rasputin's sign-in changed. Set your password now; this session ends within seven days.";
 /** CHOOSE A PASSWORD's page. */
 export const BRIDGE_CHOOSER = '/login/bridge';
