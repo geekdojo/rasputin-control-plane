@@ -902,18 +902,6 @@ func main() {
 			return !firstRun, nil
 		},
 		TrustConfigured: func() bool { return verifier.TrustConfigured() },
-		MeshEnrolled: func(ctx context.Context, selfNodeID string) (bool, error) {
-			devices, err := meshStore.ListDevices(ctx)
-			if err != nil {
-				return false, err
-			}
-			for _, d := range devices {
-				if d.RasputinNodeID == selfNodeID && d.Kind == "rasputin" {
-					return true, nil
-				}
-			}
-			return false, nil
-		},
 		HasFirewallNode: func(ctx context.Context) (bool, error) {
 			nodes, err := invStore.ListByRole(ctx, proto.RoleFirewall)
 			if err != nil {
@@ -1431,7 +1419,7 @@ func main() {
 		host: consoleHost(), client: identityW.client, session: identityW.session, ready: consoleReady,
 		sessions: consoleSessions, me: me, identity: acct.sessions, actions: acct.actions(),
 		firstRun: authStore, claimer: acct.claimer(), observer: acct.signInObserver(), accounts: acct.signIn, clock: clockFact,
-		now: time.Now, log: logger})
+		name: signinNamePublished{state: signinName, now: time.Now}, now: time.Now, log: logger})
 	if err != nil {
 		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: console sign-in", "err", err.Error())
 		os.Exit(1)

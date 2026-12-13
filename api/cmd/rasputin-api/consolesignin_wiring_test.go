@@ -126,7 +126,7 @@ func TestConsoleSignInWiring_OnlyUnderKeycloakWithDoors(t *testing.T) {
 			w, err := consoleSignInWiring(t.Context(), consoleSignInDeps{mode: mode, doorsOn: doorsOn, table: table, host: "ci.local",
 				client: idclient.Disabled{Kind: idclient.ErrDisabled}, session: &recordingAdmin{}, ready: readyNow{},
 				sessions: sessions, me: me, identity: sessionsEnder(), firstRun: notFirstRun{}, claimer: noClaimer{}, observer: noObserver{},
-				accounts: fakeSignInAccounts(), clock: syncedClock{}, now: time.Now, log: slog.New(slog.DiscardHandler)})
+				accounts: fakeSignInAccounts(), clock: syncedClock{}, name: upName(), now: time.Now, log: slog.New(slog.DiscardHandler)})
 			if err != nil {
 				t.Fatalf("%s doors=%v: %v", mode, doorsOn, err)
 			}
@@ -149,6 +149,11 @@ func TestConsoleSignInWiring_OnlyUnderKeycloakWithDoors(t *testing.T) {
 			_ = json.Unmarshal(req("/api/auth/status").Body.Bytes(), &st)
 			if st["ready"] != built {
 				t.Errorf("%s doors=%v: status ready = %v", mode, doorsOn, st["ready"])
+			}
+			// TC-1023-13: install sets the built name, so status reads it;
+			// with nothing built the key is absent.
+			if up, ok := st["signInNameUp"]; ok != built || (built && up != true) {
+				t.Errorf("%s doors=%v: status signInNameUp = %v (present %v)", mode, doorsOn, up, ok)
 			}
 			if !built {
 				if loc := req("/api/auth/signin").Header().Get("Location"); loc != "/login?signin=unavailable" {
@@ -258,6 +263,37 @@ func TestSigninNamePublished(t *testing.T) {
 		}
 		if !slices.Equal(a.asked, []time.Time{at}) {
 			t.Errorf("state %q: asked at %v, want once at the clock's %v", state, a.asked, at)
+		}
+	}
+}
+
+// upName is the sign-in name's adapter over a state that reads published.
+func upName() signinNamePublished {
+	return signinNamePublished{state: &askedState{state: string(signinname.StateOK)}, now: time.Now}
+}
+
+// TC-1023-13 (the wiring): under keycloak with the doors on, a nil name is
+// refused; with the doors off nothing is built and no error is returned.
+func TestConsoleSignInWiring_TC1023_13_RefusesNilName(t *testing.T) {
+	table, err := doors.New("ci")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, doorsOn := range []bool{true, false} {
+		_, sessions := consoleAuth(t)
+		me, err := wireMe(sessions)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w, err := consoleSignInWiring(t.Context(), consoleSignInDeps{mode: identityModeKeycloak, doorsOn: doorsOn, table: table, host: "ci.local",
+			client: idclient.Disabled{Kind: idclient.ErrDisabled}, session: &recordingAdmin{}, ready: readyNow{},
+			sessions: sessions, me: me, identity: sessionsEnder(), firstRun: notFirstRun{}, claimer: noClaimer{}, observer: noObserver{},
+			accounts: fakeSignInAccounts(), clock: syncedClock{}, now: time.Now, log: slog.New(slog.DiscardHandler)})
+		if doorsOn && err == nil {
+			t.Error("a nil name under keycloak with the doors on was accepted")
+		}
+		if !doorsOn && (err != nil || w.signIn != nil) {
+			t.Errorf("doors off: built %v, err %v; want nothing and no error", w.signIn != nil, err)
 		}
 	}
 }

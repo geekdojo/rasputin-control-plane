@@ -63,6 +63,10 @@ type Service struct {
 	// beside the sign-in (geekdojo/geekdojo-brain#992); nil answers
 	// unavailable.
 	resetDone *ResetDone
+	// name is the sign-in name's published fact, installed by
+	// SetSignInName beside the sign-in (geekdojo/geekdojo-brain#1023); nil
+	// reads not published.
+	name SignInName
 	// bridge and preUpdate are the move's bridge and the pre-update
 	// session, installed by InstallBridge under keycloak
 	// (geekdojo/geekdojo-brain#1005); nil until then.
@@ -169,6 +173,29 @@ func (s *Service) SetResetDone(rd *ResetDone) {
 	s.signInMu.Lock()
 	defer s.signInMu.Unlock()
 	s.resetDone = rd
+}
+
+// SignInName is the sign-in name's published fact: whether
+// sso-<cid>.local answers on the LAN now (geekdojo/geekdojo-brain#1023).
+// /api/auth/status reports it as signInNameUp.
+type SignInName interface {
+	Published() bool
+}
+
+// SetSignInName installs the sign-in name's fact, under the same lock as
+// the sign-in. Until it is installed, status reads signInNameUp:false.
+func (s *Service) SetSignInName(n SignInName) {
+	s.signInMu.Lock()
+	defer s.signInMu.Unlock()
+	s.name = n
+}
+
+// signInNameUp is the installed name's fact; false with none installed.
+func (s *Service) signInNameUp() bool {
+	s.signInMu.RLock()
+	n := s.name
+	s.signInMu.RUnlock()
+	return n != nil && n.Published()
 }
 
 func (s *Service) reset() *ResetDone {

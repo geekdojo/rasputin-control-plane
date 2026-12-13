@@ -139,8 +139,11 @@ type consoleSignInDeps struct {
 	// clock is the one clock-sync fact main builds, shared with converge
 	// (geekdojo/geekdojo-brain#1150).
 	clock auth.ClockFact
-	now   func() time.Time
-	log   *slog.Logger
+	// name is the sign-in name's published fact, /api/auth/status's
+	// signInNameUp (geekdojo/geekdojo-brain#1023).
+	name auth.SignInName
+	now  func() time.Time
+	log  *slog.Logger
 }
 
 // consoleSignIn is what consoleSignInWiring built: the sign-in, and the
@@ -152,6 +155,9 @@ type consoleSignIn struct {
 	// resetHome is the console's reset return and resetApp the app door's
 	// (geekdojo/geekdojo-brain#992).
 	resetHome, resetApp *auth.ResetDone
+	// name is the sign-in name's fact, installed beside the sign-in
+	// (geekdojo/geekdojo-brain#1023).
+	name auth.SignInName
 }
 
 // adminSinks are the drain sinks the console adds to sinks.
@@ -162,15 +168,17 @@ func (w consoleSignIn) adminSinks(sinks convergeSinks) convergeSinks {
 	return sinks
 }
 
-// install sets the sign-in and the console's reset return on the auth
-// service when they were built.
+// install sets the sign-in, the console's reset return and the sign-in
+// name's fact on the auth service when they were built.
 func (w consoleSignIn) install(svc interface {
 	SetSignIn(*auth.SignIn)
 	SetResetDone(*auth.ResetDone)
+	SetSignInName(auth.SignInName)
 }) {
 	if w.signIn != nil {
 		svc.SetSignIn(w.signIn)
 		svc.SetResetDone(w.resetHome)
+		svc.SetSignInName(w.name)
 	}
 }
 
@@ -201,7 +209,7 @@ func consoleSignInWiring(ctx context.Context, d consoleSignInDeps) (consoleSignI
 		return consoleSignIn{}, nil
 	}
 	if d.client == nil || d.session == nil || d.ready == nil || d.sessions == nil || d.identity == nil || d.now == nil || d.log == nil || d.host == "" ||
-		d.firstRun == nil || d.claimer == nil || d.observer == nil || d.clock == nil || !d.accounts.complete() {
+		d.firstRun == nil || d.claimer == nil || d.observer == nil || d.clock == nil || d.name == nil || !d.accounts.complete() {
 		return consoleSignIn{}, errors.New("console sign-in: a collaborator is nil under keycloak with the doors on")
 	}
 	home := d.table.Home
@@ -234,7 +242,7 @@ func consoleSignInWiring(ctx context.Context, d consoleSignInDeps) (consoleSignI
 		return consoleSignIn{}, fmt.Errorf("console sign-in: %w", err)
 	}
 	d.log.InfoContext(ctx, "console sign-in wired", "component", "auth", "issuer", home.Issuer, "console", d.host)
-	return consoleSignIn{signIn: si, sink: sink, resetHome: resetHome, resetApp: resetApp}, nil
+	return consoleSignIn{signIn: si, sink: sink, resetHome: resetHome, resetApp: resetApp, name: d.name}, nil
 }
 
 // resetDone is one door's reset return, with its own verifier: the door's

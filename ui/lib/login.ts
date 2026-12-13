@@ -4,7 +4,7 @@
 //
 //   wrong-host  the page was reached at an address sign-in can't use
 //   not-ready   sign-in can't start now
-//   name-down   sign-in is ready, but its name isn't published on the network
+//   name-down   sign-in is ready, but its name isn't known to be published
 //   first-run   no first administrator yet
 //   ready       anything else
 //
@@ -21,7 +21,9 @@ export type LoginFacts = Pick<AuthStatus, 'ready' | 'firstRun' | 'wrongHost' | '
 export function loginView(s: LoginFacts): LoginView {
   if (s.wrongHost === true) return 'wrong-host';
   if (!s.ready) return 'not-ready';
-  if (s.signInNameUp === false) return 'name-down';
+  // Fail closed: only a status that says the name is up reads up; an
+  // absent fact is name-down.
+  if (s.signInNameUp !== true) return 'name-down';
   if (s.firstRun) return 'first-run';
   return 'ready';
 }

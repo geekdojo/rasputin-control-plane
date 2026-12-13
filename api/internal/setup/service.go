@@ -71,9 +71,6 @@ type Probes struct {
 	// root CA cert. False means every OS update artifact is refused —
 	// there is no unverified mode to fall back to.
 	TrustConfigured func() bool
-	// MeshEnrolled is no longer read: the wizard has no remote-access step
-	// (geekdojo/geekdojo-brain#1023). It goes with main's wiring of it.
-	MeshEnrolled func(ctx context.Context, selfNodeID string) (bool, error)
 	// HasFirewallNode reports whether a firewall-role node is registered in
 	// inventory. Drives the deployment-mode hardware gate — the router and
 	// sub-segment modes are only offerable when this is true.

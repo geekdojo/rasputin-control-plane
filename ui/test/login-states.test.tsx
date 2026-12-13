@@ -170,6 +170,17 @@ describe('TC-1023-04 name down (F-1023-02)', () => {
       assert.ok(l.link('SIGN IN'));
     });
   }
+  // Fail closed: a status without the field reads name-down, never up.
+  for (const firstRun of [false, true]) {
+    test(`field absent, first run ${firstRun}`, async () => {
+      const l = await renderLogin(() => ({ body: { ready: true, wrongHost: false, firstRun } }));
+      assert.ok(l.says(NAME_DOWN_SENTENCE), l.text());
+      assert.ok(hasTryAgain(l.c));
+      assert.ok(l.hrefs().includes('/repair'));
+      for (const h of ['/api/auth/signin', '/api/auth/signup']) assert.ok(!l.hrefs().includes(h), h);
+      assert.ok(!l.text().includes('CREATE THE FIRST ACCOUNT'));
+    });
+  }
 });
 
 describe('TC-1023-05 ready', () => {

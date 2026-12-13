@@ -43,8 +43,16 @@ func TestOldPasskeyRoutesGone(t *testing.T) {
 func TestStatusAndMe(t *testing.T) {
 	r := newSigninRig(t)
 	st := status(t, r.h)
-	if st["firstRun"] != true || st["ready"] != true || len(st) != 2 {
-		t.Errorf("status without a session = %v, want exactly firstRun and ready", st)
+	stKeys := make([]string, 0, len(st))
+	for k := range st {
+		stKeys = append(stKeys, k)
+	}
+	slices.Sort(stKeys)
+	// wrongHost, signInAt and signInNameUp joined in
+	// geekdojo/geekdojo-brain#1023 (TC-1023-22).
+	if st["firstRun"] != true || st["ready"] != true ||
+		!slices.Equal(stKeys, []string{"firstRun", "ready", "signInAt", "signInNameUp", "wrongHost"}) {
+		t.Errorf("status without a session = %v, want exactly firstRun, ready, wrongHost, signInAt, signInNameUp", st)
 	}
 	c := consoleCookie(t, r.f, Principal{Sub: "sub-a", Name: "alice", Roles: []string{"operator"}})
 	st = status(t, r.h, c)

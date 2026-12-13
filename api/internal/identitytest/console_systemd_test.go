@@ -985,9 +985,12 @@ func (s *consoleStack) browser(ctx context.Context) context.Context {
 // launcher, screenshots the console's /, and returns the session cookie.
 func (s *consoleStack) signInBrowser(ctx context.Context, pw secret.Value) string {
 	t := s.t
+	s.awaitNameUp(ctx)
+	s.checkWrongHostByIP()
 	tb := newTab(t, s.browser(ctx), "https://"+consoleCID+".local")
 	tb.navigate("https://" + consoleCID + ".local/login")
 	tb.step(chromedp.WaitVisible(chromedp.CSS(`a[href="/api/auth/signin"]`)), "wait for the launcher's SIGN IN")
+	browserStatusFields(tb)
 	firstRunLogin(tb)
 	if got := tb.submit(chromedp.Click(chromedp.CSS(`a[href="/api/auth/signin"]`)), "press SIGN IN"); got != "login-login" {
 		t.Fatalf("SIGN IN led to %q", got)
@@ -1028,6 +1031,91 @@ func (s *consoleStack) signInBrowser(ctx context.Context, pw secret.Value) strin
 	}
 	t.Fatal("the browser holds no console session")
 	return ""
+}
+
+// consoleStatus is /api/auth/status's facts TC-1023-22 reads.
+type consoleStatus struct {
+	WrongHost    *bool   `json:"wrongHost"`
+	SignInAt     *string `json:"signInAt"`
+	SignInNameUp *bool   `json:"signInNameUp"`
+}
+
+// awaitNameUp is TC-1023-22 (1): it waits on the fact that the status, read
+// as ci.local, says the sign-in name is published (the responder probes
+// before it announces). If the wait ends unmet, the failure names the last
+// status body and the api log's signinname lines.
+func (s *consoleStack) awaitNameUp(ctx context.Context) {
+	s.t.Helper()
+	c := s.client(nil)
+	err := proctest.Await(ctx, nil, func(ctx context.Context) (bool, string, error) {
+		if err := s.apiAlive(); err != nil {
+			return false, "", &proctest.Final{Err: err}
+		}
+		resp, err := c.Get("https://" + consoleCID + ".local/api/auth/status")
+		if err != nil {
+			return false, err.Error(), nil
+		}
+		body, err := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if err != nil {
+			return false, err.Error(), nil
+		}
+		var st consoleStatus
+		if err := json.Unmarshal(body, &st); err != nil || st.SignInNameUp == nil || !*st.SignInNameUp {
+			return false, "status " + string(body), nil
+		}
+		return true, "", nil
+	}, func(last string) { s.cfg.Logger.Info("console stack: waiting for the sign-in name", "last", last) })
+	if err != nil {
+		b, _ := os.ReadFile(filepath.Join(s.out, "api.log"))
+		var lines []string
+		for _, l := range strings.Split(string(b), "\n") {
+			if strings.Contains(l, "signinname") {
+				lines = append(lines, l)
+			}
+		}
+		s.t.Fatalf("%v\nthe api log's signinname lines:\n%s", errNamed("status says signInNameUp:true", err), strings.Join(lines, "\n"))
+	}
+}
+
+// checkWrongHostByIP is TC-1023-22 (5): the status read with Host
+// 127.0.0.1 says wrongHost:true, the api's own predicate.
+func (s *consoleStack) checkWrongHostByIP() {
+	s.t.Helper()
+	resp, err := s.client(nil).Get("https://127.0.0.1/api/auth/status")
+	if err != nil {
+		s.t.Fatalf("status at 127.0.0.1: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var st consoleStatus
+	if err := json.NewDecoder(resp.Body).Decode(&st); err != nil || resp.StatusCode != http.StatusOK {
+		s.t.Fatalf("status at 127.0.0.1: %d, %v", resp.StatusCode, err)
+	}
+	if st.WrongHost == nil || !*st.WrongHost {
+		s.t.Errorf("status at 127.0.0.1: wrongHost = %v, want true", st.WrongHost)
+	}
+}
+
+// browserStatusFields is TC-1023-22 (2): in the browser at ci.local the
+// status says wrongHost:false, signInAt https://ci.local and
+// signInNameUp:true.
+func browserStatusFields(tb *tab) {
+	tb.t.Helper()
+	ctx, cancel := context.WithTimeout(tb.ctx, stepTimeout)
+	defer cancel()
+	raw, err := chromedp.Run(ctx, chromedp.Evaluate[string](`fetch('/api/auth/status', {credentials: 'same-origin'}).then((r) => r.text())`,
+		chromedp.EvalAwaitPromise))
+	if err != nil {
+		tb.t.Fatalf("fetch /api/auth/status in the page: %v", err)
+	}
+	var st consoleStatus
+	if err := json.Unmarshal([]byte(raw), &st); err != nil {
+		tb.t.Fatalf("status in the browser: %v: %q", err, raw)
+	}
+	if st.WrongHost == nil || *st.WrongHost || st.SignInAt == nil || *st.SignInAt != "https://"+consoleCID+".local" ||
+		st.SignInNameUp == nil || !*st.SignInNameUp {
+		tb.t.Errorf("status in the browser = %s, want wrongHost:false, signInAt https://%s.local, signInNameUp:true", raw, consoleCID)
+	}
 }
 
 // firstRunLogin is TC-1023-22's /login at first run (F-1023-01): the stack
