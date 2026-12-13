@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -60,6 +62,7 @@ func TestTC1022_20_MeEventsHub(t *testing.T) {
 		t.Fatalf("TC-1022-20: pending = %d, %d, %d; want 1, 1, 0", pending(a1), pending(a2), pending(b))
 	}
 	<-a1
+	<-a2 // drained, so the check below must see a signal sent after cancel
 	cancelA1()
 	cancelA1() // a second cancel is harmless
 	hub.Changed("a")
@@ -67,29 +70,53 @@ func TestTC1022_20_MeEventsHub(t *testing.T) {
 		t.Errorf("TC-1022-20: a cancelled watcher received a signal")
 	}
 	if pending(a2) != 1 {
-		t.Errorf("TC-1022-20: the live watcher holds %d signals, want 1", pending(a2))
+		t.Errorf("TC-1022-20: after the other watcher's cancel, the live watcher holds %d signals, want 1", pending(a2))
 	}
 	hub.Changed("nobody") // no watcher: nothing to do, and no block
 }
 
 // TestTC1022_20_MeEventsHubConcurrent runs Watch, Changed and cancel from
-// many goroutines, for -race.
+// many goroutines, for -race (TC-1022-20). No step can block: Changed is
+// synchronous and never blocks, so each check reads a channel's state
+// straight after the call that must have set it, and fails at once.
 func TestTC1022_20_MeEventsHubConcurrent(t *testing.T) {
 	hub := NewMeEvents()
-	done := make(chan struct{})
+	// A watcher that lives through every other watcher's cancel.
+	stay, cancelStay := hub.Watch("a")
+	defer cancelStay()
+
+	var missed atomic.Int64
+	var wg sync.WaitGroup
 	for range 8 {
+		wg.Add(1)
 		go func() {
-			defer func() { done <- struct{}{} }()
+			defer wg.Done()
 			for range 100 {
 				ch, cancel := hub.Watch("a")
 				hub.Changed("a")
-				<-ch
+				// ch was watched before Changed ran, so it holds a signal.
+				select {
+				case <-ch:
+				default:
+					missed.Add(1)
+				}
 				cancel()
 			}
 		}()
 	}
-	for range 8 {
-		<-done
+	wg.Wait()
+	if n := missed.Load(); n != 0 {
+		t.Errorf("TC-1022-20: %d of 800 live watchers held no signal after Changed", n)
+	}
+
+	// Every cancel above ran beside stay; stay must still be watched.
+	select {
+	case <-stay:
+	default:
+	}
+	hub.Changed("a")
+	if pending(stay) != 1 {
+		t.Errorf("TC-1022-20: after 800 other cancels, the live watcher holds %d signals, want 1", pending(stay))
 	}
 }
 
