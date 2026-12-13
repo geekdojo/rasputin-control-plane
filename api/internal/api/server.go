@@ -100,6 +100,9 @@ type Server struct {
 	accountGroups     AccountGroups
 	accountsStatus    *AccountsStatusDeps
 	accountsNotifier  AccountsNotifier
+	// accountsDefs are the roles, policy and claims reads
+	// (geekdojo/geekdojo-brain#1021), set under keycloak only.
+	accountsDefs *AccountsDefsDeps
 	// accountRequests decides every account change
 	// (geekdojo/geekdojo-brain#994); nil answers 503 identity_not_ready.
 	accountRequests AccountRequester
@@ -418,6 +421,10 @@ func (s *Server) routes() *routeMux {
 	gate("GET /api/accounts/status", needs(authz.AccountsRead()), s.handleAccountsStatus)
 	gate("GET /api/accounts/groups", needs(authz.AccountsRead()), s.handleAccountsGroups)
 	gate("GET /ws/accounts", needs(authz.AccountsRead()), s.handleAccountsWS)
+	// The definitions' reads (#1021).
+	gate("GET /api/accounts/roles", needs(authz.AccountsRead()), s.handleAccountsRoles)
+	gate("GET /api/accounts/policy", needs(authz.AccountsRead()), s.handleAccountsPolicy)
+	gate("GET /api/accounts/claims", needs(authz.AccountsRead()), s.handleAccountsClaims)
 	gate("GET /api/jobs", needs(authz.NeedView()), s.handleListJobs)
 	gate("GET /api/jobs/{id}", needs(authz.NeedView()), s.handleGetJob)
 	gate("GET /api/jobs/{id}/steps", needs(authz.NeedView()), s.handleListSteps)

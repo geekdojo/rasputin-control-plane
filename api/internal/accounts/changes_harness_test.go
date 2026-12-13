@@ -107,6 +107,11 @@ type changeHarness struct {
 	mw *markers.Writer
 	// clock is the clock-sync fact Requests reads (F-1167-33).
 	clock *switchClock
+	// apps are the apps a claim can be sent to, which define_claim and
+	// Requests read; defUsers is Users over the fake with its app clients
+	// (geekdojo/geekdojo-brain#1021).
+	apps     *fakeApps
+	defUsers *Users
 }
 
 // switchClock is the clock-sync fact, switchable.
@@ -143,7 +148,11 @@ func newChangeHarness(t *testing.T) *changeHarness {
 	for _, wf := range c.changes.Workflows() {
 		c.runner.Register(wf)
 	}
-	defs, err := c.changes.DefinitionWorkflows(h.users)
+	c.apps = &fakeApps{}
+	if c.defUsers, err = NewUsers(UsersDeps{Admin: appsAdmin{k: h.kc}, Realm: realm, ConsoleClient: consoleClient}); err != nil {
+		t.Fatal(err)
+	}
+	defs, err := c.changes.DefinitionWorkflows(c.defUsers, c.apps)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,7 +171,7 @@ func newChangeHarness(t *testing.T) *changeHarness {
 	c.runner.Register(c.granter.Workflow())
 	c.clock = &switchClock{synced: true}
 	if c.requests, err = NewRequests(RequestsDeps{Authorizer: kp, Runner: c.runner, Held: c.held, Facts: c.factsC,
-		Credentials: h.users, Clock: c.clock, Acks: acksOver(t, c.factsC), Log: slogger}); err != nil {
+		Credentials: h.users, Clock: c.clock, Acks: acksWith(t, c.factsC, c.defUsers), ClaimApps: c.apps, Log: slogger}); err != nil {
 		t.Fatal(err)
 	}
 	return c
@@ -298,7 +307,14 @@ func (c *changeHarness) grant(t *testing.T, sub string) result {
 // wires it (geekdojo/geekdojo-brain#1020).
 func acksOver(t *testing.T, facts FactsReader) *Acks {
 	t.Helper()
-	a, err := NewAcks(AcksDeps{Facts: facts, Apps: NoAppSignIns{}})
+	return acksWith(t, facts, nil)
+}
+
+// acksWith is acksOver with the groups' members read from groups, as main
+// wires it (geekdojo/geekdojo-brain#1021).
+func acksWith(t *testing.T, facts FactsReader, groups GroupMembersReader) *Acks {
+	t.Helper()
+	a, err := NewAcks(AcksDeps{Facts: facts, Apps: NoAppSignIns{}, Groups: groups})
 	if err != nil {
 		t.Fatal(err)
 	}

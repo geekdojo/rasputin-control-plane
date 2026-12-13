@@ -1,10 +1,14 @@
 package accounts
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
+	"strings"
+	"sync"
 
 	idclient "github.com/geekdojo/rasputin-control-plane/api/internal/identity/client"
 )
@@ -25,6 +29,15 @@ type fakeDefs struct {
 	members map[string][]string
 	profile map[string]any
 	scopes  []*fakeScope
+	// appClients are the app clients a claim can be sent to, by client id:
+	// their internal id; clientScopes are each internal id's default
+	// client scopes' ids (geekdojo/geekdojo-brain#1021). dropScopePut
+	// answers a scope PUT and keeps nothing.
+	appClients   map[string]string
+	clientScopes map[string][]string
+	dropScopePut bool
+	// fullMembers answers a group's members read with a full page.
+	fullMembers bool
 }
 
 func (d *fakeDefs) next(prefix string) string {
@@ -77,6 +90,20 @@ func (k *fakeKC) definitions(method, path string, parts []string, body []byte, o
 		d.groups = append(d.groups, g)
 		k.log.add("define-group:" + g.Name)
 		return idclient.Response{Status: http.StatusCreated, Location: "https://kc.invalid/admin/realms/" + realm + "/groups/" + g.ID}, nil
+	case parts[0] == "groups" && len(parts) == 3 && parts[2] == "members" && method == http.MethodGet:
+		if !slices.ContainsFunc(d.groups, func(x Group) bool { return x.ID == parts[1] }) {
+			return idclient.Response{}, notFound(path)
+		}
+		list := []map[string]string{}
+		for sub, gs := range d.members {
+			if slices.Contains(gs, parts[1]) {
+				list = append(list, map[string]string{"id": sub})
+			}
+		}
+		for d.fullMembers && len(list) < groupPage {
+			list = append(list, map[string]string{"id": "filler" + strconv.Itoa(len(list))})
+		}
+		answer(out, list)
 	case parts[0] == "groups" && len(parts) == 2 && method == http.MethodDelete:
 		i := slices.IndexFunc(d.groups, func(x Group) bool { return x.ID == parts[1] })
 		if i < 0 {
@@ -188,4 +215,143 @@ func (k *fakeKC) scopeNamed(name string) *fakeScope {
 		}
 	}
 	return nil
+}
+
+// fakeApps is a ClaimApps fixture, switchable (geekdojo/geekdojo-brain#1021).
+type fakeApps struct {
+	mu   sync.Mutex
+	apps []ClaimApp
+	err  error
+	// observe, when set, sees every read.
+	observe func()
+}
+
+func (f *fakeApps) ClaimApps(context.Context) ([]ClaimApp, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.observe != nil {
+		f.observe()
+	}
+	return slices.Clone(f.apps), f.err
+}
+
+func (f *fakeApps) set(apps ...ClaimApp) {
+	f.mu.Lock()
+	f.apps = apps
+	f.mu.Unlock()
+}
+
+func (f *fakeApps) fail(err error) {
+	f.mu.Lock()
+	f.err = err
+	f.mu.Unlock()
+}
+
+// appsAdmin is the fake Admin API with the app clients' default client
+// scopes (geekdojo/geekdojo-brain#1021): GET /clients?clientId= for an app
+// client, and GET, PUT and DELETE of /clients/{id}/default-client-scopes,
+// as Keycloak 26.8.2 answers them; every other call is the fake's own.
+type appsAdmin struct{ k *fakeKC }
+
+func (a appsAdmin) Admin(ctx context.Context, method, path string, in, out any) (idclient.Response, error) {
+	k := a.k
+	rel, _ := strings.CutPrefix(path, "/admin/realms/"+realm)
+	u, _ := url.Parse(rel)
+	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+	k.mu.Lock()
+	d := &k.defs
+	_, app := d.appClients[u.Query().Get("clientId")]
+	uuidOK := len(parts) >= 3 && parts[2] == "default-client-scopes" && slices.Contains(mapsValues(d.appClients), parts[1])
+	k.mu.Unlock()
+	if parts[0] != "clients" || !(len(parts) == 1 && app || uuidOK) {
+		return k.Admin(ctx, method, path, in, out)
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.fail != nil {
+		if err := k.fail(method, rel); err != nil {
+			return idclient.Response{}, err
+		}
+	}
+	ok := idclient.Response{Status: http.StatusOK}
+	if len(parts) == 1 {
+		cid := u.Query().Get("clientId")
+		answer(out, []map[string]string{{"id": d.appClients[cid], "clientId": cid}})
+		return ok, nil
+	}
+	clientOf := ""
+	for cid, id := range d.appClients {
+		if id == parts[1] {
+			clientOf = cid
+		}
+	}
+	held := d.clientScopes[parts[1]]
+	switch {
+	case len(parts) == 3 && method == http.MethodGet:
+		var list []map[string]string
+		for _, sid := range held {
+			for _, sc := range d.scopes {
+				if sc.id == sid {
+					list = append(list, map[string]string{"id": sc.id, "name": sc.name})
+				}
+			}
+		}
+		answer(out, list)
+	case len(parts) == 4 && method == http.MethodPut:
+		k.log.add("scope-on:" + clientOf)
+		if !d.dropScopePut && !slices.Contains(held, parts[3]) {
+			d.clientScopes[parts[1]] = append(held, parts[3])
+		}
+	case len(parts) == 4 && method == http.MethodDelete:
+		if !slices.Contains(held, parts[3]) {
+			return idclient.Response{}, notFound(path)
+		}
+		k.log.add("scope-off:" + clientOf)
+		d.clientScopes[parts[1]] = slices.DeleteFunc(slices.Clone(held), func(x string) bool { return x == parts[3] })
+	default:
+		return idclient.Response{}, notFound(path)
+	}
+	return ok, nil
+}
+
+func mapsValues(m map[string]string) []string {
+	out := make([]string, 0, len(m))
+	for _, v := range m {
+		out = append(out, v)
+	}
+	return out
+}
+
+// addAppClients gives the fake the app clients ids, each with no default
+// client scope.
+func (k *fakeKC) addAppClients(ids ...string) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.defs.appClients == nil {
+		k.defs.appClients, k.defs.clientScopes = map[string]string{}, map[string][]string{}
+	}
+	for _, id := range ids {
+		k.defs.appClients[id] = "uuid-" + id
+	}
+}
+
+// scopeHolders is the app clients whose default scopes hold the scope
+// name, sorted.
+func (k *fakeKC) scopeHolders(name string) []string {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	var sid string
+	for _, s := range k.defs.scopes {
+		if s.name == name {
+			sid = s.id
+		}
+	}
+	var out []string
+	for cid, id := range k.defs.appClients {
+		if sid != "" && slices.Contains(k.defs.clientScopes[id], sid) {
+			out = append(out, cid)
+		}
+	}
+	slices.Sort(out)
+	return out
 }

@@ -157,9 +157,16 @@ func (s *Server) handleAccountJob(w http.ResponseWriter, r *http.Request) {
 		ans, err = s.accountRequests.Request(r.Context(), submitter(r), p.Session.SID, in)
 	}
 	var bad *accounts.InvalidRequest
+	var refused *accounts.DefinitionRefused
 	switch {
 	case err == nil:
 	case s.refusedSubmit(w, r, kind, err):
+		return
+	case errors.As(err, &refused):
+		// A group or claim definition its own rules refuse: the rule's code
+		// and sentence, and nothing submitted (geekdojo/geekdojo-brain#1021).
+		// The record names the kind and the code, never the name.
+		s.writeCodedError(w, r, http.StatusBadRequest, refused.Code, refused.Sentence, slog.String("kind", kind))
 		return
 	case errors.Is(err, accounts.ErrUnknownRequest):
 		s.writeCodedError(w, r, http.StatusNotFound, codeUnknownAccountChange, msgUnknownAccountChange, slog.String("kind", kind))

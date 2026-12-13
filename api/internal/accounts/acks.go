@@ -23,8 +23,10 @@ import (
 // Acks: POST /api/accounts/jobs, single or batched (Requests), and the
 // password reset's route. POST /api/jobs refuses these kinds outright.
 
-// acknowledgedKinds always need an acknowledgement.
-var acknowledgedKinds = []string{KindRevokeAccess, KindDisable, KindDelete, KindDecline, KindSetEmail, KindRemoveSecondSteps, ResetKind}
+// acknowledgedKinds always need an acknowledgement; delete_group needs one
+// while the group has members (confirmGroup, geekdojo/geekdojo-brain#1021).
+var acknowledgedKinds = []string{KindRevokeAccess, KindDisable, KindDelete, KindDecline, KindSetEmail, KindRemoveSecondSteps, ResetKind,
+	KindDeleteGroup}
 
 // loweringKinds need one when the change lowers the account's access.
 var loweringKinds = []string{KindSetRoles, KindGrantAccess}
@@ -49,12 +51,18 @@ type AcksDeps struct {
 	Facts FactsReader
 	// Apps names the apps that keep their own session (NoAppSignIns).
 	Apps AppSignIns
+	// Groups reads a group's members, for deleting a group
+	// (geekdojo/geekdojo-brain#1021). Optional: nil makes every
+	// delete_group an error wrapping ErrIdentityUnavailable, never "no
+	// confirmation needed".
+	Groups GroupMembersReader
 }
 
 // Acks decides the acknowledgements.
 type Acks struct{ d AcksDeps }
 
-// NewAcks checks d and returns Acks. It does no I/O.
+// NewAcks checks d and returns Acks. It refuses a nil Facts or Apps, and
+// does no I/O.
 func NewAcks(d AcksDeps) (*Acks, error) {
 	if d.Facts == nil || d.Apps == nil {
 		return nil, errors.New("accounts: NewAcks: a collaborator is nil")
@@ -79,6 +87,9 @@ type ackSpec struct {
 func (a *Acks) Confirm(ctx context.Context, kind string, spec []byte, token string) (*Confirmation, error) {
 	if !Acknowledged(kind) {
 		return nil, nil
+	}
+	if kind == KindDeleteGroup {
+		return a.confirmGroup(ctx, spec, token)
 	}
 	var s ackSpec
 	if err := json.Unmarshal(spec, &s); err != nil {

@@ -283,7 +283,7 @@ type Acknowledger interface {
 }
 
 // RequestsDeps are a Requests' collaborators. NewRequests refuses a
-// missing one.
+// missing one, ClaimApps aside.
 type RequestsDeps struct {
 	// Authorizer is the kind table (*authz.KindPolicy), the dry run.
 	Authorizer ResetAuthorizer
@@ -301,7 +301,12 @@ type RequestsDeps struct {
 	// Acks decides the acknowledgement a change needs before anything else
 	// (geekdojo/geekdojo-brain#1020).
 	Acks Acknowledger
-	Log  *slog.Logger
+	// ClaimApps are the apps a claim can be sent to, which define_claim's
+	// chosen apps are checked against when the request arrives
+	// (geekdojo/geekdojo-brain#1021). Optional: nil reads as no apps, so
+	// every chosen app is refused.
+	ClaimApps ClaimApps
+	Log       *slog.Logger
 }
 
 // Requests decides an account change request (geekdojo/geekdojo-brain#994).
@@ -324,7 +329,9 @@ func NewRequests(d RequestsDeps) (*Requests, error) {
 // the spec is decoded strictly and the value checked (*InvalidRequest);
 // keepSid is the request's own session, on one's own account only; the
 // kind table's dry run decides (*authz.KindRefusal, or an error wrapping
-// authz.ErrCheckFailed); a change that needs an acknowledgement and does not
+// authz.ErrCheckFailed); a group or claim definition its own rules refuse is
+// *DefinitionRefused, and submits nothing (checkDefinition); a change that
+// needs an acknowledgement and does not
 // carry its current token answers Confirm and submits nothing (a failed read
 // of the facts it needs is an error wrapping ErrIdentityUnavailable);
 // turning on "require a second step" with a
@@ -420,6 +427,9 @@ func (rq *Requests) decide(ctx context.Context, by authz.Submitter, sid string, 
 		return decided{}, fmt.Errorf("accounts: encode the spec: %w", err)
 	}
 	if err := rq.d.Authorizer.Authorize(ctx, in.Kind, b, by); err != nil {
+		return decided{}, err
+	}
+	if err := checkDefinition(ctx, in.Kind, b, rq.d.ClaimApps); err != nil {
 		return decided{}, err
 	}
 	return decided{kind: in.Kind, rule: rule, raw: raw, spec: spec, encoded: b}, nil

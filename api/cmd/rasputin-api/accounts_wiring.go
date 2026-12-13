@@ -140,6 +140,10 @@ type accountsWiring struct {
 	acks      *accounts.Acks
 	directory *accounts.Directory
 	notifier  *accounts.Notifier
+	// claims is the CLAIMS tab's read and policy the SIGN-IN POLICY tab's
+	// rules (geekdojo/geekdojo-brain#1021).
+	claims *accounts.ClaimsReader
+	policy accounts.SignInPolicy
 }
 
 // signInAccounts are the accounts' parts of the console's sign-in
@@ -278,7 +282,8 @@ func wireAccounts(ctx context.Context, d accountsDeps) (accountsWiring, error) {
 	}
 	// No tile declares its app sign-in yet (Identity 7.5,
 	// geekdojo/geekdojo-brain#1025 and #1029), so no sentence names an app.
-	acks, err := accounts.NewAcks(accounts.AcksDeps{Facts: roleAccounts, Apps: accounts.NoAppSignIns{}})
+	// Deleting a group reads its members (#1021).
+	acks, err := accounts.NewAcks(accounts.AcksDeps{Facts: roleAccounts, Apps: accounts.NoAppSignIns{}, Groups: users})
 	if err != nil {
 		return accountsWiring{}, err
 	}
@@ -286,8 +291,12 @@ func wireAccounts(ctx context.Context, d accountsDeps) (accountsWiring, error) {
 	if err != nil {
 		return accountsWiring{}, err
 	}
+	// No app declares the claim names it reads for its own access yet
+	// (Identity 7.4 and 7.8, geekdojo/geekdojo-brain#1025 and #1028), so no
+	// app can be chosen to receive a claim (#1021).
+	claimApps := accounts.NoClaimApps{}
 	requests, err := accounts.NewRequests(accounts.RequestsDeps{Authorizer: d.kinds, Runner: d.runner, Held: held, Facts: roleAccounts,
-		Credentials: users, Clock: d.clock, Acks: acks, Log: d.log})
+		Credentials: users, Clock: d.clock, Acks: acks, ClaimApps: claimApps, Log: d.log})
 	if err != nil {
 		return accountsWiring{}, err
 	}
@@ -311,7 +320,11 @@ func wireAccounts(ctx context.Context, d accountsDeps) (accountsWiring, error) {
 	if err != nil {
 		return accountsWiring{}, err
 	}
-	definitions, err := changes.DefinitionWorkflows(users)
+	definitions, err := changes.DefinitionWorkflows(users, claimApps)
+	if err != nil {
+		return accountsWiring{}, err
+	}
+	claims, err := accounts.NewClaimsReader(users, claimApps)
 	if err != nil {
 		return accountsWiring{}, err
 	}
@@ -330,7 +343,7 @@ func wireAccounts(ctx context.Context, d accountsDeps) (accountsWiring, error) {
 		requests: requests, freshAction: freshAction, changes: changes, definitions: definitions,
 		grantWaiting: grantWaiting, lock: lock, facts: facts, checker: checker,
 		repairResets: repairResets, repairReset: repairReset,
-		acks: acks, directory: directory, notifier: accounts.NewNotifier(),
+		acks: acks, directory: directory, notifier: accounts.NewNotifier(), claims: claims, policy: accountsPolicy(checker),
 		signIn: signInAccounts{firstAdmins: d.firstAdmins, firstAdmin: firstAdmin, setup: mfaSetup, codesSetup: codesSetup,
 			requireMFA: requireMFA, roles: users}}, nil
 }
@@ -378,16 +391,18 @@ type accountsPage interface {
 	SetResetAcks(a apipkg.AccountAcker)
 	SetAccountsDirectory(d apipkg.AccountsDirectory, g apipkg.AccountGroups)
 	SetAccountsNotifier(n apipkg.AccountsNotifier)
+	SetAccountsDefinitions(d apipkg.AccountsDefsDeps)
 }
 
 // installAccountsPage gives the api the reset's acknowledgement, the people
-// list, the groups and the notifier, under keycloak only; until then their
-// routes answer 503 identity_not_ready.
+// list, the groups, the notifier, and the definitions' reads (#1021), under
+// keycloak only; until then their routes answer 503 identity_not_ready.
 func (w accountsWiring) installAccountsPage(srv accountsPage) {
 	if w.directory != nil {
 		srv.SetResetAcks(w.acks)
 		srv.SetAccountsDirectory(w.directory, w.users)
 		srv.SetAccountsNotifier(w.notifier)
+		srv.SetAccountsDefinitions(apipkg.AccountsDefsDeps{Claims: w.claims, Policy: w.policy})
 	}
 }
 
