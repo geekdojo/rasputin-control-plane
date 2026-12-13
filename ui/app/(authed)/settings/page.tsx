@@ -1,17 +1,19 @@
 'use client';
 
-// Settings → PROFILE (/settings). Passkeys are not here: they are managed at
-// the sign-in page's "Your account" (geekdojo/geekdojo-brain#319).
+// /settings holds no page of its own: Profile moved to /profile
+// (geekdojo/geekdojo-brain#319), so a bookmark, the side nav's Settings link
+// and an upgraded browser's old landing go on to the first tab everyone with
+// view may open. Without view the shell renders NoAccess here instead, and
+// this never mounts.
 
-import { PageBody } from '../../../components/kit';
-import { PreUpdateSignIn } from '../../../components/profile/PreUpdateSignIn';
-import { AppearanceSection } from '../../../components/settings/AppearanceSection';
+import { useEffect } from 'react';
+import { useRouter } from 'next/navigation';
+import { settingsHref } from '../../../components/settings/routes';
 
 export default function SettingsPage() {
-  return (
-    <PageBody>
-      <PreUpdateSignIn />
-      <AppearanceSection />
-    </PageBody>
-  );
+  const router = useRouter();
+  useEffect(() => {
+    router.replace(settingsHref('cluster'));
+  }, [router]);
+  return null;
 }

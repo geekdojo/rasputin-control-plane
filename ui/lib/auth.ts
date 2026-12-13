@@ -8,7 +8,10 @@ const BASE = process.env.NEXT_PUBLIC_API_BASE ?? '';
  * without one, shown as the top bar's badge (geekdojo/geekdojo-brain#1022).
  * preUpdate is set only for a session from before the sign-in update
  * (geekdojo/geekdojo-brain#1005); needsPassword says its account has not
- * chosen its first password yet.
+ * chosen its first password yet. appAccess is the account's app access
+ * (geekdojo/geekdojo-brain#319): none, user or admin; absent while the
+ * identity service is not ready or its read failed, so absent never means
+ * none.
  */
 export interface CurrentUser {
   sub: string;
@@ -17,6 +20,7 @@ export interface CurrentUser {
   capabilities: string[];
   role: 'admin' | 'operator' | 'viewer' | null;
   preUpdate?: { needsPassword: boolean };
+  appAccess?: 'none' | 'user' | 'admin';
 }
 
 /**

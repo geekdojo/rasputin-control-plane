@@ -73,6 +73,9 @@ const (
 	// consoleLoginPage and consoleHomePage are the stub pages' ids.
 	consoleLoginPage = "rasputin-console-login"
 	consoleHomePage  = "rasputin-console-home"
+	// consoleProfilePage is the stub Profile, where a sign-in method's
+	// return lands (geekdojo/geekdojo-brain#319, TC-319-36).
+	consoleProfilePage = "rasputin-console-profile"
 	// strictCookie and laxCookie are test cookies the stub launcher sets on
 	// ci.local, for SO-18's cross-site return.
 	strictCookie = "rig-strict"
@@ -393,6 +396,9 @@ const launcherPage = `<!doctype html><html lang="en"><head><title>Rasputin</titl
 const homePage = `<!doctype html><html lang="en"><head><title>Rasputin</title><link rel="icon" href="data:,"></head>` +
 	`<body data-page-id="` + consoleHomePage + `"><h1>Console</h1></body></html>`
 
+const profilePage = `<!doctype html><html lang="en"><head><title>Rasputin</title><link rel="icon" href="data:,"></head>` +
+	`<body data-page-id="` + consoleProfilePage + `"><h1>Profile</h1></body></html>`
+
 // console is the handler on ci.local: the auth service's routes, a gated
 // route, the stub pages, and the recording around the callback and the
 // back-channel.
@@ -415,6 +421,7 @@ func (r *consoleRig) console() http.Handler {
 	}
 	mux.HandleFunc("GET /login", page(launcherPage, true))
 	mux.HandleFunc("GET /{$}", page(homePage, false))
+	mux.HandleFunc("GET "+auth.ProfilePath, page(profilePage, false))
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		switch {
 		case req.URL.Path == consoleCallback:

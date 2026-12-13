@@ -414,19 +414,21 @@ func (r *signinRig) methodCallback(t *testing.T, b begun, sub string, extra url.
 }
 
 // TC-1150-08: the return's landing follows kc_action_status, mints no
-// session, and tells the observer once in every case.
+// session, and tells the observer once in every case. TC-319-36 (revised
+// on purpose, geekdojo/geekdojo-brain#319): a console method's return lands
+// on Profile, /profile, with the cancel or failure sentence's key.
 func TestMethodReturn_TC1150_08(t *testing.T) {
 	cases := []struct {
 		name   string
 		status []string
 		loc    string
 	}{
-		{"success", []string{"success"}, "/login"},
-		{"cancelled", []string{"cancelled"}, "/login?signin=method-cancelled"},
-		{"error", []string{"error"}, "/login?signin=action-failed"},
-		{"missing", nil, "/login?signin=action-failed"},
-		{"given twice", []string{"success", "success"}, "/login?signin=action-failed"},
-		{"bogus", []string{"bogus"}, "/login?signin=action-failed"},
+		{"success", []string{"success"}, "/profile"},
+		{"cancelled", []string{"cancelled"}, "/profile?signin=method-cancelled"},
+		{"error", []string{"error"}, "/profile?signin=action-failed"},
+		{"missing", nil, "/profile?signin=action-failed"},
+		{"given twice", []string{"success", "success"}, "/profile?signin=action-failed"},
+		{"bogus", []string{"bogus"}, "/profile?signin=action-failed"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

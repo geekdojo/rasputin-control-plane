@@ -112,15 +112,28 @@ export interface Change {
   spec: Record<string, unknown>;
 }
 
-/** What a change request answered. */
+/**
+ * What a change request answered. setup is 409 setup_needed: turning on
+ * "require a second step" needs a setup first, and methods are the ones
+ * that meet it (geekdojo/geekdojo-brain#1167, #319).
+ */
 export type ChangeAnswer =
   | { type: 'jobs'; jobs: string[] }
   | { type: 'next'; next: string }
-  | { type: 'confirm'; sentence: string; stateToken: string };
+  | { type: 'confirm'; sentence: string; stateToken: string }
+  | { type: 'setup'; sentence: string; methods: string[] };
 
-async function post(path: string, body: Record<string, unknown>): Promise<ChangeAnswer> {
+/**
+ * Sends one change to path with method and reads its answer. The Accounts
+ * page and Profile (lib/profile.ts) share it.
+ */
+export async function postChange(
+  path: string,
+  body: Record<string, unknown>,
+  method: 'POST' | 'PATCH' | 'PUT' | 'DELETE' = 'POST',
+): Promise<ChangeAnswer> {
   const res = await apiFetch(path, {
-    method: 'POST',
+    method,
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   });
@@ -135,6 +148,9 @@ async function post(path: string, body: Record<string, unknown>): Promise<Change
   if (res.status === 409 && b.code === 'confirm_needed' && typeof b.stateToken === 'string' && sentence) {
     return { type: 'confirm', sentence, stateToken: b.stateToken };
   }
+  if (res.status === 409 && b.code === 'setup_needed' && Array.isArray(b.methods) && sentence) {
+    return { type: 'setup', sentence, methods: b.methods.filter((m): m is string => typeof m === 'string') };
+  }
   if (!res.ok) {
     throw new ApiError(`${path} → ${res.status}${sentence ? `: ${sentence}` : ''}`, res.status, sentence);
   }
@@ -146,17 +162,17 @@ async function post(path: string, body: Record<string, unknown>): Promise<Change
 
 /** One account change, optionally with its value and a confirmed state token. */
 export function requestChange(change: Change & { value?: string }, stateToken?: string): Promise<ChangeAnswer> {
-  return post('/api/accounts/jobs', { ...change, ...(stateToken ? { stateToken } : {}) });
+  return postChange('/api/accounts/jobs', { ...change, ...(stateToken ? { stateToken } : {}) });
 }
 
 /** A batch of changes that take no value: one Job each, or one fresh sign-in for all. */
 export function requestChanges(changes: Change[], stateToken?: string): Promise<ChangeAnswer> {
-  return post('/api/accounts/jobs', { changes, ...(stateToken ? { stateToken } : {}) });
+  return postChange('/api/accounts/jobs', { changes, ...(stateToken ? { stateToken } : {}) });
 }
 
 /** RESET PASSWORD: the temporary password travels only in the body. */
 export function resetPassword(id: string, password: string, stateToken?: string): Promise<ChangeAnswer> {
-  return post(`/api/accounts/${encodeURIComponent(id)}/reset-password`, {
+  return postChange(`/api/accounts/${encodeURIComponent(id)}/reset-password`, {
     password,
     ...(stateToken ? { stateToken } : {}),
   });

@@ -88,8 +88,14 @@ type ClockFact interface {
 	Synced(ctx context.Context) bool
 }
 
-// The launcher's sentence key for a method the person cancelled.
-const signinMethodCancelled = launcherPath + "?signin=method-cancelled"
+// Where a sign-in method's return lands: Profile, where the person started
+// it (geekdojo/geekdojo-brain#319, TC-319-36), with the launcher's sentence
+// key for a cancelled or failed one. Profile shows the same sentences.
+const (
+	methodDone            = ProfilePath
+	signinMethodCancelled = ProfilePath + "?signin=method-cancelled"
+	methodFailed          = ProfilePath + "?signin=action-failed"
+)
 
 // PrepareMethod holds the fresh sign-in that adds m to the account r is
 // signed in as, under the browser's pending cookie (replacing any record
@@ -184,11 +190,11 @@ func (s *SignIn) Issued(ctx context.Context, a policy.ActionRequest) (bool, erro
 // (geekdojo/geekdojo-brain#1167). A cancelled or failed one takes back the
 // recovery-codes action PrepareMethod added.
 func (s *SignIn) methodReturn(ctx context.Context, rec *pendingSignin, p Principal, q map[string][]string) CallbackResult {
-	outcome, level, loc := "error", slog.LevelWarn, signinActionFailed
+	outcome, level, loc := "error", slog.LevelWarn, methodFailed
 	if st := q["kc_action_status"]; len(st) == 1 {
 		switch st[0] {
 		case "success":
-			outcome, level, loc = "success", slog.LevelInfo, launcherPath
+			outcome, level, loc = "success", slog.LevelInfo, methodDone
 		case "cancelled":
 			outcome, level, loc = "cancelled", slog.LevelInfo, signinMethodCancelled
 		}
@@ -212,7 +218,7 @@ func (s *SignIn) methodReturn(ctx context.Context, rec *pendingSignin, p Princip
 	if err != nil {
 		s.log.LogAttrs(ctx, slog.LevelError, "Require a second step could not be turned on after its setup.",
 			slog.String("event", "require_mfa.enable_failed"), slog.String("sub", p.Sub), slog.String("kind", kindOf(err)))
-		return CallbackResult{Status: http.StatusSeeOther, Location: signinActionFailed}
+		return CallbackResult{Status: http.StatusSeeOther, Location: methodFailed}
 	}
 	return CallbackResult{Status: http.StatusSeeOther, Location: next}
 }

@@ -484,7 +484,9 @@ describe('F-1020-28 the drawer follows the URL', () => {
 });
 
 describe('TC-1020-06 the tab and the screen together; the IAM item is gone (C21)', () => {
-  test('ACCOUNTS sits between PROFILE and CLUSTER, and /settings/accounts renders PEOPLE', async () => {
+  // Revised on purpose by TC-319-27 (geekdojo/geekdojo-brain#319): Profile
+  // left Settings, so ACCOUNTS is the first tab.
+  test('ACCOUNTS sits before CLUSTER, and /settings/accounts renders PEOPLE', async () => {
     const m = await mountWith(
       '/settings/accounts',
       accountsRoute(apiState()),
@@ -499,7 +501,6 @@ describe('TC-1020-06 the tab and the screen together; the IAM item is gone (C21)
     assert.deepEqual(
       tabs.map((a) => [(a.textContent ?? '').trim(), a.getAttribute('href')]),
       [
-        ['PROFILE', '/settings'],
         ['ACCOUNTS', '/settings/accounts'],
         ['CLUSTER', '/settings/cluster'],
         ['NODE ACCESS', '/settings/node-access'],

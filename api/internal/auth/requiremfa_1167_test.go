@@ -145,7 +145,7 @@ func TestMethodReturn_TC1167_54(t *testing.T) {
 		r := newSigninRig(t)
 		b := r.startMethod(t, rigSub, MethodPasskey)
 		w := r.methodCallback(t, b, rigSub, url.Values{"kc_action_status": {"success"}})
-		if w.Header().Get("Location") != "/login" || len(r.require.ps) != 0 {
+		if w.Header().Get("Location") != "/profile" || len(r.require.ps) != 0 {
 			t.Errorf("Location %s, Enable %v", w.Header().Get("Location"), r.require.ps)
 		}
 		if v, ok := logkittest.Attr(r.events("signin.method_returned")[0], "require_mfa"); ok {
@@ -185,7 +185,8 @@ func TestMethodReturn_TC1167_54(t *testing.T) {
 		r.require.err = unreachable()
 		b := r.startMFA(t, MethodPasskey)
 		w := r.methodCallback(t, b, rigSub, url.Values{"kc_action_status": {"success"}})
-		if w.Header().Get("Location") != "/login?signin=action-failed" {
+		// TC-319-36: Profile's failure sentence, where the setup started.
+		if w.Header().Get("Location") != "/profile?signin=action-failed" {
 			t.Errorf("Location %s", w.Header().Get("Location"))
 		}
 		recs := r.events("require_mfa.enable_failed")

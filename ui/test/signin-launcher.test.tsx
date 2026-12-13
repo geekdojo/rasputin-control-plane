@@ -11,7 +11,6 @@ import {
   type SignInReturn,
 } from '../components/SignInLauncher';
 import SettingsLayout from '../app/(authed)/settings/layout';
-import SettingsPage from '../app/(authed)/settings/page';
 import SettingsClusterPage from '../app/(authed)/settings/cluster/page';
 import SettingsNodeAccessPage from '../app/(authed)/settings/node-access/page';
 
@@ -154,9 +153,10 @@ describe('TC-990-27 the create-account link', () => {
 });
 
 describe('TC-989-31 Settings', () => {
-  // All three Settings tabs (geekdojo/geekdojo-brain#1019, TC-1019-02).
+  // The Settings tabs (geekdojo/geekdojo-brain#1019, TC-1019-02). Profile
+  // is no longer one: it is /profile, where passkeys are managed
+  // (geekdojo/geekdojo-brain#319, TC-319-27).
   for (const [name, Page] of [
-    ['PROFILE', SettingsPage],
     ['CLUSTER', SettingsClusterPage],
     ['NODE ACCESS', SettingsNodeAccessPage],
   ] as const) {

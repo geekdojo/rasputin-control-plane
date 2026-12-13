@@ -5,10 +5,11 @@ import type { PageTab } from '../kit';
 // from SECTION, and every in-app link into Settings is built by settingsHref,
 // so a link can only name a tab and an anchor that exist. The tab list is the
 // same in every build: no flag or environment variable adds a tab, so no tab
-// can render without content.
+// can render without content. Profile is not a tab: it is its own page,
+// /profile (geekdojo/geekdojo-brain#319), and /settings itself goes on to
+// CLUSTER.
 
 export const SECTION = {
-  appearance: 'appearance',
   people: 'people',
   name: 'name',
   deploymentMode: 'deployment-mode',
@@ -20,7 +21,6 @@ export const SECTION = {
 } as const;
 
 const TABS = {
-  profile: { label: 'PROFILE', href: '/settings', anchors: [SECTION.appearance] },
   accounts: { label: 'ACCOUNTS', href: '/settings/accounts', anchors: [SECTION.people] },
   cluster: {
     label: 'CLUSTER',

@@ -12,7 +12,7 @@ import AuthedLayout from '../app/(authed)/layout';
 import OverviewPage from '../app/(authed)/page';
 import AppsPage from '../app/(authed)/apps/page';
 import SettingsLayout from '../app/(authed)/settings/layout';
-import SettingsPage from '../app/(authed)/settings/page';
+import ProfilePage from '../app/(authed)/profile/page';
 import SettingsClusterPage from '../app/(authed)/settings/cluster/page';
 import SetupPage from '../app/(authed)/setup/page';
 import LoginPage from '../app/login/page';
@@ -23,6 +23,7 @@ import { SETTINGS_TABS } from '../components/settings/routes';
 import { useMe } from '../lib/me-context';
 import { NO_ACCESS_SENTENCE } from '../components/shell/NoAccess';
 import { ADMIN_CAPS, ME_ADMIN, ME_NONE, ME_OPERATOR, ME_VIEWER, OPERATOR_CAPS, VIEWER_CAPS } from './me-fixtures';
+import { profileRoute } from './profile-fixtures';
 
 // The three shells and the signed-in layout that picks them
 // (geekdojo/geekdojo-brain#1022): every case renders the real layout over a
@@ -121,7 +122,7 @@ describe('TC-1022-01 the account shell makes no cluster call', () => {
         </Sentinel>
       ));
       assert.ok(text().includes('An administrator needs to give you access.'), 'the NoAccess sentence');
-      assert.ok(r.container.querySelector('a[href="/settings"]'), 'a link to Profile');
+      assert.ok(r.container.querySelector('a[href="/profile"]'), 'a link to Profile');
       assert.equal(sideNav(r.container), null, 'a side nav rendered');
       for (const s of STATS) assert.ok(!text().includes(s), `the ${s} stat rendered`);
       assert.ok(!text().includes(BANNER), 'the first-run banner rendered');
@@ -240,9 +241,9 @@ describe('TC-1022-11 no shell when the first me fails', () => {
 });
 
 describe('TC-1022-12 a reconnect catches up a missed frame', () => {
-  test('a role-less person on /settings gets view while /ws/me was down', async () => {
+  test('a role-less person on /profile gets view while /ws/me was down', async () => {
     let me: unknown = ME_NONE;
-    const { r, ws, meReads } = await renderLayout('/settings', () => ({ body: me }), <Sentinel name="profile" />);
+    const { r, ws, meReads } = await renderLayout('/profile', () => ({ body: me }), <Sentinel name="profile" />);
     const [first] = ws.on('/ws/me');
     let reads = meReads();
     await first.open();
@@ -277,14 +278,14 @@ describe('TC-1022-13 the top bar', () => {
   ];
   for (const [name, me, badge] of cases) {
     test(name, async () => {
-      const { r, api, replaced } = await renderLayout('/settings', () => ({ body: me }), <Sentinel name="profile" />, (c) =>
+      const { r, api, replaced } = await renderLayout('/profile', () => ({ body: me }), <Sentinel name="profile" />, (c) =>
         pathOf(c) === '/api/auth/logout' ? json(200, { status: 'ok' }) : undefined,
       );
       const header = r.container.querySelector('header');
       assert.ok(header);
       const who = (me as { name: string }).name;
       const link = Array.from(header.querySelectorAll('a')).find((a) => a.textContent === who);
-      assert.equal(link?.getAttribute('href'), '/settings', 'the name links to Profile');
+      assert.equal(link?.getAttribute('href'), '/profile', 'the name links to Profile');
       const bar = header.textContent ?? '';
       for (const b of ['ADMIN', 'OPERATOR', 'VIEWER']) assert.equal(bar.includes(b), b === badge, `badge ${b}`);
       if (name === 'no role' || name === 'root') {
@@ -319,7 +320,7 @@ describe('TC-1022-15 the first-run banner needs system', () => {
 
 describe('TC-1022-16 landing after sign-in', () => {
   for (const [name, user, setup, want] of [
-    ['role-less', ME_NONE, { completed: true }, '/settings'],
+    ['role-less', ME_NONE, { completed: true }, '/profile'],
     ['admin, setup completed', ME_ADMIN, { completed: true }, '/'],
     ['admin, setup incomplete', ME_ADMIN, { completed: false }, '/setup'],
   ] as const) {
@@ -445,16 +446,21 @@ async function adminShowing2() {
   };
 }
 
+// Revised on purpose by TC-319-26 (geekdojo/geekdojo-brain#319): Profile is
+// /profile, a page of its own with no Settings strip, and it opens its own
+// /ws/me beside the layout's.
 describe('TC-1022-02 role-less Profile', () => {
-  test('a role-less account on /settings sees Profile and only the PROFILE tab', async () => {
-    const { r, api, ws, waitingReads } = await renderSettings('/settings', () => ME_NONE, undefined, <SettingsPage />);
-    assert.ok(r.container.querySelector('#appearance'), 'the Profile page mounted');
-    assert.deepEqual(settingsTabs(r.container), ['PROFILE']);
-    assert.ok(!(r.container.textContent ?? '').includes('PROFILE ('), 'a count on the strip');
+  test('a role-less account on /profile sees Profile and no Settings strip', async () => {
+    const { r, api, ws } = await renderLayout('/profile', () => ({ body: ME_NONE }), <ProfilePage />, profileRoute());
+    const waitingReads = () => api.calls.filter((c) => pathOf(c) === WAITING).length;
+    assert.ok(r.container.querySelector('#your-account'), 'the Profile page mounted');
+    assert.ok(r.container.querySelector('#appearance'), 'APPEARANCE is on Profile');
+    assert.deepEqual(settingsTabs(r.container), []);
     for (const p of api.calls.map(pathOf)) assert.ok(p === '/api/auth/me' || p.startsWith('/api/me'), `a call to ${p}`);
+    assert.ok(api.calls.some((c) => pathOf(c) === '/api/me/credentials'), 'Profile read its sign-in methods');
     assert.deepEqual(
       ws.sockets.map((s) => new URL(s.url).pathname),
-      ['/ws/me'],
+      ['/ws/me', '/ws/me'],
     );
     assert.equal(waitingReads(), 0, `a call to ${WAITING}`);
     assert.deepEqual(ws.on('/ws/accounts'), [], 'a /ws/accounts socket');
@@ -483,12 +489,16 @@ describe('TC-1022-03 /settings/accounts renders NoAccess without iam', () => {
 
 describe('TC-1022-05 an unknown capability renders nothing that needs it', () => {
   const ODD: CurrentUser = { ...ME_NONE, capabilities: ['self', 'View', 'IAM', 'system ', 'apps.hosts'] };
-  for (const path of ['/', '/settings']) {
+  for (const path of ['/', '/profile']) {
     test(`on ${path}`, async () => {
       const { r, api, ws, text, waitingReads } = await renderSettings(path, () => ODD, undefined, <Sentinel name="page" />);
       assert.equal(sideNav(r.container), null, 'a side nav');
       if (path === '/') assert.ok(text().includes(NO_ACCESS_SENTENCE), 'NoAccess on /');
-      else assert.deepEqual(settingsTabs(r.container), ['PROFILE']);
+      else {
+        // TC-319-26: the account shell renders /profile, and no Settings tab.
+        assert.ok(text().includes('SENTINEL page'), 'the Profile route mounted');
+        assert.deepEqual(settingsTabs(r.container), []);
+      }
       for (const p of api.calls.map(pathOf)) assert.ok(p === '/api/auth/me' || p.startsWith('/api/me'), `a call to ${p}`);
       assert.equal(waitingReads(), 0, `a call to ${WAITING}`);
       assert.deepEqual(ws.on('/ws/accounts'), [], 'a /ws/accounts socket');
@@ -545,15 +555,15 @@ describe('TC-1022-06 a capability removed mid-session is followed after a 403', 
 });
 
 describe('TC-1022-08 a /ws/me frame that grants view swaps in the console shell', () => {
-  test('a role-less person on /settings becomes a viewer', async () => {
+  test('a role-less person on /settings/cluster becomes a viewer', async () => {
     let me: unknown = ME_NONE;
-    const { r, api, ws } = await renderSettings('/settings', () => me);
+    const { r, api, ws } = await renderSettings('/settings/cluster', () => me);
     assert.equal(sideNav(r.container), null);
     me = { ...ME_NONE, capabilities: VIEWER_CAPS, role: 'viewer' };
     const before = api.calls.length;
     await ws.on('/ws/me')[0].message({ type: 'me.changed' });
     assert.ok(sideNav(r.container), 'the side nav');
-    assert.deepEqual(settingsTabs(r.container), ['PROFILE', 'CLUSTER', 'NODE ACCESS']);
+    assert.deepEqual(settingsTabs(r.container), ['CLUSTER', 'NODE ACCESS']);
     assert.equal(ws.on('/ws/jobs').length, 1, '/ws/jobs');
     assert.equal(ws.on('/ws/inventory').length, 1, '/ws/inventory');
     assert.ok(api.calls.slice(before).map(pathOf).includes('/api/nodes'), '/api/nodes after the swap');
@@ -563,10 +573,11 @@ describe('TC-1022-08 a /ws/me frame that grants view swaps in the console shell'
 
 describe('TC-1022-14 the Settings strip per role, through SettingsLayout and MeContext', () => {
   for (const [name, me, want] of [
-    ['admin', ME_ADMIN, ['PROFILE', 'ACCOUNTS', 'CLUSTER', 'NODE ACCESS']],
-    ['operator', ME_OPERATOR, ['PROFILE', 'CLUSTER', 'NODE ACCESS']],
-    ['viewer', ME_VIEWER, ['PROFILE', 'CLUSTER', 'NODE ACCESS']],
-    ['no role', ME_NONE, ['PROFILE']],
+    // TC-319-27: no PROFILE tab for anyone.
+    ['admin', ME_ADMIN, ['ACCOUNTS', 'CLUSTER', 'NODE ACCESS']],
+    ['operator', ME_OPERATOR, ['CLUSTER', 'NODE ACCESS']],
+    ['viewer', ME_VIEWER, ['CLUSTER', 'NODE ACCESS']],
+    ['no role', ME_NONE, []],
     ['the default null', undefined, []],
   ] as const) {
     test(name, async () => {
@@ -739,4 +750,34 @@ describe('TC-1022-29 the waiting count fails closed', () => {
     assert.equal(badge(r.container).tab, 'ACCOUNTS (4)', 'the older read overwrote the newer');
     assert.equal(badge(r.container).label, 'Settings, 4 people waiting');
   });
+});
+
+// TC-319-26 (geekdojo/geekdojo-brain#319; Bryce, 2026-11-30, note 1):
+// Profile is a top-nav page. In both shells the top bar's name is a link to
+// /profile, and the layout renders Profile at that path. (Next's Link
+// navigates through its own router internals, not the context this test can
+// supply, so the click is proved by the link's href.) NoAccess links to /profile (TC-1022-01 above), a role-less
+// sign-in lands there (TC-1022-16 above), and routeNeed and sameAccess are
+// access.test.ts's.
+describe('TC-319-26 Profile is a top-nav page in both shells', () => {
+  for (const [name, me, shell] of [
+    ['console shell (admin)', ME_ADMIN, 'console'],
+    ['account shell (no role)', ME_NONE, 'account'],
+  ] as const) {
+    test(name, async () => {
+      // The name in the top bar links to /profile.
+      const at = await renderLayout('/', () => ({ body: me }), <Sentinel name="home" />);
+      const header = at.r.container.querySelector('header');
+      assert.ok(header);
+      const link = Array.from(header.querySelectorAll('a')).find((a) => a.textContent === me.name);
+      assert.equal(link?.getAttribute('href'), '/profile');
+      await at.r.unmount();
+
+      // And /profile renders Profile in that shell.
+      const { r } = await renderLayout('/profile', () => ({ body: me }), <ProfilePage />, profileRoute());
+      assert.equal(sideNav(r.container) !== null, shell === 'console', 'the shell');
+      assert.ok(r.container.querySelector('#your-account'), 'Profile rendered');
+      assert.ok(!(r.container.textContent ?? '').includes(NO_ACCESS_SENTENCE), 'NoAccess on /profile');
+    });
+  }
 });

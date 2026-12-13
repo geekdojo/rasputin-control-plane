@@ -2,7 +2,8 @@
 
 // The two ways into the move's bridge (geekdojo/geekdojo-brain#1005, ui.md
 // §5.4): /login's offer, for a browser with no session, and the pre-update
-// session's prompt, mounted on /settings until #319's Profile exists. Each
+// session's prompt, which Profile shows in place of SIGN-IN METHODS while
+// me.preUpdate.needsPassword (geekdojo/geekdojo-brain#319). Each
 // runs the passkey ceremony and then opens CHOOSE A PASSWORD; neither signs
 // anyone out.
 
@@ -10,7 +11,6 @@ import { useEffect, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { Btn, DIM, FG, HAIR, launcherButton } from '../kit';
 import { MONO } from '../ui-theme';
-import { getMe } from '../../lib/auth';
 import {
   BRIDGE_CHOOSER,
   BRIDGE_OFFER,
@@ -94,16 +94,12 @@ export function BridgeOffer() {
   );
 }
 
-/** The pre-update session's prompt, shown only while me.preUpdate.needsPassword. */
+/**
+ * The pre-update session's prompt. Profile mounts it only while
+ * me.preUpdate.needsPassword, from the me the signed-in layout read.
+ */
 export function PreUpdateSignIn() {
-  const [needs, setNeeds] = useState(false);
   const { busy, refusal, run } = useCeremony();
-  useEffect(() => {
-    getMe()
-      .then((me) => setNeeds(me?.preUpdate?.needsPassword === true))
-      .catch(() => setNeeds(false));
-  }, []);
-  if (!needs) return null;
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginBottom: 24, maxWidth: 560 }}>
       <p style={{ color: FG, fontSize: 12, lineHeight: 1.6, margin: 0, fontFamily: MONO }}>{PRE_UPDATE_PROMPT}</p>
