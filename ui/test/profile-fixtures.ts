@@ -2,6 +2,7 @@
 // (geekdojo/geekdojo-brain#319): a stub over GET /api/me and
 // GET /api/me/credentials, and the me the signed-in layout read.
 
+import type { AccountMe } from '../components/profile/parts';
 import type { CurrentUser } from '../lib/auth';
 import type { ProfileAccount, ProfileCredential } from '../lib/profile';
 import { json, type Call, type Route } from './dom';
@@ -51,6 +52,20 @@ export const ME_PROFILE: CurrentUser = {
   role: 'viewer',
   appAccess: 'user',
 };
+
+/** A role-less person's me at the app door, on an account session. */
+export const ME_ACCOUNT: AccountMe = {
+  sub: 's-maya',
+  name: 'maya',
+  roles: [],
+  capabilities: ['self'],
+  role: null,
+  appAccess: 'none',
+  session: 'account',
+};
+
+/** "Your account" at the app door, as GET /api/me names it. */
+export const APP_DOOR = 'https://signin.ci.internal/account';
 
 /** The request path of a recorded call. */
 export const pathOf = (c: Call) => new URL(c.url, 'http://localhost').pathname;
