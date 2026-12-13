@@ -31,7 +31,7 @@ func TestWiring_TC1150_14(t *testing.T) {
 		}
 	})
 	t.Run("(b) no sign-in built is a nil interface", func(t *testing.T) {
-		if a := (consoleSignIn{}).doorActions(); a != nil {
+		if a := (consoleSignIn{}).doorActions(nil); a != nil {
 			t.Errorf("doorActions() = %#v, want a nil interface", a)
 		}
 	})

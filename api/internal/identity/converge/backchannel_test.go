@@ -24,7 +24,10 @@ func TestNewDesired_ConsoleBackchannel(t *testing.T) {
 	if got := d.ClientAttributes["rasputin-console"]; !equalMaps(got, want) {
 		t.Errorf("console attributes = %v, want %v", got, want)
 	}
-	if got := d.ClientAttributes["rasputin-account"]; !equalMaps(got, map[string]string{AttrBackchannelURL: ""}) {
+	// Revised on purpose by TC-319-45: rasputin-account now has a
+	// back-channel URL whenever the doors are on, so the unnamed client
+	// here is rasputin-mesh.
+	if got := d.ClientAttributes["rasputin-mesh"]; !equalMaps(got, map[string]string{AttrBackchannelURL: ""}) {
 		t.Errorf("an unnamed client's attributes = %v, want the URL held absent", got)
 	}
 
@@ -116,4 +119,36 @@ func equalMaps(a, b map[string]string) bool {
 		}
 	}
 	return true
+}
+
+// TC-319-45: on an existing realm whose rasputin-account has no
+// back-channel URL and no redirect URI, converge sets the app door's
+// account back channel, with the session flag, and its one redirect URI.
+func TestRun_TC319_45_AccountBackchannel(t *testing.T) {
+	const (
+		accountBC       = "https://127.0.0.1/api/identity/backchannel/rasputin-account"
+		accountCallback = "https://signin.ci.internal/api/auth/callback"
+	)
+	r := newRig(t)
+	acct := r.kc.client("rasputin-account")
+	acct["attributes"] = map[string]any{AttrBackchannelURL: "", "pkce.code.challenge.method": "S256"}
+	acct["redirectUris"] = []any{}
+	r.inputs.RedirectURIs = map[string][]string{"rasputin-account": {accountCallback}}
+	r.inputs.BackchannelLogoutURLs = map[string]string{"rasputin-account": accountBC}
+	fields, err := r.c.Run(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(fields, "client.rasputin-account.attributes") {
+		t.Errorf("fields %v lack the account's attributes", fields)
+	}
+	acct = r.kc.client("rasputin-account")
+	attrs := acct["attributes"].(map[string]any)
+	if attrs[AttrBackchannelURL] != accountBC || attrs[AttrBackchannelSession] != "true" || attrs["pkce.code.challenge.method"] != "S256" {
+		t.Errorf("attributes after = %v", attrs)
+	}
+	uris, _ := acct["redirectUris"].([]any)
+	if len(uris) != 1 || uris[0] != accountCallback {
+		t.Errorf("redirect URIs after = %v, want [%s]", acct["redirectUris"], accountCallback)
+	}
 }

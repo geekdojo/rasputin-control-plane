@@ -19,12 +19,15 @@ import (
 	"github.com/geekdojo/rasputin-control-plane/api/internal/authz"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/doors"
 	idclient "github.com/geekdojo/rasputin-control-plane/api/internal/identity/client"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/flows"
 	"github.com/geekdojo/rasputin-control-plane/secret"
 )
 
-// The console's sign-in (geekdojo/geekdojo-brain#989, Identity 4.7; register
+// The api's sign-in (geekdojo/geekdojo-brain#989, Identity 4.7; register
 // row C70): the console is an OIDC client, rasputin-console, of the home
-// door. GET /api/auth/signin starts an authorization-code flow with PKCE
+// door, and "Your account" an OIDC client, rasputin-account, of the app door
+// (geekdojo/geekdojo-brain#319). One SignIn is either, by its data: its
+// door, host, client, cookies, landings and session store. GET /api/auth/signin starts an authorization-code flow with PKCE
 // S256, a state, a nonce and prompt=login at the door's issuer (GET
 // /api/auth/signup the same with prompt=create, Identity 4.8); the door
 // sends the browser back to GET /api/auth/callback, where the code is
@@ -33,17 +36,67 @@ import (
 // service issued is kept: the session names the account, its identity
 // session and its console roles.
 
-// The answers a sign-in sends the browser to: the launcher, which routes a
-// signed-in person on, or the launcher with one sentence's key.
+// The console's answers outside a sign-in instance: the launcher, and the
+// launcher with the unavailable sentence's key, for a request that arrives
+// while no sign-in is installed.
 const (
 	launcherPath      = "/login"
-	signinFailed      = launcherPath + "?signin=failed"
-	signinExpired     = launcherPath + "?signin=expired"
-	signinUnavailable = launcherPath + "?signin=unavailable"
-	signinWrongHost   = launcherPath + "?signin=wrong-host"
-	// signinActionFailed is a fresh-sign-in action that ran and failed, or
+	signinUnavailable = launcherPath + "?signin=" + keyUnavailable
+)
+
+// The ?signin= keys a sign-in's outcome sends the browser with: the page
+// the sign-in's Landing names shows each one's sentence.
+const (
+	keyFailed      = "failed"
+	keyExpired     = "expired"
+	keyUnavailable = "unavailable"
+	keyWrongHost   = "wrong-host"
+	// keyActionFailed is a fresh-sign-in action that ran and failed, or
 	// could not start (ERR-MESSAGE: not the sign-in's own failure).
-	signinActionFailed = launcherPath + "?signin=action-failed"
+	keyActionFailed    = "action-failed"
+	keyMethodCancelled = "method-cancelled"
+)
+
+// Landing is where a sign-in's outcomes send the browser
+// (geekdojo/geekdojo-brain#319, F-319-01, F-319-31): the page a minted
+// session lands on, the page a sign-in's ?signin= key is shown on, and the
+// three returns of a sign-in method. Each sign-in is given its own by the
+// composition root.
+type Landing struct {
+	// SignedIn is where a minted session lands.
+	SignedIn string
+	// SignInFailed is the page a sign-in's outcome key is shown on, as
+	// SignInFailed?signin=<key>.
+	SignInFailed string
+	// MethodDone, Cancelled and Failed are a sign-in method's success,
+	// cancel and failure.
+	MethodDone, Cancelled, Failed string
+}
+
+// complete reports whether every landing is set.
+func (l Landing) complete() bool {
+	return l.SignedIn != "" && l.SignInFailed != "" && l.MethodDone != "" && l.Cancelled != "" && l.Failed != ""
+}
+
+// key is the sign-in page with key's sentence.
+func (l Landing) key(key string) string { return l.SignInFailed + "?signin=" + key }
+
+// ConsoleLanding is the console's: the launcher, which routes a signed-in
+// person on, for a sign-in and its sentences, and Profile for a sign-in
+// method's return.
+func ConsoleLanding() Landing {
+	return Landing{SignedIn: launcherPath, SignInFailed: launcherPath, MethodDone: ConsoleProfilePath,
+		Cancelled: ConsoleProfilePath + "?signin=" + keyMethodCancelled, Failed: ConsoleProfilePath + "?signin=" + keyActionFailed}
+}
+
+// AccountLanding is the app door's account session's: "Your account" for
+// every outcome, since the app door serves no launcher and no Profile.
+func AccountLanding() Landing {
+	return Landing{SignedIn: AccountPath, SignInFailed: AccountPath, MethodDone: AccountPath,
+		Cancelled: AccountPath + "?signin=" + keyMethodCancelled, Failed: AccountPath + "?signin=" + keyActionFailed}
+}
+
+const (
 	// signinStartPath starts a sign-in (Begin). A method's return whose
 	// code was refused because its identity session had already ended goes
 	// here, to sign in again (signinRestart, F-994-33).
@@ -58,8 +111,8 @@ type Exchanger interface {
 	ExchangeCode(ctx context.Context, x idclient.CodeExchange) (secret.Value, error)
 }
 
-// TokenVerifier verifies the home door's ID and logout tokens for the
-// console: *idtoken.Verifier.
+// TokenVerifier verifies a door's ID and logout tokens for its client:
+// *idtoken.Verifier.
 type TokenVerifier interface {
 	IDToken(ctx context.Context, raw secret.Value) (idtoken.Claims, error)
 	LogoutToken(ctx context.Context, raw secret.Value) (string, error)
@@ -115,32 +168,66 @@ type Observer interface {
 // pending cookie twice.
 var ErrNoAction = errors.New("auth: the action cannot be prepared")
 
+// SessionMinter stores a signed-in person's session and returns its cookie
+// value (*ConsoleSessions, *AccountSessions).
+type SessionMinter interface {
+	Create(ctx context.Context, p Principal) (secret.Value, error)
+}
+
+// ClaimStore commits the first-run claim (*ConsoleSessions).
+type ClaimStore interface {
+	Claim(ctx context.Context, sub string) (bool, error)
+}
+
+// ConsoleCallback are the console's callback's own collaborators, which no
+// other sign-in has: the first-run claim, the designation's fact and the
+// first account's give. NewSignIn requires them exactly for
+// rasputin-console, so an app-door callback never claims first run or gives
+// administrator (geekdojo/geekdojo-brain#319).
+type ConsoleCallback struct {
+	// FirstRun, Claimer, Claims and Observer are the first-run claim and
+	// the designation's fact (geekdojo/geekdojo-brain#990).
+	FirstRun FirstRunner
+	Claimer  Claimer
+	Claims   ClaimStore
+	Observer Observer
+	// FirstAdmins and FirstAdmin are the first account's row and its give
+	// (geekdojo/geekdojo-brain#1167).
+	FirstAdmins FirstAdminReader
+	FirstAdmin  FirstAdminGiver
+}
+
+// complete reports whether every collaborator is set.
+func (c *ConsoleCallback) complete() bool {
+	return c.FirstRun != nil && c.Claimer != nil && c.Claims != nil && c.Observer != nil && c.FirstAdmins != nil && c.FirstAdmin != nil
+}
+
 // SignInDeps are SignIn's collaborators. NewSignIn refuses a missing one;
-// Actions may be empty.
+// the console's Actions may be empty.
 type SignInDeps struct {
-	// Door is the home door: its issuer is the one the console signs in at
-	// and accepts tokens from, and its forwarded headers go on the exchange.
+	// Door is the sign-in's door: its issuer is the one the person signs in
+	// at and tokens are accepted from, and its forwarded headers go on the
+	// exchange.
 	Door doors.Door
-	// ConsoleHost is the console's name, <cid>.local. A sign-in begun at
-	// any other name is refused, because the redirect URI names this one.
-	ConsoleHost string
-	// ClientID is rasputin-console.
+	// Host is the name the sign-in is served at: the console's <cid>.local,
+	// or the app door's own name. A sign-in begun at any other name is
+	// refused, because the redirect URI names this one.
+	Host string
+	// ClientID is rasputin-console or rasputin-account.
 	ClientID  string
 	Realm     string
 	Exchanger Exchanger
 	Verifier  TokenVerifier
 	Ender     SessionEnder
 	Ready     Readiness
-	Sessions  *ConsoleSessions
-	// FirstRun, Claimer and Observer are the first-run claim and the
-	// designation's fact (geekdojo/geekdojo-brain#990).
-	FirstRun FirstRunner
-	Claimer  Claimer
-	Observer Observer
-	// FirstAdmins and FirstAdmin are the first account's row and its give
-	// (geekdojo/geekdojo-brain#1167).
-	FirstAdmins FirstAdminReader
-	FirstAdmin  FirstAdminGiver
+	// Sessions stores the sessions this sign-in mints, under Cookies.Session.
+	Sessions SessionMinter
+	Cookies  Cookies
+	// Landing is where the sign-in's outcomes send the browser.
+	Landing Landing
+	// Console is the console's callback's own collaborators: required for
+	// rasputin-console and refused for any other client.
+	Console *ConsoleCallback
 	// Setup, CodesSetup and RequireMFA turn on the "require a second step"
 	// setting at the end of the setup that meets it
 	// (geekdojo/geekdojo-brain#1167).
@@ -157,20 +244,25 @@ type SignInDeps struct {
 	Log   *slog.Logger
 }
 
-// SignIn is the console's OIDC client for the home door.
+// SignIn is one OIDC client of one door: the console's at the home door, or
+// the account's at the app door.
 type SignIn struct {
 	d       SignInDeps
 	pending *pendingSignins
+	// origins is the sign-in's own origin, https://<Host>: the app door's
+	// account mux reads it as its whole allowlist.
+	origins *OriginAllowlist
 	log     *slog.Logger
 }
 
 // NewSignIn checks d and returns a SignIn. It does no I/O.
 func NewSignIn(d SignInDeps) (*SignIn, error) {
+	console := d.ClientID == flows.ConsoleClient
 	switch {
 	case d.Door.Issuer == "" || d.Door.Host == "":
 		return nil, errors.New("auth: SignInDeps.Door is empty")
-	case d.ConsoleHost == "":
-		return nil, errors.New("auth: SignInDeps.ConsoleHost is empty")
+	case d.Host == "":
+		return nil, errors.New("auth: SignInDeps.Host is empty")
 	case d.ClientID == "" || d.Realm == "":
 		return nil, errors.New("auth: SignInDeps.ClientID or Realm is empty")
 	case d.Exchanger == nil:
@@ -183,10 +275,16 @@ func NewSignIn(d SignInDeps) (*SignIn, error) {
 		return nil, errors.New("auth: SignInDeps.Ready is nil")
 	case d.Sessions == nil:
 		return nil, errors.New("auth: SignInDeps.Sessions is nil")
-	case d.FirstRun == nil || d.Claimer == nil || d.Observer == nil:
-		return nil, errors.New("auth: SignInDeps.FirstRun, Claimer or Observer is nil")
-	case d.FirstAdmins == nil || d.FirstAdmin == nil:
-		return nil, errors.New("auth: SignInDeps.FirstAdmins or FirstAdmin is nil")
+	case d.Cookies.Session == "" || d.Cookies.Pending == "" || d.Cookies.Session == d.Cookies.Pending:
+		return nil, errors.New("auth: SignInDeps.Cookies are incomplete")
+	case !d.Landing.complete():
+		return nil, errors.New("auth: SignInDeps.Landing is incomplete")
+	case console && (d.Console == nil || !d.Console.complete()):
+		return nil, errors.New("auth: SignInDeps.Console is incomplete for " + flows.ConsoleClient)
+	case !console && d.Console != nil:
+		return nil, errors.New("auth: SignInDeps.Console is the console's alone, not " + d.ClientID + "'s")
+	case !console && len(d.Actions) == 0:
+		return nil, errors.New("auth: SignInDeps.Actions is empty for " + d.ClientID)
 	case d.Setup == nil || d.CodesSetup == nil || d.RequireMFA == nil:
 		return nil, errors.New("auth: SignInDeps.Setup, CodesSetup or RequireMFA is nil")
 	case d.Clock == nil:
@@ -198,15 +296,29 @@ func NewSignIn(d SignInDeps) (*SignIn, error) {
 	case d.Log == nil:
 		return nil, errors.New("auth: SignInDeps.Log is nil")
 	}
-	return &SignIn{d: d, pending: newPendingSignins(d.Now), log: d.Log.With("component", "auth")}, nil
+	origins, err := NewOriginAllowlist([]string{"https://" + d.Host})
+	if err != nil {
+		return nil, fmt.Errorf("auth: SignInDeps.Host: %w", err)
+	}
+	return &SignIn{d: d, pending: newPendingSignins(d.Now), origins: origins,
+		log: d.Log.With("component", "auth", "client", d.ClientID)}, nil
 }
 
-// redirectURI is the one redirect URI the console's client has.
-func (s *SignIn) redirectURI() string { return "https://" + s.d.ConsoleHost + callbackPath }
+// kind is the kind of session this sign-in mints: a console session, or an
+// account session for any client but the console's.
+func (s *SignIn) kind() SessionKind {
+	if s.d.Console != nil {
+		return SessionConsole
+	}
+	return SessionAccount
+}
 
-// consoleHost reports whether r arrived at the console's own name (port 443
-// is the console's only port, and a browser leaves it out).
-func (s *SignIn) consoleHost(r *http.Request) bool {
+// redirectURI is the one redirect URI the sign-in's client has.
+func (s *SignIn) redirectURI() string { return "https://" + s.d.Host + callbackPath }
+
+// ownHost reports whether r arrived at the sign-in's own name (port 443 is
+// its only port, and a browser leaves it out).
+func (s *SignIn) ownHost(r *http.Request) bool {
 	host := r.Host
 	if h, port, err := net.SplitHostPort(host); err == nil {
 		if port != "443" {
@@ -214,11 +326,11 @@ func (s *SignIn) consoleHost(r *http.Request) bool {
 		}
 		host = h
 	}
-	return strings.EqualFold(strings.TrimSuffix(host, "."), s.d.ConsoleHost)
+	return strings.EqualFold(strings.TrimSuffix(host, "."), s.d.Host)
 }
 
 // Begin serves GET /api/auth/signin: it stores the sign-in's record (or
-// replaces the browser's live one) and sends the browser to the home door.
+// replaces the browser's live one) and sends the browser to its door.
 func (s *SignIn) Begin(w http.ResponseWriter, r *http.Request) {
 	s.begin(w, r, nil, "", promptLogin)
 }
@@ -270,7 +382,7 @@ func (s *SignIn) prepare(w http.ResponseWriter, r *http.Request, kind string, ac
 		return "", ErrNoAction
 	}
 	key := ""
-	switch c, err := oneCookie(r, pendingCookieName); {
+	switch c, err := oneCookie(r, s.d.Cookies.Pending); {
 	case errors.Is(err, errDuplicateCookie):
 		return "", ErrNoAction
 	case err == nil && s.pending.live(c.Value):
@@ -284,7 +396,7 @@ func (s *SignIn) prepare(w http.ResponseWriter, r *http.Request, kind string, ac
 	}
 	action.sub = p.Sub
 	s.pending.put(key, &pendingSignin{begin: s.d.Now(), prepared: true, action: action})
-	setCookie(w, pendingCookieName, key, signinPendingLifetime)
+	setCookie(w, s.d.Cookies.Pending, key, signinPendingLifetime)
 	return actionStartPath + url.QueryEscape(kind), nil
 }
 
@@ -312,13 +424,13 @@ func (s *SignIn) StartAction(w http.ResponseWriter, r *http.Request, kind string
 		writeErr(w, http.StatusUnauthorized, "auth required")
 		return
 	}
-	if !s.consoleHost(r) {
-		http.Redirect(w, r, signinWrongHost, http.StatusSeeOther)
+	if !s.ownHost(r) {
+		http.Redirect(w, r, s.d.Landing.key(keyWrongHost), http.StatusSeeOther)
 		return
 	}
-	c, err := oneCookie(r, pendingCookieName)
+	c, err := oneCookie(r, s.d.Cookies.Pending)
 	if errors.Is(err, errDuplicateCookie) {
-		writeDuplicateCookie(w, pendingCookieName)
+		writeDuplicateCookie(w, s.d.Cookies.Pending)
 		return
 	}
 	var rec *pendingSignin
@@ -330,7 +442,7 @@ func (s *SignIn) StartAction(w http.ResponseWriter, r *http.Request, kind string
 			rec.destroy()
 		}
 		s.refused(r.Context(), "action_record", p.Sub)
-		http.Redirect(w, r, signinActionFailed, http.StatusSeeOther)
+		http.Redirect(w, r, s.d.Landing.key(keyActionFailed), http.StatusSeeOther)
 		return
 	}
 	if rec.action.method != "" {
@@ -351,13 +463,13 @@ func (s *SignIn) begin(w http.ResponseWriter, r *http.Request, action *pendingAc
 		}
 	}
 	if action == nil {
-		if !s.consoleHost(r) {
-			http.Redirect(w, r, signinWrongHost, http.StatusSeeOther)
+		if !s.ownHost(r) {
+			http.Redirect(w, r, s.d.Landing.key(keyWrongHost), http.StatusSeeOther)
 			return
 		}
-		switch c, err := oneCookie(r, pendingCookieName); {
+		switch c, err := oneCookie(r, s.d.Cookies.Pending); {
 		case errors.Is(err, errDuplicateCookie):
-			writeDuplicateCookie(w, pendingCookieName)
+			writeDuplicateCookie(w, s.d.Cookies.Pending)
 			return
 		case err == nil && s.pending.live(c.Value):
 			key = c.Value
@@ -365,9 +477,9 @@ func (s *SignIn) begin(w http.ResponseWriter, r *http.Request, action *pendingAc
 	}
 	if err := s.d.Ready.Ready(r.Context()); err != nil {
 		drop()
-		s.log.LogAttrs(r.Context(), slog.LevelWarn, "A console sign-in could not start: the sign-in service is not ready.",
+		s.log.LogAttrs(r.Context(), slog.LevelWarn, "A sign-in could not start: the sign-in service is not ready.",
 			slog.String("event", "signin.unavailable"))
-		http.Redirect(w, r, signinUnavailable, http.StatusSeeOther)
+		http.Redirect(w, r, s.d.Landing.key(keyUnavailable), http.StatusSeeOther)
 		return
 	}
 	rec, challenge, err := s.newRecord(action)
@@ -376,13 +488,13 @@ func (s *SignIn) begin(w http.ResponseWriter, r *http.Request, action *pendingAc
 	}
 	if err != nil {
 		drop()
-		s.log.LogAttrs(r.Context(), slog.LevelError, "A console sign-in could not start: no random values.",
+		s.log.LogAttrs(r.Context(), slog.LevelError, "A sign-in could not start: no random values.",
 			slog.String("event", "signin.begin_failed"), slog.String("err", err.Error()))
 		writeErr(w, http.StatusInternalServerError, "The sign-in could not start.")
 		return
 	}
 	s.pending.put(key, rec)
-	setCookie(w, pendingCookieName, key, signinPendingLifetime)
+	setCookie(w, s.d.Cookies.Pending, key, signinPendingLifetime)
 	q := url.Values{
 		"response_type":         {"code"},
 		"client_id":             {s.d.ClientID},
@@ -442,8 +554,8 @@ type CallbackResult struct {
 	// Status is 303, or 500 when the session could not be stored.
 	Status   int
 	Location string
-	// Cookie is the new console session's cookie value, set only when a
-	// session was minted; the caller owns it and destroys it.
+	// Cookie is the new session's cookie value, set only when a session was
+	// minted; the caller owns it and destroys it.
 	Cookie secret.Value
 	// Name is the signed-in account's preferred_username, for the login
 	// hook; set only with Cookie.
@@ -464,16 +576,19 @@ type refusal struct {
 
 // Complete serves GET /api/auth/callback. The record is taken first, so it
 // is consumed whatever the outcome; every refusal sends the browser to the
-// launcher with one sentence's key and mints nothing.
+// landing's sign-in page with one sentence's key and mints nothing. Only
+// the console's callback claims first run, gives the first account
+// administrator and tells the observer; an account session carries no
+// roles, whatever its token holds.
 func (s *SignIn) Complete(ctx context.Context, in CallbackInput) CallbackResult {
 	rec := s.pending.take(in.PendingKey)
 	if rec == nil {
-		return CallbackResult{Status: http.StatusSeeOther, Location: signinExpired}
+		return CallbackResult{Status: http.StatusSeeOther, Location: s.d.Landing.key(keyExpired)}
 	}
 	defer rec.destroy()
 	if rec.prepared {
 		s.refused(ctx, "state", "")
-		return CallbackResult{Status: http.StatusSeeOther, Location: signinFailed}
+		return CallbackResult{Status: http.StatusSeeOther, Location: s.d.Landing.key(keyFailed)}
 	}
 	claims, ref := s.verify(ctx, rec, in.Query)
 	if ref != nil {
@@ -485,18 +600,49 @@ func (s *SignIn) Complete(ctx context.Context, in CallbackInput) CallbackResult 
 		return CallbackResult{Status: http.StatusSeeOther, Location: ref.location}
 	}
 	p := Principal{Sub: claims.Subject, Name: claims.PreferredUsername, Roles: claims.Roles,
-		Session: SessionRef{SID: claims.SessionID, CreatedAt: s.d.Now()}}
+		Session: SessionRef{Kind: s.kind(), SID: claims.SessionID, CreatedAt: s.d.Now()}}
+	console := s.d.Console
+	if console == nil {
+		p.Roles = nil
+	}
 	if rec.action != nil {
 		res := s.runAction(ctx, rec, claims, p, in.Query)
-		s.d.Observer.SignedIn(ctx, p.Sub)
+		if console != nil {
+			console.Observer.SignedIn(ctx, p.Sub)
+		}
 		return res
 	}
+	if console != nil {
+		if res, ok := s.consoleClaims(ctx, &p); !ok {
+			return res
+		}
+	}
+	cookie, err := s.d.Sessions.Create(ctx, p)
+	if err != nil {
+		s.log.LogAttrs(ctx, slog.LevelError, "A sign-in could not store its session.",
+			slog.String("event", "signin.store_failed"), slog.String("sub", p.Sub), slog.String("err", err.Error()))
+		return CallbackResult{Status: http.StatusInternalServerError}
+	}
+	s.log.LogAttrs(ctx, slog.LevelInfo, "A person signed in.",
+		slog.String("event", "signin.succeeded"), slog.String("sub", p.Sub))
+	if console != nil {
+		console.Observer.SignedIn(ctx, p.Sub)
+	}
+	return CallbackResult{Status: http.StatusSeeOther, Location: s.d.Landing.SignedIn, Cookie: cookie, Name: p.Name,
+		Admin: p.HasRole(string(authz.Admin))}
+}
+
+// consoleClaims is the console callback's own step before its session is
+// minted: the first-run claim, and the first account's give, which adds
+// administrator to p. It reports false, with the answer, when the claim
+// could not be stored.
+func (s *SignIn) consoleClaims(ctx context.Context, p *Principal) (CallbackResult, bool) {
 	if sub := s.claim(ctx); sub != "" {
-		claimed, err := s.d.Sessions.Claim(ctx, sub)
+		claimed, err := s.d.Console.Claims.Claim(ctx, sub)
 		if err != nil {
-			s.log.LogAttrs(ctx, slog.LevelError, "A console sign-in could not store its session.",
+			s.log.LogAttrs(ctx, slog.LevelError, "A sign-in could not store its session.",
 				slog.String("event", "signin.store_failed"), slog.String("sub", p.Sub), slog.String("err", err.Error()))
-			return CallbackResult{Status: http.StatusInternalServerError}
+			return CallbackResult{Status: http.StatusInternalServerError}, false
 		}
 		if claimed {
 			s.log.LogAttrs(ctx, slog.LevelInfo, "First run is over: the account created first is the cluster's first account.",
@@ -506,17 +652,7 @@ func (s *SignIn) Complete(ctx context.Context, in CallbackInput) CallbackResult 
 	if s.give(ctx, p.Sub) && !p.HasRole(string(authz.Admin)) {
 		p.Roles = append(p.Roles, string(authz.Admin))
 	}
-	cookie, err := s.d.Sessions.Create(ctx, p)
-	if err != nil {
-		s.log.LogAttrs(ctx, slog.LevelError, "A console sign-in could not store its session.",
-			slog.String("event", "signin.store_failed"), slog.String("sub", p.Sub), slog.String("err", err.Error()))
-		return CallbackResult{Status: http.StatusInternalServerError}
-	}
-	s.log.LogAttrs(ctx, slog.LevelInfo, "A person signed in to the console.",
-		slog.String("event", "signin.succeeded"), slog.String("sub", p.Sub))
-	s.d.Observer.SignedIn(ctx, p.Sub)
-	return CallbackResult{Status: http.StatusSeeOther, Location: launcherPath, Cookie: cookie, Name: p.Name,
-		Admin: p.HasRole(string(authz.Admin))}
+	return CallbackResult{}, true
 }
 
 // give gives sub administrator when it is the first account and has not
@@ -527,7 +663,7 @@ func (s *SignIn) Complete(ctx context.Context, in CallbackInput) CallbackResult 
 // give error gives nothing here: the session carries the token's roles, and
 // the next callback tries again while the fact is unset.
 func (s *SignIn) give(ctx context.Context, sub string) bool {
-	row, ok, err := s.d.FirstAdmins.FirstAdmin(ctx)
+	row, ok, err := s.d.Console.FirstAdmins.FirstAdmin(ctx)
 	switch {
 	case err != nil:
 		s.log.LogAttrs(ctx, slog.LevelWarn, "The first account could not be read, so this sign-in gives no role.",
@@ -536,7 +672,7 @@ func (s *SignIn) give(ctx context.Context, sub string) bool {
 	case !ok || row.Sub != sub || row.Given:
 		return false
 	}
-	if err := s.d.FirstAdmin.Give(ctx, sub); err != nil {
+	if err := s.d.Console.FirstAdmin.Give(ctx, sub); err != nil {
 		// The Admin API's error names the account in its path, so only its
 		// status and kind are logged.
 		attrs := []slog.Attr{slog.String("event", "firstadmin.give_failed"), slog.String("sub", sub), slog.String("kind", kindOf(err))}
@@ -558,7 +694,7 @@ func (s *SignIn) give(ctx context.Context, sub string) bool {
 // error is not first run, and an Earliest error claims nothing; either way
 // a later callback tries again.
 func (s *SignIn) claim(ctx context.Context) string {
-	first, err := s.d.FirstRun.FirstRun(ctx)
+	first, err := s.d.Console.FirstRun.FirstRun(ctx)
 	if err != nil {
 		s.log.LogAttrs(ctx, slog.LevelWarn, "First run could not be read, so this sign-in claims nothing.",
 			slog.String("event", "firstrun.unreadable"), slog.String("err", err.Error()))
@@ -567,7 +703,7 @@ func (s *SignIn) claim(ctx context.Context) string {
 	if !first {
 		return ""
 	}
-	sub, err := s.d.Claimer.Earliest(ctx)
+	sub, err := s.d.Console.Claimer.Earliest(ctx)
 	if err != nil {
 		// The Admin API's error names the account in its path, so only its
 		// status and kind are logged, never person data.
@@ -585,7 +721,7 @@ func (s *SignIn) claim(ctx context.Context) string {
 // verify runs every check of the callback in order, and returns the
 // verified claims or the refusal.
 func (s *SignIn) verify(ctx context.Context, rec *pendingSignin, q url.Values) (idtoken.Claims, *refusal) {
-	failed := func(reason string) *refusal { return &refusal{reason: reason, location: signinFailed} }
+	failed := func(reason string) *refusal { return &refusal{reason: reason, location: s.d.Landing.key(keyFailed)} }
 	if q.Has("error") {
 		return idtoken.Claims{}, failed("door_error")
 	}
@@ -608,7 +744,7 @@ func (s *SignIn) verify(ctx context.Context, rec *pendingSignin, q url.Values) (
 		return idtoken.Claims{}, failed("state")
 	case reason == "exchange" && err != nil:
 		s.unavailable(ctx, kindOf(err))
-		return idtoken.Claims{}, &refusal{location: signinUnavailable}
+		return idtoken.Claims{}, &refusal{location: s.d.Landing.key(keyUnavailable)}
 	case reason == "exchange" && sessionEnded(rec, refusedBy):
 		return idtoken.Claims{}, &refusal{reason: "session_ended", location: signinRestart, restart: true}
 	case reason != "":
@@ -619,7 +755,7 @@ func (s *SignIn) verify(ctx context.Context, rec *pendingSignin, q url.Values) (
 	if err != nil {
 		if errors.Is(err, idtoken.ErrUnavailable) {
 			s.unavailable(ctx, "keys")
-			return idtoken.Claims{}, &refusal{location: signinUnavailable}
+			return idtoken.Claims{}, &refusal{location: s.d.Landing.key(keyUnavailable)}
 		}
 		return idtoken.Claims{}, failed("token")
 	}
@@ -705,11 +841,11 @@ func (s *SignIn) restarted(ctx context.Context, rec *pendingSignin) {
 func (s *SignIn) runAction(ctx context.Context, rec *pendingSignin, c idtoken.Claims, p Principal, q url.Values) CallbackResult {
 	if c.Subject != rec.action.sub {
 		s.refused(ctx, "action", c.Subject)
-		return CallbackResult{Status: http.StatusSeeOther, Location: signinActionFailed}
+		return CallbackResult{Status: http.StatusSeeOther, Location: s.d.Landing.key(keyActionFailed)}
 	}
 	if c.AuthTime.Before(rec.begin.Truncate(time.Second)) {
 		s.refused(ctx, "action", c.Subject)
-		return CallbackResult{Status: http.StatusSeeOther, Location: signinFailed}
+		return CallbackResult{Status: http.StatusSeeOther, Location: s.d.Landing.key(keyFailed)}
 	}
 	if rec.action.method != "" {
 		return s.methodReturn(ctx, rec, p, q)
@@ -717,14 +853,14 @@ func (s *SignIn) runAction(ctx context.Context, rec *pendingSignin, c idtoken.Cl
 	act, ok := s.d.Actions[rec.action.kind]
 	if !ok {
 		s.refused(ctx, "action", c.Subject)
-		return CallbackResult{Status: http.StatusSeeOther, Location: signinFailed}
+		return CallbackResult{Status: http.StatusSeeOther, Location: s.d.Landing.key(keyFailed)}
 	}
 	next, err := act.Run(ctx, p, rec.action.payload)
 	if err != nil {
 		s.log.LogAttrs(ctx, slog.LevelError, "A fresh-sign-in action failed.",
 			slog.String("event", "signin.action_failed"), slog.String("kind", rec.action.kind),
 			slog.String("sub", p.Sub), slog.String("err", err.Error()))
-		return CallbackResult{Status: http.StatusSeeOther, Location: signinActionFailed}
+		return CallbackResult{Status: http.StatusSeeOther, Location: s.d.Landing.key(keyActionFailed)}
 	}
 	return CallbackResult{Status: http.StatusSeeOther, Location: next}
 }
@@ -737,13 +873,13 @@ func (s *SignIn) refused(ctx context.Context, reason, sub string) {
 	if sub != "" {
 		attrs = append(attrs, slog.String("sub", sub))
 	}
-	s.log.LogAttrs(ctx, slog.LevelWarn, "A console sign-in was refused.", attrs...)
+	s.log.LogAttrs(ctx, slog.LevelWarn, "A sign-in was refused.", attrs...)
 }
 
 // unavailable writes the ERROR record of an exchange or key fetch the
 // identity service did not answer.
 func (s *SignIn) unavailable(ctx context.Context, kind string) {
-	s.log.LogAttrs(ctx, slog.LevelError, "A console sign-in could not reach the sign-in service.",
+	s.log.LogAttrs(ctx, slog.LevelError, "A sign-in could not reach the sign-in service.",
 		slog.String("event", "signin.exchange_failed"), slog.String("kind", kind))
 }
 

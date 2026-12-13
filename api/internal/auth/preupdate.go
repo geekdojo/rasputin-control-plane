@@ -49,5 +49,5 @@ func (p *preUpdate) resolve(ctx context.Context, token string) (Principal, bool,
 		return Principal{}, false, nil
 	}
 	return Principal{Sub: acct.Sub, Name: acct.Name, Roles: acct.Roles,
-		Session: SessionRef{CreatedAt: sess.CreatedAt, PreUpdate: true, NeedsPassword: acct.NeedsPassword}}, true, nil
+		Session: SessionRef{Kind: SessionConsole, CreatedAt: sess.CreatedAt, PreUpdate: true, NeedsPassword: acct.NeedsPassword}}, true, nil
 }

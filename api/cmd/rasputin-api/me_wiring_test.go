@@ -50,7 +50,7 @@ func TestMeWiring_TC1022_22_ReachesTheHub(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	me, err := wireMe(sessions)
+	me, err := wireMe(sessions, accountStore(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +139,7 @@ func TestMeWiring_TC1022_22_ReachesTheHub(t *testing.T) {
 		}
 	})
 
-	if _, err := wireMe(nil); err == nil {
+	if _, err := wireMe(nil, accountStore(t)); err == nil {
 		t.Error("wireMe accepted a nil store")
 	}
 	if _, err := (meWiring{}).roleChangeSink(meRoles{}, log); err == nil {

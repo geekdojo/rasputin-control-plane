@@ -63,6 +63,10 @@ const (
 	// RouteResetDone is the app door's reset client's return
 	// (geekdojo/geekdojo-brain#992): served by the api, never relayed.
 	RouteResetDone RouteKind = "reset-done"
+	// RouteAccount is "Your account" at the app door
+	// (geekdojo/geekdojo-brain#319): the api's account mux serves it, never
+	// the identity service, and it renders no sign-in page.
+	RouteAccount RouteKind = "account"
 )
 
 // Page reports whether the route serves a sign-in page or takes a credential,
@@ -70,7 +74,7 @@ const (
 // own files, discovery, certs and userinfo do not.
 func (r RouteKind) Page() bool {
 	switch r {
-	case RouteTheme, RouteSignin, RouteDiscovery, RouteCerts, RouteUserinfo, RouteSAMLDescriptor:
+	case RouteTheme, RouteSignin, RouteDiscovery, RouteCerts, RouteUserinfo, RouteSAMLDescriptor, RouteAccount:
 		return false
 	}
 	return true

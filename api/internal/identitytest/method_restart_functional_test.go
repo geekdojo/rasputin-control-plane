@@ -71,7 +71,7 @@ func (r *accountsRig) methodRestart(t *testing.T) {
 	otpSecret := totpSecretOf(t, a)
 	r.settle(t)
 	a = g.submit(a, "kc-totp-settings-form", map[string]string{"totp": r.otpCode(t, otpSecret), "userLabel": "Restart phone"})
-	if a.at == nil || a.at.Host != ConsoleHost || a.at.Path != auth.ProfilePath || a.at.RawQuery != "" {
+	if a.at == nil || a.at.Host != ConsoleHost || a.at.Path != auth.ConsoleProfilePath || a.at.RawQuery != "" {
 		t.Fatalf("the return landed on %q at %v (%d) %q, want the console's Profile", a.pageID(), a.at, a.status, errorText(a))
 	}
 	for _, rec := range r.apiRec.Records() {

@@ -30,10 +30,15 @@ func (s *profileSink) SetProfile(r apipkg.ProfileReader, c apipkg.ProfileChanges
 // Profile is installed under keycloak only (geekdojo/geekdojo-brain#319).
 func TestWireProfile_ByMode(t *testing.T) {
 	d, _ := accountsFixture(t, filepath.Join(t.TempDir(), "rasputin.db"))
-	sessions, err := auth.NewConsoleSessions(store(t), time.Now, rand.Reader)
+	console, err := auth.NewConsoleSessions(store(t), time.Now, rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
+	me, err := wireMe(console, accountStore(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessions := me.console
 	table, tableErr := doors.New("ci")
 	for _, mode := range []string{identityModeOff, identityModeKeycloak} {
 		d.mode = mode
@@ -84,7 +89,7 @@ type accessSink struct {
 	reader auth.AccessReader
 }
 
-func (s *accessSink) SetAccess(r auth.AccessReader, _ auth.Readiness, _ *slog.Logger) error {
+func (s *accessSink) SetAccess(r auth.AccessReader, _ auth.RoleReader, _ auth.Readiness, _ *slog.Logger) error {
 	s.n++
 	s.reader = r
 	return nil

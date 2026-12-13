@@ -108,6 +108,17 @@ func consoleAuth(t *testing.T) (*auth.Service, *auth.ConsoleSessions) {
 	return svc, sessions
 }
 
+// accountStore is an account session store over its own database, for the
+// tests that only need wireMe to build.
+func accountStore(t *testing.T) *auth.AccountSessions {
+	t.Helper()
+	a, err := auth.NewAccountSessions(store(t), time.Now, rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a
+}
+
 // TC-989-03: the sign-in is built only under keycloak with the doors on.
 // In every other combination nothing is built, so /api/auth/signin is
 // unavailable, status says ready:false and a gated route answers 401.
@@ -119,7 +130,7 @@ func TestConsoleSignInWiring_OnlyUnderKeycloakWithDoors(t *testing.T) {
 	for _, mode := range []string{identityModeOff, identityModeMock, identityModeKeycloak} {
 		for _, doorsOn := range []bool{false, true} {
 			svc, sessions := consoleAuth(t)
-			me, err := wireMe(sessions)
+			me, err := wireMe(sessions, accountStore(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -193,6 +204,12 @@ func TestConsoleConvergeInputs(t *testing.T) {
 	if !slices.Equal(on.redirectURIs["rasputin-console"], []string{"https://ci.local/api/auth/callback"}) ||
 		on.backchannel["rasputin-console"] != "https://127.0.0.1/api/identity/backchannel/rasputin-console" {
 		t.Errorf("doors on: %+v", on)
+	}
+	// TC-319-45 (wiring part): the account client's redirect URI and
+	// back-channel URL while the doors are on.
+	if !slices.Equal(on.redirectURIs["rasputin-account"], []string{"https://signin.ci.internal/api/auth/callback"}) ||
+		on.backchannel["rasputin-account"] != "https://127.0.0.1/api/identity/backchannel/rasputin-account" {
+		t.Errorf("doors on, account: %+v", on)
 	}
 	appReturn := "https://" + table.App.Host + "/api/auth/reset-done"
 	if !slices.Equal(on.redirectURIs["rasputin-reset-home"], []string{"https://ci.local/api/auth/reset-done"}) ||
@@ -281,7 +298,7 @@ func TestConsoleSignInWiring_TC1023_13_RefusesNilName(t *testing.T) {
 	}
 	for _, doorsOn := range []bool{true, false} {
 		_, sessions := consoleAuth(t)
-		me, err := wireMe(sessions)
+		me, err := wireMe(sessions, accountStore(t))
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -25,6 +25,8 @@ func validTarget(k Kind, rt Route) string {
 		return strings.Replace(strings.Replace(path, "{v}", testVersion, 1), "{file...}", file, 1)
 	case policy.RouteSignin:
 		return signinPrefix + "css/tokens.css"
+	case policy.RouteAccount:
+		return strings.NewReplacer("{id}", "cred-1", "{file...}", "static/chunks/a.js", "{$}", "").Replace(path)
 	}
 	q := url.Values{}
 	switch rt.Kind {
@@ -78,6 +80,12 @@ func TestDoor_AllowlistPerDoor(t *testing.T) {
 				switch {
 				case !slices.Contains(rt.Methods, m):
 					f.wantRefused(w, http.StatusMethodNotAllowed, before, what)
+				case rt.Kind == policy.RouteAccount:
+					// Served by the api's account mux, never forwarded
+					// (geekdojo/geekdojo-brain#319).
+					if w.Code != accountAnswered || f.up.count() != before {
+						t.Errorf("%s: %d, forwarded %v; want the account mux's answer", what, w.Code, f.up.count() != before)
+					}
 				case rt.Kind == policy.RouteSignin, rt.Kind == policy.RouteResetDone:
 					if w.Code != http.StatusOK || f.up.count() != before {
 						t.Errorf("%s: %d, forwarded %v; want 200 from the api", what, w.Code, f.up.count() != before)
@@ -114,9 +122,15 @@ func TestDoor_NotFoundSurface(t *testing.T) {
 		"/realms/rasputin/clients-registrations/openid-connect",
 		"/realms/rasputin/broker/google/endpoint",
 		"/realms/rasputin",
-		"/",
 	}
 	for _, k := range []Kind{Home, App} {
+		// The app door's / sends the browser to "Your account"
+		// (geekdojo/geekdojo-brain#319, revised on purpose); the home
+		// door's is still the 404 page.
+		paths := paths
+		if k == Home {
+			paths = append(paths, "/")
+		}
 		for _, p := range paths {
 			before := f.up.count()
 			w := f.do(k, req{target: p})

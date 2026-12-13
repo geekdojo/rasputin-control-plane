@@ -6,17 +6,38 @@ import (
 	"time"
 )
 
-// The console's cookies (geekdojo/geekdojo-brain#989, signin-origin.md §5.3).
-// Every one is a __Host- cookie: Secure, Path=/ and no Domain, so it is
-// bound to the console's own origin, and HttpOnly and SameSite=Lax, so the
-// identity service's cross-site redirect back to the callback (SO-18) still
-// carries it and no script reads it.
+// The api's sign-in cookies (geekdojo/geekdojo-brain#989, signin-origin.md
+// §5.3): the console's at <cid>.local, and the app door's account
+// session's at signin.<cid>.internal (geekdojo/geekdojo-brain#319). Every
+// one is a __Host- cookie: Secure, Path=/ and no Domain, so it is bound to
+// its own origin, and HttpOnly and SameSite=Lax, so the identity service's
+// cross-site redirect back to the callback (SO-18) still carries it and no
+// script reads it. Each starts rasputin- once its prefix is removed, so
+// IsOwnCookie covers it and no door forwards it upstream.
 const (
 	// SessionCookieName is the console session.
 	SessionCookieName = "__Host-rasputin-session"
-	// pendingCookieName names a sign-in in flight (pending.go).
+	// pendingCookieName names a console sign-in in flight (pending.go).
 	pendingCookieName = "__Host-rasputin-pending"
+	// AccountCookieName is the app door's account session.
+	AccountCookieName = "__Host-rasputin-account"
+	// accountPendingCookieName names an app-door sign-in in flight.
+	accountPendingCookieName = "__Host-rasputin-account-pending"
 )
+
+// Cookies are one sign-in's two cookie names: its session's and its
+// sign-in in flight's.
+type Cookies struct {
+	Session, Pending string
+}
+
+// ConsoleCookies are the console's cookies.
+func ConsoleCookies() Cookies { return Cookies{Session: SessionCookieName, Pending: pendingCookieName} }
+
+// AccountCookies are the app door's account session's cookies.
+func AccountCookies() Cookies {
+	return Cookies{Session: AccountCookieName, Pending: accountPendingCookieName}
+}
 
 // errNoCookie and errDuplicateCookie are oneCookie's refusals.
 var (

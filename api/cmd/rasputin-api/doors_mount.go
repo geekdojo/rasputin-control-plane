@@ -98,10 +98,15 @@ type doorMountDeps struct {
 	// resetDone is the app door's reset return (consoleSignIn.appResetDone);
 	// nil keeps the doors closed.
 	resetDone door.ResetDone
-	// actions are the kc_action values the console's sign-in issued
-	// (consoleSignIn.doorActions, geekdojo/geekdojo-brain#1150); nil keeps
-	// the doors closed, since the policy refuses to build without them.
+	// actions are the kc_action values the console's and the account's
+	// sign-ins issued (consoleSignIn.doorActions,
+	// geekdojo/geekdojo-brain#1150, #319); nil keeps the doors closed, since
+	// the policy refuses to build without them.
 	actions policy.Actions
+	// account is the api's account mux, "Your account" at the app door
+	// (Server.AccountHandler, geekdojo/geekdojo-brain#319); nil keeps the
+	// doors closed.
+	account http.Handler
 	log     *slog.Logger
 }
 
@@ -170,7 +175,8 @@ func buildDoors(d doorMountDeps) (home, app *door.Handler, err error) {
 		ConsoleOrigin: d.consoleOrigin, Policy: pol, Throttle: d.throttle,
 		Transport: idclient.NewTransport(tlsCfg), Upstream: d.upstream,
 		Theme: allow, Assets: assets,
-		Version: d.version, InstallName: d.installName, Dirty: d.dirty, IDs: d.ids, Breach: breach, ResetDone: d.resetDone, Log: d.log,
+		Version: d.version, InstallName: d.installName, Dirty: d.dirty, IDs: d.ids, Breach: breach, ResetDone: d.resetDone,
+		Account: d.account, Log: d.log,
 	})
 }
 

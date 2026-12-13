@@ -351,8 +351,8 @@ func TestOpenStore_TC1167_13_GivenAtUpgrade(t *testing.T) {
 func TestNewSignIn_TC1167_RefusesMissing(t *testing.T) {
 	r := newSigninRig(t)
 	for name, mut := range map[string]func(*SignInDeps){
-		"FirstAdmins": func(d *SignInDeps) { d.FirstAdmins = nil },
-		"FirstAdmin":  func(d *SignInDeps) { d.FirstAdmin = nil },
+		"FirstAdmins": func(d *SignInDeps) { c := *d.Console; c.FirstAdmins = nil; d.Console = &c },
+		"FirstAdmin":  func(d *SignInDeps) { c := *d.Console; c.FirstAdmin = nil; d.Console = &c },
 		"Setup":       func(d *SignInDeps) { d.Setup = nil },
 		"CodesSetup":  func(d *SignInDeps) { d.CodesSetup = nil },
 		"RequireMFA":  func(d *SignInDeps) { d.RequireMFA = nil },

@@ -480,10 +480,12 @@ func newSigninRig(t *testing.T) *signinRig {
 		first: &fakeFirstRun{}, claimer: &fakeClaimer{sub: "sub-earliest"}, observer: &fakeObserver{}, clock: newFakeClockFact(true),
 		giver: &fakeGiver{admins: f.admins}, setup: &fakeSetup{}, codes: &fakeCodes{}, require: &fakeRequire{}}
 	r.si, err = NewSignIn(SignInDeps{
-		Door: table.Home, ConsoleHost: rigConsole, ClientID: "rasputin-console", Realm: "rasputin",
+		Door: table.Home, Host: rigConsole, ClientID: "rasputin-console", Realm: "rasputin",
 		Exchanger: r.ex, Verifier: v, Ender: r.ender, Ready: fakeReady{}, Sessions: f.sessions,
-		FirstRun: r.first, Claimer: r.claimer, Observer: r.observer,
-		FirstAdmins: f.admins, FirstAdmin: r.giver, Setup: r.setup, CodesSetup: r.codes, RequireMFA: r.require,
+		Cookies: ConsoleCookies(), Landing: ConsoleLanding(),
+		Console: &ConsoleCallback{FirstRun: r.first, Claimer: r.claimer, Claims: f.sessions, Observer: r.observer,
+			FirstAdmins: f.admins, FirstAdmin: r.giver},
+		Setup: r.setup, CodesSetup: r.codes, RequireMFA: r.require,
 		Actions: map[string]Action{"test-action": r.action}, Clock: r.clock, Now: f.clock.Now, Rand: rand.Reader, Log: log,
 	})
 	if err != nil {

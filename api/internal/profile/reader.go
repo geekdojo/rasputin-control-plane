@@ -37,7 +37,8 @@ type UserHistory interface {
 	ForUser(ctx context.Context, sub string, types []string, limit int) ([]events.UserEvent, error)
 }
 
-// SessionCounter counts an account's live sessions (*auth.ConsoleSessions).
+// SessionCounter counts an account's live sessions, console and account
+// (*auth.WatchedSessions).
 type SessionCounter interface {
 	CountBySub(ctx context.Context, sub string) (int, error)
 }
@@ -56,7 +57,12 @@ type Deps struct {
 	// Clock is the api's clock-sync fact: an authenticator app is offered
 	// only while it holds.
 	Clock auth.ClockFact
-	Log   *slog.Logger
+	// AppDoor is "Your account" at the app door,
+	// https://signin.<cid>.internal/account, or "" without a door table
+	// (geekdojo/geekdojo-brain#319): Profile links ADD A PASSKEY FOR APPS
+	// to it.
+	AppDoor string
+	Log     *slog.Logger
 }
 
 // Reader reads the caller's own account for Profile.
@@ -87,14 +93,16 @@ func (e *ReadError) Unwrap() error { return e.Err }
 
 // Account is YOUR ACCOUNT: the sign-in name, the display name, the email
 // (shown, never changed here), the "require a second step" setting, whether
-// the clock is set, and how many browsers are signed in.
+// the clock is set, how many browsers are signed in, and "Your account" at
+// the app door (null without a door table).
 type Account struct {
-	Name        string `json:"name"`
-	DisplayName string `json:"displayName"`
-	Email       string `json:"email"`
-	RequireMFA  bool   `json:"requireMFA"`
-	ClockSet    bool   `json:"clockSet"`
-	Browsers    int    `json:"browsers"`
+	Name        string  `json:"name"`
+	DisplayName string  `json:"displayName"`
+	Email       string  `json:"email"`
+	RequireMFA  bool    `json:"requireMFA"`
+	ClockSet    bool    `json:"clockSet"`
+	Browsers    int     `json:"browsers"`
+	AppDoor     *string `json:"appDoor"`
 }
 
 // Account reads p's own account. A read that fails is a *ReadError.
@@ -107,8 +115,13 @@ func (r *Reader) Account(ctx context.Context, p auth.Principal) (Account, error)
 	if err != nil {
 		return Account{}, &ReadError{Cause: "sessions", Err: err}
 	}
-	return Account{Name: person.Username, DisplayName: person.DisplayName, Email: person.Email, RequireMFA: person.RequireMFA,
-		ClockSet: r.d.Clock.Synced(ctx), Browsers: n}, nil
+	a := Account{Name: person.Username, DisplayName: person.DisplayName, Email: person.Email, RequireMFA: person.RequireMFA,
+		ClockSet: r.d.Clock.Synced(ctx), Browsers: n}
+	if r.d.AppDoor != "" {
+		door := r.d.AppDoor
+		a.AppDoor = &door
+	}
+	return a, nil
 }
 
 // The kinds of sign-in method Profile lists.

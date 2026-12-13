@@ -145,10 +145,12 @@ func profileRoute(t *testing.T, history meHistory) *meRig {
 	for _, k := range accounts.FreshKinds {
 		actions[k] = noopAction{}
 	}
-	si, err := auth.NewSignIn(auth.SignInDeps{Door: table.Home, ConsoleHost: "ci.local", ClientID: flows.ConsoleClient, Realm: "rasputin",
+	si, err := auth.NewSignIn(auth.SignInDeps{Door: table.Home, Host: "ci.local", ClientID: flows.ConsoleClient, Realm: "rasputin",
 		Exchanger: unusedExchange{}, Verifier: unusedTokens{}, Ender: unusedEnder{}, Ready: readyNow{}, Sessions: f.sessions,
-		FirstRun: f.authSvc, Claimer: unusedClaimer{}, Observer: unusedObserver{},
-		FirstAdmins: unusedFirstAdmins{}, FirstAdmin: unusedGive{}, Setup: &fakeSetup{}, CodesSetup: &fakeCodes{}, RequireMFA: unusedRequire{},
+		Cookies: auth.ConsoleCookies(), Landing: auth.ConsoleLanding(),
+		Console: &auth.ConsoleCallback{FirstRun: f.authSvc, Claimer: unusedClaimer{}, Claims: f.sessions, Observer: unusedObserver{},
+			FirstAdmins: unusedFirstAdmins{}, FirstAdmin: unusedGive{}},
+		Setup: &fakeSetup{}, CodesSetup: &fakeCodes{}, RequireMFA: unusedRequire{},
 		Actions: actions, Clock: syncedClock{}, Now: time.Now, Rand: rand.Reader, Log: slog.New(slog.DiscardHandler)})
 	if err != nil {
 		t.Fatal(err)

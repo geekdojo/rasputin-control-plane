@@ -24,6 +24,10 @@ type Console struct {
 	Transport http.RoundTripper
 	// Logger receives one DEBUG record per page. Nothing secret is logged.
 	Logger *slog.Logger
+	// Landing is the path the origin's sign-in returns to: the console's
+	// launcher, /login, when empty; /account for "Your account" at the app
+	// door (geekdojo/geekdojo-brain#319).
+	Landing string
 	// Steps, when set, answers every page after the sign-in form that is not
 	// an error (an authenticator app's enrolment, its code, recovery codes):
 	// the id of the page's form to post, and the fields to set on it. Unset,
@@ -56,6 +60,10 @@ func ConsoleSignIn(ctx context.Context, c Console, user string, password secret.
 	if err != nil {
 		return nil, nil, fmt.Errorf("signin: the console's origin: %w", err)
 	}
+	landing := c.Landing
+	if landing == "" {
+		landing = "/login"
+	}
 	jar, err := cookiejar.New(nil)
 	if err != nil {
 		return nil, nil, fmt.Errorf("signin: cookie jar: %w", err)
@@ -86,7 +94,7 @@ func ConsoleSignIn(ctx context.Context, c Console, user string, password secret.
 			if err != nil {
 				return nil, f.pages, fmt.Errorf("signin: a %d from %s with no usable Location: %w", resp.StatusCode, redact(req.URL), err)
 			}
-			if loc.Host == origin.Host && loc.Path == "/login" {
+			if loc.Host == origin.Host && loc.Path == landing {
 				if reason := loc.Query().Get("signin"); reason != "" {
 					return nil, f.pages, &ConsoleRefusedError{Reason: reason}
 				}

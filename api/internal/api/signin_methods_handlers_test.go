@@ -40,10 +40,12 @@ func methodRouteWith(t *testing.T, f *apiFixture, setup *fakeSetup, codes *fakeC
 	}
 	clock := &switchClock{}
 	clock.synced.Store(true)
-	si, err := auth.NewSignIn(auth.SignInDeps{Door: table.Home, ConsoleHost: "ci.local", ClientID: flows.ConsoleClient, Realm: "rasputin",
+	si, err := auth.NewSignIn(auth.SignInDeps{Door: table.Home, Host: "ci.local", ClientID: flows.ConsoleClient, Realm: "rasputin",
 		Exchanger: unusedExchange{}, Verifier: unusedTokens{}, Ender: unusedEnder{}, Ready: readyNow{}, Sessions: f.sessions,
-		FirstRun: f.authSvc, Claimer: unusedClaimer{}, Observer: unusedObserver{},
-		FirstAdmins: unusedFirstAdmins{}, FirstAdmin: unusedGive{}, Setup: setup, CodesSetup: codes, RequireMFA: unusedRequire{},
+		Cookies: auth.ConsoleCookies(), Landing: auth.ConsoleLanding(),
+		Console: &auth.ConsoleCallback{FirstRun: f.authSvc, Claimer: unusedClaimer{}, Claims: f.sessions, Observer: unusedObserver{},
+			FirstAdmins: unusedFirstAdmins{}, FirstAdmin: unusedGive{}},
+		Setup: setup, CodesSetup: codes, RequireMFA: unusedRequire{},
 		Actions: map[string]auth.Action{}, Clock: clock, Now: time.Now, Rand: rand.Reader, Log: slog.New(slog.DiscardHandler)})
 	if err != nil {
 		t.Fatal(err)

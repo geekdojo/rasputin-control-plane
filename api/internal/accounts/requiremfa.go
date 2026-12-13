@@ -166,11 +166,12 @@ func NewRequireMFA(action *FreshAction) (*RequireMFA, error) {
 }
 
 // Enable submits set_require_mfa {on: true} for p's own account and returns
-// Profile (auth.ProfilePath), where the person set it up
+// the page the person set it up from (auth.ProfilePath of the session's
+// kind): Profile, or "Your account" at the app door
 // (geekdojo/geekdojo-brain#319).
 func (r *RequireMFA) Enable(ctx context.Context, p auth.Principal) (string, error) {
 	return r.action.Run(ctx, p, &FreshPayload{Changes: []FreshChange{{Kind: KindSetRequireMFA, Spec: RequireMFASpec{AccountID: p.Sub, On: true}}},
-		Return: auth.ProfilePath})
+		Return: auth.ProfilePath(p.Session.Kind)})
 }
 
 // The setting job's outcomes and sentences (ERR-MESSAGE).

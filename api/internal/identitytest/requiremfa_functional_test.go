@@ -294,11 +294,11 @@ func (m *mfaRig) tc55(t *testing.T) {
 	}
 
 	// 4. The browser lands on Profile, where the setup started, and the job
-	// turns it on (revised on purpose by TC-319-36: auth.ProfilePath).
+	// turns it on (revised on purpose by TC-319-36: auth.ConsoleProfilePath).
 	m.mfaRunner.Wait()
 	j := m.latest(t, accounts.KindSetRequireMFA)
-	if landing != auth.ProfilePath {
-		t.Errorf("the setup landed on %s, want %s", landing, auth.ProfilePath)
+	if landing != auth.ConsoleProfilePath {
+		t.Errorf("the setup landed on %s, want %s", landing, auth.ConsoleProfilePath)
 	}
 	if !bothRan {
 		// The plan's fallback (plan-r5 Decision 4): only the kc_action ran,

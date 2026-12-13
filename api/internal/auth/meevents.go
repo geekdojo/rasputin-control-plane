@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"errors"
 	"sync"
 )
 
@@ -63,46 +64,77 @@ func (m *MeEvents) Changed(sub string) {
 	}
 }
 
-// WatchedSessions is the console session store whose role rewrites and
-// ends signal the account's watchers on hub. It signals only after the
-// store has committed a change to at least one session, so a console's
-// re-read of me always sees the new rows; a store error signals nothing
-// and is returned unchanged. It satisfies RoleSessions and the accounts
-// revoker's console store.
+// WatchedSessions is the api's session stores, the console's and the app
+// door's account sessions (geekdojo/geekdojo-brain#319, F-319-02), whose
+// role rewrites and ends signal the account's watchers on hub. Every
+// holder of a person's sessions takes this one store: the revoker (disable,
+// delete, revoke_access, sign_out and the repair reset), both password
+// reset returns, the role-change sink and Profile's browser count, so the
+// api ends an account session on every fact that ends a console session,
+// without waiting for a back-channel logout.
+//
+// It signals only after a store has committed a change to at least one
+// session, so a re-read of me always sees the new rows; a store error is
+// returned, wrapped, and the other store is still ended.
 type WatchedSessions struct {
-	sessions *ConsoleSessions
+	console  *ConsoleSessions
+	accounts *AccountSessions
 	hub      *MeEvents
 }
 
-// NewWatchedSessions wraps sessions, signalling on hub. It refuses a nil
+// NewWatchedSessions wraps both stores, signalling on hub. It refuses a nil
 // collaborator.
-func NewWatchedSessions(sessions *ConsoleSessions, hub *MeEvents) (*WatchedSessions, error) {
-	if sessions == nil || hub == nil {
+func NewWatchedSessions(console *ConsoleSessions, accounts *AccountSessions, hub *MeEvents) (*WatchedSessions, error) {
+	if console == nil || accounts == nil || hub == nil {
 		return nil, errNilDep("NewWatchedSessions")
 	}
-	return &WatchedSessions{sessions: sessions, hub: hub}, nil
+	return &WatchedSessions{console: console, accounts: accounts, hub: hub}, nil
 }
 
-// SetRolesBySub rewrites sub's sessions to roles, then signals sub.
+// SetRolesBySub rewrites sub's console sessions to roles, then signals sub.
+// An account session carries no roles, so none is touched.
 func (w *WatchedSessions) SetRolesBySub(ctx context.Context, sub string, roles []string) (int64, error) {
-	return w.signal(sub)(w.sessions.SetRolesBySub(ctx, sub, roles))
+	return w.signal(sub)(w.console.SetRolesBySub(ctx, sub, roles))
 }
 
-// EndBySub ends sub's sessions, then signals sub.
+// EndBySub ends sub's console and account sessions, then signals sub.
 func (w *WatchedSessions) EndBySub(ctx context.Context, sub string) (int64, error) {
-	return w.signal(sub)(w.sessions.EndBySub(ctx, sub))
+	return w.signal(sub)(both(w.console.EndBySub(ctx, sub))(w.accounts.EndBySub(ctx, sub)))
 }
 
-// EndBySubExcept ends sub's sessions but those under sid, then signals sub.
+// EndBySubExcept ends sub's console and account sessions but those under
+// sid, in whichever store holds them, then signals sub.
 func (w *WatchedSessions) EndBySubExcept(ctx context.Context, sub, sid string) (int64, error) {
-	return w.signal(sub)(w.sessions.EndBySubExcept(ctx, sub, sid))
+	return w.signal(sub)(both(w.console.EndBySubExcept(ctx, sub, sid))(w.accounts.EndBySubExcept(ctx, sub, sid)))
+}
+
+// CountBySub is how many live sessions sub holds in both stores: Profile's
+// "Signed in on N browsers".
+func (w *WatchedSessions) CountBySub(ctx context.Context, sub string) (int, error) {
+	c, err := w.console.CountBySub(ctx, sub)
+	if err != nil {
+		return 0, err
+	}
+	a, err := w.accounts.CountBySub(ctx, sub)
+	if err != nil {
+		return 0, err
+	}
+	return c + a, nil
+}
+
+// both sums the console store's result and the account store's, joining
+// their errors.
+func both(n1 int64, err1 error) func(int64, error) (int64, error) {
+	return func(n2 int64, err2 error) (int64, error) {
+		return n1 + n2, errors.Join(err1, err2)
+	}
 }
 
 // signal passes a store call's result through, signalling sub when it
 // changed at least one session.
 func (w *WatchedSessions) signal(sub string) func(int64, error) (int64, error) {
 	return func(n int64, err error) (int64, error) {
-		if err == nil && n > 0 {
+		if n > 0 {
 			w.hub.Changed(sub)
 		}
 		return n, err

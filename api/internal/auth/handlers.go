@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -36,19 +37,76 @@ func (s *Service) RegisterRoutes(mux RouteRegistrar) {
 	mux.HandleFunc("POST /api/auth/bridge/password", s.bridged((*Bridge).password))
 }
 
+// RegisterAccountRoutes installs the app door's account sign-in routes
+// (geekdojo/geekdojo-brain#319) onto mux: the same paths as the console's,
+// over the account sign-in, the account cookies and the account session
+// store. The app door's account mux mounts them; nothing here reads a
+// console cookie.
+func (s *Service) RegisterAccountRoutes(mux RouteRegistrar) {
+	a := s.accountSide()
+	mux.HandleFunc("GET /api/auth/status", func(w http.ResponseWriter, r *http.Request) { s.status(w, r, a) })
+	mux.HandleFunc("GET /api/auth/me", func(w http.ResponseWriter, r *http.Request) { s.me(w, r, a) })
+	mux.HandleFunc("POST /api/auth/logout", func(w http.ResponseWriter, r *http.Request) { s.logout(w, r, a) })
+	mux.HandleFunc("GET /api/auth/signin", func(w http.ResponseWriter, r *http.Request) { s.signinRoute(w, r, a) })
+	mux.HandleFunc("GET /api/auth/callback", func(w http.ResponseWriter, r *http.Request) { s.callback(w, r, a) })
+}
+
+// side is one door's session surface: the kind of session it resolves, its
+// cookies, the store a sign-out ends a session in, its sign-in and where
+// its answers land. The console's and the account's routes are the same
+// handlers over their own side.
+type side struct {
+	kind    SessionKind
+	cookies Cookies
+	landing Landing
+	resolve func(*http.Request) (Principal, secret.Value, sessionOutcome, error)
+	// end ends the session cookie names, returning its sid; nil while the
+	// store is not configured.
+	end func(ctx context.Context, cookie secret.Value) (string, error)
+	// signin is the side's installed sign-in, or nil.
+	signin func() *SignIn
+	// require is the side's session gate.
+	require func(http.Handler) http.Handler
+}
+
+// consoleSide is the console's.
+func (s *Service) consoleSide() side {
+	d := side{kind: SessionConsole, cookies: ConsoleCookies(), landing: ConsoleLanding(), resolve: s.resolve,
+		signin: s.signin, require: s.RequireSession}
+	if s.sessions != nil {
+		d.end = s.sessions.Delete
+	}
+	return d
+}
+
+// accountSide is the app door's account session's.
+func (s *Service) accountSide() side {
+	d := side{kind: SessionAccount, cookies: AccountCookies(), landing: AccountLanding(), resolve: s.resolveAccount,
+		signin: s.accountSignin, require: s.RequireAccountSession}
+	if s.accounts != nil {
+		d.end = s.accounts.Delete
+	}
+	return d
+}
+
 // ----- status / me / logout -----------------------------------------------
 
-// meView is the signed-in person as the console reads it. Capabilities is
-// what the session may do (authz.Set.List: a fixed order, never null); it
-// reports and decides nothing.
+// meView is the signed-in person as the console and "Your account" read
+// it. Capabilities is what the session may do (authz.Set.List: a fixed
+// order, never null); it reports and decides nothing.
 type meView struct {
 	Sub          string   `json:"sub"`
 	Name         string   `json:"name"`
 	Roles        []string `json:"roles"`
 	Capabilities []string `json:"capabilities"`
+	// Session is the session's kind: console, or account at the app door
+	// (geekdojo/geekdojo-brain#319).
+	Session SessionKind `json:"session"`
 	// Role is the most privileged console role the session holds
 	// (authz.TopRole), null when it holds none: the console's role badge
-	// (geekdojo/geekdojo-brain#1022). The key is always present.
+	// (geekdojo/geekdojo-brain#1022). For an account session, which holds
+	// no role, it is the account's role read now, for display only
+	// (F-319-03). The key is always present.
 	Role *string `json:"role"`
 	// PreUpdate is set only for a pre-update session
 	// (geekdojo/geekdojo-brain#1005): the console then prompts for the
@@ -66,13 +124,28 @@ type preUpdateView struct {
 }
 
 func viewOf(p Principal) meView {
-	v := meView{Sub: p.Sub, Name: p.Name, Roles: nonNil(p.Roles), Capabilities: p.Capabilities().List()}
+	kind := SessionConsole
+	if p.Session.Kind.Account() {
+		kind = SessionAccount
+	}
+	v := meView{Sub: p.Sub, Name: p.Name, Roles: nonNil(p.Roles), Capabilities: p.Capabilities().List(), Session: kind}
 	if r, ok := authz.TopRole(p.Roles); ok {
 		role := string(r)
 		v.Role = &role
 	}
 	if p.Session.PreUpdate {
 		v.PreUpdate = &preUpdateView{NeedsPassword: p.Session.NeedsPassword}
+	}
+	return v
+}
+
+// meOf is p's me view with what is read now: its app access, and for an
+// account session its display role.
+func (s *Service) meOf(ctx context.Context, p Principal) meView {
+	v := viewOf(p)
+	v.AppAccess = s.appAccess(ctx, p)
+	if p.Session.Kind.Account() {
+		v.Role = s.displayRole(ctx, p)
 	}
 	return v
 }
@@ -86,53 +159,70 @@ func viewOf(p Principal) meView {
 // published). It never reports how many accounts exist. An error reading
 // firstRun is a 500.
 func (s *Service) handleStatus(w http.ResponseWriter, r *http.Request) {
-	firstRun, err := s.FirstRun(r.Context())
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
+	s.status(w, r, s.consoleSide())
+}
+
+// status answers GET /api/auth/status for d. The console's carries
+// firstRun and signInNameUp, which are the console's launcher's; the app
+// door's carries neither.
+func (s *Service) status(w http.ResponseWriter, r *http.Request, d side) {
+	resp := map[string]any{}
+	console := d.kind == SessionConsole
+	if console {
+		firstRun, err := s.FirstRun(r.Context())
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		resp["firstRun"] = firstRun
 	}
-	si := s.signin()
-	resp := map[string]any{"firstRun": firstRun, "ready": si != nil && si.Ready(r.Context())}
+	si := d.signin()
+	resp["ready"] = si != nil && si.Ready(r.Context())
 	if si != nil {
 		// Present only with the sign-in installed
 		// (geekdojo/geekdojo-brain#1023): the host predicate Begin uses,
 		// where to sign in instead, and whether the sign-in name answers.
-		resp["wrongHost"] = !si.consoleHost(r)
-		resp["signInAt"] = "https://" + si.d.ConsoleHost
-		resp["signInNameUp"] = s.signInNameUp()
+		resp["wrongHost"] = !si.ownHost(r)
+		resp["signInAt"] = "https://" + si.d.Host
+		if console {
+			resp["signInNameUp"] = s.signInNameUp()
+		}
 	}
-	p, cookie, outcome, err := s.resolve(r)
+	p, cookie, outcome, err := d.resolve(r)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	if outcome == sessionFound {
 		cookie.Destroy()
-		v := viewOf(p)
-		v.AppAccess = s.appAccess(r.Context(), p)
-		resp["user"] = v
+		resp["user"] = s.meOf(r.Context(), p)
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
 
 // GET /api/auth/me — open, but 401 without a console session.
-func (s *Service) handleMe(w http.ResponseWriter, r *http.Request) {
-	p, cookie, outcome, err := s.resolve(r)
+func (s *Service) handleMe(w http.ResponseWriter, r *http.Request) { s.me(w, r, s.consoleSide()) }
+
+// me answers GET /api/auth/me for d: 401 without d's session.
+func (s *Service) me(w http.ResponseWriter, r *http.Request, d side) {
+	p, cookie, outcome, err := d.resolve(r)
 	switch {
 	case err != nil:
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	case outcome == sessionDuplicate, outcome == sessionDuplicateOld:
-		writeDuplicateCookie(w, outcome.duplicateName())
+		name := outcome.duplicateName()
+		if d.kind == SessionAccount {
+			name = AccountCookieName
+		}
+		writeDuplicateCookie(w, name)
 		return
 	case outcome != sessionFound:
 		writeErr(w, http.StatusUnauthorized, "auth required")
 		return
 	}
 	cookie.Destroy()
-	v := viewOf(p)
-	v.AppAccess = s.appAccess(r.Context(), p)
-	writeJSON(w, http.StatusOK, v)
+	writeJSON(w, http.StatusOK, s.meOf(r.Context(), p))
 }
 
 // POST /api/auth/logout — ends the console session, clears its cookie, then
@@ -150,18 +240,24 @@ func (s *Service) handleLogout(w http.ResponseWriter, r *http.Request) {
 		}
 		clearCookie(w, legacySessionCookieName)
 	}
+	s.logout(w, r, s.consoleSide())
+}
+
+// logout ends d's session, clears its cookie, then ends the identity
+// session it was signed in under.
+func (s *Service) logout(w http.ResponseWriter, r *http.Request, d side) {
 	sid := ""
-	if c, err := oneCookie(r, SessionCookieName); err == nil && s.sessions != nil {
+	if c, err := oneCookie(r, d.cookies.Session); err == nil && d.end != nil {
 		cookie := secret.New([]byte(c.Value))
-		sid, err = s.sessions.Delete(r.Context(), cookie)
+		sid, err = d.end(r.Context(), cookie)
 		cookie.Destroy()
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, "The session could not be ended.")
 			return
 		}
 	}
-	clearCookie(w, SessionCookieName)
-	if si := s.signin(); si != nil && sid != "" {
+	clearCookie(w, d.cookies.Session)
+	if si := d.signin(); si != nil && sid != "" {
 		si.EndSession(r.Context(), sid)
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
@@ -172,14 +268,20 @@ func (s *Service) handleLogout(w http.ResponseWriter, r *http.Request) {
 // ?action= it starts a prepared action's fresh sign-in instead, for the
 // caller's own console session only: without one it answers 401.
 func (s *Service) handleSignin(w http.ResponseWriter, r *http.Request) {
-	si := s.signin()
+	s.signinRoute(w, r, s.consoleSide())
+}
+
+// signinRoute answers GET /api/auth/signin for d: d's sign-in's Begin, or
+// with ?action= its StartAction behind d's session gate.
+func (s *Service) signinRoute(w http.ResponseWriter, r *http.Request, d side) {
+	si := d.signin()
 	if si == nil {
-		http.Redirect(w, r, signinUnavailable, http.StatusSeeOther)
+		http.Redirect(w, r, d.landing.key(keyUnavailable), http.StatusSeeOther)
 		return
 	}
 	if q := r.URL.Query(); q.Has("action") {
 		kind := q.Get("action")
-		s.RequireSessionFunc(func(w http.ResponseWriter, r *http.Request) { si.StartAction(w, r, kind) })(w, r)
+		d.require(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { si.StartAction(w, r, kind) })).ServeHTTP(w, r)
 		return
 	}
 	si.Begin(w, r)
@@ -214,35 +316,46 @@ func (s *Service) handleResetDone(w http.ResponseWriter, r *http.Request) {
 // decides, and this writes its answer. The pending cookie is cleared
 // whatever the outcome.
 func (s *Service) handleCallback(w http.ResponseWriter, r *http.Request) {
-	si := s.signin()
+	s.callback(w, r, s.consoleSide())
+}
+
+// callback answers GET /api/auth/callback for d. A console session runs the
+// sign-in hooks and replaces a pre-update session; an account session runs
+// neither, since it neither provisions a person nor holds a role.
+func (s *Service) callback(w http.ResponseWriter, r *http.Request, d side) {
+	si := d.signin()
 	if si == nil {
-		http.Redirect(w, r, signinUnavailable, http.StatusSeeOther)
+		http.Redirect(w, r, d.landing.key(keyUnavailable), http.StatusSeeOther)
 		return
 	}
 	key := ""
-	switch c, err := oneCookie(r, pendingCookieName); {
+	switch c, err := oneCookie(r, d.cookies.Pending); {
 	case errors.Is(err, errDuplicateCookie):
-		writeDuplicateCookie(w, pendingCookieName)
+		writeDuplicateCookie(w, d.cookies.Pending)
 		return
 	case err == nil:
 		key = c.Value
 	}
-	clearCookie(w, pendingCookieName)
+	clearCookie(w, d.cookies.Pending)
 	res := si.Complete(r.Context(), CallbackInput{PendingKey: key, Query: r.URL.Query()})
 	if res.Status == http.StatusInternalServerError {
 		writeErr(w, http.StatusInternalServerError, "The sign-in could not be completed.")
 		return
 	}
 	if res.Cookie.Len() > 0 {
-		s.runLoginHook(r.Context(), res.Name)
-		if res.Admin {
-			s.runAdminSignInHook(r.Context())
+		if d.kind == SessionConsole {
+			s.runLoginHook(r.Context(), res.Name)
+			if res.Admin {
+				s.runAdminSignInHook(r.Context())
+			}
 		}
-		setSessionCookie(w, res.Cookie)
+		setSessionCookie(w, d.cookies.Session, res.Cookie)
 		res.Cookie.Destroy()
-		// A new console session replaces a pre-update one in this browser
-		// (register row E3).
-		clearCookie(w, legacySessionCookieName)
+		if d.kind == SessionConsole {
+			// A new console session replaces a pre-update one in this
+			// browser (register row E3).
+			clearCookie(w, legacySessionCookieName)
+		}
 	}
 	http.Redirect(w, r, res.Location, http.StatusSeeOther)
 }

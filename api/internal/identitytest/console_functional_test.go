@@ -421,7 +421,7 @@ func (r *consoleRig) console() http.Handler {
 	}
 	mux.HandleFunc("GET /login", page(launcherPage, true))
 	mux.HandleFunc("GET /{$}", page(homePage, false))
-	mux.HandleFunc("GET "+auth.ProfilePath, page(profilePage, false))
+	mux.HandleFunc("GET "+auth.ConsoleProfilePath, page(profilePage, false))
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		switch {
 		case req.URL.Path == consoleCallback:
@@ -547,10 +547,12 @@ func newConsoleRig(t *testing.T, env *Env) *consoleRig {
 		t.Fatal(err)
 	}
 	si, err := auth.NewSignIn(auth.SignInDeps{
-		Door: table.Home, ConsoleHost: ConsoleHost, ClientID: baselineConsole, Realm: baselineRealm,
+		Door: table.Home, Host: ConsoleHost, ClientID: baselineConsole, Realm: baselineRealm,
 		Exchanger: recordingExchanger{inner: client, r: r}, Verifier: verifier, Ender: adminEnder{s: r.session},
-		Ready: doorReady{}, Sessions: r.sessions, FirstRun: &r.claim, Claimer: &r.claim, Observer: &r.claim,
-		FirstAdmins: r.admins, FirstAdmin: &r.mfa, Setup: mfaSetup, CodesSetup: &r.mfa, RequireMFA: &r.mfa,
+		Ready: doorReady{}, Sessions: r.sessions, Cookies: auth.ConsoleCookies(), Landing: auth.ConsoleLanding(),
+		Console: &auth.ConsoleCallback{FirstRun: &r.claim, Claimer: &r.claim, Claims: r.sessions, Observer: &r.claim,
+			FirstAdmins: r.admins, FirstAdmin: &r.mfa},
+		Setup: mfaSetup, CodesSetup: &r.mfa, RequireMFA: &r.mfa,
 		Actions: r.signInActions(), Clock: r.clock,
 		Now: time.Now, Rand: rand.Reader, Log: log,
 	})
@@ -632,7 +634,8 @@ func newConsoleRig(t *testing.T, env *Env) *consoleRig {
 		ConsoleOrigin: "https://" + ConsoleHost, Policy: pol, Throttle: r.th, Transport: countingTransport{inner: relay, n: &r.upstream},
 		Upstream: env.KeycloakUpstream(), Theme: allow, Assets: assets, Version: r.version,
 		InstallName: func(context.Context) (string, error) { return consoleInstall, nil }, Dirty: r.drainer,
-		IDs: func() string { return fmt.Sprintf("console-%d", r.ids.Add(1)) }, Breach: neverListed{}, ResetDone: appReset, Log: log,
+		IDs: func() string { return fmt.Sprintf("console-%d", r.ids.Add(1)) }, Breach: neverListed{}, ResetDone: appReset,
+		Account: http.NotFoundHandler(), Log: log,
 	})
 	if err != nil {
 		t.Fatal(err)

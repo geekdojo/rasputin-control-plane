@@ -310,13 +310,16 @@ func TestRegisterRoutes_TC990_06_Gone(t *testing.T) {
 // NewSignIn refuses a missing first-run collaborator.
 func TestNewSignIn_TC990_09_RefusesMissingClaimDeps(t *testing.T) {
 	r := newSigninRig(t)
-	for name, mut := range map[string]func(*SignInDeps){
-		"FirstRun": func(d *SignInDeps) { d.FirstRun = nil },
-		"Claimer":  func(d *SignInDeps) { d.Claimer = nil },
-		"Observer": func(d *SignInDeps) { d.Observer = nil },
+	for name, mut := range map[string]func(*ConsoleCallback){
+		"FirstRun": func(c *ConsoleCallback) { c.FirstRun = nil },
+		"Claimer":  func(c *ConsoleCallback) { c.Claimer = nil },
+		"Claims":   func(c *ConsoleCallback) { c.Claims = nil },
+		"Observer": func(c *ConsoleCallback) { c.Observer = nil },
 	} {
 		d := r.si.d
-		mut(&d)
+		c := *d.Console
+		mut(&c)
+		d.Console = &c
 		if _, err := NewSignIn(d); err == nil {
 			t.Errorf("NewSignIn with no %s succeeded", name)
 		}
