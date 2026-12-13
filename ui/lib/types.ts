@@ -1200,9 +1200,10 @@ export type AlertSeverity = 'warn' | 'crit';
 // vmalert. The aggregator-derived sources (node/job/app/setup/security)
 // carry their lifecycle in code; rule alerts can be acked/dismissed.
 // 'security' is a standing posture concern (v0: bus auth off) — cluster-
-// wide, no drill-through target.
+// wide, no drill-through target — except one with relatedKind 'accounts'
+// (codes running low), which drills through to that person's drawer.
 export type AlertSource = 'node' | 'job' | 'app' | 'setup' | 'security' | 'rule';
-export type AlertRelatedKind = 'node' | 'job' | 'app';
+export type AlertRelatedKind = 'node' | 'job' | 'app' | 'accounts';
 
 export interface Alert {
   id: string;

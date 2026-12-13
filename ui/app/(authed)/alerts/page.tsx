@@ -15,6 +15,7 @@ import { AlertTriangle, Bell, Box, Layers, RefreshCw, Server, ShieldAlert, Wrenc
 import type { ElementType } from 'react';
 import { listAlerts, openInventoryWS, openJobsWS } from '../../../lib/api';
 import { timeAgo } from '../../../lib/time';
+import { drillthroughPath } from '../../../lib/alert-links';
 import type { Alert, AlertSeverity, AlertSource } from '../../../lib/types';
 import { PageShell, PageHeader, PageBody, Hint, DIM, FG, HAIR, HAIR_SOFT, PANEL } from '../../../components/kit';
 import { accentA, MONO } from '../../../components/ui-theme';
@@ -40,24 +41,6 @@ const SOURCE_ICON: Record<AlertSource, ElementType> = {
   // aggregator-derived sources.
   rule: Bell,
 };
-
-function drillthroughPath(a: Alert): string | null {
-  if (!a.relatedKind || !a.relatedId) {
-    if (a.source === 'setup') return '/setup';
-    return null;
-  }
-  switch (a.relatedKind) {
-    case 'node':
-      // The Nodes page reads ?select= to preselect a hex.
-      return `/?select=${encodeURIComponent(a.relatedId)}`;
-    case 'job':
-      return `/tasks?id=${encodeURIComponent(a.relatedId)}`;
-    case 'app':
-      return `/apps?id=${encodeURIComponent(a.relatedId)}`;
-    default:
-      return null;
-  }
-}
 
 export default function AlertsPage() {
   const [alerts, setAlerts] = useState<Alert[]>([]);

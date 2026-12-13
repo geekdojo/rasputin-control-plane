@@ -97,6 +97,7 @@ func TestSignInRules_AgainstPinnedKeycloak(t *testing.T) {
 	t.Run("TC-987-08 the administering variant", func(t *testing.T) { r.tc08(t) })
 	t.Run("TC-987-09 recovery codes alone never ask for a code", func(t *testing.T) { r.tc09(t) })
 	t.Run("TC-1020-30 T294 codes running low on real data", func(t *testing.T) { r.tc1020codes(t) })
+	t.Run("TC-330-16 the account listing carries require MFA", func(t *testing.T) { r.tc330requireMFA(t) })
 	t.Run("TC-987-10 a passkey alone at its door", func(t *testing.T) { r.tc10(t) })
 	t.Run("TC-987-11 TC-1167-30 BeforeRequire writes the markers, and a recovery code stands in at the app door", func(t *testing.T) { r.tc11(t) })
 	t.Run("TC-987-12 every method at each door, and the gate on a cookie", func(t *testing.T) { r.tc12(t) })

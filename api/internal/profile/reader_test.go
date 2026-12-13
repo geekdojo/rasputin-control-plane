@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -328,5 +329,60 @@ func TestReader_TC319_58_OneRemovalRule(t *testing.T) {
 				t.Errorf("the Job's rule says %q, the reader %q", s, got.RemoveRefusal)
 			}
 		})
+	}
+}
+
+// TC-330-04: Low is set on the recovery codes alone, only with "require
+// MFA" on and 2 or fewer left; it clears on the read after new codes, and
+// the JSON leaves the key out when it is false. The reader reads no role,
+// so an opted-in household member (no console role, no app level) gets it
+// the same.
+func TestReader_TC330_04_CodesLow(t *testing.T) {
+	codes := func(rem int) accounts.Credential {
+		c := cred("codes", "recovery-authn-codes")
+		c.CredentialData = `{"remainingCodes":` + strconv.Itoa(rem) + `,"totalCodes":12}`
+		return c
+	}
+	read := func(t *testing.T, p accounts.Person, rem int) map[string]Credential {
+		t.Helper()
+		u := &fakeUsers{people: map[string]accounts.Person{"A": p}, creds: map[string][]accounts.Credential{"A": {
+			cred("pw", "password"), webauthnCred("pk", "webauthn-passwordless", "AQID"), codes(rem)}}}
+		r, _ := newReader(t, u, &fakeHistory{})
+		cs, err := r.Credentials(t.Context(), alice)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return byID(cs)
+	}
+	lowKey := func(t *testing.T, c Credential) bool {
+		t.Helper()
+		b, err := json.Marshal(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Contains(string(b), `"low"`)
+	}
+	on := accounts.Person{Username: "alice", RequireMFA: true}
+	got := read(t, on, 2)
+	if !got["codes"].Low || !lowKey(t, got["codes"]) {
+		t.Errorf("on, 2 left: %+v", got["codes"])
+	}
+	for _, id := range []string{"pw", "pk"} {
+		if got[id].Low || lowKey(t, got[id]) {
+			t.Errorf("%s carries low: %+v", id, got[id])
+		}
+	}
+	for name, c := range map[string]Credential{
+		"off, 2 left":   read(t, accounts.Person{Username: "alice"}, 2)["codes"],
+		"on, 3 left":    read(t, on, 3)["codes"],
+		"on, new codes": read(t, on, 12)["codes"],
+	} {
+		if c.Low || lowKey(t, c) {
+			t.Errorf("%s: %+v", name, c)
+		}
+	}
+	household := accounts.Person{Username: "kid", RequireMFA: true, AppRole: ""}
+	if c := read(t, household, 2)["codes"]; !c.Low {
+		t.Errorf("an opted-in household member, 2 left: %+v", c)
 	}
 }

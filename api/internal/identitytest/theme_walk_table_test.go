@@ -152,7 +152,7 @@ func TestThemeWalk_ForbiddenWords(t *testing.T) {
 		"Keycloak is down": 1, "two REALMS": 1, "restart tailscaled": 1, "use Google \n Authenticator": 1,
 		"RASPUTIN_HEADSCALE_URL": 0, "myrealm": 0, "Sign in to Hoodoo Home": 0,
 	} {
-		if got := f.hits(text); len(got) != want {
+		if got := f.Hits(text); len(got) != want {
 			t.Errorf("hits(%q) = %v, want %d", text, got, want)
 		}
 	}

@@ -30,7 +30,9 @@ export type Method = 'password' | 'passkey' | 'security_key' | 'authenticator_ap
  * One sign-in method (GET /api/me/credentials). where and usedAt are a
  * passkey's or security key's, absent when the history was not read; usedAt
  * is unix milliseconds of its newest sign-in. remaining and total are the
- * recovery codes'. removable and removeRefusal are the removal Job's own
+ * recovery codes', and low is set on them alone while they are running low on
+ * an account that asks for a second step at every sign-in (the api decides
+ * it, geekdojo/geekdojo-brain#330). removable and removeRefusal are the removal Job's own
  * rule: Profile never decides it.
  */
 export interface ProfileCredential {
@@ -42,6 +44,7 @@ export interface ProfileCredential {
   usedAt?: number;
   remaining?: number;
   total?: number;
+  low?: boolean;
   removable: boolean;
   removeRefusal?: string;
 }

@@ -2,10 +2,14 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -229,6 +233,69 @@ func TestWireAccounts_ListThatDoesNotOpen(t *testing.T) {
 	}
 	if w.revoker == nil {
 		t.Error("no revoker")
+	}
+}
+
+// codesAdmin is an identity service holding one enabled administrator with
+// "require MFA" on and 2 of 12 recovery codes left; every other read
+// refuses.
+type codesAdmin struct{}
+
+func (codesAdmin) Admin(_ context.Context, method, path string, _, out any) (idclient.Response, error) {
+	realm := "/admin/realms/" + identityRealm
+	answers := []struct {
+		prefix string
+		v      any
+	}{
+		{realm + "/users?briefRepresentation=false", []map[string]any{{"id": "adm-1", "username": "adm", "enabled": true,
+			"attributes": map[string]any{flows.AttrRequireMFA: []any{"true"}}}}},
+		{realm + "/clients?clientId=", []map[string]any{{"id": "console-uuid"}}},
+		{realm + "/clients/console-uuid/roles/admin/users", []map[string]any{{"id": "adm-1", "username": "adm", "enabled": true}}},
+		{realm + "/users/adm-1/credentials", []map[string]any{{"id": "c1", "type": "recovery-authn-codes",
+			"credentialData": `{"remainingCodes":2,"totalCodes":12}`}}},
+	}
+	if method == http.MethodGet {
+		for _, a := range answers {
+			if strings.HasPrefix(path, a.prefix) {
+				b, _ := json.Marshal(a.v)
+				return idclient.Response{Status: http.StatusOK}, json.Unmarshal(b, out)
+			}
+		}
+	}
+	return idclient.Response{}, idclient.ErrDisabled
+}
+
+// TC-330-14: under keycloak the codes watch is built from the one users,
+// and alerts returns the removed-name list's warning and the codes warning
+// together; outside keycloak there is no watch and no alert.
+func TestWireAccounts_TC330_14_CodesAlert(t *testing.T) {
+	notADir := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(notADir, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d, _ := accountsFixture(t, filepath.Join(notADir, "rasputin.db"))
+	d.admin = codesAdmin{}
+	w, err := wireAccounts(t.Context(), d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w.codes == nil {
+		t.Fatal("no codes watch under keycloak")
+	}
+	var ids []string
+	for _, a := range w.alerts(t.Context(), time.Now()) {
+		ids = append(ids, a.ID)
+	}
+	slices.Sort(ids)
+	want := []string{accounts.CodesLowAlertPrefix + "adm-1", removednames.AlertID}
+	slices.Sort(want)
+	if !slices.Equal(ids, want) {
+		t.Errorf("alerts %v, want %v", ids, want)
+	}
+	d.mode = identityModeOff
+	off, err := wireAccounts(t.Context(), d)
+	if err != nil || off.codes != nil || off.alerts(t.Context(), time.Now()) != nil {
+		t.Errorf("outside keycloak: %v, codes %v", err, off.codes)
 	}
 }
 

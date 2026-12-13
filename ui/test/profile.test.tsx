@@ -1,5 +1,5 @@
 // The DOM must exist before react-dom loads: keep this import first.
-import { button, click, json, render, stubFetch, stubWebSocket, type, type Call, type Route } from './dom';
+import { assertNoForbiddenWords, button, click, json, render, stubFetch, stubWebSocket, type, type Call, type Route } from './dom';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -23,6 +23,7 @@ import {
   CLOCK_NOT_SET,
   CODES_WITH_SECOND_STEP,
   CODES_WITHOUT_SECOND_STEP,
+  codesLowBanner,
   EMAIL_NOTE,
   METHODS_HEADER,
   PASSKEY_ADD_ON,
@@ -32,9 +33,10 @@ import { SETTINGS_SECTIONS, SETTINGS_TABS, settingsHref, type SettingsTab } from
 import { SIGN_IN_SENTENCES } from '../components/SignInLauncher';
 import type { CurrentUser } from '../lib/auth';
 import { MeContext } from '../lib/me-context';
+import { findForbidden } from '../lib/forbidden-words';
 import type { ProfileCredential } from '../lib/profile';
 import { properties, read, SRC } from '../identity-theme/test/theme-files';
-import { UI_ROOT } from './forbidden-list';
+import { forbiddenList, UI_ROOT } from './forbidden-list';
 import { ME_ADMIN, ME_NONE } from './me-fixtures';
 import { spyNavigation } from './passkey-stub';
 import { ACCOUNT, APP_DOOR, APP_KEY, CODES, CREDENTIALS, HOME_KEY, ME_PROFILE, OLD_KEY, PASSWORD, pathOf, profileRoute, UNREAD_KEY } from './profile-fixtures';
@@ -528,4 +530,61 @@ describe('TC-319-51 the console\'s app-side passkey (F-319-12)', () => {
       assert.ok(!text().includes(APP_PASSKEY_NOTE));
     });
   }
+});
+
+describe('geekdojo/geekdojo-brain#330 the codes-running-low banner', () => {
+  const low = (remaining: number): ProfileCredential => ({ ...CODES, remaining, total: 12, low: true });
+  const OPTED_IN = { ...ACCOUNT, requireMFA: true };
+  /** The warning hint, found by its sentence's start; null when none shows. */
+  const banner = (root: ParentNode) =>
+    Array.from(root.querySelectorAll('p')).find((p) => (p.textContent ?? '').startsWith('You have ')) ?? null;
+
+  // TC-330-05: the copy and count, above SIGN-IN METHODS; cleared by the
+  // re-read after new codes; absent without low. render and the socket's
+  // re-read run the DOM forbidden-words hook, and it is run again here.
+  test('TC-330-05 with low, the warning reads its count above SIGN-IN METHODS', async () => {
+    const { r } = await mountProfile(profileRoute(() => OPTED_IN, () => [PASSWORD, low(2)]));
+    const b = banner(r.container);
+    assert.ok(b, 'no banner with low');
+    assert.equal(
+      b.textContent,
+      "You have 2 recovery codes left, and your account asks for a second step at every sign-in. Make new codes so that losing a device doesn't lock you out.",
+    );
+    const methods = section(r.container, 'sign-in-methods');
+    assert.ok(b.compareDocumentPosition(methods) & Node.DOCUMENT_POSITION_FOLLOWING, 'the banner is not above SIGN-IN METHODS');
+    assertNoForbiddenWords(r.container);
+  });
+
+  test('TC-330-05 one code left reads "1 recovery code"', async () => {
+    const { r } = await mountProfile(profileRoute(() => OPTED_IN, () => [PASSWORD, low(1)]));
+    assert.ok((banner(r.container)?.textContent ?? '').startsWith('You have 1 recovery code left, and your account'));
+    assertNoForbiddenWords(r.container);
+  });
+
+  test('TC-330-05 the re-read after new codes clears it', async () => {
+    let creds: ProfileCredential[] = [PASSWORD, low(2)];
+    const { r, ws } = await mountProfile(profileRoute(() => OPTED_IN, () => creds));
+    assert.ok(banner(r.container), 'no banner before');
+    const [sock] = ws.on('/ws/me');
+    assert.ok(sock, 'Profile opened /ws/me');
+    creds = [PASSWORD, { ...CODES, remaining: 12, total: 12 }];
+    await sock.message({ type: 'me.changed' });
+    assert.equal(banner(r.container), null, 'the banner is still there after new codes');
+    assertNoForbiddenWords(r.container);
+  });
+
+  test('TC-330-05 without low no banner renders', async () => {
+    const { r } = await mountProfile(profileRoute(() => OPTED_IN, () => [PASSWORD, { ...CODES, remaining: 2, total: 12 }]));
+    assert.equal(banner(r.container), null);
+  });
+
+  // TC-330-06: the sentence names no brand or engine for any count, and
+  // takes the singular for one.
+  test('TC-330-06 the sentence is brand-free for 0, 1 and 2', () => {
+    for (const n of [0, 1, 2]) {
+      const s = codesLowBanner(n);
+      assert.deepEqual(findForbidden(forbiddenList, s), [], s);
+      assert.ok(s.startsWith(n === 1 ? 'You have 1 recovery code left' : `You have ${n} recovery codes left`), s);
+    }
+  });
 });
