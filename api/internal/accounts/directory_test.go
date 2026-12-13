@@ -86,9 +86,11 @@ func dirFixture() (*dirUsers, listDes) {
 	}
 	conf := p("apps", true, AppUser)
 	conf.ConfirmedEmail = "apps@example.invalid"
+	low := p("low", true, AppUser)
+	low.RequireMFA = true
 	u := &dirUsers{
 		people: []Listed{p("holder", true, ""), conf, p("waiter", true, ""), p("designee", true, ""), p("locked", true, AppUser),
-			p("creds", true, AppUser), p("low", true, AppUser), p("off", false, "")},
+			p("creds", true, AppUser), low, p("off", false, "")},
 		roles:  map[string]string{"holder": "operator", "locked": "viewer"},
 		groups: map[string][]string{"holder": {"g1", "g2"}},
 		locked: map[string]bool{"locked": true},
@@ -174,6 +176,85 @@ func TestDirectory_TC1020_15_Facts(t *testing.T) {
 	}
 	if CodesOf(`not json`) != nil || CodesOf(`{}`) != nil {
 		t.Error("codesOf read a count from nothing")
+	}
+}
+
+// codesFixture is TC-330-02's accounts, each holding recovery codes: an
+// opted-in administrator, operator, app administrator and household member
+// with 2 of 12 left; an opted-out administrator and household member with 2
+// of 12; an opted-in operator with 3 of 12.
+func codesFixture() *dirUsers {
+	p := func(id string, mfa bool, app AppLevel) Listed {
+		return Listed{ID: id, Person: Person{Username: id, Enabled: true, AppRole: app, RequireMFA: mfa}}
+	}
+	u := &dirUsers{
+		people: []Listed{p("on-admin", true, ""), p("on-operator", true, ""), p("on-appadmin", true, AppAdmin), p("on-household", true, ""),
+			p("off-admin", false, ""), p("off-household", false, ""), p("on-plenty", true, "")},
+		roles:     map[string]string{"on-admin": "admin", "on-operator": "operator", "off-admin": "admin", "on-plenty": "operator"},
+		creds:     map[string][]Credential{},
+		credCalls: map[string]int{},
+	}
+	for _, x := range u.people {
+		u.creds[x.ID] = []Credential{{Type: "password"}, {Type: "recovery-authn-codes", CredentialData: codesData(2, 12)}}
+	}
+	u.creds["on-plenty"] = []Credential{{Type: "recovery-authn-codes", CredentialData: codesData(3, 12)}}
+	return u
+}
+
+func listByID(t *testing.T, d *Directory) map[string]PersonRow {
+	t.Helper()
+	rows, err := d.List(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	by := map[string]PersonRow{}
+	for _, r := range rows {
+		by[r.ID] = r
+	}
+	return by
+}
+
+// TC-330-02: CODES RUNNING LOW rises for every opted-in role with 2 left,
+// never for an opted-out account or one with 3 left; the count stays on
+// every row.
+func TestDirectory_TC330_02_CodesLowByRequireMFA(t *testing.T) {
+	u := codesFixture()
+	d, err := NewDirectory(DirectoryDeps{Users: u, Designations: listDes{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	by := listByID(t, d)
+	want := map[string]bool{"on-admin": true, "on-operator": true, "on-appadmin": true, "on-household": true,
+		"off-admin": false, "off-household": false, "on-plenty": false}
+	for id, low := range want {
+		r := by[id]
+		if r.CodesLow != low {
+			t.Errorf("%s: CodesLow = %v, want %v", id, r.CodesLow, low)
+		}
+		rem := 2
+		if id == "on-plenty" {
+			rem = 3
+		}
+		if r.Codes == nil || *r.Codes != (Codes{Remaining: rem, Total: 12}) {
+			t.Errorf("%s: Codes = %+v", id, r.Codes)
+		}
+	}
+}
+
+// TC-330-03: the state clears on the next read after new codes, with no
+// clock.
+func TestDirectory_TC330_03_ClearsOnRead(t *testing.T) {
+	u := codesFixture()
+	d, err := NewDirectory(DirectoryDeps{Users: u, Designations: listDes{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !listByID(t, d)["on-admin"].CodesLow {
+		t.Fatal("the opted-in administrator with 2 left does not read CodesLow")
+	}
+	u.creds["on-admin"] = []Credential{{Type: "recovery-authn-codes", CredentialData: codesData(12, 12)}}
+	if listByID(t, d)["on-admin"].CodesLow {
+		t.Error("CodesLow still holds after new codes")
 	}
 }
 

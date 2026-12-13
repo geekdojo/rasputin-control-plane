@@ -153,18 +153,23 @@ const (
 // Credential is one sign-in method. Where is set only for a passkey or a
 // security key, and only when the history was read; UsedAt likewise, and
 // only when a sign-in used it. Remaining and Total are the recovery codes'
-// counts, when their data parses. Removable and RemoveRefusal are the
+// counts, when their data parses, and Low whether they are running low.
+// Removable and RemoveRefusal are the
 // removal Job's own rule (accounts.RemoveRefusal). The credential's data is
 // never here.
 type Credential struct {
-	ID            string `json:"id"`
-	Kind          string `json:"kind"`
-	Label         string `json:"label"`
-	CreatedAt     int64  `json:"createdAt"`
-	Where         string `json:"where,omitempty"`
-	UsedAt        *int64 `json:"usedAt,omitempty"`
-	Remaining     *int   `json:"remaining,omitempty"`
-	Total         *int   `json:"total,omitempty"`
+	ID        string `json:"id"`
+	Kind      string `json:"kind"`
+	Label     string `json:"label"`
+	CreatedAt int64  `json:"createdAt"`
+	Where     string `json:"where,omitempty"`
+	UsedAt    *int64 `json:"usedAt,omitempty"`
+	Remaining *int   `json:"remaining,omitempty"`
+	Total     *int   `json:"total,omitempty"`
+	// Low is set on the recovery codes alone, while they are running low on
+	// an account that asks for a second step at every sign-in
+	// (accounts.CodesLow, geekdojo/geekdojo-brain#330).
+	Low           bool   `json:"low,omitempty"`
 	Removable     bool   `json:"removable"`
 	RemoveRefusal string `json:"removeRefusal,omitempty"`
 }
@@ -207,6 +212,7 @@ func (r *Reader) Credentials(ctx context.Context, p auth.Principal) ([]Credentia
 		if kind == KindRecoveryCodes {
 			if codes := accounts.CodesOf(c.CredentialData); codes != nil {
 				v.Remaining, v.Total = &codes.Remaining, &codes.Total
+				v.Low = accounts.CodesLow(person.RequireMFA, codes)
 			}
 		}
 		code, sentence := accounts.RemoveRefusal(c.Type, creds, person.RequireMFA)

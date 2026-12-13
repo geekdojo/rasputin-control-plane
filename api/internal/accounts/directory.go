@@ -38,6 +38,15 @@ var signInKind = map[string]string{
 // RUNNING LOW (geekdojo/geekdojo-brain#330's own case).
 const CodesLowAt = 2
 
+// CodesLow is the one CODES RUNNING LOW rule (geekdojo/geekdojo-brain#330):
+// the account asks for a second step at every sign-in (requireMFA) and holds
+// CodesLowAt recovery codes or fewer. Without the setting the codes only
+// reset a forgotten password, so a lost device locks nobody out and the
+// state would be a false alarm (ADR-0013 (b)).
+func CodesLow(requireMFA bool, c *Codes) bool {
+	return requireMFA && c != nil && c.Remaining <= CodesLowAt
+}
+
 // PersonRow is one account as GET /api/accounts returns it.
 type PersonRow struct {
 	ID             string   `json:"id"`
@@ -180,7 +189,7 @@ func (d *Directory) row(ctx context.Context, a Listed, role string, des map[stri
 		row.Designated = &DesignatedRole{Role: x.ConsoleRole, AppAccess: string(x.AppRole), Network: x.Network}
 	}
 	row.SignIn, row.Codes = signInOf(creds)
-	row.CodesLow = row.Codes != nil && row.Codes.Remaining <= CodesLowAt
+	row.CodesLow = CodesLow(a.RequireMFA, row.Codes)
 	return row, nil
 }
 

@@ -619,7 +619,7 @@ func (w *walk) configureTOTP(t *testing.T, tb *tab) string {
 	if got := u.Query().Get("issuer"); got != installName {
 		t.Errorf("TC-988-22: the otpauth issuer is %q, want %q", got, installName)
 	}
-	if hits := w.words.hits(evalT[string](tb, `document.body.innerText`)); len(hits) > 0 {
+	if hits := w.words.Hits(evalT[string](tb, `document.body.innerText`)); len(hits) > 0 {
 		t.Errorf("TC-988-22: the authenticator-app page names %v", hits)
 	}
 	secretB32 := u.Query().Get("secret")
@@ -654,7 +654,7 @@ func (w *walk) saveRecoveryCodes(t *testing.T, tb *tab) {
 		t.Errorf("TC-988-22: the downloads were %q, want %q", downloads, want)
 	}
 	for _, d := range downloads {
-		if hits := w.words.hits(d); len(hits) > 0 {
+		if hits := w.words.Hits(d); len(hits) > 0 {
 			t.Errorf("TC-988-18: the download name %q reads %v", d, hits)
 		}
 	}

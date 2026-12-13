@@ -1,7 +1,8 @@
 'use client';
 
 // The sections Profile and "Your account" both show (geekdojo/geekdojo-brain#319,
-// ui.md §3.1, §3.5): the role-less banner, YOUR ACCOUNT, SIGN-IN METHODS,
+// ui.md §3.1, §3.5): the role-less banner, YOUR ACCOUNT, the codes-running-low
+// banner (geekdojo/geekdojo-brain#330), SIGN-IN METHODS,
 // REQUIRE A SECOND STEP and SESSIONS.
 //
 // While me.preUpdate.needsPassword, the pre-update prompt stands in for
@@ -12,6 +13,7 @@ import { Hint } from '../kit';
 import type { CurrentUser } from '../../lib/auth';
 import type { ProfileClient } from '../../lib/profile';
 import { AccessBanner } from './AccessBanner';
+import { codesLowBanner } from './copy';
 import { AccountSection } from './AccountSection';
 import { PreUpdateSignIn } from './PreUpdateSignIn';
 import { RequireSecondStep } from './RequireSecondStep';
@@ -35,6 +37,7 @@ export function ProfileSections({
 }) {
   const { account, credentials, error } = reads;
   const needsPassword = me.preUpdate?.needsPassword === true;
+  const lowCodes = credentials?.find((c) => c.kind === 'recovery_codes' && c.low);
   return (
     <>
       <AccessBanner me={me} />
@@ -48,6 +51,11 @@ export function ProfileSections({
         <PreUpdateSignIn />
       ) : (
         <>
+          {lowCodes && (
+            <Hint warn style={{ marginBottom: 16 }}>
+              {codesLowBanner(lowCodes.remaining ?? 0)}
+            </Hint>
+          )}
           {credentials && account && (
             <SignInMethods credentials={credentials} clockSet={account.clockSet} appDoor={appDoor} client={client} go={go} />
           )}

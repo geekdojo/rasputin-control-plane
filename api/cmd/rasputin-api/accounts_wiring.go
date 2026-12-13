@@ -144,6 +144,9 @@ type accountsWiring struct {
 	// rules (geekdojo/geekdojo-brain#1021).
 	claims *accounts.ClaimsReader
 	policy accounts.SignInPolicy
+	// codes derives the codes-running-low warnings
+	// (geekdojo/geekdojo-brain#330).
+	codes *accounts.CodesWatch
 }
 
 // signInAccounts are the accounts' parts of the console's sign-in
@@ -291,6 +294,10 @@ func wireAccounts(ctx context.Context, d accountsDeps) (accountsWiring, error) {
 	if err != nil {
 		return accountsWiring{}, err
 	}
+	codes, err := accounts.NewCodesWatch(users)
+	if err != nil {
+		return accountsWiring{}, err
+	}
 	// No app declares the claim names it reads for its own access yet
 	// (Identity 7.4 and 7.8, geekdojo/geekdojo-brain#1025 and #1028), so no
 	// app can be chosen to receive a claim (#1021).
@@ -344,6 +351,7 @@ func wireAccounts(ctx context.Context, d accountsDeps) (accountsWiring, error) {
 		grantWaiting: grantWaiting, lock: lock, facts: facts, checker: checker,
 		repairResets: repairResets, repairReset: repairReset,
 		acks: acks, directory: directory, notifier: accounts.NewNotifier(), claims: claims, policy: accountsPolicy(checker),
+		codes: codes,
 		signIn: signInAccounts{firstAdmins: d.firstAdmins, firstAdmin: firstAdmin, setup: mfaSetup, codesSetup: codesSetup,
 			requireMFA: requireMFA, roles: users}}, nil
 }
@@ -443,12 +451,18 @@ func (w accountsWiring) actions() map[string]auth.Action {
 	return out
 }
 
-// alerts is the removed-name list's warning; none outside keycloak.
+// alerts are the removed-name list's warning and the codes-running-low
+// warnings (geekdojo/geekdojo-brain#330); none outside keycloak. Each source
+// is read on its own, so one that is absent hides nothing of the other.
 func (w accountsWiring) alerts(ctx context.Context, now time.Time) []proto.Alert {
-	if w.removed == nil {
-		return nil
+	var out []proto.Alert
+	if w.removed != nil {
+		out = append(out, w.removed.Alerts(ctx, now)...)
 	}
-	return w.removed.Alerts(ctx, now)
+	if w.codes != nil {
+		out = append(out, w.codes.Alerts(ctx, now)...)
+	}
+	return out
 }
 
 // claimer and observer are the first account and the designation observer

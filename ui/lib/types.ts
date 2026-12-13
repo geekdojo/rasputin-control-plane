@@ -1202,7 +1202,7 @@ export type AlertSeverity = 'warn' | 'crit';
 // 'security' is a standing posture concern (v0: bus auth off) — cluster-
 // wide, no drill-through target.
 export type AlertSource = 'node' | 'job' | 'app' | 'setup' | 'security' | 'rule';
-export type AlertRelatedKind = 'node' | 'job' | 'app';
+export type AlertRelatedKind = 'node' | 'job' | 'app' | 'accounts';
 
 export interface Alert {
   id: string;

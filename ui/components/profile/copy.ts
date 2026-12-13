@@ -31,6 +31,15 @@ export const NONE = 'none';
 export const APP_PASSKEY_LINK = 'ADD A PASSKEY FOR APPS';
 export const APP_PASSKEY_NOTE = "Add a passkey for one-tap sign-in to apps. You'll sign in at the app sign-in page to add it.";
 
+/**
+ * The codes-running-low banner above SIGN-IN METHODS
+ * (geekdojo/geekdojo-brain#330), shown when the api marks the codes low.
+ */
+export function codesLowBanner(n: number): string {
+  const codes = n === 1 ? '1 recovery code' : `${n} recovery codes`;
+  return `You have ${codes} left, and your account asks for a second step at every sign-in. Make new codes so that losing a device doesn't lock you out.`;
+}
+
 // REQUIRE A SECOND STEP
 export const REQUIRE_ON = 'Your account asks for a second step at every sign-in.';
 export const REQUIRE_OFF = 'Your account signs in without a second step. Turn this on to ask for one at every sign-in.';

@@ -41,6 +41,8 @@ import (
 	"github.com/chromedp/chromedp"
 	"github.com/makiuchi-d/gozxing"
 	"github.com/makiuchi-d/gozxing/qrcode"
+
+	"github.com/geekdojo/rasputin-control-plane/api/internal/forbiddenwords"
 )
 
 // uiDir is ui/, from this package's directory.
@@ -48,45 +50,17 @@ var uiDir = filepath.Join("..", "..", "..", "ui")
 
 // ---- forbidden words -------------------------------------------------------
 
-// forbiddenWords is ui/forbidden-words.json. Its rule is ui/lib/forbidden-words.ts's:
-// case-insensitive from a word start (not after a letter, digit or _), a
-// multi-word entry across any white space. This is the Go copy, because the
-// walk is Go; the exemptions cover console source files, which the walk never
-// reads, so it applies none.
-type forbiddenWords struct {
-	Words []string `json:"words"`
-	res   []*regexp.Regexp
-}
+// forbiddenWords is ui/forbidden-words.json, read by the one Go matcher
+// (forbiddenwords).
+type forbiddenWords = forbiddenwords.List
 
 func loadForbiddenWords(t *testing.T) forbiddenWords {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join(uiDir, "forbidden-words.json"))
+	f, err := forbiddenwords.Load(filepath.Join(uiDir, "forbidden-words.json"))
 	if err != nil {
-		t.Fatalf("read the forbidden-words list: %v", err)
-	}
-	var f forbiddenWords
-	if err := json.Unmarshal(b, &f); err != nil || len(f.Words) == 0 {
-		t.Fatalf("the forbidden-words list does not parse or holds no word: %v", err)
-	}
-	for _, w := range f.Words {
-		parts := strings.Fields(w)
-		for i, p := range parts {
-			parts[i] = regexp.QuoteMeta(p)
-		}
-		f.res = append(f.res, regexp.MustCompile(`(?i)(?:^|[^\pL\pN_])(`+strings.Join(parts, `\s+`)+`)`))
+		t.Fatalf("the forbidden-words list: %v", err)
 	}
 	return f
-}
-
-// hits names each forbidden word in text, as written.
-func (f forbiddenWords) hits(text string) []string {
-	var out []string
-	for i, re := range f.res {
-		for _, m := range re.FindAllStringSubmatch(text, -1) {
-			out = append(out, fmt.Sprintf("%q (forbidden: %s)", m[1], f.Words[i]))
-		}
-	}
-	return out
 }
 
 // ---- the page table (TC-988-19) -------------------------------------------
@@ -805,7 +779,7 @@ func (w *walk) checkPage(tb *tab, m mark, want string) {
 		t.Errorf("%sthe page does not show the install name %q", where, w.install)
 	}
 	for _, s := range append([]string{f.Text, "title: " + f.Title}, f.Read...) {
-		for _, h := range w.words.hits(s) {
+		for _, h := range w.words.Hits(s) {
 			t.Errorf("%sthe page reads %s in %.60q", where, h, s)
 		}
 	}

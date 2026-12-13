@@ -1,7 +1,8 @@
 // The one matcher for ui/forbidden-words.json (geekdojo/geekdojo-brain#988,
 // ui.md §4.4). Every TypeScript scan uses it: the sign-in theme's tests, the
-// console source scan and the DOM test hook. The CI walk is Go and has its own
-// copy of the rule over the same file, because it is another language.
+// console source scan and the DOM test hook. Go has its own copy of the rule
+// over the same file, because it is another language: api/internal/forbiddenwords,
+// which the CI walk and the api's sentence tests read.
 //
 // A word hits case-insensitively from a word start: not preceded by a letter,
 // a digit or `_`, so "realms" and "tailscaled" hit and "RASPUTIN_HEADSCALE"
