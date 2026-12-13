@@ -328,7 +328,8 @@ func TestCodesSetup_TC1167_53(t *testing.T) {
 
 // TC-1167-54 (Enable): Enable submits set_require_mfa {on:true} for the
 // person's own account, as the person, through FreshAction.Run: marked
-// fresh under the job id, and the browser sent to /tasks?id=<job>. A
+// fresh under the job id, and the browser sent to Profile (revised on
+// purpose by TC-319-36: auth.ProfilePath, not /tasks?id=<job>). A
 // submission error is returned.
 func TestRequireMFA_TC1167_54_Enable(t *testing.T) {
 	var (
@@ -354,7 +355,7 @@ func TestRequireMFA_TC1167_54_Enable(t *testing.T) {
 	}
 	p := auth.Principal{Sub: "self", Roles: []string{"viewer"}}
 	next, err := rm.Enable(t.Context(), p)
-	if err != nil || next != "/tasks?id=job-7" {
+	if err != nil || next != auth.ProfilePath {
 		t.Fatalf("Enable = %q, %v", next, err)
 	}
 	if gotKind != KindSetRequireMFA || gotSpec != (RequireMFASpec{AccountID: "self", On: true}) || gotBy.CreatedBy() != "self" {

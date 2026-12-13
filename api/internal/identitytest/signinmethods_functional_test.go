@@ -156,6 +156,20 @@ func (r *methodsRig) tabWith(t *testing.T, l launch, transport webauthn.Authenti
 	t.Helper()
 	tb := newTab(t, r.browser, "https://"+ConsoleHost)
 	tb.beforeSubmit = r.settle
+	setLaunchCookies(t, tb, l)
+	ctx, cancel := context.WithTimeout(tb.ctx, stepTimeout)
+	defer cancel()
+	if _, err := chromedp.Call(ctx, webauthn.Enable, webauthn.EnableParams{EnableUI: new(false)}); err != nil {
+		t.Fatal(err)
+	}
+	addAuthenticator(t, tb, transport)
+	return tb
+}
+
+// setLaunchCookies puts l's console session and pending cookies in tb, on
+// the console's name.
+func setLaunchCookies(t *testing.T, tb *tab, l launch) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(tb.ctx, stepTimeout)
 	defer cancel()
 	var cookies []*network.CookieParam
@@ -166,11 +180,6 @@ func (r *methodsRig) tabWith(t *testing.T, l launch, transport webauthn.Authenti
 	if _, err := chromedp.Call(ctx, network.SetCookies, network.SetCookiesParams{Cookies: cookies}); err != nil {
 		t.Fatalf("Network.setCookies: %v", err)
 	}
-	if _, err := chromedp.Call(ctx, webauthn.Enable, webauthn.EnableParams{EnableUI: new(false)}); err != nil {
-		t.Fatal(err)
-	}
-	addAuthenticator(t, tb, transport)
-	return tb
 }
 
 // registerInTab follows l in tb, signs in as name, registers the key with
@@ -358,6 +367,11 @@ func TestSignInMethods_AgainstPinnedKeycloak(t *testing.T) {
 	t.Run("TC-1150-21 the clock rule at the launcher and at the door", func(t *testing.T) { r.tc21(t) })
 	t.Run("TC-1150-22 the door refuses every kc_action it did not issue", func(t *testing.T) { r.tc22(t) })
 	t.Run("TC-1150-23 another person's sign-in in the first person's browser", func(t *testing.T) { r.tc23(t) })
+
+	// Profile's sign-in methods (geekdojo/geekdojo-brain#319).
+	pk := r.profilePasskey(t)
+	t.Run("TC-319-22 K-EVENTS-CREDENTIAL-ID Profile adds a passkey, listed where it works and when used", pk.tc22)
+	t.Run("TC-319-23 T277 after a passkey sign-in, CHANGE PASSWORD", pk.tc23)
 
 	// The "require a second step" setting (geekdojo/geekdojo-brain#1167).
 	m := newMFARig(t, r)

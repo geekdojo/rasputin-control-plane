@@ -177,7 +177,7 @@ func redesignate(d ResetDeps, log *slog.Logger) jobs.DoFn {
 		}
 		lv, err := d.Redesignate.Redesignate(sc.Ctx, spec.AccountID)
 		if err != nil {
-			jobs.LogStep(log, sc, slog.LevelError, StepRedesignate+": failed", "event", "reset.redesignate_failed", "kind", errKind(err))
+			jobs.LogStep(log, sc, slog.LevelError, StepRedesignate+": failed", "event", "reset.redesignate_failed", "kind", ErrKind(err))
 			return nil, failStep(StepRedesignate, sentenceRedesignate, err)
 		}
 		if lv.Empty() {

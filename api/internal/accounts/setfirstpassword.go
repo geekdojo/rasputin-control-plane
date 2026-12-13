@@ -281,7 +281,7 @@ func (f *FirstPassword) set(sc *jobs.StepCtx) (json.RawMessage, error) {
 	creds, err := f.d.Users.Credentials(sc.Ctx, sub)
 	switch {
 	case err != nil:
-		return nil, fail(sentenceFirstSetFailed, err, slog.LevelError, "cause", "credentials", "kind", errKind(err))
+		return nil, fail(sentenceFirstSetFailed, err, slog.LevelError, "cause", "credentials", "kind", ErrKind(err))
 	case slices.Contains(creds, "password"):
 		return nil, refuse(auth.BridgeCodeHasPassword, auth.SentenceHasPassword)
 	}
@@ -300,7 +300,7 @@ func (f *FirstPassword) set(sc *jobs.StepCtx) (json.RawMessage, error) {
 		if errors.Is(err, idclient.ErrConflict) {
 			return nil, refuse(auth.BridgeCodeEmailTaken, sentenceEmailTaken)
 		}
-		return nil, fail(sentenceFirstSetFailed, err, slog.LevelError, "cause", "email", "kind", errKind(err))
+		return nil, fail(sentenceFirstSetFailed, err, slog.LevelError, "cause", "email", "kind", ErrKind(err))
 	}
 	status, err := f.d.Users.SetPassword(sc.Ctx, sub, pw)
 	if err != nil {

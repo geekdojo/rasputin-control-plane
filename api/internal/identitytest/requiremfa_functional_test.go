@@ -293,11 +293,12 @@ func (m *mfaRig) tc55(t *testing.T) {
 		t.Fatalf("kc_action_status %q, want success", status)
 	}
 
-	// 4. The browser lands on the job's Tasks page, the job turns it on.
+	// 4. The browser lands on Profile, where the setup started, and the job
+	// turns it on (revised on purpose by TC-319-36: auth.ProfilePath).
 	m.mfaRunner.Wait()
 	j := m.latest(t, accounts.KindSetRequireMFA)
-	if !strings.HasPrefix(landing, "/tasks?id=") || !strings.HasSuffix(landing, j.ID) {
-		t.Errorf("the setup landed on %s, want /tasks?id=%s", landing, j.ID)
+	if landing != auth.ProfilePath {
+		t.Errorf("the setup landed on %s, want %s", landing, auth.ProfilePath)
 	}
 	if !bothRan {
 		// The plan's fallback (plan-r5 Decision 4): only the kc_action ran,

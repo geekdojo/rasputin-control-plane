@@ -156,6 +156,16 @@ func (s *Server) handleAccountJob(w http.ResponseWriter, r *http.Request) {
 		}
 		ans, err = s.accountRequests.Request(r.Context(), submitter(r), p.Session.SID, in)
 	}
+	s.writeAccountAnswer(w, r, kind, msgInvalidAccountChange, ans, err)
+}
+
+// writeAccountAnswer answers an account change Requests decided, for kind,
+// with err, or else ans: a refusal with its code (invalidMsg is the route's
+// sentence for a malformed request), 409 confirm_needed or setup_needed,
+// 200 {"next"} for a fresh sign-in, else 202 {"job"}, or {"jobs"} for a
+// batch. POST /api/accounts/jobs and Profile's /api/me routes share it
+// (geekdojo/geekdojo-brain#319).
+func (s *Server) writeAccountAnswer(w http.ResponseWriter, r *http.Request, kind, invalidMsg string, ans accounts.Answer, err error) {
 	var bad *accounts.InvalidRequest
 	var refused *accounts.DefinitionRefused
 	switch {
@@ -172,7 +182,7 @@ func (s *Server) handleAccountJob(w http.ResponseWriter, r *http.Request) {
 		s.writeCodedError(w, r, http.StatusNotFound, codeUnknownAccountChange, msgUnknownAccountChange, slog.String("kind", kind))
 		return
 	case errors.As(err, &bad):
-		s.writeCodedError(w, r, http.StatusBadRequest, codeInvalidRequest, msgInvalidAccountChange,
+		s.writeCodedError(w, r, http.StatusBadRequest, codeInvalidRequest, invalidMsg,
 			slog.String("kind", kind), slog.String("cause", bad.Cause))
 		return
 	case errors.Is(err, accounts.ErrIdentityUnavailable):
@@ -201,7 +211,7 @@ func (s *Server) handleAccountJob(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]string{"next": next})
-	case batch:
+	case ans.Jobs != nil:
 		ids := make([]string, 0, len(ans.Jobs))
 		for _, j := range ans.Jobs {
 			ids = append(ids, j.ID)

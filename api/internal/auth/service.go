@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/geekdojo/rasputin-control-plane/secret"
@@ -67,6 +68,9 @@ type Service struct {
 	// (geekdojo/geekdojo-brain#1005); nil until then.
 	bridge    *Bridge
 	preUpdate *preUpdate
+	// access is me's appAccess reader, installed by SetAccess under
+	// keycloak (geekdojo/geekdojo-brain#319); nil until then.
+	access atomic.Pointer[meAccess]
 
 	ctx    context.Context
 	cancel context.CancelFunc

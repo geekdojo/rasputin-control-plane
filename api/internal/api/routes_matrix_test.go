@@ -56,6 +56,14 @@ var idorProbes = map[string]func(t *testing.T){
 	"POST /api/me/sign-in-methods": probeSignInMethodsIDOR,
 	// TC-1022-23: /ws/me hears only the caller's own account's changes.
 	"GET /ws/me": probeMeWSIDOR,
+	// TC-319-10: Profile's routes reach only the caller's own account.
+	"GET /api/me":                      probeProfileAccountIDOR,
+	"PATCH /api/me":                    probeProfileNameIDOR,
+	"GET /api/me/credentials":          probeProfileCredentialsIDOR,
+	"PATCH /api/me/credentials/{id}":   probeProfileRenameIDOR,
+	"DELETE /api/me/credentials/{id}":  probeProfileRemoveIDOR,
+	"PUT /api/me/require-mfa":          probeProfileRequireMFAIDOR,
+	"POST /api/me/sessions/end-others": probeProfileEndOthersIDOR,
 }
 
 // wantClass is every gated pattern at this change and its class, written out
@@ -76,6 +84,14 @@ var wantClass = map[string]string{
 	"POST /api/me/sign-in-methods": "self",
 	// TC-1022-23: a person's own access changed (geekdojo/geekdojo-brain#1022).
 	"GET /ws/me": "self",
+	// TC-319-10: Profile (geekdojo/geekdojo-brain#319).
+	"GET /api/me":                      "self",
+	"PATCH /api/me":                    "self",
+	"GET /api/me/credentials":          "self",
+	"PATCH /api/me/credentials/{id}":   "self",
+	"DELETE /api/me/credentials/{id}":  "self",
+	"PUT /api/me/require-mfa":          "self",
+	"POST /api/me/sessions/end-others": "self",
 	// TC-990-25: how many people wait for access (geekdojo/geekdojo-brain#990).
 	"GET /api/accounts/waiting": "control:iam",
 	// TC-1020-19: the Accounts page's reads and its socket.
@@ -357,8 +373,8 @@ func TestRouteClasses_TC1002_02_EveryRouteIsClassified(t *testing.T) {
 	if got := classProblems(real, openRoutes, signinSessionRoutes); len(got) != 0 {
 		t.Errorf("routes() class problems:\n%s", strings.Join(got, "\n"))
 	}
-	if n := len(real.rules); n != 128 { // #1020 adds the four Accounts reads, #1022 /ws/me, #1021 the three definitions' reads
-		t.Errorf("%d rules recorded, want 125", n)
+	if n := len(real.rules); n != 135 { // #1020 adds the four Accounts reads, #1022 /ws/me, #1021 the three definitions' reads, #319 Profile's seven
+		t.Errorf("%d rules recorded, want 135", n)
 	}
 }
 

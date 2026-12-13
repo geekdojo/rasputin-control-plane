@@ -247,8 +247,13 @@ type FreshChange struct {
 
 // FreshPayload is what a fresh sign-in holds for the changes it must start,
 // in order: one, or a batch's (RequestAll, geekdojo/geekdojo-brain#1020).
+// Return is where the browser lands once they are submitted, "" for the
+// first job on the Tasks page: only the api's own code sets it, never a
+// request body (profile.Changes and RequireMFA.Enable,
+// geekdojo/geekdojo-brain#319).
 type FreshPayload struct {
 	Changes []FreshChange
+	Return  string
 }
 
 // Key is the payload's fresh-sign-in action: its first fresh kind, a
@@ -523,7 +528,7 @@ func (rq *Requests) needsFresh(ctx context.Context, kind string, rule kindRule, 
 	f, err := rq.d.Facts.Facts(ctx, *s.AccountID)
 	if err != nil {
 		rq.log.LogAttrs(ctx, slog.LevelWarn, "An account could not be read to decide on a fresh sign-in, so one is asked for.",
-			slog.String("event", "accounts.request.facts_unreadable"), slog.String("kind", tableKind(kind)), slog.String("err_kind", errKind(err)))
+			slog.String("event", "accounts.request.facts_unreadable"), slog.String("kind", tableKind(kind)), slog.String("err_kind", ErrKind(err)))
 		return true
 	}
 	ch := authz.RoleChange{Op: rule.op}

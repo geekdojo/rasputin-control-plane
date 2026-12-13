@@ -197,7 +197,7 @@ func signInOf(creds []Credential) ([]string, *Codes) {
 		}
 		have[k] = true
 		if k == SignInRecoveryCodes && codes == nil {
-			codes = codesOf(c.CredentialData)
+			codes = CodesOf(c.CredentialData)
 		}
 	}
 	out := []string{}
@@ -209,11 +209,11 @@ func signInOf(creds []Credential) ([]string, *Codes) {
 	return out, codes
 }
 
-// codesOf reads the recovery-codes credential's data (register row T294).
+// CodesOf reads the recovery-codes credential's data (register row T294).
 // The identity service writes the counts from the data object's getters
 // (remainingCodes, totalCodes) and reads them through its creator
 // (remaining, total), so either spelling is taken. nil when neither parses.
-func codesOf(data string) *Codes {
+func CodesOf(data string) *Codes {
 	var d struct {
 		Remaining      *int `json:"remaining"`
 		Total          *int `json:"total"`

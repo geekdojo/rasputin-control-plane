@@ -1963,7 +1963,11 @@ func main() {
 	// The recoveries' readings on the fact of this start (F-874-02).
 	storeRecov.start(ctx)
 	identityState.start(ctx)
-	identityState.startEvents(ctx, identityW, setupStore, doorTable, doorErr, acct.drainSinks(consoleSI.adminSinks(identityConv.eventSinks())), markersW, logger) // the sign-in history drain, marked for this start (#985)
+	drainSinks, err := meDrainSinks(me.hub, acct.drainSinks(consoleSI.adminSinks(identityConv.eventSinks()))) // /ws/me hears the drain (#319)
+	if err != nil {
+		log.Fatalf("rasputin-api: %v", err)
+	}
+	identityState.startEvents(ctx, identityW, setupStore, doorTable, doorErr, drainSinks, markersW, logger) // the sign-in history drain, marked for this start (#985)
 	defer sched.Stop()
 	// firewall.dns_forward runs the moment the primary LAN address changes, and
 	// once at start for the address this boot came up on. Every control-plane
@@ -2027,6 +2031,15 @@ func main() {
 	if acct.directory != nil && identityState.monitor != nil { // the Accounts page's status strip (#1020)
 		srv.SetAccountsStatus(apipkg.AccountsStatusDeps{Identity: identityState.monitor, Doors: accountsDoors(doorM),
 			HomeHost: doorTable.Home.Host, AppHost: doorTable.App.Host, Apps: accounts.NoAppSignIns{}})
+	}
+	// Profile's reads and changes, and me's appAccess (#319), under keycloak only.
+	profileD := profileDeps{idw: identityW, acct: acct, table: doorTable, tableErr: doorErr, sessions: consoleSessions,
+		clock: clockFact, log: logger}
+	if identityState.monitor != nil {
+		profileD.ready = identityState.monitor
+	}
+	if err := errors.Join(wireProfile(profileD, srv), wireAccess(profileD, authSvc)); err != nil {
+		log.Fatalf("rasputin-api: %v", err)
 	}
 	srv.SetNodeTrust(nodeTrust)
 	srv.SetComposeStash(composeStash)

@@ -106,6 +106,10 @@ type Server struct {
 	// accountRequests decides every account change
 	// (geekdojo/geekdojo-brain#994); nil answers 503 identity_not_ready.
 	accountRequests AccountRequester
+	// profileReader and profileChanges are Profile's reads and changes
+	// (geekdojo/geekdojo-brain#319); nil answers 503 identity_not_ready.
+	profileReader  ProfileReader
+	profileChanges ProfileChanges
 	// waiting counts the accounts waiting for access
 	// (geekdojo/geekdojo-brain#990), set under keycloak only.
 	waiting   WaitingCounter
@@ -409,6 +413,15 @@ func (s *Server) routes() *routeMux {
 	gate("POST /api/accounts/{id}/reset-password", needs(authz.NeedControl(authz.IAM)), s.handleResetPassword)
 	// A person adds a sign-in method to their own account (#1150).
 	gate("POST /api/me/sign-in-methods", needs(authz.NeedSelf()), s.handleAddSignInMethod)
+	// Profile: a person's own account, read and changed (#319). Each route
+	// takes no account id; the caller's principal is the account.
+	gate("GET /api/me", needs(authz.NeedSelf()), s.handleProfileAccount)
+	gate("PATCH /api/me", needs(authz.NeedSelf()), s.handleProfileName)
+	gate("GET /api/me/credentials", needs(authz.NeedSelf()), s.handleProfileCredentials)
+	gate("PATCH /api/me/credentials/{id}", needs(authz.NeedSelf()), s.handleProfileRename)
+	gate("DELETE /api/me/credentials/{id}", needs(authz.NeedSelf()), s.handleProfileRemove)
+	gate("PUT /api/me/require-mfa", needs(authz.NeedSelf()), s.handleProfileRequireMFA)
+	gate("POST /api/me/sessions/end-others", needs(authz.NeedSelf()), s.handleProfileEndOthers)
 	// A person's own access changed: read me again (#1022). Self, so it
 	// passes the control lock.
 	gate("GET /ws/me", needs(authz.NeedSelf()), s.handleMeWS)

@@ -26,7 +26,7 @@ import (
 // acknowledgedKinds always need an acknowledgement; delete_group needs one
 // while the group has members (confirmGroup, geekdojo/geekdojo-brain#1021).
 var acknowledgedKinds = []string{KindRevokeAccess, KindDisable, KindDelete, KindDecline, KindSetEmail, KindRemoveSecondSteps, ResetKind,
-	KindDeleteGroup}
+	KindDeleteGroup, KindRemoveCredential}
 
 // loweringKinds need one when the change lowers the account's access.
 var loweringKinds = []string{KindSetRoles, KindGrantAccess}
@@ -75,6 +75,9 @@ type ackSpec struct {
 	AccountID string  `json:"accountId"`
 	Role      *string `json:"role"`
 	Level     *string `json:"level"`
+	// CredentialID is remove_credential's: its token is bound to the one
+	// credential (geekdojo/geekdojo-brain#319).
+	CredentialID string `json:"credentialId"`
 }
 
 // Confirm decides kind's change with spec, the change's JSON spec, given
@@ -108,7 +111,7 @@ func (a *Acks) Confirm(ctx context.Context, kind string, spec []byte, token stri
 	case kind == KindGrantAccess && (s.Level == nil || appRankOf(*s.Level) >= appRankOf(f.AppRole)):
 		return nil, nil
 	}
-	want := factsToken(kind, f)
+	want := factsToken(kind, f, s.CredentialID)
 	if token != "" && subtle.ConstantTimeCompare([]byte(token), []byte(want)) == 1 {
 		return nil, nil
 	}
@@ -120,11 +123,17 @@ func (a *Acks) Confirm(ctx context.Context, kind string, spec []byte, token stri
 }
 
 // factsToken is kind's token over the account's state: it changes when the
-// sign-in name, the enabled state, the console roles or the app access do.
-func factsToken(kind string, f authz.AccountFacts) string {
+// sign-in name, the enabled state, the console roles or the app access do,
+// and, for a change naming one credential, when the credential does
+// (credentialID, "" for none).
+func factsToken(kind string, f authz.AccountFacts, credentialID string) string {
 	roles := slices.Clone(f.Roles)
 	slices.Sort(roles)
-	return stateToken(kind, f.Sub, f.Username, strconv.FormatBool(f.Enabled), strings.Join(roles, ","), f.AppRole)
+	parts := []string{kind, f.Sub, f.Username, strconv.FormatBool(f.Enabled), strings.Join(roles, ","), f.AppRole}
+	if credentialID != "" {
+		parts = append(parts, credentialID)
+	}
+	return stateToken(parts...)
 }
 
 // stateToken is a confirmation token: the SHA-256 hex digest of parts, one
@@ -170,12 +179,14 @@ const (
 	sentenceReset        = "This replaces the person's password, so the old one stops working."
 	sentenceLowerRole    = "This lowers the person's Rasputin role, so they lose what the higher role allowed."
 	sentenceLowerApps    = "This lowers the person's access to apps and devices from administrator to user."
+	// sentenceRemoveCredential is Profile's REMOVE (geekdojo/geekdojo-brain#319).
+	sentenceRemoveCredential = "This sign-in method will be removed. You'll sign in again first, and it's removed when you do."
 )
 
 var sentences = map[string]string{
 	KindRevokeAccess: sentenceRevokeAccess, KindDisable: sentenceDisable, KindDelete: sentenceDelete, KindDecline: sentenceDecline,
 	KindSetEmail: sentenceSetEmail, KindRemoveSecondSteps: sentenceRemoveSteps, ResetKind: sentenceReset,
-	KindSetRoles: sentenceLowerRole, KindGrantAccess: sentenceLowerApps,
+	KindSetRoles: sentenceLowerRole, KindGrantAccess: sentenceLowerApps, KindRemoveCredential: sentenceRemoveCredential,
 }
 
 // sessionKinds are the changes whose sentence names the apps that keep

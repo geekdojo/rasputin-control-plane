@@ -54,6 +54,10 @@ type meView struct {
 	// (geekdojo/geekdojo-brain#1005): the console then prompts for the
 	// first password while NeedsPassword holds.
 	PreUpdate *preUpdateView `json:"preUpdate,omitempty"`
+	// AppAccess is the account's app access as read now: none, user or
+	// admin (geekdojo/geekdojo-brain#319, F-1022-01). It is absent while
+	// the identity service is not ready or the read fails, never a guess.
+	AppAccess *string `json:"appAccess,omitempty"`
 }
 
 // preUpdateView is a pre-update session as the console reads it.
@@ -93,7 +97,9 @@ func (s *Service) handleStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	if outcome == sessionFound {
 		cookie.Destroy()
-		resp["user"] = viewOf(p)
+		v := viewOf(p)
+		v.AppAccess = s.appAccess(r.Context(), p)
+		resp["user"] = v
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -113,7 +119,9 @@ func (s *Service) handleMe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cookie.Destroy()
-	writeJSON(w, http.StatusOK, viewOf(p))
+	v := viewOf(p)
+	v.AppAccess = s.appAccess(r.Context(), p)
+	writeJSON(w, http.StatusOK, v)
 }
 
 // POST /api/auth/logout — ends the console session, clears its cookie, then

@@ -21,14 +21,19 @@ import (
 // Method is a sign-in method a person may add to their own account.
 type Method string
 
-// The four methods, and nothing else: no credential removal and no
-// password change.
+// The five methods, and nothing else: no credential removal. The password
+// method changes the account's password (geekdojo/geekdojo-brain#319).
 const (
+	MethodPassword         Method = "password"
 	MethodPasskey          Method = "passkey"
 	MethodSecurityKey      Method = "security_key"
 	MethodAuthenticatorApp Method = "authenticator_app"
 	MethodRecoveryCodes    Method = "recovery_codes"
 )
+
+// ProfilePath is where a person's own change from Profile lands after its
+// fresh sign-in (geekdojo/geekdojo-brain#319): the console's Profile page.
+const ProfilePath = "/profile"
 
 // methodSpec is a method's action kind (the fresh sign-in's
 // ?action=<kind>) and the Keycloak required action it runs.
@@ -39,6 +44,7 @@ type methodSpec struct {
 
 // methods is the closed set: each method, its kind and its action.
 var methods = map[Method]methodSpec{
+	MethodPassword:         {kind: "change_password", kcAction: flows.ActionUpdatePassword},
 	MethodPasskey:          {kind: "add_passkey", kcAction: flows.ActionPasskeyRegister},
 	MethodSecurityKey:      {kind: "add_security_key", kcAction: flows.ActionSecurityKey},
 	MethodAuthenticatorApp: {kind: "add_authenticator_app", kcAction: flows.ActionConfigureTOTP},
@@ -56,12 +62,15 @@ func methodKind(kind string) bool {
 }
 
 var (
-	// ErrUnknownMethod is ParseMethod's refusal of anything but the four
+	// ErrUnknownMethod is ParseMethod's refusal of anything but the five
 	// methods' exact names.
 	ErrUnknownMethod = errors.New("auth: no such sign-in method")
 	// ErrClockNotSet is PrepareMethod's refusal of an authenticator app while
 	// the api's clock-sync fact does not hold: its codes depend on the clock.
 	ErrClockNotSet = errors.New("auth: the clock is not set, so an authenticator app cannot be added")
+	// ErrNotSecondStep is PrepareMethod's refusal of requireMFA with the
+	// password: a password is never the second step.
+	ErrNotSecondStep = errors.New("auth: the password cannot set up a second step")
 )
 
 // ParseMethod is the method named s, matched exactly and case-sensitively,
@@ -88,8 +97,8 @@ const signinMethodCancelled = launcherPath + "?signin=method-cancelled"
 // GET /api/auth/signin?action=<kind>. The person comes only from r's
 // principal. It refuses with ErrNoAction without a signed-in person or with
 // the pending cookie twice, ErrClockNotSet for an authenticator app while
-// the clock fact does not hold, and an error when no random values could be
-// read.
+// the clock fact does not hold, ErrNotSecondStep for the password with
+// requireMFA, and an error when no random values could be read.
 //
 // With requireMFA, the setup also turns on the account's "require a second
 // step" setting at its successful end (geekdojo/geekdojo-brain#1167): for a
@@ -107,6 +116,9 @@ func (s *SignIn) PrepareMethod(w http.ResponseWriter, r *http.Request, m Method,
 		return "", ErrNoAction
 	}
 	ctx := r.Context()
+	if requireMFA && m == MethodPassword {
+		return "", ErrNotSecondStep
+	}
 	if m == MethodAuthenticatorApp && !s.d.Clock.Synced(ctx) {
 		return "", ErrClockNotSet
 	}

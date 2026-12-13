@@ -11,6 +11,7 @@ import (
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/api/door"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/api/door/policy"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/auth"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/doors"
 	idclient "github.com/geekdojo/rasputin-control-plane/api/internal/identity/client"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/events"
@@ -173,6 +174,20 @@ func eventsDeps(ctx context.Context, idw identityWiring, marks eventsMarks, tabl
 		deps.UserSinks = append(deps.UserSinks, mw)
 	}
 	return deps, th
+}
+
+// meDrainSinks adds the /ws/me sink over hub to the drain's user and admin
+// sinks (geekdojo/geekdojo-brain#319), so an open Profile reads itself again
+// when the account's sign-ins, credentials or representation change. A nil
+// hub is a programming error, which main treats as fatal.
+func meDrainSinks(hub *auth.MeEvents, sinks convergeSinks) (convergeSinks, error) {
+	sink, err := auth.NewMeSink(hub)
+	if err != nil {
+		return sinks, err
+	}
+	sinks.user = append(append([]events.UserSink(nil), sinks.user...), sink)
+	sinks.admin = append(append([]events.AdminSink(nil), sinks.admin...), sink)
+	return sinks, nil
 }
 
 // markerWriter is the one second-step marker writer: the drain's user sink,

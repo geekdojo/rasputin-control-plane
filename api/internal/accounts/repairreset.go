@@ -321,7 +321,7 @@ func (c *Changes) clearAccount(ctx context.Context, users RepairResetUsers, sub 
 // way after it.
 func (c *Changes) clearFailed(sc *jobs.StepCtx, part string, err error) error {
 	jobs.LogStep(c.log, sc, slog.LevelError, StepClearSecondSteps+": failed",
-		"event", "repair_reset.clear_failed", "kind", part, "cause", errKind(err))
+		"event", "repair_reset.clear_failed", "kind", part, "cause", ErrKind(err))
 	sentence := sentenceRepairStopped
 	switch part {
 	case clearSpec, clearFacts, clearDesignation:

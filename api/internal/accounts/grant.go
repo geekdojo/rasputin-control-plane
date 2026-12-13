@@ -353,7 +353,7 @@ func (o *Observer) SignedIn(ctx context.Context, sub string) {
 	}
 	warn := func(cause string, err error) {
 		o.log.LogAttrs(ctx, slog.LevelWarn, "A designated role could not be checked at sign-in; it is checked again at the next one.",
-			slog.String("event", "accounts.designation.check_failed"), slog.String("cause", cause), slog.String("kind", errKind(err)))
+			slog.String("event", "accounts.designation.check_failed"), slog.String("cause", cause), slog.String("kind", ErrKind(err)))
 	}
 	x, found, err := o.d.Designations.Get(ctx, sub)
 	switch {
@@ -380,9 +380,9 @@ func (o *Observer) SignedIn(ctx context.Context, sub string) {
 	}
 }
 
-// errKind is an error's class for a log record that must not name the
+// ErrKind is an error's class for a log record that must not name the
 // account: an Admin API error's kind, or "other".
-func errKind(err error) string {
+func ErrKind(err error) string {
 	var ie *idclient.Error
 	if errors.As(err, &ie) {
 		return fmt.Sprint(ie.Kind)

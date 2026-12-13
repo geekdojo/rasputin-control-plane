@@ -98,11 +98,13 @@ func consoleAction(action, state string) policy.ActionRequest {
 	return policy.ActionRequest{Client: "rasputin-console", Action: action, State: state}
 }
 
-// TC-1150-01: the closed method set. The four methods map to their one kind
-// and one Keycloak action; anything else is ErrUnknownMethod, and no entry
-// removes a credential or changes a password.
+// TC-1150-01, revised on purpose by TC-319-18: the closed method set. The
+// five methods map to their one kind and one Keycloak action, the password
+// to UPDATE_PASSWORD; anything else is ErrUnknownMethod, and no entry
+// removes a credential.
 func TestParseMethod_TC1150_01(t *testing.T) {
 	want := map[string]methodSpec{
+		"password":          {kind: "change_password", kcAction: flows.ActionUpdatePassword},
 		"passkey":           {kind: "add_passkey", kcAction: flows.ActionPasskeyRegister},
 		"security_key":      {kind: "add_security_key", kcAction: flows.ActionSecurityKey},
 		"authenticator_app": {kind: "add_authenticator_app", kcAction: flows.ActionConfigureTOTP},
@@ -117,17 +119,39 @@ func TestParseMethod_TC1150_01(t *testing.T) {
 			t.Errorf("ParseMethod(%q) = %q, %v, spec %+v; want %+v", name, m, err, methods[m], spec)
 		}
 	}
-	for _, bad := range []string{"", "PASSKEY", "passkey ", "delete_credential", "update_password", "UPDATE_PASSWORD"} {
+	for _, bad := range []string{"", "PASSKEY", "passkey ", "delete_credential", "update_password", "UPDATE_PASSWORD", "Password"} {
 		if m, err := ParseMethod(bad); !errors.Is(err, ErrUnknownMethod) || m != "" {
 			t.Errorf("ParseMethod(%q) = %q, %v; want ErrUnknownMethod", bad, m, err)
 		}
 	}
 	for m, spec := range methods {
-		for _, never := range []string{flows.ActionDeleteCredential, flows.ActionUpdatePassword} {
-			if strings.EqualFold(spec.kcAction, never) {
-				t.Errorf("%s runs %s", m, spec.kcAction)
-			}
+		if strings.EqualFold(spec.kcAction, flows.ActionDeleteCredential) {
+			t.Errorf("%s runs %s", m, spec.kcAction)
 		}
+	}
+}
+
+// TC-319-18: the password method prepares a fresh sign-in carrying
+// UPDATE_PASSWORD under the caller's sub, and the door is told it issued
+// exactly that action; with requireMFA it is ErrNotSecondStep, holding
+// nothing.
+func TestPrepareMethod_TC319_18_Password(t *testing.T) {
+	r := newSigninRig(t)
+	before := r.si.pending.size()
+	w := recorder()
+	if _, err := r.si.PrepareMethod(w, methodRequest(rigSub, "/api/me/sign-in-methods"), MethodPassword, true); !errors.Is(err, ErrNotSecondStep) ||
+		len(w.Result().Cookies()) != 0 || r.si.pending.size() != before {
+		t.Errorf("password with requireMFA: %v, cookies %v, size %d->%d", err, w.Result().Cookies(), before, r.si.pending.size())
+	}
+	b := r.startMethod(t, rigSub, MethodPassword)
+	if got := b.q.Get("kc_action"); got != flows.ActionUpdatePassword {
+		t.Fatalf("kc_action = %q, want %s", got, flows.ActionUpdatePassword)
+	}
+	if ok, _ := r.si.Issued(t.Context(), consoleAction(flows.ActionDeleteCredential, b.q.Get("state"))); ok {
+		t.Error("delete_credential was issued")
+	}
+	if ok, _ := r.si.Issued(t.Context(), consoleAction(flows.ActionUpdatePassword, b.q.Get("state"))); !ok {
+		t.Error("UPDATE_PASSWORD was not issued under the sign-in's state")
 	}
 }
 
