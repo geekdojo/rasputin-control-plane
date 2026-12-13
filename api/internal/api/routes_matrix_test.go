@@ -83,6 +83,9 @@ var wantClass = map[string]string{
 	"GET /api/accounts/status":               "control:iam",
 	"GET /api/accounts/groups":               "control:iam",
 	"GET /ws/accounts":                       "control:iam",
+	"GET /api/accounts/roles":                "control:iam",
+	"GET /api/accounts/policy":               "control:iam",
+	"GET /api/accounts/claims":               "control:iam",
 	"GET /api/jobs":                          "view",
 	"GET /api/jobs/{id}":                     "view",
 	"GET /api/jobs/{id}/steps":               "view",
@@ -354,7 +357,7 @@ func TestRouteClasses_TC1002_02_EveryRouteIsClassified(t *testing.T) {
 	if got := classProblems(real, openRoutes, signinSessionRoutes); len(got) != 0 {
 		t.Errorf("routes() class problems:\n%s", strings.Join(got, "\n"))
 	}
-	if n := len(real.rules); n != 125 { // #1020 adds the four Accounts reads, #1022 /ws/me
+	if n := len(real.rules); n != 128 { // #1020 adds the four Accounts reads, #1022 /ws/me, #1021 the three definitions' reads
 		t.Errorf("%d rules recorded, want 125", n)
 	}
 }

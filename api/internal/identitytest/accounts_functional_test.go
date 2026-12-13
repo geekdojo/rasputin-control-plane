@@ -51,11 +51,14 @@ type accountsRig struct {
 	// race holds a grant's marker write until another grant waits for the
 	// accounts lock (grantRace).
 	race *raceGate
+	// claimApps are the apps a claim can be sent to
+	// (geekdojo/geekdojo-brain#1021).
+	claimApps *rigClaimApps
 }
 
 func newAccountsRig(t *testing.T, c *consoleRig) *accountsRig {
 	t.Helper()
-	r := &accountsRig{resetRig: resetOn(t, revokeOn(t, c))}
+	r := &accountsRig{resetRig: resetOn(t, revokeOn(t, c)), claimApps: &rigClaimApps{}}
 	log, rec := logkittest.New()
 	r.acctLog = rec
 	table := r.sites.Table
@@ -105,12 +108,12 @@ func newAccountsRig(t *testing.T, c *consoleRig) *accountsRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	acks, err := accounts.NewAcks(accounts.AcksDeps{Facts: r.ra, Apps: accounts.NoAppSignIns{}})
+	acks, err := accounts.NewAcks(accounts.AcksDeps{Facts: r.ra, Apps: accounts.NoAppSignIns{}, Groups: r.users})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if r.requests, err = accounts.NewRequests(accounts.RequestsDeps{Authorizer: kp, Runner: r.runner, Held: r.held, Facts: r.ra,
-		Credentials: r.users, Clock: c.clock, Acks: acks, Log: log}); err != nil {
+		Credentials: r.users, Clock: c.clock, Acks: acks, ClaimApps: r.claimApps, Log: log}); err != nil {
 		t.Fatal(err)
 	}
 	action, err := accounts.NewFreshAction(r.runner, fresh)
@@ -872,6 +875,7 @@ func accountsCases(t *testing.T, c *consoleRig) {
 	t.Run("TC-994-41 F-994-01 an app-only designation completes at the app door", r.tc41)
 	t.Run("TC-994-44 a defined claim is admin-only", r.tc44)
 	t.Run("T279 T280 group definitions and membership", r.groups)
+	t.Run("TC-1021-03 TC-1021-08 TC-1021-11 claims to chosen apps, claims read back, a group delete confirmed", r.tc1021)
 	t.Run("GrantRace two overlapping grants for one account", r.grantRace)
 	t.Run("F-994-33 TC-1167-46 a method's sign-in that completes a designation ends no session", r.methodRestart)
 	t.Run("TC-1020-24 /ws/accounts frames for a registration and a grant", r.tc1020Live)

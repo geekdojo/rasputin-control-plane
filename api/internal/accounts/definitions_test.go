@@ -137,7 +137,8 @@ func claimHarness(t *testing.T) *changeHarness {
 // resource_access and rasputin* (F-994-07). It writes an admin-only profile
 // attribute claim_<name> with the kind's validators, and a client scope
 // claim-<name> with a user-attribute mapper and a SAML attribute mapper.
-// Any chosen client is refused while tiles carry no role-claim name.
+// A chosen client that is not a listed app is refused
+// (geekdojo/geekdojo-brain#1021).
 // delete_claim removes all of it. set_claims values travel in Held and
 // never in the spec.
 func TestDefinitions_TC994_43_Claims(t *testing.T) {
@@ -160,7 +161,7 @@ func TestDefinitions_TC994_43_Claims(t *testing.T) {
 		want string
 	}{
 		{ClaimSpec{Name: "tier", Kind: "date"}, sentenceClaimKind},
-		{ClaimSpec{Name: "tier", Kind: ClaimText, Clients: []string{"mealie"}}, sentenceClaimClients},
+		{ClaimSpec{Name: "tier", Kind: ClaimText, Clients: []string{"mealie"}}, sentenceClaimAppKnown},
 		{ClaimSpec{Name: "tier", Kind: ClaimBoolean, Values: []string{"true"}}, sentenceClaimBoolean},
 		{ClaimSpec{Name: "tier", Kind: ClaimNumber, Values: []string{"1.5"}}, sentenceClaimNumber},
 		{ClaimSpec{Name: "tier", Kind: ClaimList, Values: []string{"a\nb"}}, sentenceClaimAllowed},

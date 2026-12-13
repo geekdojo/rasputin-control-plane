@@ -42,8 +42,8 @@ type (
 		AccountID string   `json:"accountId"`
 		GroupIDs  []string `json:"groupIds"`
 	}
-	// ClaimSpec is define_claim's. Clients chosen to receive the claim
-	// are refused for now (claimDef).
+	// ClaimSpec is define_claim's. Clients are the apps chosen to
+	// receive the claim, each one of the listed ClaimApps (claimDef).
 	ClaimSpec struct {
 		Name    string   `json:"name"`
 		Kind    string   `json:"kind"`
@@ -77,6 +77,7 @@ type DefinitionUsers interface {
 	SetGroups(ctx context.Context, sub string, want []string) (int, int, error)
 	Claims(ctx context.Context) ([]string, error)
 	DefineClaim(ctx context.Context, d ClaimDef) error
+	SetClaimClients(ctx context.Context, name string, chosen, known []string) error
 	DeleteClaim(ctx context.Context, name string) (int, error)
 	SetClaims(ctx context.Context, sub string, values map[string][]string) error
 }
@@ -96,10 +97,14 @@ type defSpec struct {
 type defDo func(ctx context.Context, sc *jobs.StepCtx, users DefinitionUsers, spec defSpec) (map[string]any, error)
 
 // DefinitionWorkflows are the definition kinds' workflows, one literal per
-// kind, over users. Each is one change step under the one accounts lock.
-func (c *Changes) DefinitionWorkflows(users DefinitionUsers) ([]jobs.Workflow, error) {
-	if users == nil {
+// kind, over users; define_claim checks its chosen apps against apps. Each
+// is one change step under the one accounts lock.
+func (c *Changes) DefinitionWorkflows(users DefinitionUsers, apps ClaimApps) ([]jobs.Workflow, error) {
+	if users == nil || apps == nil {
 		return nil, errors.New("accounts: DefinitionWorkflows: a collaborator is nil")
+	}
+	defineClaim := func(ctx context.Context, _ *jobs.StepCtx, users DefinitionUsers, spec defSpec) (map[string]any, error) {
+		return c.defineClaim(ctx, users, apps, spec)
 	}
 	one := func(kind string, do defDo) []jobs.WorkflowStep {
 		return []jobs.WorkflowStep{c.defStep(kind, users, do)}
@@ -108,7 +113,7 @@ func (c *Changes) DefinitionWorkflows(users DefinitionUsers) ([]jobs.Workflow, e
 		{Kind: KindDefineGroup, OnTerminal: c.terminal, Steps: one(KindDefineGroup, c.defineGroup)},
 		{Kind: KindDeleteGroup, OnTerminal: c.terminal, Steps: one(KindDeleteGroup, c.deleteGroup)},
 		{Kind: KindSetGroups, OnTerminal: c.terminal, Steps: one(KindSetGroups, c.setGroups)},
-		{Kind: KindDefineClaim, OnTerminal: c.terminal, Steps: one(KindDefineClaim, c.defineClaim)},
+		{Kind: KindDefineClaim, OnTerminal: c.terminal, Steps: one(KindDefineClaim, defineClaim)},
 		{Kind: KindDeleteClaim, OnTerminal: c.terminal, Steps: one(KindDeleteClaim, c.deleteClaim)},
 		{Kind: KindSetClaims, OnTerminal: c.terminal, Steps: one(KindSetClaims, c.setClaims)},
 	}, nil

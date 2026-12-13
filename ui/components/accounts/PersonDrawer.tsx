@@ -13,6 +13,7 @@ import { MONO } from '../ui-theme';
 import { requestChange, requestChanges, resetPassword, type Change, type PersonRow } from '../../lib/accounts';
 import { AccessChoices, rowLabel } from './AccessChoices';
 import { ChangeOutcome } from './ChangeOutcome';
+import { PersonClaims } from './PersonClaims';
 import { appsWord, lastSignInWords, personState, roleWord, signInWords } from './state';
 import { useAccountChange, type AccountChange, type ChangeDeps } from './useAccountChange';
 
@@ -108,6 +109,7 @@ export function PersonDrawer({
         <Fact label="LAST SIGN-IN">{lastSignInWords(person.lastSignIn)}</Fact>
 
         <AccessBlock key={`${person.appAccess}/${person.role}`} person={person} own={own} change={change} />
+        <PersonClaims person={person} own={own} deps={deps} />
 
         <section style={{ margin: '16px 0' }}>
           <p style={rowLabel}>EMAIL</p>

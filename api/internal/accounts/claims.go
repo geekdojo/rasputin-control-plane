@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"regexp"
 	"slices"
@@ -58,8 +59,11 @@ const (
 	sentenceClaimAllowed  = "Each allowed value is 1 to 255 characters, with no control characters."
 	sentenceClaimNumber   = "Each allowed value of a number claim is a whole number."
 	sentenceClaimBoolean  = "A boolean claim is true or false, so it takes no allowed values."
-	sentenceClaimClients  = "Rasputin can't send a claim to chosen apps yet, so this claim wasn't defined."
-	sentenceClaimHeld     = "Some people hold values this definition wouldn't allow, so the claim wasn't changed. Change or clear their values first."
+	sentenceClaimAppKnown = "One of the chosen apps can't receive claims, so this claim wasn't defined."
+	// sentenceClaimAppReserved names the app and the claim: "<App> reads
+	// <name> for its own access, …".
+	sentenceClaimAppReserved = "%s reads %s for its own access, so a claim with that name can't go to it. Choose another name."
+	sentenceClaimHeld        = "Some people hold values this definition wouldn't allow, so the claim wasn't changed. Change or clear their values first."
 )
 
 // claimNameRefusal is the refusal of a claim name, nil for a valid one.
@@ -73,36 +77,47 @@ func claimNameRefusal(name string) error {
 	return nil
 }
 
-// claimDef checks a define_claim spec and returns the definition. Every
-// chosen client is refused: no tile yet declares the claim names it
-// authorizes on, so a claim sent to a chosen app could not be checked
-// against them (ERR-CLOSED).
-func claimDef(s defSpec) (ClaimDef, error) {
+// claimDef checks a define_claim spec against apps, the apps a claim can be
+// sent to, and returns the definition. A chosen client must be one of apps,
+// which each declare the names they read for their own access; a name a
+// chosen app reserves is refused with a sentence naming the app, so a claim
+// can never carry an app's role (ERR-CLOSED; geekdojo/geekdojo-brain#1021).
+// It also returns the chosen clients, each once.
+func claimDef(s defSpec, apps []ClaimApp) (ClaimDef, []string, error) {
 	if err := claimNameRefusal(s.Name); err != nil {
-		return ClaimDef{}, err
+		return ClaimDef{}, nil, err
 	}
 	if !slices.Contains([]string{ClaimText, ClaimList, ClaimBoolean, ClaimNumber}, s.Kind) {
-		return ClaimDef{}, refusal(StepChange, "claim_kind", sentenceClaimKind)
+		return ClaimDef{}, nil, refusal(StepChange, "claim_kind", sentenceClaimKind)
 	}
-	if len(s.Clients) > 0 {
-		return ClaimDef{}, refusal(StepChange, "claim_clients", sentenceClaimClients)
+	var clients []string
+	for _, c := range s.Clients {
+		i := slices.IndexFunc(apps, func(a ClaimApp) bool { return a.ClientID == c })
+		switch {
+		case i < 0:
+			return ClaimDef{}, nil, refusal(StepChange, "claim_app_unknown", sentenceClaimAppKnown)
+		case slices.Contains(apps[i].Reserved, s.Name):
+			return ClaimDef{}, nil, refusal(StepChange, "claim_app_reserved", fmt.Sprintf(sentenceClaimAppReserved, apps[i].Name, s.Name))
+		case !slices.Contains(clients, c):
+			clients = append(clients, c)
+		}
 	}
 	if s.Kind == ClaimBoolean && len(s.Values) > 0 {
-		return ClaimDef{}, refusal(StepChange, "claim_values", sentenceClaimBoolean)
+		return ClaimDef{}, nil, refusal(StepChange, "claim_values", sentenceClaimBoolean)
 	}
 	var values []string
 	for _, v := range s.Values {
 		if !validText([]byte(v)) {
-			return ClaimDef{}, refusal(StepChange, "claim_values", sentenceClaimAllowed)
+			return ClaimDef{}, nil, refusal(StepChange, "claim_values", sentenceClaimAllowed)
 		}
 		if _, err := strconv.ParseInt(v, 10, 64); s.Kind == ClaimNumber && err != nil {
-			return ClaimDef{}, refusal(StepChange, "claim_values", sentenceClaimNumber)
+			return ClaimDef{}, nil, refusal(StepChange, "claim_values", sentenceClaimNumber)
 		}
 		if !slices.Contains(values, v) {
 			values = append(values, v)
 		}
 	}
-	return ClaimDef{Name: s.Name, Kind: s.Kind, Values: values}, nil
+	return ClaimDef{Name: s.Name, Kind: s.Kind, Values: values}, clients, nil
 }
 
 // parseClaimValues decodes set_claims' value: a JSON object from claim
@@ -129,9 +144,15 @@ func parseClaimValues(b []byte) (map[string][]string, bool) {
 }
 
 // defineClaim writes the claim: its admin-only profile attribute with its
-// kind's validators, and its client scope with both mappers.
-func (c *Changes) defineClaim(ctx context.Context, _ *jobs.StepCtx, users DefinitionUsers, spec defSpec) (map[string]any, error) {
-	d, err := claimDef(spec)
+// kind's validators and its client scope with both mappers, then that
+// scope on each chosen app's client and off every other listed app's. The
+// apps are read here, under the one accounts lock.
+func (c *Changes) defineClaim(ctx context.Context, users DefinitionUsers, apps ClaimApps, spec defSpec) (map[string]any, error) {
+	list, err := claimAppsOf(ctx, apps)
+	if err != nil {
+		return nil, failStep(StepChange, sentenceCheck, err)
+	}
+	d, clients, err := claimDef(spec, list)
 	if err != nil {
 		return nil, err
 	}
@@ -140,6 +161,9 @@ func (c *Changes) defineClaim(ctx context.Context, _ *jobs.StepCtx, users Defini
 	case errors.Is(err, ErrClaimHeld):
 		return nil, refusal(StepChange, "claim_held", sentenceClaimHeld)
 	case err != nil:
+		return nil, definitionWritten(err)
+	}
+	if err := users.SetClaimClients(ctx, d.Name, clients, clientIDs(list)); err != nil {
 		return nil, definitionWritten(err)
 	}
 	return map[string]any{"outcome": outcomeDefined}, nil

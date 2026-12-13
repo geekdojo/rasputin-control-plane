@@ -295,13 +295,15 @@ type pageSink struct {
 	directory apipkg.AccountsDirectory
 	groups    apipkg.AccountGroups
 	notifier  apipkg.AccountsNotifier
+	defs      *apipkg.AccountsDefsDeps
 }
 
 func (p *pageSink) SetResetAcks(a apipkg.AccountAcker) { p.acks = a }
 func (p *pageSink) SetAccountsDirectory(d apipkg.AccountsDirectory, g apipkg.AccountGroups) {
 	p.directory, p.groups = d, g
 }
-func (p *pageSink) SetAccountsNotifier(n apipkg.AccountsNotifier) { p.notifier = n }
+func (p *pageSink) SetAccountsNotifier(n apipkg.AccountsNotifier)    { p.notifier = n }
+func (p *pageSink) SetAccountsDefinitions(d apipkg.AccountsDefsDeps) { p.defs = &d }
 
 // geekdojo/geekdojo-brain#1020: under keycloak the api gets the reset's
 // acknowledgement, the people, the groups and the notifier, the one the
@@ -316,7 +318,7 @@ func TestWireAccounts_TC1020_AccountsPage(t *testing.T) {
 	}
 	var none pageSink
 	off.installAccountsPage(&none)
-	if none.acks != nil || none.directory != nil || none.notifier != nil {
+	if none.acks != nil || none.directory != nil || none.notifier != nil || none.defs != nil {
 		t.Error("outside keycloak the Accounts page was wired")
 	}
 	d.mode = identityModeKeycloak
@@ -329,11 +331,51 @@ func TestWireAccounts_TC1020_AccountsPage(t *testing.T) {
 	if got.acks != w.acks || got.directory != w.directory || got.groups != w.users || got.notifier != w.notifier || w.notifier == nil {
 		t.Errorf("installed %+v", got)
 	}
+	// TC-1021-19: the definitions' reads are the claims reader and the
+	// policy from the wiring's checker.
+	if got.defs == nil || got.defs.Claims != apipkg.ClaimsReading(w.claims) || w.claims == nil || got.defs.Policy != accountsPolicy(w.checker) {
+		t.Errorf("the definitions' reads: %+v", got.defs)
+	}
 	if up, err := accountsDoors(nil).DoorUp(t.Context(), "home"); up || err != nil {
 		t.Errorf("doors off: %v, %v", up, err)
 	}
 	m := &doorMetrics{}
 	if accountsDoors(m) != apipkg.DoorReader(m) {
 		t.Error("the built door metrics are not the reader")
+	}
+}
+
+// TC-1021-19: under keycloak no app can be chosen for a claim
+// (accounts.NoClaimApps reaches Requests, the definitions and the claims
+// read), and deleting a group reads its members through Users.
+func TestWireAccounts_TC1021_19_Definitions(t *testing.T) {
+	d, _ := accountsFixture(t, filepath.Join(t.TempDir(), "rasputin.db"))
+	w, err := wireAccounts(t.Context(), d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin := auth.Principal{Sub: "sub-a", Roles: []string{"admin"}}.Submitter()
+	_, err = w.requests.Request(t.Context(), admin, "sid", accounts.RequestInput{Kind: accounts.KindDefineClaim,
+		Spec: []byte(`{"name":"team","kind":"text","clients":["rasputin-test-app"]}`)})
+	var dr *accounts.DefinitionRefused
+	if !errors.As(err, &dr) || dr.Code != "claim_app_unknown" {
+		t.Errorf("a claim sent to an app: %v", err)
+	}
+	// The apps read succeeds (no app), so the claims read fails at the
+	// identity service, never at the apps.
+	var re *accounts.ReadError
+	if _, err := w.claims.Read(t.Context()); !errors.As(err, &re) || re.Cause != "claims" {
+		t.Errorf("the claims read: %v", err)
+	}
+	_, err = w.acks.Confirm(t.Context(), accounts.KindDeleteGroup, []byte(`{"groupId":"g1"}`), "")
+	if !errors.Is(err, accounts.ErrIdentityUnavailable) || !errors.Is(err, idclient.ErrDisabled) {
+		t.Errorf("delete_group's members read: %v, want the identity service's answer", err)
+	}
+	var names []string
+	for _, wf := range w.definitions {
+		names = append(names, wf.Kind)
+	}
+	if len(names) != 6 {
+		t.Errorf("the definitions' workflows: %v", names)
 	}
 }
