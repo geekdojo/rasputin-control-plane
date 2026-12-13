@@ -39,8 +39,7 @@ import (
 //
 // When it deletes rows it writes one INFO record to logger with the counts
 // and the database's file name, never a login; when it deletes nothing, or
-// fails, it logs nothing (a failure is the caller's to report). A nil logger
-// skips the record: the composition root does not pass one yet.
+// fails, it logs nothing (a failure is the caller's to report).
 //
 // An error names the step that failed, never a login.
 func removeNameKeyedGrafanaUsers(ctx context.Context, logger *slog.Logger, dbPath string) (users, memberships int64, err error) {
@@ -81,11 +80,9 @@ func removeNameKeyedGrafanaUsers(ctx context.Context, logger *slog.Logger, dbPat
 	if err := tx.Commit(); err != nil {
 		return 0, 0, fmt.Errorf("%s: commit: %w", prefix, err)
 	}
-	if logger != nil {
-		logger.LogAttrs(ctx, slog.LevelInfo, "obs supervisor: removed Grafana users not keyed by an account id",
-			slog.Int64("users", users), slog.Int64("org_memberships", memberships),
-			slog.String("db", filepath.Base(dbPath)))
-	}
+	logger.LogAttrs(ctx, slog.LevelInfo, "obs supervisor: removed Grafana users not keyed by an account id",
+		slog.Int64("users", users), slog.Int64("org_memberships", memberships),
+		slog.String("db", filepath.Base(dbPath)))
 	return users, memberships, nil
 }
 

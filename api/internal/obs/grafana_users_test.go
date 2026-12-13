@@ -307,15 +307,3 @@ func TestTC1003_10_RemoveNameKeyedGrafanaUsers_FailureStopsStart(t *testing.T) {
 		}
 	})
 }
-
-// Until the composition root passes the supervisor a logger, a nil one skips
-// the deletion record and the cleanup still runs. Goes with the nil guard
-// when NewDockerComposeSupervisor starts refusing a nil Log.
-func TestRemoveNameKeyedGrafanaUsers_NilLoggerSkipsTheRecord(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "grafana.db")
-	grafanaUsersDB(t, path, []fixtureUser{{login: "alice"}, {login: usersTestSubject}})
-	users, memberships, err := removeNameKeyedGrafanaUsers(context.Background(), nil, path)
-	if err != nil || users != 1 || memberships != 1 {
-		t.Fatalf("= (%d, %d, %v), want (1, 1, nil)", users, memberships, err)
-	}
-}

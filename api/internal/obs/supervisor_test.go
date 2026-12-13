@@ -135,6 +135,15 @@ func TestNewDockerComposeSupervisor_RequiresStateDir(t *testing.T) {
 	}
 }
 
+// The supervisor's records (the Grafana user cleanup's deletion record) have
+// nowhere to go without a logger, so a nil Log is refused, not skipped.
+func TestNewDockerComposeSupervisor_RequiresLog(t *testing.T) {
+	sup, err := NewDockerComposeSupervisor(DockerComposeSupervisorConfig{StateDir: t.TempDir()})
+	if err == nil || err.Error() != "obs supervisor: Log required" {
+		t.Fatalf("= (%v, %v), want the error %q", sup, err, "obs supervisor: Log required")
+	}
+}
+
 func TestNewDockerComposeSupervisor_AppliesDefaults(t *testing.T) {
 	dir := t.TempDir()
 	sup, err := NewDockerComposeSupervisor(DockerComposeSupervisorConfig{StateDir: dir, Log: discardLog})

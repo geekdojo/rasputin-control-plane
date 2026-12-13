@@ -351,8 +351,8 @@ type DockerComposeSupervisorConfig struct {
 
 	// Log receives the supervisor's structured records: today, the one
 	// INFO record Start's Grafana user cleanup writes when it deletes rows
-	// (geekdojo/geekdojo-brain#1003). Wired at the composition root; until
-	// that wiring lands a nil Log means the record is skipped.
+	// (geekdojo/geekdojo-brain#1003). Required: the composition root wires
+	// it, and NewDockerComposeSupervisor refuses a nil Log.
 	Log *slog.Logger
 }
 
@@ -526,6 +526,9 @@ type DockerComposeSupervisor struct {
 func NewDockerComposeSupervisor(cfg DockerComposeSupervisorConfig) (*DockerComposeSupervisor, error) {
 	if cfg.StateDir == "" {
 		return nil, errors.New("obs supervisor: StateDir required")
+	}
+	if cfg.Log == nil {
+		return nil, errors.New("obs supervisor: Log required")
 	}
 	if cfg.ProjectName == "" {
 		cfg.ProjectName = defaultProjectName
