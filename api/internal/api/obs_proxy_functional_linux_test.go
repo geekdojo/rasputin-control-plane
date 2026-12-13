@@ -37,6 +37,7 @@ import (
 	"fmt"
 	stdhtml "html"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -56,6 +57,10 @@ import (
 )
 
 const proxyFuncProject = "rasputin-obs-proxyfunc"
+
+// proxyFuncSub is the shared principal's subject: an account id, as every
+// subject is, so nothing about the fixture is a sign-in name.
+const proxyFuncSub = "0b7c4f1e-2a3d-4e5f-9a8b-7c6d5e4f3a2b"
 
 func proxyFuncRequireDocker(t *testing.T) {
 	t.Helper()
@@ -123,9 +128,12 @@ func TestObsProxyGrafanaUI_OverSocket(t *testing.T) {
 	if err != nil {
 		t.Fatalf("sink: %v", err)
 	}
-	srv := &Server{obs: obs.NewStatus(sup, sink, nil)}
+	// TC-1003-12 (F-1003-03): the Server carries the logger and correlation
+	// ids a refusal would need, and the principal holds a console role, as
+	// every principal that reaches this route through the router does.
+	srv := &Server{obs: obs.NewStatus(sup, sink, nil), log: slog.New(slog.DiscardHandler), newCorrelationID: sequentialIDs()}
 	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		r = r.WithContext(auth.WithPrincipal(r.Context(), auth.Principal{Sub: "sub-alice", Name: "alice"}))
+		r = r.WithContext(auth.WithPrincipal(r.Context(), auth.Principal{Sub: proxyFuncSub, Name: "alice", Roles: []string{"admin"}}))
 		srv.handleObservabilityProxy(w, r)
 	}))
 	defer front.Close()
@@ -148,6 +156,7 @@ func TestObsProxyGrafanaUI_OverSocket(t *testing.T) {
 		// A browser on the operator's session may carry anything; the
 		// proxy must overwrite it.
 		req.Header.Set("X-Webauth-User", "admin")
+		req.Header.Set("X-Webauth-Role", "Admin")
 		resp, err := client.Do(req)
 		if err != nil {
 			t.Fatalf("GET %s: %v", path, err)
@@ -258,6 +267,39 @@ func TestObsProxyGrafanaUI_OverSocket(t *testing.T) {
 	})
 
 	var vmUID string
+	// TC-1003-12: an administrator's session reaches Grafana as the subject
+	// and as Viewer, whatever user and role the client claims.
+	t.Run("e: an administrator reaches Grafana as Viewer", func(t *testing.T) {
+		code, _, body := get(t, "/observability/api/user")
+		if code != http.StatusOK {
+			t.Fatalf("/api/user = %d %s", code, body)
+		}
+		var u struct {
+			Login          string `json:"login"`
+			IsGrafanaAdmin bool   `json:"isGrafanaAdmin"`
+		}
+		if err := json.Unmarshal([]byte(body), &u); err != nil {
+			t.Fatalf("/api/user %q: %v", body, err)
+		}
+		if u.Login != proxyFuncSub || u.IsGrafanaAdmin {
+			t.Errorf("TC-1003-12 /api/user = login %q isGrafanaAdmin %v; want %q and false", u.Login, u.IsGrafanaAdmin, proxyFuncSub)
+		}
+		code, _, body = get(t, "/observability/api/user/orgs")
+		if code != http.StatusOK {
+			t.Fatalf("/api/user/orgs = %d %s", code, body)
+		}
+		var orgs []struct {
+			OrgID int64  `json:"orgId"`
+			Role  string `json:"role"`
+		}
+		if err := json.Unmarshal([]byte(body), &orgs); err != nil {
+			t.Fatalf("/api/user/orgs %q: %v", body, err)
+		}
+		if len(orgs) != 1 || orgs[0].Role != "Viewer" {
+			t.Errorf("TC-1003-12 /api/user/orgs = %+v; want one org with role Viewer", orgs)
+		}
+	})
+
 	t.Run("b: the API calls the UI makes succeed", func(t *testing.T) {
 		code, _, body := get(t, "/observability/api/frontend/settings")
 		if code != http.StatusOK {
@@ -288,8 +330,8 @@ func TestObsProxyGrafanaUI_OverSocket(t *testing.T) {
 
 		// Identity: the proxy's header wins over the client's `admin`.
 		code, _, body = get(t, "/observability/api/user")
-		if code != http.StatusOK || !strings.Contains(body, `"login":"sub-alice"`) {
-			t.Errorf("/api/user = %d %s; want the session's subject sub-alice", code, body)
+		if code != http.StatusOK || !strings.Contains(body, `"login":"`+proxyFuncSub+`"`) {
+			t.Errorf("/api/user = %d %s; want the session's subject %s", code, body, proxyFuncSub)
 		}
 
 		code, _, body = get(t, "/observability/api/dashboards/uid/"+dashUID)

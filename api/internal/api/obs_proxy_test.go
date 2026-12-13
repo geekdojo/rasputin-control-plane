@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"encoding/json"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -55,7 +57,7 @@ func TestObsProxy_ForwardsUserHeader(t *testing.T) {
 	// Spoof a different X-Webauth-User on the way in to prove the
 	// proxy clears it.
 	req.Header.Set("X-Webauth-User", "attacker")
-	ctx := auth.WithPrincipal(req.Context(), auth.Principal{Sub: "sub-alice", Name: "alice"})
+	ctx := auth.WithPrincipal(req.Context(), auth.Principal{Sub: "sub-alice", Name: "alice", Roles: []string{"viewer"}})
 	req = req.WithContext(ctx)
 
 	w := httptest.NewRecorder()
@@ -84,7 +86,7 @@ func TestObsProxy_ServiceUnavailableWhenGrafanaOff(t *testing.T) {
 	srv := &Server{obs: obs.NewStatus(sup, sink, nil)}
 
 	req := httptest.NewRequest(http.MethodGet, "/observability/", nil)
-	ctx := auth.WithPrincipal(req.Context(), auth.Principal{Sub: "sub-alice", Name: "alice"})
+	ctx := auth.WithPrincipal(req.Context(), auth.Principal{Sub: "sub-alice", Name: "alice", Roles: []string{"viewer"}})
 	req = req.WithContext(ctx)
 	w := httptest.NewRecorder()
 	srv.handleObservabilityProxy(w, req)
@@ -141,7 +143,7 @@ func TestObsProxy_ReachesGrafanaOverUnixSocket(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodGet, "/observability/api/search", nil)
 	req.Header.Set("X-Webauth-User", "attacker")
-	req = req.WithContext(auth.WithPrincipal(req.Context(), auth.Principal{Sub: "sub-alice", Name: "alice"}))
+	req = req.WithContext(auth.WithPrincipal(req.Context(), auth.Principal{Sub: "sub-alice", Name: "alice", Roles: []string{"viewer"}}))
 	w := httptest.NewRecorder()
 	srv.handleObservabilityProxy(w, req)
 
@@ -175,7 +177,7 @@ func TestObsProxy_StripsRasputinCookies(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodGet, "/observability/api/search", nil)
 	req.Header.Set("Cookie", "rasputin-session=s3cret; grafana_session=g1; rasputin-pending=p3nding")
-	req = req.WithContext(auth.WithPrincipal(req.Context(), auth.Principal{Sub: "sub-alice", Name: "alice"}))
+	req = req.WithContext(auth.WithPrincipal(req.Context(), auth.Principal{Sub: "sub-alice", Name: "alice", Roles: []string{"viewer"}}))
 	w := httptest.NewRecorder()
 	srv.handleObservabilityProxy(w, req)
 	if w.Code != http.StatusOK {
@@ -188,5 +190,175 @@ func TestObsProxy_StripsRasputinCookies(t *testing.T) {
 	}
 	if joined != "grafana_session=g1" {
 		t.Errorf("Cookie at Grafana = %q, want grafana_session=g1", joined)
+	}
+}
+
+// proxyRelay runs the proxy handler for a request carrying ctxPrincipal (none
+// when nil) and the client headers in, in front of a stub upstream that
+// records the headers it receives and counts its hits. The Server has a
+// capturing logger and sequential correlation ids.
+func proxyRelay(t *testing.T, ctxPrincipal *auth.Principal, in http.Header) (*httptest.ResponseRecorder, http.Header, int64, *logCapture) {
+	t.Helper()
+	var hits atomic.Int64
+	var seen atomic.Value // http.Header
+	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		seen.Store(r.Header.Clone())
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(stub.Close)
+	sup := &fakeSupGrafana{healthy: true, vmURL: "http://x", grafanaURL: stub.URL}
+	sink, _ := obs.NewVMSink(obs.VMSinkConfig{Supervisor: sup})
+	logs := &logCapture{}
+	srv := &Server{obs: obs.NewStatus(sup, sink, nil), log: slog.New(logs), newCorrelationID: sequentialIDs()}
+
+	req := httptest.NewRequest(http.MethodGet, "/observability/api/user", nil)
+	req.Pattern = "/observability/"
+	for k, vs := range in {
+		for _, v := range vs {
+			req.Header.Add(k, v)
+		}
+	}
+	if ctxPrincipal != nil {
+		req = req.WithContext(auth.WithPrincipal(req.Context(), *ctxPrincipal))
+	}
+	w := httptest.NewRecorder()
+	srv.handleObservabilityProxy(w, req)
+	got, _ := seen.Load().(http.Header)
+	return w, got, hits.Load(), logs
+}
+
+// webauthHeaders returns every header in h whose name starts with
+// X-Webauth-, compared case-insensitively, keyed by its lower-cased name.
+func webauthHeaders(h http.Header) map[string][]string {
+	out := map[string][]string{}
+	for k, v := range h {
+		if lk := strings.ToLower(k); strings.HasPrefix(lk, "x-webauth-") {
+			out[lk] = append(out[lk], v...)
+		}
+	}
+	return out
+}
+
+const proxyTestSub = "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b"
+
+// spoofedWebauth is what a hostile client sends: another user, the Admin
+// role, an email and a name, one of them in upper case.
+func spoofedWebauth() http.Header {
+	h := http.Header{}
+	h["X-Webauth-User"] = []string{"attacker"}
+	h["X-Webauth-Role"] = []string{"Admin"}
+	h["X-WEBAUTH-EMAIL"] = []string{"a@b"}
+	h["X-Webauth-Name"] = []string{"alice"}
+	return h
+}
+
+// TC-1003-01: every client X-Webauth-* header is stripped, and Grafana
+// receives exactly two: the subject and the mapped role.
+// TC-1003-04: no name or email reaches Grafana, under any header.
+func TestTC1003_01_04_ObsProxy_SendsOnlySubjectAndRole(t *testing.T) {
+	p := auth.Principal{Sub: proxyTestSub, Name: "alice-distinct-name", Roles: []string{"viewer"}}
+	w, got, hits, _ := proxyRelay(t, &p, spoofedWebauth())
+	if w.Code != http.StatusOK || hits != 1 {
+		t.Fatalf("want 200 and one upstream hit, got %d and %d (body=%s)", w.Code, hits, w.Body.String())
+	}
+	wa := webauthHeaders(got)
+	if len(wa) != 2 {
+		t.Fatalf("TC-1003-01 upstream X-Webauth-* headers = %v, want exactly User and Role", wa)
+	}
+	if v := wa["x-webauth-user"]; len(v) != 1 || v[0] != proxyTestSub {
+		t.Errorf("TC-1003-01 X-Webauth-User = %q, want [%q]", v, proxyTestSub)
+	}
+	if v := wa["x-webauth-role"]; len(v) != 1 || v[0] != "Viewer" {
+		t.Errorf("TC-1003-01 X-Webauth-Role = %q, want [\"Viewer\"]", v)
+	}
+	for k, vs := range got {
+		lk := strings.ToLower(k)
+		if strings.HasPrefix(lk, "x-webauth-") {
+			rest := strings.TrimPrefix(lk, "x-webauth-")
+			if strings.Contains(rest, "name") || strings.Contains(rest, "email") {
+				t.Errorf("TC-1003-04 Grafana received header %q", k)
+			}
+		}
+		for _, v := range vs {
+			if strings.Contains(v, "alice-distinct-name") {
+				t.Errorf("TC-1003-04 header %q carries the person's name: %q", k, v)
+			}
+		}
+	}
+}
+
+// TC-1003-02: the proxy sends X-Webauth-Role: Viewer for every console role.
+func TestTC1003_02_ObsProxy_EveryConsoleRoleIsViewer(t *testing.T) {
+	for _, role := range []string{"admin", "operator", "viewer"} {
+		p := auth.Principal{Sub: proxyTestSub, Name: "alice", Roles: []string{role}}
+		w, got, _, _ := proxyRelay(t, &p, spoofedWebauth())
+		if w.Code != http.StatusOK {
+			t.Fatalf("TC-1003-02 %s: want 200, got %d", role, w.Code)
+		}
+		if v := webauthHeaders(got)["x-webauth-role"]; len(v) != 1 || v[0] != "Viewer" {
+			t.Errorf("TC-1003-02 %s: X-Webauth-Role = %q, want [\"Viewer\"]", role, v)
+		}
+	}
+}
+
+// TC-1003-06: no principal, an empty subject, or no console role is refused
+// 403 route_not_permitted with one WARN refusal record, and never reaches
+// Grafana (ERR-CLOSED: no shared fallback identity).
+func TestTC1003_06_ObsProxy_RefusesWithoutPrincipalOrRole(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		p      *auth.Principal
+		msg    string
+		reason string
+	}{
+		{"no principal", nil, codeRouteNotPermittedMsg, "no_principal"},
+		{"empty subject", &auth.Principal{Sub: "", Name: "alice-distinct-name", Roles: []string{"admin"}}, codeRouteNotPermittedMsg, "no_principal"},
+		{"no role", &auth.Principal{Sub: proxyTestSub, Name: "alice-distinct-name", Roles: nil}, codeNoRoleMsg, "no_role"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w, _, hits, logs := proxyRelay(t, c.p, spoofedWebauth())
+			if w.Code != http.StatusForbidden {
+				t.Fatalf("status = %d, want 403 (body=%s)", w.Code, w.Body.String())
+			}
+			var body codedError
+			if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+				t.Fatalf("body %q: %v", w.Body.String(), err)
+			}
+			if body.Code != codeRouteNotPermitted || body.Error != c.msg || body.CorrelationID != "cid-1" {
+				t.Errorf("body = %+v, want code %q, error %q, correlationId cid-1", body, codeRouteNotPermitted, c.msg)
+			}
+			if hits != 0 {
+				t.Errorf("upstream hits = %d, want 0", hits)
+			}
+			logs.mu.Lock()
+			recs := append([]slog.Record(nil), logs.recs...)
+			logs.mu.Unlock()
+			if len(recs) != 1 || recs[0].Level != slog.LevelWarn {
+				t.Fatalf("records = %d (%v), want exactly one WARN", len(recs), recs)
+			}
+			want := map[string]string{
+				"correlation_id": "cid-1",
+				"route":          "/observability/",
+				"code":           codeRouteNotPermitted,
+				"reason":         c.reason,
+			}
+			for k, v := range want {
+				if got, ok := recAttr(recs[0], k); !ok || got != v {
+					t.Errorf("record %s = %q (present %v), want %q", k, got, ok, v)
+				}
+			}
+			var all strings.Builder
+			all.WriteString(recs[0].Message)
+			recs[0].Attrs(func(a slog.Attr) bool {
+				all.WriteString(" " + a.Key + "=" + a.Value.String())
+				return true
+			})
+			for _, leak := range []string{proxyTestSub, "alice-distinct-name"} {
+				if strings.Contains(all.String(), leak) {
+					t.Errorf("refusal record carries %q: %s", leak, all.String())
+				}
+			}
+		})
 	}
 }

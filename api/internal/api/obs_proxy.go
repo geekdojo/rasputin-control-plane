@@ -2,12 +2,14 @@ package api
 
 import (
 	"log"
+	"log/slog"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
 	"strings"
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/auth"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/authz"
 )
 
 // handleObservabilityProxy is the api's reverse proxy in front of
@@ -19,16 +21,20 @@ import (
 //
 //  1. The session gate (Server.gate, classed view) already validated the
 //     cookie before this handler runs.
-//  2. We pull the authenticated user out of the request context and
-//     forward it as X-Webauth-User — Grafana's auth.proxy.enabled = true
-//     mode treats that header as a trusted identity assertion and
-//     auto-creates the Grafana user on first sight.
-//  3. The Director clears any client-supplied X-Webauth-* headers so a
-//     malicious user can't pass themselves off as someone else by
-//     poking at the cookie-protected endpoint.
+//  2. We read the authenticated principal from the request context. With no
+//     principal, an empty subject or no console role the request is refused
+//     403 route_not_permitted and never reaches Grafana: there is no shared
+//     fallback identity (ERR-CLOSED).
+//  3. The Director deletes every client-supplied X-Webauth-* header, then
+//     sets exactly two: X-Webauth-User, the account's opaque subject, and
+//     X-Webauth-Role, the Grafana organisation role authz.GrafanaOrgRole
+//     maps the console roles to (geekdojo/geekdojo-brain#1003). Grafana's
+//     auth proxy treats them as a trusted identity assertion, creates the
+//     user on first sight and syncs its organisation role from the header.
+//     No name or email is sent.
 //  4. The Director also removes the api's own cookies (the session and
 //     the pending ceremony, auth.StripCookies). Grafana authenticates by
-//     the header above and never needs them; Grafana's own cookies pass.
+//     the headers above and never needs them; Grafana's own cookies pass.
 //
 // Grafana's grafana.ini is rendered with `serve_from_sub_path = true`
 // and `root_url = .../observability/`, so it generates links that work
@@ -38,6 +44,21 @@ import (
 // 502'ing on an unreachable upstream — keeps the operator-visible
 // error specific.
 func (s *Server) handleObservabilityProxy(w http.ResponseWriter, r *http.Request) {
+	// Grafana's auth proxy is told who the person is by their subject, the
+	// account's stable id, never their sign-in name (geekdojo/geekdojo-brain#989),
+	// and what they may do by the role authz maps their console roles to.
+	p, ok := auth.PrincipalFrom(r.Context())
+	if !ok || p.Sub == "" {
+		s.writeCodedError(w, r, http.StatusForbidden, codeRouteNotPermitted, codeRouteNotPermittedMsg,
+			slog.String("reason", "no_principal"))
+		return
+	}
+	role, ok := authz.GrafanaOrgRole(p.Roles)
+	if !ok {
+		s.writeCodedError(w, r, http.StatusForbidden, codeRouteNotPermitted, codeNoRoleMsg,
+			slog.String("reason", "no_role"))
+		return
+	}
 	// Gate on the operator's stored opt-in, not on an empty VMBaseURL —
 	// that older check only worked because a disabled stack meant a nil
 	// supervisor. The supervisor is always constructed since Slice 1.6.
@@ -52,12 +73,6 @@ func (s *Server) handleObservabilityProxy(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusInternalServerError, "observability proxy: misconfigured")
 		return
 	}
-	// Grafana's auth proxy is told who the person is by their subject, the
-	// account's stable id, never their sign-in name (geekdojo/geekdojo-brain#989).
-	username := "rasputin-operator"
-	if p, ok := auth.PrincipalFrom(r.Context()); ok && p.Sub != "" {
-		username = p.Sub
-	}
 	proxy := httputil.NewSingleHostReverseProxy(target)
 	// On Linux Grafana has no TCP listener: it serves on a unix socket and
 	// `target` carries a placeholder host (geekdojo-brain#453). The
@@ -70,13 +85,14 @@ func (s *Server) handleObservabilityProxy(w http.ResponseWriter, r *http.Request
 	proxy.Director = func(req *http.Request) {
 		originalDirector(req)
 		// Strip every X-Webauth-* a client might have set so they
-		// can't claim a different identity than the session cookie's.
+		// can't claim a different identity or role than the session's.
 		for k := range req.Header {
 			if strings.HasPrefix(strings.ToLower(k), "x-webauth-") {
 				req.Header.Del(k)
 			}
 		}
-		req.Header.Set("X-Webauth-User", username)
+		req.Header.Set("X-Webauth-User", p.Sub)
+		req.Header.Set("X-Webauth-Role", role)
 		auth.StripCookies(req.Header)
 		// Grafana behind serve_from_sub_path expects the original
 		// path. httputil leaves r.URL.Path untouched after Director,
