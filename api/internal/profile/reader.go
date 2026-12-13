@@ -7,9 +7,12 @@ package profile
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/accounts"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/auth"
@@ -177,6 +180,10 @@ func (r *Reader) Credentials(ctx context.Context, p auth.Principal) ([]Credentia
 		return nil, &ReadError{Cause: "credentials", Err: err}
 	}
 	out := make([]Credential, 0, len(creds))
+	// raw is each listed credential's raw WebAuthn id, by its place in out;
+	// "" for a credential that is not a passkey or security key, or whose
+	// data does not parse.
+	raw := make([]string, 0, len(creds))
 	webauthn := false
 	for _, c := range creds {
 		kind, ok := kindOf[c.Type]
@@ -191,19 +198,54 @@ func (r *Reader) Credentials(ctx context.Context, p auth.Principal) ([]Credentia
 		}
 		code, sentence := accounts.RemoveRefusal(c.Type, creds, person.RequireMFA)
 		v.Removable, v.RemoveRefusal = code == "", sentence
-		webauthn = webauthn || kind == KindPasskey || kind == KindSecurityKey
+		id := ""
+		if kind == KindPasskey || kind == KindSecurityKey {
+			webauthn = true
+			id = storedWebAuthnID(c.CredentialData)
+		}
 		out = append(out, v)
+		raw = append(raw, id)
 	}
 	if webauthn {
-		r.history(ctx, p.Sub, out)
+		r.history(ctx, p.Sub, out, raw)
 	}
 	return out, nil
 }
 
+// storedWebAuthnID is the raw WebAuthn credential id a passkey's or security
+// key's credentialData holds in credentialId, standard base64
+// (WebAuthnCredentialProvider.java:131), as a string of its bytes; "" when
+// the data does not parse. The id is matched, never logged or sent.
+func storedWebAuthnID(data string) string {
+	var d struct {
+		CredentialID string `json:"credentialId"`
+	}
+	if json.Unmarshal([]byte(data), &d) != nil {
+		return ""
+	}
+	b, err := base64.StdEncoding.DecodeString(d.CredentialID)
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
+// eventWebAuthnID is an event's public_key_credential_id, base64url with or
+// without its padding, as a string of its bytes; "" when it does not decode.
+func eventWebAuthnID(id string) string {
+	b, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(id, "="))
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
 // history sets each passkey's and security key's Where, from the newest
-// registration event naming it, and every credential's UsedAt, from the
-// newest sign-in naming it.
-func (r *Reader) history(ctx context.Context, sub string, out []Credential) {
+// registration event whose WebAuthn id is the credential's, and its UsedAt,
+// from the newest successful sign-in whose WebAuthn id is the credential's.
+// raw is each credential's raw WebAuthn id, by its place in out. A passkey
+// or security key no event matches is unknown and never used.
+func (r *Reader) history(ctx context.Context, sub string, out []Credential, raw []string) {
 	evs, err := r.d.History.ForUser(ctx, sub, []string{eventLogin, eventUpdateCredential}, historyMax)
 	if err != nil {
 		// The error names the account in its path, so only its kind is
@@ -215,28 +257,33 @@ func (r *Reader) history(ctx context.Context, sub string, out []Credential) {
 	registered := map[string]events.UserEvent{}
 	used := map[string]int64{}
 	for _, e := range evs {
-		if e.CredentialID == "" || e.Error != "" {
+		id := eventWebAuthnID(e.PublicKeyCredentialID)
+		if id == "" || e.Error != "" {
 			continue
 		}
 		ms := e.Time.UnixMilli()
 		switch e.Type {
 		case eventUpdateCredential:
-			if prev, ok := registered[e.CredentialID]; !ok || e.Time.After(prev.Time) {
-				registered[e.CredentialID] = e
+			if prev, ok := registered[id]; !ok || e.Time.After(prev.Time) {
+				registered[id] = e
 			}
 		case eventLogin:
-			used[e.CredentialID] = max(used[e.CredentialID], ms)
+			used[id] = max(used[id], ms)
 		}
 	}
 	for i := range out {
 		c := &out[i]
-		if c.Kind == KindPasskey || c.Kind == KindSecurityKey {
-			c.Where = WhereUnknown
-			if e, ok := registered[c.ID]; ok {
-				c.Where = r.where(e.ClientID)
-			}
+		if c.Kind != KindPasskey && c.Kind != KindSecurityKey {
+			continue
 		}
-		if ms, ok := used[c.ID]; ok {
+		c.Where = WhereUnknown
+		if raw[i] == "" {
+			continue
+		}
+		if e, ok := registered[raw[i]]; ok {
+			c.Where = r.where(e.ClientID)
+		}
+		if ms, ok := used[raw[i]]; ok {
 			c.UsedAt = &ms
 		}
 	}

@@ -80,8 +80,10 @@ func (h meHistory) ForUser(_ context.Context, sub string, _ []string, _ int) ([]
 	if h.err != nil {
 		return nil, h.err
 	}
-	return []events.UserEvent{{Type: "UPDATE_CREDENTIAL", ClientID: flows.ConsoleClient, UserID: sub, CredentialID: "a-pk", Time: time.UnixMilli(10)},
-		{Type: "LOGIN", ClientID: flows.ConsoleClient, UserID: sub, CredentialID: "a-pk", Time: time.UnixMilli(20)}}, nil
+	// "-_8B" is a-pk's raw WebAuthn id, base64url; its credentialData holds
+	// it as "+/8B".
+	return []events.UserEvent{{Type: "UPDATE_CREDENTIAL", ClientID: flows.ConsoleClient, UserID: sub, PublicKeyCredentialID: "-_8B", Time: time.UnixMilli(10)},
+		{Type: "LOGIN", ClientID: flows.ConsoleClient, UserID: sub, PublicKeyCredentialID: "-_8B", Time: time.UnixMilli(20)}}, nil
 }
 
 // specRunner records each submission: its kind, its submitter and its spec.
@@ -158,7 +160,8 @@ func profileRoute(t *testing.T, history meHistory) *meRig {
 			meBob:   {Username: "bob-name-8e1f", DisplayName: "Bob B", Email: "bob-8e1f@example.invalid", RequireMFA: true},
 		},
 		creds: map[string][]accounts.Credential{
-			meAlice: {meCred("a-pw", "password"), meCred("a-otp", "otp"), meCred("a-pk", "webauthn-passwordless"),
+			meAlice: {meCred("a-pw", "password"), meCred("a-otp", "otp"), {ID: "a-pk", Type: "webauthn-passwordless", UserLabel: "label-a-pk", CreatedDate: 5,
+				CredentialData: `{"credentialId":"+/8B"}`},
 				{ID: "a-codes", Type: "recovery-authn-codes", CredentialData: `{"remaining":4,"total":12}`}},
 			meBob: {meCred("b-otp", "otp")},
 		},
@@ -291,7 +294,8 @@ func probeProfileCredentialsIDOR(t *testing.T) {
 	if _, ok := got[0]["where"]; ok {
 		t.Errorf("the password has a where: %v", got[0])
 	}
-	if strings.Contains(w.Body.String(), "credentialData") || strings.Contains(w.Body.String(), "b-otp") {
+	if strings.Contains(w.Body.String(), "credentialData") || strings.Contains(w.Body.String(), "+/8B") ||
+		strings.Contains(w.Body.String(), "-_8B") || strings.Contains(w.Body.String(), "b-otp") {
 		t.Errorf("the body holds credential data or Bob's: %s", w.Body.String())
 	}
 }

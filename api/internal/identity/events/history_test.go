@@ -30,17 +30,20 @@ func (a *pathAdmin) Admin(_ context.Context, method, path string, _, out any) (i
 
 // historyFixture is two stored user events as Keycloak 26.8.2's events
 // endpoint returns them, newest first: a passkey sign-in and the
-// registration that stored it, each naming the credential.
+// registration that stored it, each naming the raw WebAuthn credential id
+// in public_key_credential_id (base64url) and carrying no credential_id
+// (WebAuthnAuthenticator.java:280-281, WebAuthnRegister.java:347-350).
 const historyFixture = `[
  {"id":"e2","time":2000,"type":"LOGIN","clientId":"rasputin-console","userId":"u/1",
-  "details":{"credential_type":"webauthn-passwordless","credential_id":"cred-A"}},
+  "details":{"credential_type":"webauthn-passwordless","public_key_credential_id":"-_8A"}},
  {"id":"e1","time":1000,"type":"UPDATE_CREDENTIAL","clientId":"rasputin-account","userId":"u/1",
-  "details":{"credential_type":"webauthn-passwordless","credential_id":"cred-A"}}]`
+  "details":{"credential_type":"webauthn-passwordless","public_key_credential_id":"-_8A"}}]`
 
 // TC-319-21: ForUser(sub, [LOGIN, UPDATE_CREDENTIAL], 100) asks for exactly
 // the person's events of those types, the sub escaped, and parses each
-// event's credential_id into CredentialID; a read error is returned and
-// never names the sub; bad arguments read nothing.
+// event's public_key_credential_id into PublicKeyCredentialID, as sent; a
+// read error is returned and never names the sub; bad arguments read
+// nothing.
 func TestHistory_TC319_21_ForUser(t *testing.T) {
 	a := &pathAdmin{body: historyFixture}
 	h, err := NewHistory(a, "rasputin")
@@ -55,8 +58,8 @@ func TestHistory_TC319_21_ForUser(t *testing.T) {
 	if len(a.paths) != 1 || a.paths[0] != want {
 		t.Fatalf("paths %v, want [%s]", a.paths, want)
 	}
-	if len(evs) != 2 || evs[0].Type != "LOGIN" || evs[0].CredentialID != "cred-A" || evs[1].Type != "UPDATE_CREDENTIAL" ||
-		evs[1].CredentialID != "cred-A" || evs[1].ClientID != "rasputin-account" || !evs[0].Time.Equal(time.UnixMilli(2000)) {
+	if len(evs) != 2 || evs[0].Type != "LOGIN" || evs[0].PublicKeyCredentialID != "-_8A" || evs[1].Type != "UPDATE_CREDENTIAL" ||
+		evs[1].PublicKeyCredentialID != "-_8A" || evs[1].ClientID != "rasputin-account" || !evs[0].Time.Equal(time.UnixMilli(2000)) {
 		t.Errorf("events %+v", evs)
 	}
 
@@ -99,8 +102,9 @@ func (s *eventSink) UserEvent(_ context.Context, e UserEvent) {
 	s.got = append(s.got, e)
 }
 
-// TC-319-21: the drain's UserEvent carries the credential_id detail too.
-func TestDrainer_TC319_21_CredentialID(t *testing.T) {
+// TC-319-21: the drain's UserEvent carries the public_key_credential_id
+// detail too; an event with only a credential_id detail carries none.
+func TestDrainer_TC319_21_PublicKeyCredentialID(t *testing.T) {
 	r := newRig(t)
 	sink := &eventSink{}
 	d, err := New(Deps{Admin: r.admin, Marks: r.marks, Signal: NewSignal(r.clock.now), Realm: "rasputin",
@@ -109,10 +113,13 @@ func TestDrainer_TC319_21_CredentialID(t *testing.T) {
 		t.Fatal(err)
 	}
 	reg := userRep{ID: "r1", Time: 1000, Type: "UPDATE_CREDENTIAL", ClientID: "rasputin-console", UserID: "u1",
-		Details: map[string]string{"credential_type": "webauthn", "credential_id": "cred-B"}}
-	r.admin.add(reg, ev("plain", 2000))
+		Details: map[string]string{"credential_type": "webauthn", "public_key_credential_id": "AQID"}}
+	other := userRep{ID: "r2", Time: 1500, Type: "UPDATE_CREDENTIAL", ClientID: "rasputin-console", UserID: "u1",
+		Details: map[string]string{"credential_id": "record-id"}}
+	r.admin.add(reg, other, ev("plain", 2000))
 	d.pass(t.Context())
-	if len(sink.got) != 2 || sink.got[0].CredentialID != "cred-B" || sink.got[0].CredentialType != "webauthn" || sink.got[1].CredentialID != "" {
+	if len(sink.got) != 3 || sink.got[0].PublicKeyCredentialID != "AQID" || sink.got[0].CredentialType != "webauthn" ||
+		sink.got[1].PublicKeyCredentialID != "" || sink.got[2].PublicKeyCredentialID != "" {
 		t.Errorf("delivered %+v", sink.got)
 	}
 }

@@ -23,10 +23,11 @@ import (
 // (Keycloak's Details.CREDENTIAL_TYPE).
 const detailCredentialType = "credential_type"
 
-// detailCredentialID is the event detail naming the credential a WebAuthn
-// registration stored or a passkey sign-in used (register row
-// K-EVENTS-CREDENTIAL-ID, geekdojo/geekdojo-brain#319).
-const detailCredentialID = "credential_id"
+// detailPublicKeyCredentialID is the event detail holding the raw WebAuthn
+// credential id, base64url, that a WebAuthn registration stored or a passkey
+// sign-in used (Keycloak's WebAuthnConstants.PUBLIC_KEY_CREDENTIAL_ID;
+// register row K-EVENTS-CREDENTIAL-ID, geekdojo/geekdojo-brain#319).
+const detailPublicKeyCredentialID = "public_key_credential_id"
 
 // pageSize is how many events one Admin API call asks for.
 const pageSize = 100
@@ -180,7 +181,7 @@ func (e userRep) event() UserEvent {
 	}
 	return UserEvent{ID: e.key(), Time: time.UnixMilli(e.Time), Type: e.Type, ClientID: e.ClientID,
 		UserID: e.UserID, Error: e.Error, IP: ip, CredentialType: e.Details[detailCredentialType],
-		CredentialID: e.Details[detailCredentialID]}
+		PublicKeyCredentialID: e.Details[detailPublicKeyCredentialID]}
 }
 
 // adminRep is Keycloak's AdminEventRepresentation, the fields the drain

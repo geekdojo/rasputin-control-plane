@@ -106,50 +106,87 @@ func TestReader_NewAndAccount(t *testing.T) {
 	}
 }
 
+// webauthnCred is a passkey or security key whose credentialData holds
+// credentialId, the raw WebAuthn id in standard base64, as the identity
+// service stores it (WebAuthnCredentialProvider.java:131).
+func webauthnCred(id, typ, stdID string) accounts.Credential {
+	c := cred(id, typ)
+	c.CredentialData = `{"credentialId":"` + stdID + `","counter":0}`
+	return c
+}
+
 // TC-319-03: a passkey's where is the door of the client its newest
-// registration event names: home, app, unknown for a client no door serves,
-// unknown with no event; the password, authenticator app and codes carry
-// none.
+// UPDATE_CREDENTIAL event names, matched by the raw WebAuthn id: the
+// event's public_key_credential_id (base64url, padded or not) decoded
+// against credentialData's credentialId (standard base64) decoded. Home,
+// app, unknown for a client no door serves, unknown with no event, and
+// unknown when the data does not parse; the password, authenticator app
+// and codes carry none.
 func TestReader_TC319_03_Where(t *testing.T) {
 	u := &fakeUsers{people: map[string]accounts.Person{"A": {}}, creds: map[string][]accounts.Credential{"A": {
-		cred("pw", "password"), cred("home", "webauthn-passwordless"), cred("app", "webauthn-passwordless"),
-		cred("other", "webauthn"), cred("none", "webauthn-passwordless"), cred("otp", "otp"), cred("codes", "recovery-authn-codes"),
+		cred("pw", "password"),
+		// fb ff 01: "+/8B" stored, "-_8B" in the event (base64 against
+		// base64url).
+		webauthnCred("home", "webauthn-passwordless", "+/8B"),
+		// fa ef be 02: "+u++Ag==" stored; the events carry "-u--Ag" with no
+		// padding and "-u--Ag==" with it.
+		webauthnCred("app", "webauthn-passwordless", "+u++Ag=="),
+		webauthnCred("other", "webauthn", "//4="),
+		webauthnCred("none", "webauthn-passwordless", "D7/wECA="),
+		{ID: "bad", Type: "webauthn-passwordless", CredentialData: "not json"},
+		cred("otp", "otp"), cred("codes", "recovery-authn-codes"),
 	}}}
 	at := func(ms int64) time.Time { return time.UnixMilli(ms) }
 	h := &fakeHistory{evs: []events.UserEvent{
-		{Type: "UPDATE_CREDENTIAL", ClientID: flows.ConsoleClient, CredentialID: "home", Time: at(10)},
+		{Type: "UPDATE_CREDENTIAL", ClientID: flows.ConsoleClient, PublicKeyCredentialID: "-_8B", Time: at(10)},
 		// The newest registration of "app" names the app door; an older one
 		// named home.
-		{Type: "UPDATE_CREDENTIAL", ClientID: "rasputin-account", CredentialID: "app", Time: at(30)},
-		{Type: "UPDATE_CREDENTIAL", ClientID: flows.ConsoleClient, CredentialID: "app", Time: at(20)},
-		{Type: "UPDATE_CREDENTIAL", ClientID: "immich", CredentialID: "other", Time: at(10)},
-		{Type: "UPDATE_CREDENTIAL", ClientID: flows.ConsoleClient, CredentialID: "otp", Time: at(10)},
+		{Type: "UPDATE_CREDENTIAL", ClientID: "rasputin-account", PublicKeyCredentialID: "-u--Ag", Time: at(30)},
+		{Type: "UPDATE_CREDENTIAL", ClientID: flows.ConsoleClient, PublicKeyCredentialID: "-u--Ag==", Time: at(20)},
+		{Type: "UPDATE_CREDENTIAL", ClientID: "immich", PublicKeyCredentialID: "__4", Time: at(10)},
+		// The record id is never the match: an event naming "none" by it
+		// leaves "none" unknown.
+		{Type: "UPDATE_CREDENTIAL", ClientID: flows.ConsoleClient, PublicKeyCredentialID: "none", Time: at(10)},
+		{Type: "UPDATE_CREDENTIAL", ClientID: flows.ConsoleClient, Time: at(10)},
 	}}
-	r, _ := newReader(t, u, h)
+	r, rec := newReader(t, u, h)
 	cs, err := r.Credentials(t.Context(), alice)
 	if err != nil {
 		t.Fatal(err)
 	}
 	got := byID(cs)
 	for id, want := range map[string]string{"home": WhereHome, "app": WhereApp, "other": WhereUnknown, "none": WhereUnknown,
-		"pw": "", "otp": "", "codes": ""} {
+		"bad": WhereUnknown, "pw": "", "otp": "", "codes": ""} {
 		if got[id].Where != want {
 			t.Errorf("%s: where %q, want %q", id, got[id].Where, want)
 		}
 	}
+	if n := len(rec.Records()); n != 0 {
+		t.Errorf("%d log records, want none: no match and data that does not parse are not errors", n)
+	}
+	body, _ := json.Marshal(cs)
+	for _, s := range []string{"credentialData", "credentialId", "+/8B", "-_8B", "+u++Ag", "-u--Ag"} {
+		if strings.Contains(string(body), s) {
+			t.Errorf("the list holds %q: %s", s, body)
+		}
+	}
 }
 
-// TC-319-04: "used" is the newest LOGIN naming the credential; a credential
-// no sign-in names has no usedAt, and a failed sign-in never counts.
+// TC-319-04: "used" is the newest successful LOGIN whose WebAuthn id is the
+// credential's, padded or not and base64url against the stored standard
+// base64; a credential no sign-in matches has no usedAt, a failed sign-in
+// never counts, and a passkey whose data does not parse is never used.
 func TestReader_TC319_04_UsedAt(t *testing.T) {
 	u := &fakeUsers{people: map[string]accounts.Person{"A": {}}, creds: map[string][]accounts.Credential{"A": {
-		cred("pk", "webauthn-passwordless"), cred("idle", "webauthn"),
+		webauthnCred("pk", "webauthn-passwordless", "+u++Ag=="), webauthnCred("idle", "webauthn", "+/8B"),
+		{ID: "bad", Type: "webauthn-passwordless", CredentialData: `{"credentialId":"%%%"}`},
 	}}}
 	h := &fakeHistory{evs: []events.UserEvent{
-		{Type: "LOGIN", CredentialID: "pk", Time: time.UnixMilli(1000)},
-		{Type: "LOGIN", CredentialID: "pk", Time: time.UnixMilli(5000)},
-		{Type: "LOGIN"},
-		{Type: "LOGIN", CredentialID: "idle", Error: "invalid_user_credentials", Time: time.UnixMilli(9000)},
+		{Type: "LOGIN", PublicKeyCredentialID: "-u--Ag==", Time: time.UnixMilli(1000)},
+		{Type: "LOGIN", PublicKeyCredentialID: "-u--Ag", Time: time.UnixMilli(5000)},
+		{Type: "LOGIN", Time: time.UnixMilli(7000)},
+		{Type: "LOGIN", PublicKeyCredentialID: "-_8B", Error: "invalid_user_credentials", Time: time.UnixMilli(9000)},
+		{Type: "LOGIN", PublicKeyCredentialID: "%%%", Time: time.UnixMilli(9500)},
 	}}
 	r, _ := newReader(t, u, h)
 	cs, _ := r.Credentials(t.Context(), alice)
@@ -159,6 +196,9 @@ func TestReader_TC319_04_UsedAt(t *testing.T) {
 	}
 	if got["idle"].UsedAt != nil {
 		t.Errorf("idle usedAt %v, want none", *got["idle"].UsedAt)
+	}
+	if got["bad"].UsedAt != nil || got["bad"].Where != WhereUnknown {
+		t.Errorf("bad: where %q, usedAt %v; want unknown and none", got["bad"].Where, got["bad"].UsedAt)
 	}
 }
 
