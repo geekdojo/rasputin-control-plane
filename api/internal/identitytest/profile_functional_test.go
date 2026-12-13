@@ -110,10 +110,28 @@ type profilePasskey struct {
 	id   string
 	name string
 	pw   secret.Value
-	// tab and auth are the browser and the authenticator that hold the
-	// passkey TC-319-22 registered; TC-319-23 signs in with it there.
+	// tab and auth are the browser and the authenticator TC-319-22
+	// registers the passkey in; TC-319-23 signs in with it there. The tab
+	// is the caller's test's, so it outlives each case; each case makes
+	// itself the tab's test on entry.
 	tab  *tab
 	auth webauthn.AuthenticatorID
+	// registered is set once TC-319-22's passkey is on the authenticator.
+	registered bool
+}
+
+// profilePasskey opens TC-319-22's and TC-319-23's one tab, with a
+// platform virtual authenticator and no cookie, for the life of t.
+func (r *methodsRig) profilePasskey(t *testing.T) *profilePasskey {
+	t.Helper()
+	tb := newTab(t, r.browser, "https://"+ConsoleHost)
+	tb.beforeSubmit = r.settle
+	ctx, cancel := context.WithTimeout(tb.ctx, stepTimeout)
+	defer cancel()
+	if _, err := chromedp.Call(ctx, webauthn.Enable, webauthn.EnableParams{EnableUI: new(false)}); err != nil {
+		t.Fatal(err)
+	}
+	return &profilePasskey{r: r, tab: tb, auth: addAuthenticator(t, tb, webauthn.AuthenticatorTransportInternal)}
 }
 
 // TC-319-22 (AC1; K-EVENTS-CREDENTIAL-ID): a password-only account, in a
@@ -130,7 +148,9 @@ func (c *profilePasskey) tc22(t *testing.T) {
 	before := r.peopleCount(t)
 	c.id, c.pw = r.user(t, c.name)
 	l := r.mustPrepare(t, c.id, c.name, auth.MethodPasskey)
-	tb, a := r.tabWithAuth(t, l, webauthn.AuthenticatorTransportInternal)
+	tb, a := c.tab, c.auth
+	tb.t = t
+	setLaunchCookies(t, tb, l)
 	if page, search := r.registerInTab(t, tb, l, c.name, c.pw, "rasputin-passkey-this-device"); page != consoleLoginPage || search != "" {
 		t.Fatalf("the return landed on %q %q, want the launcher with no sentence", page, search)
 	}
@@ -140,7 +160,7 @@ func (c *profilePasskey) tc22(t *testing.T) {
 	if held := credentials(t, tb, a); len(held) != 1 {
 		t.Fatalf("the authenticator holds %d credentials, want 1", len(held))
 	}
-	c.tab, c.auth = tb, a
+	c.registered = true
 	r.settle(t)
 	rd := r.profileReader(t)
 	p := auth.Principal{Sub: c.id, Name: c.name}
@@ -178,11 +198,12 @@ func (c *profilePasskey) tc22(t *testing.T) {
 // signs in and the old one is refused.
 func (c *profilePasskey) tc23(t *testing.T) {
 	r := c.r
-	if c.tab == nil {
+	if !c.registered {
 		t.Fatal("TC-319-22 registered no passkey")
 	}
 	l := r.mustPrepare(t, c.id, c.name, auth.MethodPassword)
 	tb, a := c.tab, c.auth
+	tb.t = t
 	setLaunchCookies(t, tb, l)
 	if id := openForPasskey(t, tb, a, l.next); id != "login-login" {
 		t.Fatalf("the change's fresh sign-in opened %q", id)

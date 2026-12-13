@@ -154,14 +154,6 @@ func landed(t *testing.T, g *goClient, a doorAnswer, key string) {
 // virtual authenticator of transport.
 func (r *methodsRig) tabWith(t *testing.T, l launch, transport webauthn.AuthenticatorTransport) *tab {
 	t.Helper()
-	tb, _ := r.tabWithAuth(t, l, transport)
-	return tb
-}
-
-// tabWithAuth is tabWith, also returning the virtual authenticator, for a
-// later passkey sign-in in the same tab (geekdojo/geekdojo-brain#319).
-func (r *methodsRig) tabWithAuth(t *testing.T, l launch, transport webauthn.AuthenticatorTransport) (*tab, webauthn.AuthenticatorID) {
-	t.Helper()
 	tb := newTab(t, r.browser, "https://"+ConsoleHost)
 	tb.beforeSubmit = r.settle
 	setLaunchCookies(t, tb, l)
@@ -170,7 +162,8 @@ func (r *methodsRig) tabWithAuth(t *testing.T, l launch, transport webauthn.Auth
 	if _, err := chromedp.Call(ctx, webauthn.Enable, webauthn.EnableParams{EnableUI: new(false)}); err != nil {
 		t.Fatal(err)
 	}
-	return tb, addAuthenticator(t, tb, transport)
+	addAuthenticator(t, tb, transport)
+	return tb
 }
 
 // setLaunchCookies puts l's console session and pending cookies in tb, on
@@ -376,7 +369,7 @@ func TestSignInMethods_AgainstPinnedKeycloak(t *testing.T) {
 	t.Run("TC-1150-23 another person's sign-in in the first person's browser", func(t *testing.T) { r.tc23(t) })
 
 	// Profile's sign-in methods (geekdojo/geekdojo-brain#319).
-	pk := &profilePasskey{r: r}
+	pk := r.profilePasskey(t)
 	t.Run("TC-319-22 K-EVENTS-CREDENTIAL-ID Profile adds a passkey, listed where it works and when used", pk.tc22)
 	t.Run("TC-319-23 T277 after a passkey sign-in, CHANGE PASSWORD", pk.tc23)
 
