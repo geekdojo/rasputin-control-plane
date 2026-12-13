@@ -16,6 +16,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -55,6 +56,20 @@ func grafanaGetAs(t *testing.T, sup *DockerComposeSupervisor, path, user, role s
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(resp.Body)
 	return resp.StatusCode, string(body)
+}
+
+// grafanaErrorLog is Grafana's error lines from its container log, for a
+// failed request's message: Grafana answers every refused sign-in with the
+// same bare 401, and says why only in its log.
+func grafanaErrorLog() string {
+	logs, _ := exec.Command("docker", "logs", "--tail", "400", grafanaFuncContainer).CombinedOutput()
+	var b strings.Builder
+	for _, l := range strings.Split(string(logs), "\n") {
+		if strings.Contains(l, "level=error") {
+			b.WriteString(l + "\n")
+		}
+	}
+	return b.String()
 }
 
 // openGrafanaDB opens the state dir's Grafana database the way the
@@ -287,7 +302,7 @@ func TestGrafanaUsers_NameKeyedRowsRemovedOnUpgrade(t *testing.T) {
 	t.Run("TC-1003-03 the header value admin is no server admin", func(t *testing.T) {
 		code, body := grafanaGetAs(t, after, "/api/user", "admin", "Viewer")
 		if code != http.StatusOK {
-			t.Fatalf("/api/user as admin = %d %s", code, body)
+			t.Fatalf("/api/user as admin = %d %s\nGrafana errors:\n%s", code, body, grafanaErrorLog())
 		}
 		var u struct {
 			ID             int64 `json:"id"`
@@ -304,7 +319,7 @@ func TestGrafanaUsers_NameKeyedRowsRemovedOnUpgrade(t *testing.T) {
 	t.Run("TC-1003-11 the role header syncs the seeded Admin down to Viewer", func(t *testing.T) {
 		code, body := grafanaGetAs(t, after, "/api/user", usersFuncSubject, "Viewer")
 		if code != http.StatusOK {
-			t.Fatalf("/api/user = %d %s", code, body)
+			t.Fatalf("/api/user = %d %s\nGrafana errors:\n%s", code, body, grafanaErrorLog())
 		}
 		var u struct {
 			ID             int64 `json:"id"`
@@ -318,7 +333,7 @@ func TestGrafanaUsers_NameKeyedRowsRemovedOnUpgrade(t *testing.T) {
 		}
 		code, body = grafanaGetAs(t, after, "/api/user/orgs", usersFuncSubject, "Viewer")
 		if code != http.StatusOK {
-			t.Fatalf("/api/user/orgs = %d %s", code, body)
+			t.Fatalf("/api/user/orgs = %d %s\nGrafana errors:\n%s", code, body, grafanaErrorLog())
 		}
 		var orgs []struct {
 			OrgID int64  `json:"orgId"`

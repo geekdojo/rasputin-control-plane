@@ -3,11 +3,8 @@ package obs
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
-	"io/fs"
 	"log/slog"
-	"os"
 	"path/filepath"
 
 	"github.com/google/uuid"
@@ -48,25 +45,14 @@ import (
 // An error names the step that failed, never a login.
 func removeNameKeyedGrafanaUsers(ctx context.Context, logger *slog.Logger, dbPath string) (users, memberships int64, err error) {
 	const prefix = "grafana name-keyed users"
-	if _, err := os.Stat(dbPath); errors.Is(err, fs.ErrNotExist) {
-		return 0, 0, nil // Grafana has never run here: nobody to remove.
-	} else if err != nil {
-		return 0, 0, fmt.Errorf("%s: stat: %w", prefix, err)
-	}
-	db, err := sql.Open("sqlite", "file:"+dbPath+"?_pragma=busy_timeout(5000)&_txlock=immediate")
+	db, err := openGrafanaDBIfTable(ctx, dbPath, "_pragma=busy_timeout(5000)&_txlock=immediate", "user")
 	if err != nil {
-		return 0, 0, fmt.Errorf("%s: open: %w", prefix, err)
+		return 0, 0, fmt.Errorf("%s: %w", prefix, err)
+	}
+	if db == nil {
+		return 0, 0, nil // no database, or no user table: nobody to remove.
 	}
 	defer db.Close()
-
-	var tables int
-	if err := db.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'user'`).Scan(&tables); err != nil {
-		return 0, 0, fmt.Errorf("%s: read schema: %w", prefix, err)
-	}
-	if tables == 0 {
-		return 0, 0, nil // Grafana never got as far as its user table.
-	}
 
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
