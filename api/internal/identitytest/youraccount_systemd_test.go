@@ -21,12 +21,13 @@ package identitytest
 //     Profile, at ci.local, shows it as APP SIGN-IN.
 //   - TC-319-54 (C18 at the app door): a removal confirmed through /account's
 //     routes answers a fresh sign-in; not followed, nothing is removed;
-//     followed, the app door asks for the password again (prompt=login), and
-//     only after that sign-in, which returns to /account, is the passkey gone.
+//     followed, the app door asks for the password again (prompt=login) and
+//     then the account's second step, the passkey, pressed in the tab; only
+//     after that sign-in, which returns to /account, is the passkey gone.
 //
 // The account's own sign-ins post from their own loopback sources, so the
 // door's one-credential-post-per-source bound never holds one back; the
-// browser posts one password at each door. Every wait is on a fact, bounded
+// browser posts its passwords one at a time. Every wait is on a fact, bounded
 // only by the test's deadline. It skips without the stack's prerequisites,
 // and fails under RASPUTIN_IDENTITY_SYSTEMD_FUNCTIONAL=required.
 
@@ -430,8 +431,9 @@ func (y *yourAccount) tc54(t *testing.T) {
 		t.Fatalf("before the fresh sign-in the passkeys are %+v, want %s still listed", ps, y.passkey)
 	}
 
-	// Followed: the door asks for the password again, and the removal runs
-	// at that sign-in's callback, which returns to /account.
+	// Followed: the door asks for the password again, and the account's
+	// second step after it (it holds TC-319-53's passkey at this door), and
+	// the removal runs at that sign-in's callback, which returns to /account.
 	g := &goClient{t: t, jar: y.jar, c: y.s.clientFrom(from, y.jar)}
 	first := g.send(http.MethodGet, y.origin+fresh.Next, nil, nil)
 	if first.loc == nil {
@@ -441,16 +443,29 @@ func (y *yourAccount) tc54(t *testing.T) {
 		t.Errorf("next sent the browser to %s with client_id %q and prompt %q, want %s, rasputin-account and login",
 			first.loc.Host, q.Get("client_id"), q.Get("prompt"), y.door.Host)
 	}
-	a := g.follow(first.at.ResolveReference(first.loc).String())
-	if a.pageID() != "login-login" {
-		t.Fatalf("the removal's fresh sign-in reached %q (%d), want the password asked for again", a.pageID(), a.status)
+	// The person finishes it in the browser, where the passkey is: the tab
+	// takes the session and the sign-in in flight that next answered.
+	tb := y.tab
+	tb.t = t
+	at, _ := url.Parse(y.origin + "/")
+	setCookies(t, tb, y.origin, y.jar.Cookies(at)...)
+	if got := tb.navigate(first.at.ResolveReference(first.loc).String()); got != "login-login" {
+		t.Fatalf("the removal's fresh sign-in reached %q, want the password asked for again", got)
 	}
 	if ps := y.passkeys(t); len(ps) != 1 {
 		t.Fatalf("the passkey was removed before the password was given again: %+v", ps)
 	}
-	a = g.submit(a, "kc-form-login", map[string]string{"username": y.name, "password": string(y.pw.Reveal())})
-	if a.at == nil || a.at.Host != y.door.Host || a.at.Path != auth.AccountPath || a.at.RawQuery != "" {
-		t.Fatalf("the fresh sign-in ended at %v (%d), want %s%s with no sentence", a.at, a.status, y.door.Host, auth.AccountPath)
+	// The tab's sign-in at this door (TC-319-53) keeps the person, so the
+	// page may ask for the password alone: tabSignIn fills what it asks.
+	if got := (&rulesRig{}).tabSignIn(&keyTab{tab: tb}, account{name: y.name, pw: y.pw}); got != "login-webauthn-authenticate" {
+		t.Fatalf("the page right after the password is %q, want login-webauthn-authenticate (the account's second step at this door)", got)
+	}
+	if ps := y.passkeys(t); len(ps) != 1 {
+		t.Fatalf("the passkey was removed before the fresh sign-in's second step: %+v", ps)
+	}
+	pressPasskeyUntil(t, tb, `#your-account`)
+	if got := evalT[string](tb, `location.host + location.pathname + location.search`); got != y.door.Host+auth.AccountPath {
+		t.Fatalf("the fresh sign-in ended at %s, want %s%s with no sentence", got, y.door.Host, auth.AccountPath)
 	}
 	err := proctest.Await(y.ctx, nil, func(context.Context) (bool, string, error) {
 		if err := y.s.apiAlive(); err != nil {
