@@ -826,6 +826,15 @@ func pressPasskey(t *testing.T, tb *tab, auth webauthn.AuthenticatorID) string {
 // a fresh sign-in (geekdojo/geekdojo-brain#319).
 func pressPasskeyTo(t *testing.T, tb *tab, _ webauthn.AuthenticatorID, landing string) string {
 	t.Helper()
+	return pressPasskeyUntil(t, tb, `body[data-page-id="`+landing+`"]`)
+}
+
+// pressPasskeyUntil presses SIGN IN WITH A PASSKEY and waits until the CSS
+// selector landing is visible, for a page with no page id ("Your account",
+// geekdojo/geekdojo-brain#319). It fails unless the page submitted exactly
+// one passkey sign-in, and returns the page id it reached.
+func pressPasskeyUntil(t *testing.T, tb *tab, landing string) string {
+	t.Helper()
 	m := tb.mark()
 	ctx, cancel := context.WithTimeout(tb.ctx, stepTimeout)
 	defer cancel()
@@ -839,7 +848,7 @@ func pressPasskeyTo(t *testing.T, tb *tab, _ webauthn.AuthenticatorID, landing s
 	}
 	steps = append(steps,
 		chromedp.Evaluate[chromedp.Void](`(() => { const b = document.getElementById('authenticateWebAuthnButton'); if (b) b.click(); })()`),
-		chromedp.WaitVisible(chromedp.CSS(`body[data-page-id="`+landing+`"]`)),
+		chromedp.WaitVisible(chromedp.CSS(landing)),
 	)
 	_, err = chromedp.Run(ctx, chromedp.Steps(steps...))
 	reqs, errs := tb.since(m)
@@ -852,7 +861,7 @@ func pressPasskeyTo(t *testing.T, tb *tab, _ webauthn.AuthenticatorID, landing s
 		}
 	}
 	if err != nil {
-		t.Fatalf("the passkey sign-in did not reach the client's callback (the page starts a conditional request: %t): %v; the requests since: %q; the console since: %q", starts, err, sent, errs)
+		t.Fatalf("the passkey sign-in did not reach %s (the page starts a conditional request: %t): %v; the requests since: %q; the console since: %q", landing, starts, err, sent, errs)
 	}
 	if posts != 1 {
 		t.Fatalf("the passkey sign-in posted to login-actions/authenticate %d times, want once; the requests since: %q", posts, sent)

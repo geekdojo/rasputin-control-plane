@@ -15,6 +15,8 @@ import ProfilePage from '../app/(authed)/profile/page';
 import SettingsLayout from '../app/(authed)/settings/layout';
 import SettingsPage from '../app/(authed)/settings/page';
 import {
+  APP_PASSKEY_LINK,
+  APP_PASSKEY_NOTE,
   BANNER_ACCESS,
   BANNER_NO_ACCESS,
   CHANGE_SENT,
@@ -35,10 +37,10 @@ import { properties, read, SRC } from '../identity-theme/test/theme-files';
 import { UI_ROOT } from './forbidden-list';
 import { ME_ADMIN, ME_NONE } from './me-fixtures';
 import { spyNavigation } from './passkey-stub';
-import { ACCOUNT, APP_KEY, CODES, CREDENTIALS, HOME_KEY, ME_PROFILE, OLD_KEY, PASSWORD, pathOf, profileRoute, UNREAD_KEY } from './profile-fixtures';
+import { ACCOUNT, APP_DOOR, APP_KEY, CODES, CREDENTIALS, HOME_KEY, ME_PROFILE, OLD_KEY, PASSWORD, pathOf, profileRoute, UNREAD_KEY } from './profile-fixtures';
 
 // Profile at /profile (geekdojo/geekdojo-brain#319, PR 2): TC-319-27 to
-// TC-319-32, TC-319-34 and TC-319-35. TC-319-26 is in shells.test.tsx and
+// TC-319-32, TC-319-34 and TC-319-35; PR 4's TC-319-51. TC-319-26 is in shells.test.tsx and
 // access.test.ts, TC-319-33 in preupdate-prompt.test.tsx. Every render and
 // click goes through test/dom.ts, which runs the forbidden-words DOM scan.
 
@@ -501,4 +503,29 @@ describe('TC-319-35 SESSIONS and live re-reads', () => {
     assert.deepEqual([reads(api.calls, '/api/me'), reads(api.calls, '/api/me/credentials')], [before[0] + 1, before[1] + 1]);
     assert.equal(r.container.querySelector(`[data-credential="${HOME_KEY.id}"]`), null, 'the removed passkey is gone');
   });
+});
+
+describe('TC-319-51 the console\'s app-side passkey (F-319-12)', () => {
+  test('with appDoor set, ADD A PASSKEY FOR APPS under PASSKEYS links to it, with its sentence', async () => {
+    const { r } = await mountProfile(profileRoute(() => ({ ...ACCOUNT, appDoor: APP_DOOR })));
+    const g = group(r.container, 'PASSKEYS');
+    const link = Array.from(g.querySelectorAll('a')).find((a) => (a.textContent ?? '').trim() === APP_PASSKEY_LINK);
+    assert.ok(link, 'ADD A PASSKEY FOR APPS');
+    assert.equal(link.getAttribute('href'), APP_DOOR);
+    assert.ok((g.textContent ?? '').includes(APP_PASSKEY_NOTE), g.textContent ?? '');
+    assert.equal(APP_PASSKEY_NOTE, "Add a passkey for one-tap sign-in to apps. You'll sign in at the app sign-in page to add it.");
+    assert.equal(APP_PASSKEY_LINK, 'ADD A PASSKEY FOR APPS');
+  });
+
+  for (const [name, account] of [
+    ['appDoor null', { ...ACCOUNT, appDoor: null }],
+    ['appDoor absent', ACCOUNT],
+  ] as const) {
+    test(`${name}: no ADD A PASSKEY FOR APPS and no sentence`, async () => {
+      const { r, text } = await mountProfile(profileRoute(() => account));
+      assert.ok(!r.container.querySelector('[data-app-passkey]'), 'ADD A PASSKEY FOR APPS');
+      assert.ok(!text().includes(APP_PASSKEY_LINK));
+      assert.ok(!text().includes(APP_PASSKEY_NOTE));
+    });
+  }
 });

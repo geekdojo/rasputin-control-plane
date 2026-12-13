@@ -54,6 +54,7 @@ import (
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/atrest"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/auth"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/doors"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/functest"
 	idclient "github.com/geekdojo/rasputin-control-plane/api/internal/identity/client"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/events"
@@ -950,25 +951,42 @@ func (s *consoleStack) signInGoAs(ctx context.Context, from netip.Addr, name str
 }
 
 // browser starts a harness Env holding only the browser, with the cluster's
-// names mapped to the api's listener and its leaves trusted by SPKI.
-func (s *consoleStack) browser(ctx context.Context) context.Context {
+// names mapped to the api's listener and its leaves trusted by SPKI. Each of
+// extra (the app door, say) has its host mapped too and its leaf trusted.
+func (s *consoleStack) browser(ctx context.Context, extra ...doors.Door) context.Context {
 	t := s.t
 	h, err := New(s.cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := &Env{h: h, log: s.cfg.Logger, root: filepath.Join(s.work, "browser")}
+	root := "browser"
+	for _, d := range extra {
+		root += "-" + d.Name
+	}
+	e := &Env{h: h, log: s.cfg.Logger, root: filepath.Join(s.work, root)}
 	e.ctx, e.cancel = context.WithCancel(context.Background())
 	if err := atrest.EnsureSecretDir(e.root); err != nil {
 		t.Fatal(err)
 	}
 	e.frontLeaf.CertPath = filepath.Join(s.dataDir, "tls", "api", "leaf.pem")
-	home, err := spkiHash(filepath.Join(s.dataDir, "tls", "signin-home", "leaf.pem"))
-	if err != nil {
-		t.Fatal(err)
+	leaves := []string{doors.HomeName}
+	hosts := []string{consoleCID + ".local", "sso-" + consoleCID + ".local"}
+	for _, d := range extra {
+		leaves = append(leaves, d.Name)
+		hosts = append(hosts, d.Host)
 	}
-	e.browserSPKI = []string{home}
-	e.browserRules = "MAP " + consoleCID + ".local:443 127.0.0.1:" + s.port + ",MAP sso-" + consoleCID + ".local:443 127.0.0.1:" + s.port
+	for _, leaf := range leaves {
+		spki, err := spkiHash(filepath.Join(s.dataDir, "tls", leaf, "leaf.pem"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.browserSPKI = append(e.browserSPKI, spki)
+	}
+	var rules []string
+	for _, host := range hosts {
+		rules = append(rules, "MAP "+host+":443 127.0.0.1:"+s.port)
+	}
+	e.browserRules = strings.Join(rules, ",")
 	t.Cleanup(func() {
 		if err := e.Close(context.Background()); err != nil {
 			t.Errorf("the browser's teardown: %v", err)

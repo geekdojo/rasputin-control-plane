@@ -11,7 +11,8 @@ const BASE = process.env.NEXT_PUBLIC_API_BASE ?? '';
  * chosen its first password yet. appAccess is the account's app access
  * (geekdojo/geekdojo-brain#319): none, user or admin; absent while the
  * identity service is not ready or its read failed, so absent never means
- * none.
+ * none. session is the session's kind: account for a self-only session at
+ * the app door ("Your account").
  */
 export interface CurrentUser {
   sub: string;
@@ -21,6 +22,7 @@ export interface CurrentUser {
   role: 'admin' | 'operator' | 'viewer' | null;
   preUpdate?: { needsPassword: boolean };
   appAccess?: 'none' | 'user' | 'admin';
+  session?: 'console' | 'account';
 }
 
 /**

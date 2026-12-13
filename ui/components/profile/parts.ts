@@ -8,3 +8,6 @@ export function noFollow(): void {}
 
 /** The kinds that count as a second step (markers.IsSecondStep's types). */
 export const SECOND_STEP_KINDS: readonly string[] = ['passkey', 'security_key', 'authenticator_app'];
+
+/** Opens /ws/me: onChange on each frame and (re)connect; returns a close. */
+export type Watch = (onChange: () => void) => () => void;

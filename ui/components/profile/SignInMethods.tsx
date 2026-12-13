@@ -6,17 +6,23 @@
 // api's consequence sentence, then leaves for the fresh sign-in at whose
 // callback the removal runs. RENAME changes a label in place, as a Job.
 //
+// ADD A PASSKEY FOR APPS (Bryce, 2026-11-30, note 2) links the console to
+// "Your account" at the app door, where an APP SIGN-IN passkey is made: a
+// sign-in there, then the fresh sign-in that adds it (F-319-12).
+//
 // Whether a method can be removed is the api's (removable, removeRefusal:
 // the removal Job's own rule); this page holds no copy of the rule. Nothing
 // says "backed up": the identity service stores no backup flags.
 
 import { useState, type ReactNode } from 'react';
-import { Btn, DIM, FG, Hint, Input, SectionLabel } from '../kit';
+import { Btn, btnStyle, DIM, FG, Hint, Input, SectionLabel } from '../kit';
 import { MONO } from '../ui-theme';
 import { ChangeOutcome } from '../accounts/ChangeOutcome';
 import { useAccountChange, type AccountChange } from '../accounts/useAccountChange';
 import type { Method, ProfileClient, ProfileCredential } from '../../lib/profile';
 import {
+  APP_PASSKEY_LINK,
+  APP_PASSKEY_NOTE,
   CHANGE_SENT,
   CLOCK_NOT_SET,
   CODES_WITH_SECOND_STEP,
@@ -116,11 +122,14 @@ function KeyRow({ c, change, client }: { c: ProfileCredential; change: AccountCh
 export function SignInMethods({
   credentials,
   clockSet,
+  appDoor,
   client,
   go,
 }: {
   credentials: ProfileCredential[];
   clockSet: boolean;
+  /** "Your account" at the app door, for ADD A PASSKEY FOR APPS; null hides it. */
+  appDoor: string | null;
   client: Client;
   go: (next: string) => void;
 }) {
@@ -162,6 +171,16 @@ export function SignInMethods({
 
       <Group name="PASSKEYS" note={PASSKEYS_NOTE}>
         {keys('passkey', 'ADD A PASSKEY', 'passkey')}
+        {appDoor && (
+          <div data-app-passkey style={{ paddingLeft: 16, display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <Hint>{APP_PASSKEY_NOTE}</Hint>
+            <div>
+              <a href={appDoor} style={btnStyle('default', true, false, false)}>
+                {APP_PASSKEY_LINK}
+              </a>
+            </div>
+          </div>
+        )}
       </Group>
 
       <Group name="SECURITY KEYS" note={SECOND_STEP_ONLY}>

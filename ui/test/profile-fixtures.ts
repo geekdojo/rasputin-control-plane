@@ -52,6 +52,20 @@ export const ME_PROFILE: CurrentUser = {
   appAccess: 'user',
 };
 
+/** A role-less person's me at the app door, on an account session. */
+export const ME_ACCOUNT: CurrentUser = {
+  sub: 's-maya',
+  name: 'maya',
+  roles: [],
+  capabilities: ['self'],
+  role: null,
+  appAccess: 'none',
+  session: 'account',
+};
+
+/** "Your account" at the app door, as GET /api/me names it. */
+export const APP_DOOR = 'https://signin.ci.internal/account';
+
 /** The request path of a recorded call. */
 export const pathOf = (c: Call) => new URL(c.url, 'http://localhost').pathname;
 

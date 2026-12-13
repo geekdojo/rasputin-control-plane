@@ -27,6 +27,9 @@ export const CODES_WITH_SECOND_STEP = 'Stand in for your second step, or reset a
 export const CODES_WITHOUT_SECOND_STEP = 'Reset a forgotten password.';
 export const CLOCK_NOT_SET = "Authenticator apps can be set up once Rasputin's clock is set.";
 export const NONE = 'none';
+/** The console's app-side passkey (Bryce, 2026-11-30, note 2): a link to "Your account". */
+export const APP_PASSKEY_LINK = 'ADD A PASSKEY FOR APPS';
+export const APP_PASSKEY_NOTE = "Add a passkey for one-tap sign-in to apps. You'll sign in at the app sign-in page to add it.";
 
 // REQUIRE A SECOND STEP
 export const REQUIRE_ON = 'Your account asks for a second step at every sign-in.';
@@ -42,6 +45,24 @@ export const BANNER_ACCESS = 'You have access. Sign in to apps with this account
 export const CHANGE_SENT = 'Your change is on its way. This page shows it once it is done.';
 /** A read the api could not answer. */
 export const PROFILE_UNREAD = "Your account can't be read right now. Try again in a moment.";
+
+// "Your account" at the app door (ui.md §3.5)
+export const ACCOUNT_TITLE = 'YOUR ACCOUNT';
+/** The passkey nudge, which runs ADD A PASSKEY at the app door. */
+export const PASSKEY_NUDGE = 'Add a passkey for one-tap sign-in to apps.';
+
+/**
+ * The administrator's line at "Your account": the console is on the home
+ * network at https://<cid>.local, and the app door is signin.<cid>.internal
+ * (proto.SignInFQDN), so the cluster id is read from the page's own host.
+ * Any other host names no address.
+ */
+export function adminLine(host: string): string {
+  const cid = /^signin\.([a-z0-9-]+)\.internal$/i.exec(host)?.[1];
+  return cid
+    ? `To manage Rasputin, open https://${cid.toLowerCase()}.local on your home network.`
+    : 'To manage Rasputin, open its address ending in .local on your home network.';
+}
 
 /** SESSIONS: how many browsers are signed in. */
 export function browsersSentence(n: number): string {

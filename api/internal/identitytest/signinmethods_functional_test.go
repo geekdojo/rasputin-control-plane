@@ -170,11 +170,18 @@ func (r *methodsRig) tabWith(t *testing.T, l launch, transport webauthn.Authenti
 // the console's name.
 func setLaunchCookies(t *testing.T, tb *tab, l launch) {
 	t.Helper()
+	setCookies(t, tb, "https://"+ConsoleHost, l.session, l.pending)
+}
+
+// setCookies puts each of cs in tb for origin, as the api sets a session
+// cookie: Secure, HttpOnly, SameSite=Lax, on the path /.
+func setCookies(t *testing.T, tb *tab, origin string, cs ...*http.Cookie) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(tb.ctx, stepTimeout)
 	defer cancel()
 	var cookies []*network.CookieParam
-	for _, c := range []*http.Cookie{l.session, l.pending} {
-		cookies = append(cookies, &network.CookieParam{Name: c.Name, Value: c.Value, URL: "https://" + ConsoleHost + "/", Path: "/",
+	for _, c := range cs {
+		cookies = append(cookies, &network.CookieParam{Name: c.Name, Value: c.Value, URL: origin + "/", Path: "/",
 			Secure: true, HTTPOnly: true, SameSite: network.CookieSameSiteLax})
 	}
 	if _, err := chromedp.Call(ctx, network.SetCookies, network.SetCookiesParams{Cookies: cookies}); err != nil {
