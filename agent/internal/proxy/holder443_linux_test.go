@@ -304,6 +304,17 @@ func rowLine(dump, table string, port int) string {
 	return ""
 }
 
+// ownsRow reports whether owner, a dump's "owner of inode" line, names the
+// inode of row, a dump's row line, and a task (tid) whose fd links to it.
+func ownsRow(owner, row string) bool {
+	for _, f := range strings.Fields(row) {
+		if ino, ok := strings.CutPrefix(f, "inode="); ok {
+			return strings.Contains(owner, "owner of inode "+ino+" ") && strings.Contains(owner, " tid=")
+		}
+	}
+	return false
+}
+
 // testListener is a TCP listener this process holds, with its local port.
 type testListener struct {
 	net.Listener
@@ -346,13 +357,14 @@ func TestDescribePortHolders_NamesListener(t *testing.T) {
 	var held strings.Builder
 	describePortHolders(collectLog(&held), port, noCaddy, nil)
 	dump := held.String()
-	if row := rowLine(dump, "/proc/net/tcp", port); !strings.Contains(row, " state=0A ") {
+	row := rowLine(dump, "/proc/net/tcp", port)
+	if !strings.Contains(row, " state=0A ") {
 		_ = ln.Close()
 		t.Fatalf("no /proc/net/tcp row for port %d in state 0A:\n%s", port, dump)
 	}
-	if ownerLine(dump, os.Getpid()) == "" {
+	if !ownsRow(ownerLine(dump, os.Getpid()), row) {
 		_ = ln.Close()
-		t.Fatalf("dump names no owner pid=%d for port %d:\n%s", os.Getpid(), port, dump)
+		t.Fatalf("dump names no owner pid=%d, through a task fd, of the row's inode for port %d:\n%s", os.Getpid(), port, dump)
 	}
 
 	if err := ln.Close(); err != nil {
@@ -384,10 +396,11 @@ func TestDescribePortHolders_NamesDualStackListener(t *testing.T) {
 	var b strings.Builder
 	describePortHolders(collectLog(&b), ln.port, filepath.Join(t.TempDir(), "no-such-caddy"), nil)
 	dump := b.String()
-	if row := rowLine(dump, "/proc/net/tcp6", ln.port); !strings.Contains(row, " state=0A ") {
+	row := rowLine(dump, "/proc/net/tcp6", ln.port)
+	if !strings.Contains(row, " state=0A ") {
 		t.Fatalf("no /proc/net/tcp6 row for port %d in state 0A:\n%s", ln.port, dump)
 	}
-	if owner := ownerLine(dump, os.Getpid()); !strings.Contains(owner, "(/proc/net/tcp6 ") {
+	if owner := ownerLine(dump, os.Getpid()); !strings.Contains(owner, "(/proc/net/tcp6 ") || !ownsRow(owner, row) {
 		t.Fatalf("dump names no owner pid=%d of the tcp6 socket on %d:\n%s", os.Getpid(), ln.port, dump)
 	}
 }

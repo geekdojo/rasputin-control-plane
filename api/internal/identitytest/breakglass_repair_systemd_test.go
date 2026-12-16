@@ -75,7 +75,7 @@ func TestIdentitySystemd_BreakGlassRepairs(t *testing.T) {
 		return
 	}
 	rp := &repairs{origin: "https://" + consoleCID + ".local"}
-	s, ctx, admin := startConsoleStack(t, consoleStackOpts{allAddrs: true, clockSynced: true, seedDB: rp.seed})
+	s, ctx, admin := startConsoleStack(t, consoleStackOpts{clockSynced: true, seedDB: rp.seed})
 	if s == nil {
 		return
 	}
