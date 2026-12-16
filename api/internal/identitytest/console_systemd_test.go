@@ -239,6 +239,7 @@ func startConsoleStack(t *testing.T, opts consoleStackOpts) (*consoleStack, cont
 		}
 		opts.seedDB(t, filepath.Join(s.dataDir, "rasputin.db"))
 	}
+	holdRunnerListener443(t)
 	s.startAPI(apiBin)
 	s.awaitFiles(ctx, "the api minted the identity CA and its leaves",
 		filepath.Join(s.dataDir, "trust", "identity-ca.pem"), filepath.Join(s.dataDir, "trust", "mesh-ca.pem"),
@@ -256,6 +257,24 @@ func startConsoleStack(t *testing.T, opts consoleStackOpts) (*consoleStack, cont
 	admin := s.adminSession(t)
 	s.awaitReady(ctx, admin)
 	return s, ctx, admin
+}
+
+// runnerListener443 stands in for a listener some CI runners keep on
+// 127.0.0.2:443 (geekdojo/geekdojo-brain#1020, F-1020-39). While a socket
+// listens on any specific address at port 443, a wildcard bind of :443 fails
+// with EADDRINUSE. No other test uses the address.
+const runnerListener443 = "127.83.1.1:443"
+
+// holdRunnerListener443 listens on runnerListener443 until the test ends, so
+// every console stack runs beside the runner's port-443 condition: an api
+// that binds :443 fails on every run, not on one runner in 25.
+func holdRunnerListener443(t *testing.T) {
+	t.Helper()
+	ln, err := net.Listen("tcp", runnerListener443)
+	if err != nil {
+		t.Fatalf("hold %s (the stand-in for the runner's own port-443 listener): %v", runnerListener443, err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
 }
 
 func cmpOr(a, b string) string {

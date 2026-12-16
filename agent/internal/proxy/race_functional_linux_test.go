@@ -51,6 +51,7 @@ const (
 
 func TestAPIAndProxy443_BothStartOrders(t *testing.T) {
 	caddyBin := requireFunctional(t)
+	holdForeign443(t)
 	lanIP := host.PrimaryLANIP()
 	if lanIP == "" {
 		t.Fatal("host.PrimaryLANIP returned no address; the proxy's lan server would not be rendered and the race could not happen")
