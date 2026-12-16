@@ -201,8 +201,12 @@ export function RestoreAppDataModal({ app, onClose }: RestoreAppDataModalProps) 
                           type="radio"
                           name="restore-generation"
                           checked={selected}
-                          disabled={!g.restorable || busy}
+                          // While a restore is in flight the chosen generation stays
+                          // enabled, so it still paints as checked (#1020); the
+                          // others are disabled and onChange ignores the click.
+                          disabled={!g.restorable || (busy && !selected)}
                           onChange={() => {
+                            if (busy) return;
                             setGeneration(g);
                             setConfirmed(RESTORE_CONFIRM_DEFAULT);
                           }}

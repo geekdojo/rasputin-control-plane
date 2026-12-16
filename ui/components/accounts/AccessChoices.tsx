@@ -5,6 +5,7 @@
 // 2026-11-30 amendments no choice signs in with two steps; a privileged
 // choice for a person whose setup is pending says when the role starts.
 
+import { useId } from 'react';
 import { DIM, FG } from '../kit';
 import { MONO } from '../ui-theme';
 import type { PersonRow } from '../../lib/accounts';
@@ -36,17 +37,15 @@ function Radios({
   choices,
   value,
   onChange,
-  disabled = false,
 }: {
   name: string;
   legend: string;
   choices: typeof APPS_CHOICES;
   value: string;
   onChange: (v: string) => void;
-  disabled?: boolean;
 }) {
   return (
-    <fieldset disabled={disabled} style={{ border: 'none', padding: 0, margin: '0 0 12px' }}>
+    <fieldset style={{ border: 'none', padding: 0, margin: '0 0 12px' }}>
       <legend style={rowLabel}>{legend}</legend>
       {choices.map((c) => (
         <label key={c.value} style={{ display: 'flex', gap: 8, alignItems: 'baseline', marginBottom: 4, color: FG, fontSize: 11, fontFamily: MONO }}>
@@ -56,6 +55,24 @@ function Radios({
         </label>
       ))}
     </fieldset>
+  );
+}
+
+// A choice the viewer holds but can't change, shown as text: a disabled
+// radio paints its checked state too faintly to read as set (#1020).
+function HeldChoice({ legend, choice }: { legend: string; choice: { label: string; note: string } }) {
+  const id = useId();
+  return (
+    <div role="group" aria-labelledby={id} style={{ margin: '0 0 12px' }}>
+      <p id={id} style={rowLabel}>
+        {legend}
+      </p>
+      <div style={{ display: 'flex', gap: 8, alignItems: 'baseline', marginBottom: 4, color: FG, fontSize: 11, fontFamily: MONO }}>
+        <span style={{ minWidth: 110 }}>{choice.label}</span>
+        <span style={noteStyle}>{choice.note}</span>
+      </div>
+      <p style={{ ...noteStyle, margin: 0 }}>You can&apos;t change your own role.</p>
+    </div>
   );
 }
 
@@ -72,7 +89,7 @@ export function AccessChoices({
   role: string;
   onApps: (v: string) => void;
   onRole: (v: string) => void;
-  /** Your own role: the role control is disabled (the api refuses it too). */
+  /** Your own role: shown as text, not a control (the api refuses it too). */
   roleLocked?: boolean;
 }) {
   // A designation exists only while the person's setup is pending, so it is
@@ -81,15 +98,15 @@ export function AccessChoices({
   return (
     <>
       <Radios name={`apps-${person.id}`} legend="APPS & DEVICES" choices={APPS_CHOICES} value={apps} onChange={onApps} />
-      <Radios
-        name={`role-${person.id}`}
-        legend="RASPUTIN ROLE"
-        choices={ROLE_CHOICES}
-        value={role}
-        onChange={onRole}
-        disabled={roleLocked}
-      />
-      {roleLocked && <p style={{ ...noteStyle, margin: '0 0 12px' }}>You can&apos;t change your own role.</p>}
+      {roleLocked ? (
+        // The held value is the api's fact (person.role), not the drawer's state.
+        <HeldChoice
+          legend="RASPUTIN ROLE"
+          choice={ROLE_CHOICES.find((c) => c.value === person.role) ?? { label: person.role, note: '' }}
+        />
+      ) : (
+        <Radios name={`role-${person.id}`} legend="RASPUTIN ROLE" choices={ROLE_CHOICES} value={role} onChange={onRole} />
+      )}
       {setupPending && isPrivileged(role, apps) && <p style={{ ...noteStyle, margin: '0 0 12px' }}>{startsAfterSetup(person)}</p>}
     </>
   );
