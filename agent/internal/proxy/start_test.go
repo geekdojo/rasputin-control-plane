@@ -11,7 +11,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
@@ -96,7 +95,7 @@ func waitStubPID(t *testing.T, marker string) int {
 func waitProcessGone(t *testing.T, pid int) {
 	t.Helper()
 	waitFor(t, stubWithin, "stub caddy pid "+strconv.Itoa(pid)+" exiting after its context was cancelled", func() bool {
-		return errors.Is(syscall.Kill(pid, 0), syscall.ESRCH)
+		return processGone(pid)
 	})
 }
 

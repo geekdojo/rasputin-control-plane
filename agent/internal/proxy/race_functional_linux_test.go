@@ -22,6 +22,18 @@ package proxy
 // started on a controlplane, the controlplane rows would fail with exactly the
 // compute symptoms.
 //
+// The rows run in a private network namespace (geekdojo/geekdojo-brain#1020,
+// F-1020-39). The test re-executes itself there with CLONE_NEWNET, gives the
+// namespace a veth LAN on 192.0.2.2 with a default route through it, and runs
+// the four rows with that address as the proxy's LANIP. Inside, only Caddy
+// and the stand-in can hold port 443, so the stand-in's EADDRINUSE and the
+// cleanup's ":443 free to bind" mean what they say. On the host, some CI
+// runners keep a listener of their own on 127.0.0.2:443, which makes every
+// wildcard :443 bind fail. The parent, in the host namespace, holds a
+// listener on 127.83.1.1:443 for the length of the test and checks a wildcard
+// :443 bind fails beside it, so the condition is present on every run and the
+// rows would fail every time without the namespace (netns_linux_test.go).
+//
 // It needs root and a caddy binary (requireFunctional): CI's "caddy admin
 // socket" job runs it with RASPUTIN_CADDY_FUNCTIONAL=required. Every wait is on
 // a checkable fact with a hard deadline that names what never happened.
@@ -29,6 +41,7 @@ package proxy
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"os"
@@ -43,14 +56,20 @@ import (
 	"github.com/geekdojo/rasputin-control-plane/proto"
 )
 
-const apiAddr = ":443"
+const (
+	apiAddr = ":443"
+	apiPort = 443
+)
 
 func TestAPIAndProxy443_BothStartOrders(t *testing.T) {
 	caddyBin := requireFunctional(t)
-	lanIP := host.PrimaryLANIP()
-	if lanIP == "" {
-		t.Fatal("host.PrimaryLANIP returned no address; the proxy's lan server would not be rendered and the race could not happen")
+	if os.Getenv(netnsChildEnv) != "1" {
+		holdForeign443(t)
+		rerunInLANNetns(t, "TestAPIAndProxy443_BothStartOrders")
+		return
 	}
+	setUpLANNetns(t)
+	lanIP := host.PrimaryLANIP()
 
 	base, err := os.MkdirTemp("", "c831")
 	if err != nil {
@@ -95,11 +114,15 @@ type raceHarness struct {
 	role     proto.NodeRole
 	logs     *logkittest.Recorder
 	subs     *subscribeRecorder
+	caddy    []int // the caddy pids this subtest saw the proxy start
 }
 
 // startProxy calls StartNodeProxy as main does, with the admin socket and state
-// under the harness dir. Cleanup cancels its context and waits until its Caddy
-// has released :443 (caddyReleased), so the next subtest starts with :443 free.
+// under the harness dir. Cleanup cancels its context and waits on two facts in
+// turn, so the next subtest starts with :443 free: each recorded caddy reaped
+// by its supervisor, then :443 free to bind (caddyReleased). On a timeout each
+// wait logs what holds the port (describePortHolders); the reap wait also logs
+// the goroutines supervising caddy.
 func (h *raceHarness) startProxy() (*Reconciler, string) {
 	t := h.t
 	logger, logs := logkittest.New()
@@ -108,9 +131,19 @@ func (h *raceHarness) startProxy() (*Reconciler, string) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(func() {
 		cancel()
-		waitFor(t, convergeWithin, "every caddy this subtest started exiting after its context was cancelled, and "+apiAddr+" free to bind", func() bool {
-			return caddyReleased(h.caddyBin, apiAddr)
-		})
+		for _, pid := range h.caddy {
+			waitForOr(t, convergeWithin, fmt.Sprintf("caddy pid %d reaped by its supervisor after its context was cancelled", pid),
+				func() bool { return processGone(pid) },
+				func(logf func(format string, args ...any)) {
+					describePortHolders(logf, apiPort, h.caddyBin, h.caddy)
+					supervisorStacks(logf)
+				})
+		}
+		waitForOr(t, convergeWithin, "every caddy this subtest started reaped, and "+apiAddr+" free to bind",
+			func() bool { return caddyReleased(h.caddyBin, apiAddr) },
+			func(logf func(format string, args ...any)) {
+				describePortHolders(logf, apiPort, h.caddyBin, h.caddy)
+			})
 	})
 	r := StartNodeProxy(ctx, h.role, NodeProxyConfig{
 		NodeID:      "node-831",
@@ -126,14 +159,16 @@ func (h *raceHarness) startProxy() (*Reconciler, string) {
 }
 
 // caddyReleased reports whether this test process has no live Caddy left AND
-// addr is free to bind. No process left is not enough on its own. caddyPIDs
-// skips a zombie and a child whose /proc/<pid>/exe can no longer be read, and
-// a Caddy killed on cancel still holds its listening sockets in that state
-// until the supervisor's cmd.Wait reaps it. StartNodeProxy gives the test no
-// handle on that Wait, so the next subtest's bind of :443 raced the reap and
-// failed with EADDRINUSE (TC-831-05 to TC-831-07 on rasputin-control-plane
-// PR 536's run 43071643662). Whether the port is free is the fact the next
-// subtest needs, so that is what is checked.
+// addr is free to bind. No process left is not enough on its own: caddyPIDs
+// skips a zombie and a child whose /proc/<pid>/exe can no longer be read. A
+// fully exited zombie holds no sockets, but a zombie thread-group leader whose
+// other threads have not yet exited still holds the fd table, listening
+// sockets included, until they exit and the supervisor's cmd.Wait reaps it.
+// The next subtest's bind of :443 raced that and failed with EADDRINUSE
+// (TC-831-05 to TC-831-07 on rasputin-control-plane PR 536's run
+// 43071643662). Whether the port is free is the fact the next subtest needs,
+// so that is what is checked; the cleanup first waits on the reap itself
+// (processGone) for each caddy it recorded.
 func caddyReleased(caddyBin, addr string) bool {
 	if len(caddyPIDs(caddyBin)) != 0 {
 		return false
@@ -161,6 +196,11 @@ func (h *raceHarness) proxyFirst(proxyRuns bool) {
 			_ = c.Close()
 			return true
 		})
+		pids := caddyPIDs(h.caddyBin)
+		if len(pids) != 1 {
+			t.Fatalf("caddy processes %v with the proxy's lan server up, want exactly one", pids)
+		}
+		h.caddy = pids
 	}
 
 	if proxyRuns {
@@ -200,7 +240,7 @@ func (h *raceHarness) apiFirst(proxyRuns bool) {
 	r, sock := h.startProxy()
 	var reconcileErr error
 	if r != nil {
-		waitAdminAnswers(t, h.caddyBin, sock)
+		h.caddy = append(h.caddy, waitAdminAnswers(t, h.caddyBin, sock))
 		reconcileErr = r.Reconcile()
 	}
 

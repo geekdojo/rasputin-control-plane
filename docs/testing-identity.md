@@ -752,8 +752,9 @@ the pinned identity service.
   `/usr/share/rasputin`, `/var/lib/rasputin` or a `keycloak.service` unit exists.
 - **`TestIdentitySystemd_BreakGlass`** (`breakglass_systemd_test.go`, TC-321-27 to
   TC-321-35, geekdojo/geekdojo-brain#321), in the same step, on its own stack of the same
-  shape with the api's https listener on every address (`:443`), so it answers at
-  `https://ci.local` and at the runner's primary address. With `keycloak.service` stopped,
+  shape with the api's https listener on the runner's primary address (port 443), so it
+  answers at the runner's address and at `https://ci.local`, which maps to that address from
+  source 127.0.0.1. With `keycloak.service` stopped,
   root runs the real `rasputin-api repair-code` in a pty (`script`); `setpriv` as `nobody`
   and root writing to a file are refused. Codes redeem from the Go client at `ci.local` and
   in the pinned Chrome at `https://<runner address>/repair`; reuse and both sign-in doors are

@@ -2,9 +2,10 @@ package identitytest
 
 // CI TS-22 and IA-F9 (geekdojo/geekdojo-brain#321, TC-321-27 to TC-321-35):
 // the break-glass repair session on the console stack (console_systemd_test.go),
-// with the api's https listener on every address of the runner, so it
-// answers at https://ci.local (mapped to 127.0.0.1:443) and at the runner's
-// primary address, the LAN origin. With keycloak.service stopped, root makes
+// with the api's https listener on the runner's primary address, the LAN
+// origin (consoleStackOpts.lanAddr). https://ci.local maps to that address,
+// dialed from 127.0.0.1, so the per-source refusal of TC-321-29 still sees
+// 127.0.0.1 apart from the LAN address. With keycloak.service stopped, root makes
 // codes with the real `rasputin-api repair-code` in a pty and redeems them
 // from the Go client and in the pinned Chrome; RESTART brings the real
 // Keycloak back; an administrator's normal sign-in and an api restart each
@@ -86,7 +87,7 @@ func TestIdentitySystemd_BreakGlass(t *testing.T) {
 			return
 		}
 	}
-	s, ctx, admin := startConsoleStack(t, consoleStackOpts{allAddrs: true, clockSynced: true})
+	s, ctx, admin := startConsoleStack(t, consoleStackOpts{lanAddr: true, clockSynced: true})
 	if s == nil {
 		return
 	}
@@ -147,7 +148,8 @@ func markClockSynced(t *testing.T) {
 }
 
 // code runs `rasputin-api repair-code` as root in a pty and returns the code
-// it printed, recording the runner's address from the URLs it printed.
+// it printed, recording the runner's address from the URLs it printed. On a
+// lanAddr stack that address must be the one the api's listener binds.
 func (bg *breakGlass) code() string {
 	bg.t.Helper()
 	out, err := bg.repairCode(exec.CommandContext(bg.ctx, "script", "-qec", bg.s.apiBin+" repair-code", "/dev/null"))
@@ -159,6 +161,9 @@ func (bg *breakGlass) code() string {
 		bg.t.Fatalf("repair-code printed %d codes", len(codes))
 	}
 	if m := repairIPRE.FindStringSubmatch(out); m != nil {
+		if bg.s.lanAddr && m[1] != bg.s.httpsHost {
+			bg.t.Fatalf("repair-code printed the LAN address %s, but the api's https listener binds %s", m[1], bg.s.httpsHost)
+		}
 		bg.ip = m[1]
 	} else if bg.ip == "" {
 		bg.t.Fatalf("repair-code printed no LAN address:\n%s", repairCodeRE.ReplaceAllString(out, "<code>"))

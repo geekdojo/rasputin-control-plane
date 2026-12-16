@@ -60,6 +60,7 @@ import (
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/events"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/flows"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identitytest/signin"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/lanaddr"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/looptls"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/proctest"
 	"github.com/geekdojo/rasputin-control-plane/secret"
@@ -121,9 +122,12 @@ type consoleStack struct {
 	fixturePassword secret.Value
 	// firstMade is whether the stack's first account exists (account).
 	firstMade bool
-	// httpsHost is the address the api's https listener binds, 127.0.0.1;
-	// empty is every address (consoleStackOpts.allAddrs).
+	// httpsHost is the address the api's https listener binds: 127.0.0.1,
+	// or the runner's primary LAN address on a lanAddr stack.
 	httpsHost string
+	// lanAddr is consoleStackOpts.lanAddr: client dials httpsHost from
+	// 127.0.0.1, and repair-code's printed address must be httpsHost.
+	lanAddr bool
 	// apiBin is the api binary under test.
 	apiBin string
 	// kcHome is Keycloak's home, which startKeycloak builds.
@@ -157,11 +161,13 @@ func TestIdentitySystemd_ConsoleSignIn(t *testing.T) {
 
 // consoleStackOpts are a console stack's settings.
 type consoleStackOpts struct {
-	// allAddrs serves the api's https listener on every address of the
-	// runner (":<port>"), not 127.0.0.1 alone, so it also answers at the
-	// runner's primary address, the break-glass LAN origin
-	// (geekdojo/geekdojo-brain#321, F-321-03).
-	allAddrs bool
+	// lanAddr serves the api's https listener on the runner's primary LAN
+	// address, the break-glass LAN origin (geekdojo/geekdojo-brain#321,
+	// F-321-03), chosen as the api chooses it. Not every address: some CI
+	// runners keep a listener of their own on 127.0.0.2:443, beside which a
+	// wildcard :443 bind fails (geekdojo/geekdojo-brain#1020, F-1020-39).
+	// ci.local then maps to that address, dialed from 127.0.0.1.
+	lanAddr bool
 	// clockSynced puts systemd-timesyncd's synchronized marker in place
 	// before the api starts, so the clock-sync fact holds and converge
 	// enables the authenticator app (geekdojo/geekdojo-brain#987). The
@@ -206,9 +212,9 @@ func startConsoleStack(t *testing.T, opts consoleStackOpts) (*consoleStack, cont
 	}
 	cfg.ThemeDir = theme
 	s := &consoleStack{t: t, cfg: cfg, port: cmpOr(os.Getenv(ConsolePortEnv), "443"), out: cmpOr(os.Getenv(ConsoleOutEnv), t.TempDir()),
-		httpsHost: "127.0.0.1", apiBin: apiBin}
-	if opts.allAddrs {
-		s.httpsHost = ""
+		httpsHost: "127.0.0.1", apiBin: apiBin, lanAddr: opts.lanAddr}
+	if opts.lanAddr {
+		s.httpsHost = primaryLANIP(t)
 	}
 	s.work = cmpOr(os.Getenv(ConsoleWorkEnv), filepath.Join(s.out, "work"))
 	if err := atrest.EnsureSecretDir(s.work); err != nil {
@@ -239,6 +245,7 @@ func startConsoleStack(t *testing.T, opts consoleStackOpts) (*consoleStack, cont
 		}
 		opts.seedDB(t, filepath.Join(s.dataDir, "rasputin.db"))
 	}
+	holdRunnerListener443(t)
 	s.startAPI(apiBin)
 	s.awaitFiles(ctx, "the api minted the identity CA and its leaves",
 		filepath.Join(s.dataDir, "trust", "identity-ca.pem"), filepath.Join(s.dataDir, "trust", "mesh-ca.pem"),
@@ -255,7 +262,69 @@ func startConsoleStack(t *testing.T, opts consoleStackOpts) (*consoleStack, cont
 
 	admin := s.adminSession(t)
 	s.awaitReady(ctx, admin)
+	s.checkListening()
 	return s, ctx, admin
+}
+
+// primaryLANIP is the runner's primary LAN address, chosen the api's way
+// (cmd/rasputin-api's lanWatch: lanaddr.Select over the system's addresses).
+// A List error or no primary address is fatal.
+func primaryLANIP(t *testing.T) string {
+	t.Helper()
+	addrs, err := lanaddr.SystemSource().List()
+	if err != nil {
+		t.Fatalf("list the runner's addresses for the api's LAN listener: %v", err)
+	}
+	ip := lanaddr.Select(addrs).PrimaryIP()
+	if ip == nil {
+		t.Fatalf("the runner has no primary LAN address for the api's LAN listener: %v", addrs)
+	}
+	return ip.String()
+}
+
+// httpsAddr is the address the api's https listener binds.
+func (s *consoleStack) httpsAddr() string {
+	return net.JoinHostPort(s.httpsHost, s.port)
+}
+
+// checkListening logs the api's https listen line from api.log, and fails
+// unless it names httpsAddr.
+func (s *consoleStack) checkListening() {
+	t := s.t
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(s.out, "api.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const prefix = "https listening on "
+	for _, l := range strings.Split(string(b), "\n") {
+		if i := strings.Index(l, prefix); i >= 0 {
+			t.Logf("api.log: %s", l[i:])
+			if !strings.HasPrefix(l[i+len(prefix):], s.httpsAddr()+" ") {
+				t.Fatalf("api.log reads %q, want the https listener on %s", l[i:], s.httpsAddr())
+			}
+			return
+		}
+	}
+	t.Fatalf("api.log has no %q line", prefix)
+}
+
+// runnerListener443 stands in for a listener some CI runners keep on
+// 127.0.0.2:443 (geekdojo/geekdojo-brain#1020, F-1020-39). While a socket
+// listens on any specific address at port 443, a wildcard bind of :443 fails
+// with EADDRINUSE. No other test uses the address.
+const runnerListener443 = "127.83.1.1:443"
+
+// holdRunnerListener443 listens on runnerListener443 until the test ends, so
+// every console stack runs beside the runner's port-443 condition: an api
+// that binds :443 fails on every run, not on one runner in 25.
+func holdRunnerListener443(t *testing.T) {
+	t.Helper()
+	ln, err := net.Listen("tcp", runnerListener443)
+	if err != nil {
+		t.Fatalf("hold %s (the stand-in for the runner's own port-443 listener): %v", runnerListener443, err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
 }
 
 func cmpOr(a, b string) string {
@@ -322,7 +391,7 @@ func (s *consoleStack) startAPI(bin string) {
 		"RASPUTIN_DATA_DIR=" + s.dataDir,
 		"RASPUTIN_CLUSTER_ID=" + consoleCID,
 		"RASPUTIN_HTTP_ADDR=127.0.0.1:0",
-		"RASPUTIN_HTTPS_ADDR=" + s.httpsHost + ":" + s.port,
+		"RASPUTIN_HTTPS_ADDR=" + s.httpsAddr(),
 		"RASPUTIN_NATS_HOST=127.0.0.1", "RASPUTIN_NATS_PORT=-1",
 		"RASPUTIN_OBS_INGEST_ADDR=127.0.0.1:0",
 		"RASPUTIN_MESH_BACKEND=mock", "RASPUTIN_DNS=off",
@@ -631,9 +700,14 @@ func (s *consoleStack) adminSession(t *testing.T) *idclient.Session {
 
 // client reaches the api's https listener as ci.local and sso-ci.local,
 // trusting only the api's controlplane CA. Names are not checked: the
-// leaves are the api's own, and the CA is this run's.
+// leaves are the api's own, and the CA is this run's. On a lanAddr stack it
+// dials the LAN address from 127.0.0.1, so its requests keep the loopback
+// source the per-source checks see on every other stack.
 func (s *consoleStack) client(jar http.CookieJar) *http.Client {
-	return s.clientAt("127.0.0.1:"+s.port, jar)
+	if s.lanAddr {
+		return s.dialing(s.httpsAddr(), netip.MustParseAddr("127.0.0.1"), jar)
+	}
+	return s.clientAt(s.httpsAddr(), jar)
 }
 
 // clientFrom is client dialing from the loopback source address local, so
@@ -641,7 +715,7 @@ func (s *consoleStack) client(jar http.CookieJar) *http.Client {
 // post per source at a time, until a drain pass that started after the
 // identity service answered it has ended (policy.Throttle.Admit).
 func (s *consoleStack) clientFrom(local netip.Addr, jar http.CookieJar) *http.Client {
-	return s.dialing("127.0.0.1:"+s.port, local, jar)
+	return s.dialing(s.httpsAddr(), local, jar)
 }
 
 // clientAt is client dialing addr for every name.
@@ -984,7 +1058,7 @@ func (s *consoleStack) browser(ctx context.Context, extra ...doors.Door) context
 	}
 	var rules []string
 	for _, host := range hosts {
-		rules = append(rules, "MAP "+host+":443 127.0.0.1:"+s.port)
+		rules = append(rules, "MAP "+host+":443 "+s.httpsAddr())
 	}
 	e.browserRules = strings.Join(rules, ",")
 	t.Cleanup(func() {

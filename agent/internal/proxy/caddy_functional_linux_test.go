@@ -448,35 +448,24 @@ func caddyPIDs(caddyBin string) []int {
 func tcpListenPorts(t *testing.T, pid int) map[int]bool {
 	t.Helper()
 	fdDir := filepath.Join("/proc", strconv.Itoa(pid), "fd")
-	fds, err := os.ReadDir(fdDir)
+	inodes, err := socketInodes(fdDir)
 	if err != nil {
 		t.Fatalf("read %s: %v", fdDir, err)
 	}
-	inodes := map[string]bool{}
-	for _, fd := range fds {
-		link, err := os.Readlink(filepath.Join(fdDir, fd.Name()))
-		if err == nil && strings.HasPrefix(link, "socket:[") {
-			inodes[strings.TrimSuffix(strings.TrimPrefix(link, "socket:["), "]")] = true
-		}
-	}
 	ports := map[int]bool{}
-	for _, table := range []string{"/proc/net/tcp", "/proc/net/tcp6"} {
+	for _, table := range procNetTCP {
 		data, err := os.ReadFile(table)
 		if err != nil {
 			continue
 		}
-		for _, line := range strings.Split(string(data), "\n")[1:] {
-			f := strings.Fields(line)
-			// local_address rem_address state ... inode is field 9.
-			if len(f) < 10 || f[3] != "0A" || !inodes[f[9]] {
-				continue
+		rows, err := tcpTableRows(string(data))
+		if err != nil {
+			t.Fatalf("parse %s: %v", table, err)
+		}
+		for _, r := range rows {
+			if _, ok := inodes[r.inode]; ok && r.state == "0A" {
+				ports[r.port] = true
 			}
-			i := strings.LastIndexByte(f[1], ':')
-			port, err := strconv.ParseInt(f[1][i+1:], 16, 32)
-			if err != nil {
-				t.Fatalf("parse %s port %q: %v", table, f[1], err)
-			}
-			ports[int(port)] = true
 		}
 	}
 	return ports
