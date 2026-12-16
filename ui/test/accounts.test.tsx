@@ -198,18 +198,32 @@ describe('TC-1020-28 designation copy', () => {
   });
 });
 
+// The group of the given accessible name (aria-labelledby), as a sighted
+// person and a screen reader both find it.
+function group(root: ParentNode, name: string): HTMLElement {
+  const g = Array.from(root.querySelectorAll('[role="group"]')).find((el) => {
+    const by = el.getAttribute('aria-labelledby');
+    return (by ? document.getElementById(by)?.textContent : el.getAttribute('aria-label'))?.trim() === name;
+  });
+  assert.ok(g, `no group ${name}`);
+  return g as HTMLElement;
+}
+
 describe('TC-1020-02 own-role guard (DOM half)', () => {
-  test("the drawer disables your own role and shows the api's refusal as given", async () => {
+  test("your own drawer shows your role as text, not a control, and shows the api's refusal as given", async () => {
     const own = "This can't be done to your own account.";
     const s = apiState({ post: () => json(403, { error: own, code: 'job_own_account' }) });
     const m = await mount(s);
     const d = await openDrawer(m, ME.username);
-    const roleSet = radio(d, 'RASPUTIN ROLE: Admin').closest('fieldset');
-    assert.ok(roleSet?.hasAttribute('disabled'), 'the role control is disabled');
-    const appsSet = radio(d, 'APPS & DEVICES: User').closest('fieldset');
-    assert.ok(!appsSet?.hasAttribute('disabled'));
+    assert.equal(d.querySelector('input[aria-label^="RASPUTIN ROLE: "]'), null, 'no role input in your own drawer');
+    const held = group(d, 'RASPUTIN ROLE').textContent ?? '';
+    assert.ok(held.includes('Admin'), held);
+    assert.ok(held.includes("You can't change your own role."), held);
+    for (const a of ['None', 'User', 'Administrator']) assert.equal(radio(d, `APPS & DEVICES: ${a}`).disabled, false);
+    assert.ok(!radio(d, 'APPS & DEVICES: User').closest('fieldset')?.hasAttribute('disabled'));
     await click(radio(d, 'APPS & DEVICES: User'));
     await click(button(d, 'SAVE ACCESS'));
+    assert.equal(posts(m.calls).length, 1);
     assert.deepEqual(kinds(posts(m.calls)[0]), ['accounts.grant_access'], 'no set_roles for your own account');
     assert.ok((d.textContent ?? '').includes(own));
   });
@@ -217,7 +231,39 @@ describe('TC-1020-02 own-role guard (DOM half)', () => {
   test("another person's role control is enabled", async () => {
     const m = await mount();
     const d = await openDrawer(m, KIM.username);
-    assert.ok(!radio(d, 'RASPUTIN ROLE: Admin').closest('fieldset')?.hasAttribute('disabled'));
+    const admin = radio(d, 'RASPUTIN ROLE: Admin');
+    assert.equal(admin.disabled, false);
+    assert.ok(!admin.closest('fieldset')?.hasAttribute('disabled'));
+  });
+});
+
+describe('TC-1020-38 the held role as a sighted person sees it', () => {
+  function assertShown(el: HTMLElement) {
+    for (let n: HTMLElement | null = el; n; n = n.parentElement) {
+      assert.ok(!n.hasAttribute('hidden'), `hidden on ${n.tagName}`);
+      assert.notEqual(n.getAttribute('aria-hidden'), 'true', `aria-hidden on ${n.tagName}`);
+    }
+  }
+
+  test('role admin: the group reads Admin, its note and the reason, with no input, and nothing hides it', async () => {
+    const m = await mount();
+    const g = group(await openDrawer(m, ME.username), 'RASPUTIN ROLE');
+    assert.equal(g.querySelectorAll('input').length, 0);
+    const t = g.textContent ?? '';
+    for (const want of ['Admin', 'Changes anything, including accounts.', "You can't change your own role."]) assert.ok(t.includes(want), t);
+    assertShown(g);
+  });
+
+  test('role operator: the group reads Operator from person.role, not fixed text', async () => {
+    const people = apiState().people.map((p) => (p.id === ME.id ? { ...p, role: 'operator' } : p));
+    const m = await mount(apiState({ people }));
+    const g = group(await openDrawer(m, ME.username), 'RASPUTIN ROLE');
+    assert.equal(g.querySelectorAll('input').length, 0);
+    const t = g.textContent ?? '';
+    assert.ok(t.includes('Operator'), t);
+    assert.ok(t.includes('Deploys and updates catalog apps, sets their secrets and runs system updates; sees the rest.'), t);
+    assert.ok(!t.includes('Admin') && !t.includes('Changes anything'), t);
+    assertShown(g);
   });
 });
 
