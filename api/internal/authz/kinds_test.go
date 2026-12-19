@@ -334,10 +334,12 @@ func TestSpecTarget_TC1001_15_Duplicates(t *testing.T) {
 func TestKindTable_TC1001_16_AppendixE(t *testing.T) {
 	want := map[shape][]string{
 		others: {"accounts.grant_access", "accounts.revoke_access", "accounts.set_roles", "accounts.set_network",
-			"accounts.set_claims", "accounts.set_groups", "accounts.set_email", "accounts.confirm_email",
+			"accounts.set_claims", "accounts.set_email", "accounts.confirm_email",
 			"accounts.disable", "accounts.enable", "accounts.delete", "accounts.decline", "accounts.unlock",
 			"accounts.reset_password", "accounts.remove_second_steps", "accounts.clear_network_password",
 			"accounts.grant_waiting"},
+		// TC-1021-21: an administrator may also set their own groups.
+		othersOrOwn:  {"accounts.set_groups"},
 		selfOrOthers: {"accounts.sign_out", "accounts.set_display_name", "accounts.revoke_device_certificate", "accounts.remove_mesh_device"},
 		self: {"accounts.remove_credential", "accounts.rename_credential", "accounts.set_network_password",
 			"accounts.enrol_gear_code", "accounts.issue_device_certificate", "accounts.set_require_mfa"},
@@ -362,7 +364,7 @@ func TestKindTable_TC1001_16_AppendixE(t *testing.T) {
 				t.Errorf("%s is not in the table", k)
 			case r.shape != sh:
 				t.Errorf("%s has shape %d, want %d", k, r.shape, sh)
-			case (sh == control || sh == others || sh == selfOrOthers || sh == repairOr) && r.cap != IAM:
+			case (sh == control || sh == others || sh == othersOrOwn || sh == selfOrOthers || sh == repairOr) && r.cap != IAM:
 				t.Errorf("%s needs %q, want iam", k, r.cap)
 			}
 		}
@@ -446,6 +448,13 @@ func TestAuthorize_TC1001_18_Matrix(t *testing.T) {
 		{"selfOrOthers on another", "accounts.sign_out", acct("s-B"), [9]string{ok, ok, np, np, np, np, np, np, np}},
 		{"others on the admin", "accounts.disable", acct("s-admin"), [9]string{ok, own, np, np, np, np, np, np, np}},
 		{"others on s-A", "accounts.disable", acct("s-A"), [9]string{ok, ok, np, own, np, np, np, own, np}},
+		// TC-1021-21: grant_waiting, another others kind, still refuses the
+		// administrator's own account.
+		{"others grant_waiting on the admin", "accounts.grant_waiting", acct("s-admin"), [9]string{ok, own, np, np, np, np, np, np, np}},
+		// TC-1021-21: only IAM sets groups, on its own account too; nobody
+		// else gets own_account, the viewer's and bridge A's own s-A included.
+		{"othersOrOwn on the admin", "accounts.set_groups", acct("s-admin"), [9]string{ok, ok, np, np, np, np, np, np, np}},
+		{"othersOrOwn on s-A", "accounts.set_groups", acct("s-A"), [9]string{ok, ok, np, np, np, np, np, np, np}},
 		{"appTier routine", "app.deploy", []byte(`{"appId":"a1"}`), [9]string{ok, ok, ok, np, np, np, np, np, np}},
 		{"repairOnly", "identity.restore_data", nil, [9]string{np, np, np, np, np, np, ok, np, np}},
 		{"repairOr(iam)", "identity.restart", nil, [9]string{ok, ok, np, np, np, np, ok, np, np}},
@@ -488,6 +497,17 @@ func TestSubmitterCapabilities(t *testing.T) {
 	}
 	if c := (Submitter{}).Capabilities(); len(c.List()) != 0 {
 		t.Errorf("the zero Submitter holds %v", c.List())
+	}
+}
+
+// TC-1021-21: a set_groups spec with no accountId is no_target, for the
+// administrator too.
+func TestAuthorize_TC1021_21_SetGroupsNoTarget(t *testing.T) {
+	p := newPolicy(t, &fakeApps{})
+	for _, spec := range [][]byte{nil, []byte(`{"groupIds":["g1"]}`)} {
+		if got := code(p.Authorize(t.Context(), "accounts.set_groups", spec, adminSub)); got != CodeNoTarget {
+			t.Errorf("set_groups %s by the admin: %q, want no_target", spec, got)
+		}
 	}
 }
 

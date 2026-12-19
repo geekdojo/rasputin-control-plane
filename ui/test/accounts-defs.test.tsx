@@ -9,8 +9,8 @@ import AccountsLayout from '../app/(authed)/settings/accounts/layout';
 import SettingsAccountsPage from '../app/(authed)/settings/accounts/page';
 import { AccountsScreen } from '../components/accounts/AccountsScreen';
 import { ClaimsTab, NO_APPS } from '../components/accounts/ClaimsTab';
-import { GroupsTab } from '../components/accounts/GroupsTab';
-import { PolicyTab } from '../components/accounts/PolicyTab';
+import { GROUPS_LINE, GroupsTab } from '../components/accounts/GroupsTab';
+import { POLICY_INFO_ONLY, POLICY_OWN_SECOND_STEP, POLICY_PROFILE_LINK, PolicyTab } from '../components/accounts/PolicyTab';
 import { ROLES_LINE, RolesTab } from '../components/accounts/RolesTab';
 import { ACCOUNTS_TABS } from '../components/accounts/routes';
 import { READ_FAILED } from '../components/accounts/useAccounts';
@@ -147,7 +147,7 @@ describe('ROLES', () => {
 });
 
 describe('SIGN-IN POLICY', () => {
-  test('TC-1021-13: the rows are worded from the api, with a second step optional for everyone', async () => {
+  test('TC-1021-13: the rows are worded from the api, with a second step optional for everyone, under the information-only notice', async () => {
     const r = await render(<PolicyTab deps={{ getPolicy: async () => POLICY }} />);
     cleanups.push(r.unmount);
     const t = r.container.textContent ?? '';
@@ -163,7 +163,27 @@ describe('SIGN-IN POLICY', () => {
     }
     assert.ok(!/always/i.test(t), 'a role always uses a second step');
     assert.ok(!/two steps/i.test(t));
-    assert.ok(!/Your account/.test(t), 'the rule points at a control not shipped yet (F-1021-02)');
+    // The notice (Bryce, 2026-12-16): two sentences and one link to Profile.
+    assert.equal(POLICY_INFO_ONLY, "For information only. Rasputin sets these rules, and they can't be changed.");
+    assert.equal(POLICY_OWN_SECOND_STEP, 'You can still have your own account ask for a second step at every sign-in.');
+    assert.ok(t.includes(POLICY_INFO_ONLY) && t.includes(POLICY_OWN_SECOND_STEP), 'the notice is missing');
+    const links = r.container.querySelectorAll('a');
+    assert.equal(links.length, 1, 'the tab holds one link');
+    assert.equal(links[0].textContent, 'REQUIRE A SECOND STEP IN YOUR PROFILE →');
+    assert.equal(links[0].textContent, POLICY_PROFILE_LINK);
+    assert.equal(links[0].getAttribute('href'), '/profile#require-second-step');
+    assert.equal(r.container.querySelector('[data-policy="SECOND SIGN-IN STEP"] a'), null, 'the row has a link of its own');
+    const first = r.container.querySelector('[data-policy]');
+    assert.ok(first, 'no policy rows');
+    const notice = Array.from(r.container.querySelectorAll('p')).find((p) => (p.textContent ?? '').includes(POLICY_INFO_ONLY));
+    assert.ok(notice, 'no notice paragraph');
+    for (const [name, el] of [
+      ['the notice', notice],
+      ['the link', links[0]],
+    ] as const) {
+      assert.ok(el.compareDocumentPosition(first) & Node.DOCUMENT_POSITION_FOLLOWING, `${name} is not before the rules`);
+    }
+    assert.ok(!/currently/i.test(t) && !/\byet\b/i.test(t), 'the tab promises an edit screen');
     assert.equal(r.container.querySelectorAll('button').length, 0, 'a switch is drawn');
     await r.unmount();
     cleanups.pop();
@@ -184,6 +204,12 @@ describe('GROUPS', () => {
     const m = await mountWith(location, defsRoute(s, { groups: [G1, G2] }), <GroupsTab deps={{ listGroups: async () => [G1, G2], go: () => {} }} />);
     cleanups.push(m.unmount);
     return m;
+  }
+
+  /** The element directly after the GROUPS header row. */
+  function underHeader(root: HTMLElement): Element | null {
+    const label = Array.from(root.querySelectorAll('div')).find((d) => /^GROUPS/.test(d.textContent ?? '') && d.children.length === 0);
+    return label?.parentElement?.nextElementSibling ?? null;
   }
 
   test('TC-1021-14: the list counts members, ADD GROUP sends define_group, a refusal shows inline, a frame reads again', async () => {
@@ -210,6 +236,11 @@ describe('GROUPS', () => {
     cleanups.push(m.unmount);
     assert.equal(m.container.querySelector('tr[data-group="g1"] [data-members]')?.textContent, '2');
     assert.equal(m.container.querySelector('tr[data-group="g2"] [data-members]')?.textContent, '1');
+    // The GROUPS line (plan D, F-1021-18), directly under the header.
+    assert.equal(underHeader(m.container)?.textContent, GROUPS_LINE);
+    assert.match(GROUPS_LINE, /^No app receives groups in this release\./);
+    assert.match(GROUPS_LINE, /no Rasputin role and no access to catalog apps/);
+    assert.ok(!/\byet\b/i.test(m.container.textContent ?? ''), 'the tab says "yet"');
     await type(field<HTMLInputElement>(m.container, 'New group name'), 'family');
     await click(button(m.container, 'ADD GROUP'));
     const sent = posts(m.calls).map(bodyOf);
@@ -221,6 +252,49 @@ describe('GROUPS', () => {
     const before = groupReads;
     await frames(socket('/ws/accounts'), { type: 'accounts.changed' });
     assert.ok(groupReads > before, 'a /ws/accounts frame did not read the groups again');
+  });
+
+  test('TC-1021-14: the GROUPS line shows while the groups read fails', async () => {
+    const s = apiState({ people: [ME, ANA] });
+    const m = await mountWith(
+      '/settings/accounts/groups',
+      defsRoute(s, {}),
+      <GroupsTab deps={{ listGroups: () => Promise.reject(new ApiError('x → 503', 503)), go: () => {} }} />,
+    );
+    cleanups.push(m.unmount);
+    assert.ok(m.text().includes(READ_FAILED), 'the failed read is not shown');
+    assert.equal(underHeader(m.container)?.textContent, GROUPS_LINE);
+    assert.ok(!/\byet\b/i.test(m.container.textContent ?? ''), 'the tab says "yet"');
+  });
+
+  test('TC-1021-24: ADD and REMOVE on your own row send the change and follow the fresh sign-in, with no refusal', async () => {
+    const next = '/api/auth/signin?action=accounts.set_groups';
+    for (const c of [
+      { me: { ...ME, groupIds: ['g2'] }, label: `ADD ${ME.username}`, want: ['g1', 'g2'] },
+      { me: { ...ME, groupIds: ['g1', 'g2'] }, label: `REMOVE ${ME.username}`, want: ['g2'] },
+    ]) {
+      const went: string[] = [];
+      const s = apiState({ people: [c.me, CY], post: (_r, b) => (b.kind === 'accounts.set_groups' ? json(200, { next }) : undefined) });
+      const m = await mountWith(
+        '/settings/accounts/groups?id=g1',
+        defsRoute(s, { groups: [G1, G2] }),
+        <GroupsTab deps={{ listGroups: async () => [G1, G2], go: (n) => went.push(n) }} />,
+      );
+      cleanups.push(m.unmount);
+      const own = button(dialog('Staff'), c.label);
+      assert.equal((own as HTMLButtonElement).disabled, false, `${c.label} is disabled`);
+      await click(own);
+      assert.deepEqual(posts(m.calls).map(bodyOf), [{ kind: 'accounts.set_groups', spec: { accountId: ME.id, groupIds: c.want } }]);
+      assert.deepEqual(went, [next], 'the fresh sign-in was not followed');
+      const drawer = dialog('Staff');
+      assert.equal(drawer.querySelector('[role="alert"]'), null, 'a refusal is shown');
+      assert.ok(!(drawer.textContent ?? '').includes("This can't be done to your own account."));
+      // A Hint warn is a paragraph in the warning colour, which this DOM keeps as written.
+      const warned = Array.from(drawer.querySelectorAll('p')).filter((p) => ['#facc15', 'rgb(250, 204, 21)'].includes(p.style.color.toLowerCase()));
+      assert.deepEqual(warned.map((p) => p.textContent), [], 'a warning is shown');
+      await m.unmount();
+      cleanups.pop();
+    }
   });
 
   test('TC-1021-15: the drawer lists members by name, ADD and REMOVE send the whole set, DELETE confirms with the token', async () => {
@@ -378,6 +452,10 @@ describe('read failures', () => {
       cleanups.push(p.unmount);
       assert.ok(p.container.textContent?.includes(want));
       assert.equal(p.container.querySelectorAll('[data-policy]').length, 0);
+      // No information-only notice without the rules under it.
+      const pt = p.container.textContent ?? '';
+      assert.ok(!pt.includes(POLICY_INFO_ONLY) && !pt.includes(POLICY_OWN_SECOND_STEP), 'the notice shows with no rules');
+      assert.equal(p.container.querySelectorAll('a').length, 0);
     });
 
     test(`TC-1021-20: CLAIMS shows ${sentence ? "the api's sentence" : 'the read-failed sentence'} and no rows`, async () => {

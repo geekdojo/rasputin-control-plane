@@ -62,6 +62,10 @@ export function shellFor(me: Me): Shell {
  */
 export const PROFILE_PATH = '/profile';
 
+/** Profile's REQUIRE A SECOND STEP section, and a link to it (geekdojo/geekdojo-brain#1021). */
+export const REQUIRE_SECOND_STEP_ID = 'require-second-step';
+export const REQUIRE_SECOND_STEP_HREF = `${PROFILE_PATH}#${REQUIRE_SECOND_STEP_ID}`;
+
 /** The ACCOUNTS tab (components/settings/routes.ts). */
 const ACCOUNTS_PATH = '/settings/accounts';
 

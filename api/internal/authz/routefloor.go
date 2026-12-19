@@ -21,7 +21,7 @@ func (s Set) PermitsKindRoute(kind string) error {
 // permitsRule is r's floor for s.
 func (s Set) permitsRule(r rule) error {
 	switch r.shape {
-	case control, others:
+	case control, others, othersOrOwn:
 		return allowIf(s.Permits(NeedControl(r.cap)), CodeNotPermitted)
 	case appTier:
 		// The least an app job needs: apps, for a routine or elevated tile.

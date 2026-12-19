@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"slices"
 
+	"github.com/geekdojo/rasputin-control-plane/api/internal/authz"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/jobs"
 )
 
@@ -49,8 +50,15 @@ func (c *Changes) deleteGroup(ctx context.Context, _ *jobs.StepCtx, users Defini
 }
 
 // setGroups makes the spec's groups the account's: every one must exist,
-// and only the difference is applied.
-func (c *Changes) setGroups(ctx context.Context, _ *jobs.StepCtx, users DefinitionUsers, spec defSpec) (map[string]any, error) {
+// and only the difference is applied. The job's fresh mark is always taken,
+// so none lingers; a change to the submitter's own account without it was
+// not submitted at a fresh sign-in's callback, and is refused before
+// anything is read or written (C24, geekdojo/geekdojo-brain#1021).
+func (c *Changes) setGroups(ctx context.Context, sc *jobs.StepCtx, users DefinitionUsers, spec defSpec) (map[string]any, error) {
+	fresh := c.d.Fresh.Take(sc.JobID)
+	if spec.AccountID == sc.CreatedBy && !fresh {
+		return nil, refusal(StepChange, authz.CodeFreshSignIn, sentenceFresh)
+	}
 	all, err := users.Groups(ctx)
 	if err != nil {
 		return nil, failStep(StepChange, sentenceCheck, err)
