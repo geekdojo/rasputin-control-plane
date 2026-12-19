@@ -10,6 +10,7 @@
 import { Btn, Hint, SectionLabel } from '../kit';
 import { ChangeOutcome } from '../accounts/ChangeOutcome';
 import { useAccountChange } from '../accounts/useAccountChange';
+import { REQUIRE_SECOND_STEP_ID } from '../../lib/access';
 import type { Method, ProfileClient } from '../../lib/profile';
 import { CHANGE_SENT, REQUIRE_OFF, REQUIRE_ON } from './copy';
 import { noFollow } from './parts';
@@ -35,7 +36,7 @@ export function RequireSecondStep({
   const methods = (change.setup?.methods ?? []).filter((m) => m in SETUP_BUTTONS);
   return (
     <section style={{ marginBottom: 24 }}>
-      <SectionLabel id="require-second-step">REQUIRE A SECOND STEP</SectionLabel>
+      <SectionLabel id={REQUIRE_SECOND_STEP_ID}>REQUIRE A SECOND STEP</SectionLabel>
       <Hint style={{ marginBottom: 8 }}>{on ? REQUIRE_ON : REQUIRE_OFF}</Hint>
       <Btn small disabled={change.busy} onClick={() => change.run((token) => client.setRequireMFA(!on, token))}>
         {on ? 'TURN OFF' : 'TURN ON'}

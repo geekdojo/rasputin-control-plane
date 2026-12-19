@@ -5,11 +5,15 @@
 // /api/accounts/policy. Since ADR-0013's 2026-11-30 amendments no role
 // always uses a second step: it is optional for everyone, and an account
 // whose person requires it is asked for it at every sign-in. Nothing here is
-// a switch; the network sign-in switch is Identity 9.6's.
+// a switch; the network sign-in switch is Identity 9.6's. Once the rules
+// have loaded, a notice above them says they are for information only and
+// links to the one rule a person sets: their own second step (Bryce,
+// 2026-12-16).
 
 import type { ReactNode } from 'react';
-import { DIM, FG, Hint, PageBody } from '../kit';
+import { DIM, FG, Hint, LinkBtn, PageBody } from '../kit';
 import { MONO } from '../ui-theme';
+import { REQUIRE_SECOND_STEP_HREF } from '../../lib/access';
 import { getPolicy, useRead, type SignInPolicy } from '../../lib/accounts-defs';
 import { READ_FAILED } from './useAccounts';
 
@@ -18,6 +22,10 @@ export interface PolicyDeps {
 }
 
 const DEFAULT_DEPS: PolicyDeps = { getPolicy };
+
+export const POLICY_INFO_ONLY = "For information only. Rasputin sets these rules, and they can't be changed.";
+export const POLICY_OWN_SECOND_STEP = 'You can still have your own account ask for a second step at every sign-in.';
+export const POLICY_PROFILE_LINK = 'REQUIRE A SECOND STEP IN YOUR PROFILE →';
 
 /** A wait in words: whole minutes when it is one, else seconds. */
 function minutes(seconds: number): number | null {
@@ -83,6 +91,16 @@ export function PolicyTab({ deps = DEFAULT_DEPS }: { deps?: PolicyDeps }) {
   return (
     <PageBody>
       {error && <Hint warn>{error}</Hint>}
+      {data && (
+        <div style={{ marginBottom: 16 }}>
+          <Hint style={{ marginBottom: 8 }}>
+            {POLICY_INFO_ONLY} {POLICY_OWN_SECOND_STEP}
+          </Hint>
+          <LinkBtn small href={REQUIRE_SECOND_STEP_HREF}>
+            {POLICY_PROFILE_LINK}
+          </LinkBtn>
+        </div>
+      )}
       {data &&
         policyRows(data).map((r) => (
           <Row key={r.label} label={r.label}>

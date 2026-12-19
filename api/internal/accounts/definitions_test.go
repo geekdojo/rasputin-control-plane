@@ -1,18 +1,23 @@
 package accounts
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 
+	"github.com/geekdojo/rasputin-control-plane/api/internal/auth"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/authz"
 	idclient "github.com/geekdojo/rasputin-control-plane/api/internal/identity/client"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/flows"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/jobs"
+	"github.com/geekdojo/rasputin-control-plane/logkit/logkittest"
 	"github.com/geekdojo/rasputin-control-plane/secret"
 )
 
@@ -483,6 +488,170 @@ func TestClaimDef_Fits(t *testing.T) {
 	for _, c := range cases {
 		if got := c.d.fits(c.vs); got != c.want {
 			t.Errorf("%+v fits %q: %v, want %v", c.d, c.vs, got, c.want)
+		}
+	}
+}
+
+// countFacts is a Facts reader that counts its reads.
+type countFacts struct {
+	mu sync.Mutex
+	n  int
+}
+
+func (f *countFacts) Facts(context.Context, string) (authz.AccountFacts, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.n++
+	return authz.AccountFacts{}, nil
+}
+
+func (f *countFacts) reads() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.n
+}
+
+// TC-1021-22: an administrator's own set_groups answers one Fresh and
+// submits nothing, through Request and RequestAll, alone or beside another
+// person's (F-1021-17); at the callback FreshAction submits and marks it.
+// Another person's needs none. Nobody else may set their own groups. No
+// facts are read to decide any of it.
+func TestRequests_TC1021_22_OwnGroupsFresh(t *testing.T) {
+	kp, err := authz.NewKindPolicy(noApps{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	facts, runner := &countFacts{}, &recSubmit{}
+	rq, err := NewRequests(RequestsDeps{Authorizer: kp, Runner: runner, Held: NewHeld(), Facts: facts,
+		Credentials: &fakeCreds{}, Clock: fixedClock(true), Acks: acksOver(t, facts), ClaimApps: &fakeApps{}, Log: discard()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	own := change(KindSetGroups, `{"accountId":"`+adminA+`","groupIds":["g1"]}`)
+	other := change(KindSetGroups, `{"accountId":"`+target+`","groupIds":["g2"]}`)
+
+	ans, err := rq.Request(t.Context(), adminSubmitter, "sid", own)
+	if err != nil || ans.Fresh == nil || ans.Job != nil || len(ans.Fresh.Changes) != 1 || ans.Fresh.Key() != KindSetGroups {
+		t.Fatalf("own set_groups: %+v, %v, want one Fresh", ans, err)
+	}
+	if c := ans.Fresh.Changes[0]; c.Kind != KindSetGroups || !reflect.DeepEqual(c.Spec, GroupsSpec{AccountID: adminA, GroupIDs: []string{"g1"}}) {
+		t.Errorf("the pending change %+v", c)
+	}
+	if len(runner.kinds) != 0 {
+		t.Fatalf("submitted %v before the fresh sign-in", runner.kinds)
+	}
+
+	// At the callback: one job, marked.
+	sub, fresh := &recSubmit{}, NewFresh()
+	action, err := NewFreshAction(sub, fresh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, err := action.Run(t.Context(), auth.Principal{Sub: adminA, Roles: []string{"admin"}}, ans.Fresh)
+	if err != nil || next != "/tasks?id=j1" || !slices.Equal(sub.kinds, []string{KindSetGroups}) || !fresh.Take("j1") {
+		t.Errorf("the fresh action: %q, %v, submitted %v", next, err, sub.kinds)
+	}
+
+	// Another person's: submitted, nothing fresh.
+	ans, err = rq.Request(t.Context(), adminSubmitter, "sid", other)
+	if err != nil || ans.Fresh != nil || ans.Job == nil || !slices.Equal(runner.kinds, []string{KindSetGroups}) {
+		t.Errorf("another person's set_groups: %+v, %v, submitted %v", ans, err, runner.kinds)
+	}
+
+	// RequestAll: own alone, and own beside another person's, in order.
+	for _, batch := range [][]RequestInput{{own}, {own, other}, {other, own}} {
+		before := len(runner.kinds)
+		ans, err := rq.RequestAll(t.Context(), adminSubmitter, "sid", batch, "")
+		if err != nil || ans.Fresh == nil || len(ans.Jobs) != 0 || len(ans.Fresh.Changes) != len(batch) {
+			t.Errorf("RequestAll of %d holding own: %+v, %v, want one Fresh", len(batch), ans, err)
+			continue
+		}
+		for i, c := range ans.Fresh.Changes {
+			var want GroupsSpec
+			if err := json.Unmarshal(batch[i].Spec, &want); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(c.Spec, want) {
+				t.Errorf("RequestAll change %d: %+v, want %+v", i, c.Spec, want)
+			}
+		}
+		if len(runner.kinds) != before {
+			t.Errorf("RequestAll holding own submitted %v", runner.kinds[before:])
+		}
+	}
+	// RequestAll holding another person's alone submits.
+	before := len(runner.kinds)
+	if ans, err := rq.RequestAll(t.Context(), adminSubmitter, "sid", []RequestInput{other}, ""); err != nil || ans.Fresh != nil ||
+		len(ans.Jobs) != 1 || len(runner.kinds) != before+1 {
+		t.Errorf("RequestAll of another person's: %+v, %v", ans, err)
+	}
+
+	// An operator and a viewer may not set their own groups.
+	before = len(runner.kinds)
+	for _, by := range []authz.Submitter{who("op-sub", "operator"), who("viewer-sub", "viewer")} {
+		in := change(KindSetGroups, `{"accountId":"`+by.CreatedBy()+`","groupIds":["g1"]}`)
+		var kr *authz.KindRefusal
+		if _, err := rq.Request(t.Context(), by, "sid", in); !errors.As(err, &kr) || kr.Code != authz.CodeNotPermitted {
+			t.Errorf("%s's own set_groups: %v, want not_permitted", by.CreatedBy(), err)
+		}
+	}
+	if len(runner.kinds) != before {
+		t.Errorf("a refused request submitted %v", runner.kinds[before:])
+	}
+	if n := facts.reads(); n != 0 {
+		t.Errorf("facts read %d times, want none", n)
+	}
+}
+
+// TC-1021-23: set_groups on the submitter's own account runs only with its
+// job's fresh mark, and is refused at step change before any write
+// otherwise: no mark (a restart), POST /api/jobs, or another job's mark.
+// Another person's is unchanged, with or without a mark.
+func TestDefinitions_TC1021_23_OwnGroupsNeedFresh(t *testing.T) {
+	h := newChangeHarness(t)
+	g1 := h.groupWith(t, "g1")
+	g2 := h.groupWith(t, "g2")
+	own := GroupsSpec{AccountID: adminA, GroupIDs: []string{g1}}
+	refused := func(name string, r result) {
+		t.Helper()
+		if r.job.Status != jobs.StatusFailed || r.job.Error != sentenceFresh || r.step(StepChange) == nil ||
+			r.step(StepChange).Status != jobs.StepFailed {
+			t.Errorf("%s: job %s %q, want failed at %s with %q", name, r.job.Status, r.job.Error, StepChange, sentenceFresh)
+		}
+		if w := h.log.only("join", "leave"); len(w) != 0 || len(h.memberOf(adminA)) != 0 {
+			t.Errorf("%s: writes %v, member of %v, want none", name, w, h.memberOf(adminA))
+		}
+	}
+
+	r := h.run(t, adminSubmitter, KindSetGroups, own, false, "")
+	refused("no mark", r)
+	recs := h.clog.Matching(slog.LevelWarn, "change: failed")
+	if len(recs) != 1 {
+		t.Fatalf("%d change: failed records, want 1", len(recs))
+	}
+	if code, _ := logkittest.Attr(recs[0], "code"); code != authz.CodeFreshSignIn {
+		t.Errorf("the record's code %q, want %s", code, authz.CodeFreshSignIn)
+	}
+	refused("POST /api/jobs", h.operatorSpec(t, adminSubmitter, KindSetGroups, `{"accountId":"`+adminA+`","groupIds":["`+g1+`"]}`))
+	h.fresh.Mark("other-job")
+	refused("another job's mark", h.run(t, adminSubmitter, KindSetGroups, own, false, ""))
+	if n := h.fresh.size(); n != 1 || !h.fresh.Take("other-job") {
+		t.Errorf("the other job's mark: %d marks held", n)
+	}
+
+	if r := h.run(t, adminSubmitter, KindSetGroups, own, true, ""); r.job.Status != jobs.StatusSucceeded ||
+		!slices.Equal(h.memberOf(adminA), []string{g1}) {
+		t.Errorf("own with the mark: %s %q, member of %v", r.job.Status, r.job.Error, h.memberOf(adminA))
+	}
+	for _, fresh := range []bool{false, true} {
+		want := []string{g2}
+		if fresh {
+			want = []string{g1, g2}
+		}
+		slices.Sort(want)
+		if r := h.run(t, adminSubmitter, KindSetGroups, GroupsSpec{AccountID: target, GroupIDs: want}, fresh, ""); r.job.Status != jobs.StatusSucceeded ||
+			!slices.Equal(h.memberOf(target), want) {
+			t.Errorf("another person's, fresh %v: %s %q, member of %v", fresh, r.job.Status, r.job.Error, h.memberOf(target))
 		}
 	}
 }

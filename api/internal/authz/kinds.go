@@ -150,6 +150,7 @@ const (
 	self
 	selfOrOthers
 	others
+	othersOrOwn
 	appTier
 	repairOnly
 	repairOr
@@ -187,10 +188,14 @@ var kindTable = func() map[string]rule {
 	// Appendix E: accounts.
 	add(rule{shape: others, cap: IAM},
 		"accounts.grant_access", "accounts.revoke_access", "accounts.set_roles", "accounts.set_network",
-		"accounts.set_claims", "accounts.set_groups", "accounts.set_email", "accounts.confirm_email",
+		"accounts.set_claims", "accounts.set_email", "accounts.confirm_email",
 		"accounts.disable", "accounts.enable", "accounts.delete", "accounts.decline", "accounts.unlock",
 		"accounts.reset_password", "accounts.remove_second_steps", "accounts.clear_network_password",
 		"accounts.grant_waiting")
+	// An administrator may also set their own groups; the job's step then
+	// asks for the fresh sign-in mark (Bryce, 2026-12-16;
+	// geekdojo/geekdojo-brain#1021).
+	add(rule{shape: othersOrOwn, cap: IAM}, "accounts.set_groups")
 	add(rule{shape: selfOrOthers, cap: IAM},
 		"accounts.sign_out", "accounts.set_display_name", "accounts.revoke_device_certificate", "accounts.remove_mesh_device")
 	add(rule{shape: self},
@@ -306,6 +311,14 @@ func (p *KindPolicy) Authorize(ctx context.Context, kind string, spec []byte, by
 		}
 		if target == by.account {
 			return refuseKind(CodeOwnAccount)
+		}
+		return allowIf(by.caps.Permits(NeedControl(r.cap)), CodeNotPermitted)
+	case othersOrOwn:
+		if by.IsSystem() {
+			return nil
+		}
+		if _, ok := SpecTarget(spec, accountTarget); !ok {
+			return refuseKind(CodeNoTarget)
 		}
 		return allowIf(by.caps.Permits(NeedControl(r.cap)), CodeNotPermitted)
 	case bridge:

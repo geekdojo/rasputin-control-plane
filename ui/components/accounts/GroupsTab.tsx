@@ -4,7 +4,8 @@
 // with how many people are in it (from the people's group ids), ADD GROUP
 // (accounts.define_group), and the group's drawer on ?id=<group id>. The
 // groups are read again whenever the people are, which useAccounts does on
-// every /ws/accounts frame, on reconnect and when a followed Job ends.
+// every /ws/accounts frame, on reconnect and when a followed Job ends. A
+// line under the header says what groups do in this release.
 
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useMemo, useState } from 'react';
@@ -23,6 +24,8 @@ export interface GroupsDeps {
 }
 
 const DEFAULT_DEPS: GroupsDeps = { listGroups, go: goTo };
+
+export const GROUPS_LINE = 'No app receives groups in this release. They give no Rasputin role and no access to catalog apps.';
 
 export function GroupsTab({ deps = DEFAULT_DEPS }: { deps?: GroupsDeps }) {
   const router = useRouter();
@@ -55,6 +58,7 @@ export function GroupsTab({ deps = DEFAULT_DEPS }: { deps?: GroupsDeps }) {
           ADD GROUP
         </Btn>
       </div>
+      <Hint style={{ margin: '0 0 12px' }}>{GROUPS_LINE}</Hint>
       {groups.data && people && (
         <table style={{ borderCollapse: 'collapse', width: '100%', marginTop: 8 }}>
           <thead>

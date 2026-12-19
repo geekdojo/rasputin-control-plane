@@ -53,9 +53,10 @@ const (
 // (C18, C24): always for removing second steps or a credential, and for
 // the three grants when they raise privilege; always for granting a
 // waiting entry and for the "require a second step" setting, on or off
-// (geekdojo/geekdojo-brain#1167 P5).
+// (geekdojo/geekdojo-brain#1167 P5); and setting your own groups
+// (geekdojo/geekdojo-brain#1021).
 var FreshKinds = []string{KindSetRoles, KindGrantAccess, KindSetNetwork, KindRemoveSecondSteps, KindRemoveCredential, KindGrantWaiting,
-	KindSetRequireMFA}
+	KindSetRequireMFA, KindSetGroups}
 
 // The specs. Each carries opaque ids and enums only, never a name, an
 // email or a label: a spec is persisted, shown on the Tasks page and
@@ -140,6 +141,9 @@ const (
 	freshNever freshRule = iota
 	freshAlways
 	freshOnRaise
+	// freshOnOwn asks for one when the change is to the requester's own
+	// account (set_groups, geekdojo/geekdojo-brain#1021).
+	freshOnOwn
 )
 
 // kindRule is one kind's request rule: the fields its spec takes beside
@@ -195,7 +199,7 @@ var requestKinds = map[string]kindRule{
 		build: func(s requestSpec, _ string) any { return GroupSpec{Name: *s.Name} }},
 	KindDeleteGroup: {fields: []string{"groupId"}, noAccount: true,
 		build: func(s requestSpec, _ string) any { return GroupIDSpec{GroupID: *s.GroupID} }},
-	KindSetGroups: {fields: []string{"groupIds"},
+	KindSetGroups: {fields: []string{"groupIds"}, fresh: freshOnOwn,
 		build: func(s requestSpec, _ string) any {
 			return GroupsSpec{AccountID: *s.AccountID, GroupIDs: append([]string{}, *s.GroupIDs...)}
 		}},
@@ -371,7 +375,7 @@ func (rq *Requests) Request(ctx context.Context, by authz.Submitter, sid string,
 			return Answer{Setup: &s}, nil
 		}
 	}
-	if rq.needsFresh(ctx, in.Kind, rule, raw) {
+	if rq.needsFresh(ctx, in.Kind, rule, raw, dc.own) {
 		return Answer{Fresh: &FreshPayload{Changes: []FreshChange{{Kind: in.Kind, Spec: spec}}}}, nil
 	}
 	var prepare func(string) error
@@ -391,13 +395,15 @@ func (rq *Requests) Request(ctx context.Context, by authz.Submitter, sid string,
 }
 
 // decided is one request as decide checked it: its rule, its spec as
-// written, as built and as encoded.
+// written, as built and as encoded, and whether it names the requester's
+// own account.
 type decided struct {
 	kind    string
 	rule    kindRule
 	raw     requestSpec
 	spec    any
 	encoded []byte
+	own     bool
 }
 
 // decide checks in for by, whose request came from the identity session
@@ -422,8 +428,9 @@ func (rq *Requests) decide(ctx context.Context, by authz.Submitter, sid string, 
 			return decided{}, invalid(cause)
 		}
 	}
+	own := raw.AccountID != nil && *raw.AccountID == by.CreatedBy()
 	keep := ""
-	if rule.keep && raw.AccountID != nil && *raw.AccountID == by.CreatedBy() {
+	if rule.keep && own {
 		keep = sid
 	}
 	spec := rule.build(raw, keep)
@@ -437,7 +444,7 @@ func (rq *Requests) decide(ctx context.Context, by authz.Submitter, sid string, 
 	if err := checkDefinition(ctx, in.Kind, b, rq.d.ClaimApps); err != nil {
 		return decided{}, err
 	}
-	return decided{kind: in.Kind, rule: rule, raw: raw, spec: spec, encoded: b}, nil
+	return decided{kind: in.Kind, rule: rule, raw: raw, spec: spec, encoded: b, own: own}, nil
 }
 
 // RequestAll decides a batch of changes for by, as one drawer or GIVE
@@ -492,7 +499,7 @@ func (rq *Requests) RequestAll(ctx context.Context, by authz.Submitter, sid stri
 	}
 	fresh := false
 	for _, dc := range dcs {
-		if rq.needsFresh(ctx, dc.kind, dc.rule, dc.raw) {
+		if rq.needsFresh(ctx, dc.kind, dc.rule, dc.raw, dc.own) {
 			fresh = true
 		}
 	}
@@ -515,15 +522,18 @@ func (rq *Requests) RequestAll(ctx context.Context, by authz.Submitter, sid stri
 }
 
 // needsFresh reports whether the change needs a fresh sign-in: always for
-// the kinds that remove a second step or a credential, and for a grant
-// that raises privilege on the facts read now, without the lock. A read
-// that fails needs one (ERR-CLOSED).
-func (rq *Requests) needsFresh(ctx context.Context, kind string, rule kindRule, s requestSpec) bool {
+// the kinds that remove a second step or a credential, when own for a
+// change to the requester's own account, and for a grant that raises
+// privilege on the facts read now, without the lock. A read that fails
+// needs one (ERR-CLOSED).
+func (rq *Requests) needsFresh(ctx context.Context, kind string, rule kindRule, s requestSpec, own bool) bool {
 	switch rule.fresh {
 	case freshAlways:
 		return true
 	case freshNever:
 		return false
+	case freshOnOwn:
+		return own
 	}
 	f, err := rq.d.Facts.Facts(ctx, *s.AccountID)
 	if err != nil {
