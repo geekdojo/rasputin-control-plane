@@ -22,8 +22,13 @@ To choose the identity service the api itself runs against locally (off, the moc
 
 It is an **enforced gate**. The required `backend (vet + test + build)` CI job installs
 everything with `scripts/install-identity.sh` and sets `RASPUTIN_IDENTITY_HOME` and
-`RASPUTIN_IDENTITY_FUNCTIONAL=required` on its `test (api with coverage)` step, so on every PR
-into `main` the self-test must run and pass. It cannot pass by skipping.
+`RASPUTIN_IDENTITY_FUNCTIONAL=required` on its `test (api with coverage)` step, so on every push
+to `main` and every nightly run the self-test must run and pass, and on a PR whenever the job's
+`identity gate` step decides `run`. It cannot pass by skipping. The gate
+(`scripts/identity-gate.sh`, [geekdojo-brain#1193](https://github.com/geekdojo/geekdojo-brain/issues/1193))
+decides `skip` only when the PR changes nothing the identity tests depend on, and any input it
+cannot resolve decides `run`. Its decision, and every changed path with the rule it matched or
+`not in the set`, are in the `identity gate` step's log and its `identity gate` notice.
 
 ## The switch
 
