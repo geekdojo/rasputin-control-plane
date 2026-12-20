@@ -407,13 +407,25 @@ func TestRadius_CloseProvesTeardown(t *testing.T) {
 		t.Errorf("Close with stragglers = %v, want both named", err)
 	}
 	for _, want := range []string{"docker rm -f -v frcontainer1", "docker rm -f -v sibling9", "docker network rm net123",
-		"docker ps -aq --filter label=" + r.label, "docker network ls -q --filter label=" + r.label} {
+		"docker ps -aq --no-trunc --filter label=" + r.label, "docker network ls -q --no-trunc --filter label=" + r.label} {
 		if len(f.callsMatching(want)) == 0 {
 			t.Errorf("no %q in %q", want, f.log())
 		}
 	}
 	if _, err := os.Stat(r.root); !os.IsNotExist(err) {
 		t.Errorf("root %s still there: %v", r.root, err)
+	}
+	// The recorded id and the labelled listing's are the same id, so it is
+	// removed once: a second docker network rm fails "not found".
+	if got := len(f.callsMatching("docker rm -f -v frcontainer1")); got != 1 {
+		t.Errorf("frcontainer1 removed %d times, want once", got)
+	}
+	cfg, f = radiusInstalled(t)
+	r = startedRig(t, cfg)
+	f.leftNetworks = "net123\n"
+	_ = r.Close(t.Context())
+	if got := len(f.callsMatching("docker network rm net123")); got != 1 {
+		t.Errorf("net123 removed %d times, want once", got)
 	}
 
 	cfg, f = radiusInstalled(t)
@@ -511,7 +523,11 @@ func TestRadius_ClassifyRadclient(t *testing.T) {
 // passes -t 5 below the bound.
 func TestRadius_ClassifyEapol(t *testing.T) {
 	fail := errors.New("exit status 254")
-	radsec := "RADIUS: TCP connection established\nRADIUS: Sending 300 bytes of TLS handshake\nRADIUS: No TCP data available\n" + timedOutOut()
+	// The shape CI observed against the published 2083 (radius.go,
+	// radsecClosedLines): two attempts, each closed before any TLS record.
+	attempt := "RADIUS: TCP connection established - start TLS handshake (sock=3)\nRADIUS: Sending 1501 bytes of TLS handshake\n" +
+		"RADIUS: No TCP data available\nRADIUS: Closing TCP connection (sock 3)\n"
+	radsec := attempt + "No response from Authentication server 127.0.0.1:32784 - failover\n" + attempt + timedOutOut()
 	for _, tc := range []struct {
 		name    string
 		out     string
@@ -524,7 +540,7 @@ func TestRadius_ClassifyEapol(t *testing.T) {
 		{"timed out then FAILURE", timedOutOut(), fail, 0, ErrEapolTimedOut},
 		{"RadSec closed outranks the timeout", radsec, fail, 0, ErrRadSecFailed},
 		{"RadSec reset", "recvmsg[RADIUS]: Connection reset by peer\n" + timedOutOut(), fail, 0, ErrRadSecFailed},
-		{"RadSec refused", "connect[radius]: Connection refused\n" + timedOutOut(), fail, 0, ErrRadSecFailed},
+		{"a refused connect is not the proxy's close", "connect[radius]: Connection refused\n" + timedOutOut(), fail, 0, ErrEapolTimedOut},
 		{"a closed line after a server TLS record", "RADIUS: Process 1200 bytes of received TLS handshake message\nRADIUS: No TCP data available\n" + timedOutOut(), fail, 0, ErrEapolTimedOut},
 		{"first ClientHello failed", "RADIUS: TLS handshake failed\nRADIUS: Failed to perform TLS handshake\n" + timedOutOut(), fail, 0, nil},
 		{"no RADIUS over TLS", "RADIUS: TLS not supported\n" + timedOutOut(), fail, 0, nil},

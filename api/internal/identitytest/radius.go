@@ -449,18 +449,21 @@ var eapolUnclassified = []string{
 	"usage:",
 }
 
-// radsecClosedLines are the lines radius_client.c prints when the TCP
-// connection to the RadSec port is closed or refused before the server sent
-// any TLS record, which is what a server with no RadSec listener does
-// behind docker's port proxy: the proxy accepts the connection, cannot
-// reach the container's 2083, and closes it (F-1041-10).
+// radsecClosedLines are the lines radius_client.c prints when the peer
+// closes the TCP connection to the RadSec port before sending any TLS
+// record, which is what a server with no RadSec listener does behind
+// docker's port proxy: the proxy accepts the connection, cannot reach the
+// container's 2083, and closes it (F-1041-10).
+//
+// Observed in CI (geekdojo/rasputin-control-plane#670, backend job
+// 156377001635, 2026-12-20): eapol_test sent its 1501-byte ClientHello,
+// then printed "RADIUS: No TCP data available" and "RADIUS: Closing TCP
+// connection", once for each of its two connection attempts, and then
+// "EAPOL test timed out" and "FAILURE". A close that finds the ClientHello
+// still unread is a reset instead, so the reset line counts too.
 var radsecClosedLines = []string{
-	"RADIUS: No TCP data available",             // :1161, recvmsg returned 0: the peer closed
-	"recvmsg[RADIUS]: Connection reset by peer", // :1157
-	"RADIUS: send: Connection refused",          // :1413, the first ClientHello's send
-	"RADIUS: send: Connection reset by peer",    // :1413
-	"RADIUS: send: Broken pipe",                 // :1413
-	"connect[radius]: Connection refused",       // :1720
+	"RADIUS: No TCP data available",             // :1161, recvmsg returned 0: the peer closed (observed)
+	"recvmsg[RADIUS]: Connection reset by peer", // :1157, the same close arriving as a reset
 }
 
 // classifyEapol reads eapol_test's output, in this order: an unclassified
@@ -597,7 +600,7 @@ func (r *RadiusRig) Close(ctx context.Context) error {
 
 func (r *RadiusRig) teardown(ctx context.Context) error {
 	var errs []error
-	containers, err := r.labelled(ctx, "ps", "-aq")
+	containers, err := r.labelled(ctx, "ps", "-aq", "--no-trunc")
 	if err != nil {
 		errs = append(errs, fmt.Errorf("identitytest: list the RADIUS rig's containers: %w", err))
 	}
@@ -609,7 +612,7 @@ func (r *RadiusRig) teardown(ctx context.Context) error {
 			errs = append(errs, fmt.Errorf("identitytest: remove RADIUS container %s: %w", id, err))
 		}
 	}
-	networks, err := r.labelled(ctx, "network", "ls", "-q")
+	networks, err := r.labelled(ctx, "network", "ls", "-q", "--no-trunc")
 	if err != nil {
 		errs = append(errs, fmt.Errorf("identitytest: list the RADIUS rig's networks: %w", err))
 	}
@@ -631,14 +634,14 @@ func (r *RadiusRig) teardown(ctx context.Context) error {
 // left.
 func (r *RadiusRig) prove(ctx context.Context) []error {
 	var errs []error
-	if left, err := r.labelled(ctx, "ps", "-aq"); err != nil {
+	if left, err := r.labelled(ctx, "ps", "-aq", "--no-trunc"); err != nil {
 		errs = append(errs, fmt.Errorf("identitytest: cannot show teardown removed the RADIUS rig's containers: %w", err))
 	} else {
 		for _, id := range left {
 			errs = append(errs, fmt.Errorf("identitytest: teardown left RADIUS container %s behind", id))
 		}
 	}
-	if left, err := r.labelled(ctx, "network", "ls", "-q"); err != nil {
+	if left, err := r.labelled(ctx, "network", "ls", "-q", "--no-trunc"); err != nil {
 		errs = append(errs, fmt.Errorf("identitytest: cannot show teardown removed the RADIUS rig's network: %w", err))
 	} else {
 		for _, id := range left {
@@ -654,7 +657,9 @@ func (r *RadiusRig) prove(ctx context.Context) []error {
 }
 
 // labelled runs `docker <list...> --filter label=<run label>` and returns
-// the ids it prints.
+// the ids it prints. Callers pass --no-trunc, so a listed id compares equal
+// to the full id docker run and network create printed, and nothing is
+// removed twice.
 func (r *RadiusRig) labelled(ctx context.Context, list ...string) ([]string, error) {
 	out, err := r.cfg.Run(ctx, r.cfg.DockerBin, append(list, "--filter", "label="+r.label)...)
 	if err != nil {
