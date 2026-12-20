@@ -95,10 +95,13 @@ func (f *fakeKC) Admin(_ context.Context, method, path string, in, out any) (idc
 		for _, c := range f.comps {
 			cfg := map[string][]string{}
 			for k, v := range c.cfg {
+				if !declared(c.providerID, k) {
+					continue // Keycloak drops a key its provider does not declare
+				}
 				cfg[k] = v
 			}
 			if _, ok := cfg["privateKey"]; ok {
-				cfg["privateKey"] = []string{"**********"}
+				cfg["privateKey"] = []string{maskedSecret}
 			}
 			list = append(list, map[string]any{"id": c.id, "name": c.name, "providerId": c.providerID,
 				"providerType": KeyProviderType, "parentId": "realm-uuid-1", "config": cfg})
@@ -137,9 +140,11 @@ func (f *fakeKC) Admin(_ context.Context, method, path string, in, out any) (idc
 		}
 		for _, c := range f.comps {
 			if c.id == id {
+				// Keycloak skips an undeclared key and keeps a masked secret;
+				// a key the body leaves out keeps its value.
 				for k, v := range rep.Config {
-					if k == "privateKey" && len(v) == 1 && v[0] == "**********" {
-						continue // Keycloak keeps a masked secret
+					if !declared(c.providerID, k) || (len(v) == 1 && v[0] == maskedSecret) {
+						continue
 					}
 					c.cfg[k] = v
 				}
@@ -153,6 +158,27 @@ func (f *fakeKC) Admin(_ context.Context, method, path string, in, out any) (idc
 		return idclient.Response{Status: 204}, nil
 	}
 	return idclient.Response{}, errors.New("fakeKC: unexpected " + key)
+}
+
+// maskedSecret is the value Keycloak reads back for a secret.
+const maskedSecret = "**********"
+
+// declared reports whether a provider declares the config key k. Keycloak
+// 26.8.2's component read-back drops every key its provider does not
+// declare, and its update skips them (StripSecretsUtils.stripComponentConfigMap,
+// RepresentationToModel.updateComponent). The rsa provider declares neither
+// kid nor keyUse, though it signs with the kid it was created with
+// (AbstractRsaKeyProvider); rsa-generated declares no key material either.
+func declared(providerID, k string) bool {
+	switch k {
+	case "priority", "enabled", "active", "algorithm":
+		return true
+	case "privateKey", "certificate":
+		return providerID == ProviderID
+	case "keySize":
+		return providerID == "rsa-generated"
+	}
+	return false
 }
 
 // keys is GET /keys over the components.

@@ -352,10 +352,23 @@ func TestRotate_TC1033_20_Success(t *testing.T) {
 		Config                         map[string][]string
 	}
 	_ = json.Unmarshal(put, &rep)
+	first := func(k string) string {
+		if v := rep.Config[k]; len(v) == 1 {
+			return v[0]
+		}
+		return ""
+	}
+	_, hasKid := rep.Config["kid"]
 	if rep.ID != "k-ours" || rep.Name != ComponentName || rep.ParentID != "realm-uuid-1" ||
-		rep.Config["enabled"][0] != "false" || rep.Config["active"][0] != "false" || rep.Config["kid"][0] != r.ours.Kid ||
-		rep.Config["privateKey"][0] != "**********" {
+		first("enabled") != "false" || first("active") != "false" || hasKid ||
+		first("privateKey") != maskedSecret || first("certificate") != r.ours.CertPEM {
 		t.Errorf("PUT body %s", put)
+	}
+	// Keycloak reads back no kid and a masked key; the PUT leaves both as
+	// they were, so the old key is disabled, not re-derived or re-minted.
+	if old := r.kc.comp(ComponentName); old == nil || old.first("kid") != r.ours.Kid ||
+		old.first("certificate") != r.ours.CertPEM || old.first("privateKey") != string(r.ours.Key.Reveal()) {
+		t.Errorf("the old key provider after the PUT: %+v", old)
 	}
 	var fresh *fcomp
 	for _, c := range r.kc.comps {

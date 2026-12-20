@@ -166,8 +166,9 @@ func (c componentBody) MarshalJSON() ([]byte, error) {
 	if len(b) == 0 {
 		return nil, errors.New("signingkey: the private key is gone")
 	}
-	out := make([]byte, 0, len(head)+2*len(b)+len(tail))
-	out = append(out, head...)
+	// out grows from head, which json.Marshal returned as a buffer of our own:
+	// no capacity is computed from the key's length.
+	out := head
 	for _, ch := range b {
 		switch {
 		case ch == '"' || ch == '\\':

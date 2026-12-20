@@ -275,10 +275,29 @@ func (ss *signingStack) restart(t *testing.T, admin signingkey.Admin, before sig
 	}
 }
 
-// keyComponent is the key provider whose config kid is kid.
-func keyComponent(t *testing.T, admin signingkey.Admin, kid string) map[string][]string {
+// keyProviderID is the id of the key provider that holds kid, from GET
+// /keys: Keycloak reads back no kid in a component's config.
+func keyProviderID(t *testing.T, admin signingkey.Admin, kid string) string {
+	t.Helper()
+	var keys struct {
+		Keys []realmKey `json:"keys"`
+	}
+	if _, err := admin.Admin(t.Context(), http.MethodGet, "/admin/realms/"+baselineRealm+"/keys", nil, &keys); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range keys.Keys {
+		if k.Kid == kid {
+			return k.ProviderID
+		}
+	}
+	return ""
+}
+
+// keyComponent is the config of the key provider whose id is id.
+func keyComponent(t *testing.T, admin signingkey.Admin, id string) map[string][]string {
 	t.Helper()
 	var comps []struct {
+		ID     string              `json:"id"`
 		Config map[string][]string `json:"config"`
 	}
 	if _, err := admin.Admin(t.Context(), http.MethodGet, "/admin/realms/"+baselineRealm+"/components?type="+
@@ -286,7 +305,7 @@ func keyComponent(t *testing.T, admin signingkey.Admin, kid string) map[string][
 		t.Fatal(err)
 	}
 	for _, c := range comps {
-		if k := c.Config["kid"]; len(k) == 1 && k[0] == kid {
+		if id != "" && c.ID == id {
 			return c.Config
 		}
 	}
@@ -295,7 +314,14 @@ func keyComponent(t *testing.T, admin signingkey.Admin, kid string) map[string][
 
 // rotate is TC-1033-31, then TC-1033-32.
 func (ss *signingStack) rotate(t *testing.T, admin signingkey.Admin, before signingView) {
+	if len(before.kids) != 1 {
+		t.Fatalf("enabled RS256 kids %v before the rotation, want one", before.kids)
+	}
 	oldKid := before.kids[0]
+	oldID := keyProviderID(t, admin, oldKid)
+	if oldID == "" {
+		t.Fatalf("no key provider holds %s before the rotation", oldKid)
+	}
 	resp, err := admin.Admin(ss.ctx, http.MethodPost, "/admin/realms/"+baselineRealm+"/clients", map[string]any{
 		"clientId": signingDevice, "name": signingDeviceAs, "protocol": "saml", "enabled": true,
 	}, nil)
@@ -356,7 +382,7 @@ func (ss *signingStack) rotate(t *testing.T, admin signingkey.Admin, before sign
 	if len(after.desc) != 1 || !bytes.Equal(after.desc[0], after.cert) || bytes.Equal(after.desc[0], before.desc[0]) {
 		t.Errorf("the descriptor holds %d signing certificates; want exactly the new one", len(after.desc))
 	}
-	if old := keyComponent(t, admin, oldKid); old == nil || len(old["enabled"]) != 1 || old["enabled"][0] != "false" {
+	if old := keyComponent(t, admin, oldID); old == nil || len(old["enabled"]) != 1 || old["enabled"][0] != "false" {
 		t.Errorf("the old key provider's config %v, want enabled false", old)
 	}
 	if kid, devices := ss.reimport(); kid != res.Kid || !slices.Equal(devices, []string{signingDevice}) {

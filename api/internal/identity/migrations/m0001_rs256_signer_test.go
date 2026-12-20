@@ -121,8 +121,8 @@ func TestSigningKey_TC1033_05_InstallsThenDeletes(t *testing.T) {
 		t.Fatal(err)
 	}
 	if body.Name != signingkey.ComponentName || body.ProviderID != "rsa" || body.ProviderType != signingkey.KeyProviderType ||
-		body.ParentID != "realm-uuid-1" || !strings.HasPrefix(body.Config["kid"][0], "rasputin-") ||
-		!strings.Contains(body.Config["privateKey"][0], "PRIVATE KEY") {
+		body.ParentID != "realm-uuid-1" || len(body.Config["kid"]) != 1 || !strings.HasPrefix(body.Config["kid"][0], "rasputin-") ||
+		len(body.Config["privateKey"]) != 1 || !strings.Contains(body.Config["privateKey"][0], "PRIVATE KEY") {
 		t.Errorf("the POST body %+v is not the minted component", body)
 	}
 	var names []string

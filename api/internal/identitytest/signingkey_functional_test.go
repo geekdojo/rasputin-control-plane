@@ -26,6 +26,7 @@ import (
 	"encoding/xml"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -332,6 +333,9 @@ func TestSigningKey_AgainstPinnedKeycloak(t *testing.T) {
 		if !ok {
 			t.Fatalf("no %s after m0001: %v", signingkey.ComponentName, comps)
 		}
+		if len(ours["certificate"]) != 1 {
+			t.Fatalf("%s's config has no certificate: keys %v", signingkey.ComponentName, slices.Collect(maps.Keys(ours)))
+		}
 		blk, _ := pem.Decode([]byte(ours["certificate"][0]))
 		if blk == nil {
 			t.Fatal("the component's certificate is not PEM")
@@ -355,9 +359,11 @@ func TestSigningKey_AgainstPinnedKeycloak(t *testing.T) {
 			}
 		}
 		installed = viewSigning(t, rig.admin, leafHTTP, env.KeycloakURL(), baselineRealm)
-		kid := ours["kid"][0]
+		// Keycloak reads back no kid in a component's config, so the kid is
+		// the one the api recorded, and GET /keys must list only it.
+		kid, rhash, _ := rig.record(t)
 		if !slices.Equal(installed.kids, []string{kid}) || !strings.HasPrefix(kid, signingkey.KidPrefix) {
-			t.Errorf("enabled RS256 kids %v, want only ours %s", installed.kids, kid)
+			t.Fatalf("enabled RS256 kids %v, want only the recorded %s", installed.kids, kid)
 		}
 		if !bytes.Equal(installed.cert, blk.Bytes) {
 			t.Error("the active RS256 key's certificate is not the minted one: the key is not ACTIVE")
@@ -368,10 +374,9 @@ func TestSigningKey_AgainstPinnedKeycloak(t *testing.T) {
 		if installed.jwkN(kid) == "" {
 			t.Errorf("the JWKS does not list %s", kid)
 		}
-		rkid, rhash, _ := rig.record(t)
 		sum := sha256.Sum256(blk.Bytes)
-		if rkid != kid || rhash != hex.EncodeToString(sum[:]) {
-			t.Errorf("record %s %s, want %s and the certificate's hash", rkid, rhash, kid)
+		if rhash != hex.EncodeToString(sum[:]) {
+			t.Errorf("record %s %s, want the certificate's hash", kid, rhash)
 		}
 		if a := rig.keeper.Alerts(t.Context(), time.Now()); len(a) != 0 {
 			t.Errorf("alerts %+v after install", a)
@@ -379,7 +384,7 @@ func TestSigningKey_AgainstPinnedKeycloak(t *testing.T) {
 	})
 
 	t.Run("TC-1033-29 export and import keep the key", func(t *testing.T) {
-		if installed.cert == nil {
+		if installed.cert == nil || len(installed.kids) != 1 {
 			t.Skip("TC-1033-27 did not install a key")
 		}
 		// The running server caches the realms it serves, so the export is
