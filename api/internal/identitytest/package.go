@@ -23,8 +23,7 @@ import (
 const SwitchEnv = "RASPUTIN_IDENTITY_FUNCTIONAL"
 
 // HomeEnv is the install directory scripts/install-identity.sh fills:
-// keycloak/, jre/ and chrome-linux64/chrome; scripts/install-radius.sh adds
-// eapol_test/eapol_test.
+// keycloak/, jre/ and chrome-linux64/chrome.
 const HomeEnv = "RASPUTIN_IDENTITY_HOME"
 
 // ThemeEnv is the built login theme, `npm run identity-theme:build -- <dir>`
@@ -231,30 +230,29 @@ func executable(path string) bool {
 	return err == nil && !info.IsDir() && info.Mode().Perm()&0o111 != 0
 }
 
-// Run runs the package's tests, then closes the RADIUS rig and the Env,
-// each if it started (the rig even with no Env), with proof. A failed proof
-// is written to stderr and turns the package red: Run returns 1. Otherwise
-// it returns m.Run()'s code.
+// Run runs the package's tests, then closes the Env, if one started, with
+// proof. A failed proof is written to stderr and turns the package red: Run
+// returns 1. Otherwise it returns m.Run()'s code.
 //
 // Close gets a ctx that never ends, so Keycloak is SIGKILLed only if it never
 // honours SIGTERM, and that hangs the job until its own bound (F-966-03, an
 // accepted gap).
+//
+// The RADIUS rig, if one started, is closed with proof first, even when no
+// Env started, and a failed proof makes Run return 1 the same way.
 func (p *Package) Run(m M) int {
 	code := m.Run()
-	failed := false
 	if p.radius != nil {
 		if err := p.radius.Close(context.Background()); err != nil {
 			_, _ = fmt.Fprintf(p.stderr, "identitytest: teardown proof failed: %v\n", err)
-			failed = true
+			code = 1
 		}
 	}
-	if p.env != nil {
-		if err := p.env.Close(context.Background()); err != nil {
-			_, _ = fmt.Fprintf(p.stderr, "identitytest: teardown proof failed: %v\n", err)
-			failed = true
-		}
+	if p.env == nil {
+		return code
 	}
-	if failed {
+	if err := p.env.Close(context.Background()); err != nil {
+		_, _ = fmt.Fprintf(p.stderr, "identitytest: teardown proof failed: %v\n", err)
 		return 1
 	}
 	return code
@@ -262,8 +260,7 @@ func (p *Package) Run(m M) int {
 
 // ConfigFromEnv is the identity tests' composition root: the only place the
 // environment is read. It reads HomeEnv (layout keycloak/, jre/,
-// chrome-linux64/chrome, password-blacklists/, eapol_test/eapol_test) and
-// ThemeEnv, and builds the
+// chrome-linux64/chrome, password-blacklists/) and ThemeEnv, and builds the
 // logger (text to
 // stderr, at the level -test.v would want: INFO), the clock, crypto/rand,
 // execrun's runner and the /proc scan. An unset HomeEnv is a missing
@@ -278,19 +275,20 @@ func ConfigFromEnv() (Config, error) {
 		docker = "docker" // the preflight names it
 	}
 	return Config{
-		KeycloakHome:  filepath.Join(home, "keycloak"),
-		JavaHome:      filepath.Join(home, "jre"),
-		ChromePath:    filepath.Join(home, "chrome-linux64", "chrome"),
-		EapolTestPath: filepath.Join(home, "eapol_test", "eapol_test"),
-		DenylistDir:   filepath.Join(home, "password-blacklists"),
-		DockerBin:     docker,
-		TempParent:    os.TempDir(), // each Env and RadiusRig makes, and removes, its own root here
-		Logger:        slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})),
-		Now:           time.Now,
-		Rand:          rand.Reader,
-		Run:           CmdRunner(execrun.CombinedOutput),
-		Procs:         ScanProc,
-		ThemeDir:      os.Getenv(ThemeEnv),
+		KeycloakHome: filepath.Join(home, "keycloak"),
+		JavaHome:     filepath.Join(home, "jre"),
+		ChromePath:   filepath.Join(home, "chrome-linux64", "chrome"),
+		DenylistDir:  filepath.Join(home, "password-blacklists"),
+		DockerBin:    docker,
+		TempParent:   os.TempDir(), // each Env makes, and removes, its own root here
+		Logger:       slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})),
+		Now:          time.Now,
+		Rand:         rand.Reader,
+		Run:          CmdRunner(execrun.CombinedOutput),
+		Procs:        ScanProc,
+		ThemeDir:     os.Getenv(ThemeEnv),
+
+		EapolTestPath: filepath.Join(home, "eapol_test", "eapol_test"), // scripts/install-radius.sh
 	}, nil
 }
 

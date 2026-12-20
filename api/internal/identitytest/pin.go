@@ -1,9 +1,8 @@
 package identitytest
 
-// The pinned identity service, its runtime, its database, the browser and the
-// RADIUS server and tools: the one release of each the harness runs, and the
-// one download CI accepts for it. scripts/install-identity.sh and
-// scripts/install-radius.sh read these constants out of this file with
+// The pinned identity service, its runtime, its database and the browser: the
+// one release of each the harness runs, and the one download CI accepts for
+// it. scripts/install-identity.sh reads these constants out of this file with
 // an anchored sed, so keep each on its own line in the `Name = "value"` form,
 // and keep them in this file.
 //
@@ -61,8 +60,8 @@ package identitytest
 //     only after its .asc gave "Good signature" under Jouni Malinen's DSA key
 //     EC4AA0A991A5F2464582D52D2B6EF432EFC895FA, fetched from
 //     keyserver.ubuntu.com, the key that also signed 2.11. The design review
-//     re-checked that signature on its own. scripts/install-radius.sh builds
-//     eapol_test from it.
+//     re-checked that signature on its own. scripts/install-radius.sh reads
+//     these three constants the same way and builds eapol_test from it.
 //
 // A bump changes a release and its hash together and re-runs the same
 // verification for the new release (docs/testing-identity.md).
