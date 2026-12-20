@@ -16,11 +16,12 @@ package secretstoretest
 //   - It is copied ONLY from an upstream checksums.txt whose signature has
 //     been verified with both GPG (the OpenBao release key) and cosign (the
 //     release workflow's identity), as geekdojo-brain#678's
-//     verify-signatures.sh does. For v2.7.3 that is
-//     projects/rasputin/research/openbao-evidence/rasputin-os-251/raw/signature-verification-v2.7.3.txt
-//     (the #678 script run with V=2.7.3, for geekdojo/rasputin-os#251), which
-//     records checksums.txt sha256=fca9272d…c22e passing both and this
-//     tarball's line matching it.
+//     verify-signatures.sh does. For v2.7.4 that is
+//     projects/rasputin/research/openbao-evidence/1024/raw/signature-verification-v2.7.4.txt
+//     (the #678 script run with V=2.7.4, recorded for geekdojo-brain#1024 and
+//     carried into the pin by geekdojo-brain#1189), which records
+//     checksums.txt sha256=98122072…c9ef passing both, this tarball's line
+//     matching it, and VERDICT: ALL PASS.
 //   - A hash copied from an unverified checksums.txt proves only that the
 //     bytes match what the download host served. gatereg fires when the TAG
 //     changes, not when this hash does, so nothing but this rule stops a
@@ -30,6 +31,6 @@ package secretstoretest
 //     rasputin-os OPENBAO_VERSION pin is kept in step by hand until
 //     geekdojo-brain#769 automates it (docs/testing-secret-store.md).
 const (
-	OpenBaoRelease          = "openbao/openbao:v2.7.3"
-	OpenBaoLinuxAMD64SHA256 = "131df9a21cf3dd2dff47107110b369c9974cbdaa482bcbc723b81b3403c68ecd"
+	OpenBaoRelease          = "openbao/openbao:v2.7.4"
+	OpenBaoLinuxAMD64SHA256 = "07da74902ea02b35acf06dd5e446e02fd8dd982f82ca06a0ae6c4e27a38d0cd4"
 )

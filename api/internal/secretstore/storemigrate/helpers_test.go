@@ -277,6 +277,7 @@ func (s *fakeSettings) Set(_ context.Context, k, v string) error {
 // fakeRecords serves the two records.
 type fakeRecords struct {
 	mu        sync.Mutex
+	calls     *calls
 	prov      osoutcome.Record
 	provErr   error
 	migrate   osoutcome.Record
@@ -284,9 +285,27 @@ type fakeRecords struct {
 }
 
 func (r *fakeRecords) Provision() (osoutcome.Record, error) {
+	r.calls.add("provision_record")
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.prov, r.provErr
+}
+
+// fakeKeys is the key index's count. onCount runs at the call, so a test can
+// read the Hold's state then.
+type fakeKeys struct {
+	calls   *calls
+	n       int
+	err     error
+	onCount func()
+}
+
+func (k *fakeKeys) TransitKeyCount(context.Context) (int, error) {
+	k.calls.add("transit_key_count")
+	if k.onCount != nil {
+		k.onCount()
+	}
+	return k.n, k.err
 }
 
 func (r *fakeRecords) Migrate() (osoutcome.Record, error) {
@@ -357,8 +376,15 @@ type fx struct {
 	unit     sysunit.Unit
 	unitErr  error
 	hold     *Hold
-	rec      *logkittest.Recorder
-	m        *Migrator
+	keys     *fakeKeys
+	// provAfter is the record the provisioner's run on the fresh store
+	// writes, which waitProvisioned puts in place; waitErr fails the wait.
+	provAfter osoutcome.Record
+	waitErr   error
+	// provErrAfter makes the record unreadable once the wait returns.
+	provErrAfter error
+	rec          *logkittest.Recorder
+	m            *Migrator
 	// terminal counts AfterTerminal calls.
 	terminal int
 	// runs counts store starts, for each start's invocation id.
@@ -398,9 +424,12 @@ func newFx(t *testing.T) *fx {
 		lock:     &fakeLock{calls: c},
 		marker:   &fakeMarker{calls: c},
 		settings: &fakeSettings{kv: map[string]string{}},
-		records: &fakeRecords{prov: osoutcome.Record{Outcome: "applied", BootID: thisBoot, RunID: runBefore,
+		records: &fakeRecords{calls: c, prov: osoutcome.Record{Outcome: "applied", BootID: thisBoot, RunID: runBefore,
 			Reason: "Provisioned.", Author: osoutcome.AuthorAbsent}},
 		unit: sysunit.Unit{ActiveState: "active", SubState: "running", InvocationID: runBefore},
+		keys: &fakeKeys{calls: c},
+		provAfter: osoutcome.Record{Outcome: "applied", BootID: thisBoot, RunID: strings.Repeat("0", 31) + "b",
+			Reason: "Provisioned.", Author: osoutcome.AuthorPresent},
 	}
 	f.ctl.onStart = f.rootStep
 	f.hold, err = NewHold(f.files, log)
@@ -412,11 +441,25 @@ func newFx(t *testing.T) *fx {
 		Records: f.records, StoreUnit: func(context.Context) (sysunit.Unit, error) { return f.unit, f.unitErr },
 		Files: f.files, BootID: func() (string, error) { return thisBoot, nil }, Hold: f.hold,
 		AfterTerminal: func(context.Context) { f.terminal++ }, Log: log,
+		TransitKeys: f.keys, WaitProvisioned: f.waitProvisioned,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return f
+}
+
+// waitProvisioned is the blocking start of the store provisioner: its run on
+// the fresh store writes provAfter, unless the wait fails.
+func (f *fx) waitProvisioned(context.Context) error {
+	f.calls.add("wait_provisioned")
+	if f.waitErr != nil {
+		return f.waitErr
+	}
+	f.records.mu.Lock()
+	defer f.records.mu.Unlock()
+	f.records.prov, f.records.provErr = f.provAfter, f.provErrAfter
+	return nil
 }
 
 // rootStep is rasputin-store-migrate.sh's decisions, on the fixture: a new

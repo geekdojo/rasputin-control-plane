@@ -36,6 +36,15 @@ const (
 // does (F-1132-09).
 var triggerOutcomes = map[string]bool{"applied": true, "unchanged": true}
 
+// rollForwardWanted reports whether rec's author asks for the roll-forward:
+// the store has no author role (#1132), or its author's first-boot text
+// predates the image's policy form, so the store refused one of the image's
+// author roles (geekdojo/geekdojo-brain#1189). The trigger and validate both
+// ask it, so they cannot disagree.
+func rollForwardWanted(rec osoutcome.Record) bool {
+	return rec.Author == osoutcome.AuthorAbsent || rec.Author == osoutcome.AuthorStale
+}
+
 // unitActive is systemd's ActiveState of a running unit.
 const unitActive = "active"
 
@@ -106,6 +115,14 @@ type Records interface {
 	Migrate() (osoutcome.Record, error)
 }
 
+// TransitKeys counts the Transit keys the api's index records, across every
+// app (*apps.Store). The roll-forward re-initialises the Transit engine, so a
+// key would be destroyed: the migration refuses while the count is above
+// zero (geekdojo/geekdojo-brain#1189).
+type TransitKeys interface {
+	TransitKeyCount(ctx context.Context) (int, error)
+}
+
 // Files is the state directory (*StateDir).
 type Files interface {
 	Present(name string) (bool, error)
@@ -128,6 +145,13 @@ type Deps struct {
 	Files     Files
 	BootID    func() (string, error)
 	Hold      *Hold
+	// TransitKeys is the key index the read step counts under the Hold.
+	TransitKeys TransitKeys
+	// WaitProvisioned returns once the store provisioner's run for the
+	// store's current run has finished (the composition root's blocking
+	// start of rasputin-store-provision.service), so the swap can read that
+	// run's record.
+	WaitProvisioned func(ctx context.Context) error
 	// AfterTerminal runs once the job ends, however it ends: the reference
 	// check, which then runs on the store that is live (F-1132-05).
 	AfterTerminal func(ctx context.Context)
@@ -147,7 +171,7 @@ func New(d Deps) (*Migrator, error) {
 	switch {
 	case d.Inventory == nil, d.Repo == nil, d.Control == nil, d.Lock == nil, d.Marker == nil, d.Settings == nil,
 		d.Records == nil, d.StoreUnit == nil, d.Files == nil, d.BootID == nil, d.Hold == nil, d.AfterTerminal == nil,
-		d.Log == nil:
+		d.Log == nil, d.TransitKeys == nil, d.WaitProvisioned == nil:
 		return nil, errors.New("storemigrate: a collaborator is nil")
 	}
 	return &Migrator{d: d, runs: map[string]*run{}}, nil
@@ -211,9 +235,23 @@ const (
 	errWriteBackFailed = sentence("The secret store upgrade did not complete: the copied secrets could not all be written back and checked. The store's existing data is kept and put back.")
 	errCommitFailed    = sentence("The secret store upgrade did not complete: it could not record that the copy was finished. The store's existing data is kept and put back.")
 	errNoRun           = sentence("The secret store upgrade lost track of its own progress, so it stopped. The store's existing data is kept.")
+	// errKeysUncounted is the read step's refusal when the key index cannot
+	// be counted (F-1189-23): it names no count, because none was read.
+	errKeysUncounted  = sentence(errNotStarted + "its app Transit keys could not be counted." + nothingChanged)
+	errNotProvisioned = sentence("The secret store upgrade did not complete: the store restarted on its new layout, but its provisioning did not finish. Its existing data is kept and put back.")
 )
 
 func notStarted(why string) sentence { return sentence(errNotStarted + why + nothingChanged) }
+
+// errKeysPresent is the read step's refusal when the store holds n app
+// Transit keys, which the roll-forward would destroy.
+func errKeysPresent(n int) sentence {
+	keys := "keys"
+	if n == 1 {
+		keys = "key"
+	}
+	return notStarted(fmt.Sprintf("the secrets store holds %d app Transit %s, which a roll-forward would destroy.", n, keys))
+}
 
 // begin records a new run for jobID.
 func (m *Migrator) begin(jobID string) *run {
@@ -272,7 +310,7 @@ func (m *Migrator) validate(sc *jobs.StepCtx) (json.RawMessage, error) {
 	if err != nil {
 		return nil, r.fail("validate", "", err, notStarted("the store's provisioning record could not be read."))
 	}
-	if rec.BootID != boot || !triggerOutcomes[rec.Outcome] || rec.Author != osoutcome.AuthorAbsent {
+	if rec.BootID != boot || !triggerOutcomes[rec.Outcome] || !rollForwardWanted(rec) {
 		return nil, r.fail("validate", "", fmt.Errorf("provision record outcome=%s author=%s boot_id=%s", rec.Outcome, rec.Author, rec.BootID),
 			notStarted("the store's provisioning record from this boot does not show a store that needs it."))
 	}
@@ -306,9 +344,15 @@ func (m *Migrator) validate(sc *jobs.StepCtx) (json.RawMessage, error) {
 	return nil, nil
 }
 
-// read holds the secrets service off the store, then reads every entry the
-// inventory names. An entry that is not there is skipped and counted; any
-// other error stops the job before anything is changed.
+// read holds the secrets service off the store, refuses while the api's key
+// index records any app Transit key, then reads every entry the inventory
+// names. An entry that is not there is skipped and counted; any other error
+// stops the job before anything is changed.
+//
+// The key count is taken under the Hold (F-1189-12): On returns only once
+// every call in flight has returned, a key's index row is recorded before
+// its key is created, and the Hold refuses a create while it is on, so no
+// key can appear between the count and the swap.
 func (m *Migrator) read(sc *jobs.StepCtx) (json.RawMessage, error) {
 	ctx := stepCtx(sc)
 	r, err := m.get(sc.JobID)
@@ -317,6 +361,17 @@ func (m *Migrator) read(sc *jobs.StepCtx) (json.RawMessage, error) {
 	}
 	m.d.Hold.On()
 	r.hold = true
+	n, err := m.d.TransitKeys.TransitKeyCount(ctx)
+	if err != nil {
+		m.d.Log.ErrorContext(ctx, "secret store migration refused: the app Transit keys could not be counted",
+			"component", "secretstore", "event", "secretstore.migrate_refused", "job_id", sc.JobID, "err", err.Error())
+		return nil, r.fail("read", "", err, errKeysUncounted)
+	}
+	if n > 0 {
+		m.d.Log.ErrorContext(ctx, "secret store migration refused: the store holds app Transit keys",
+			"component", "secretstore", "event", "secretstore.migrate_refused", "job_id", sc.JobID, "transit_keys", n)
+		return nil, r.fail("read", "", fmt.Errorf("the key index records %d app Transit keys", n), errKeysPresent(n))
+	}
 	inv, err := m.d.Inventory.SecretInventory(ctx)
 	if err != nil {
 		return nil, r.fail("read", "", err, errReadFailed)
@@ -354,7 +409,11 @@ func (m *Migrator) read(sc *jobs.StepCtx) (json.RawMessage, error) {
 // swap moves the marker to this boot, arms the request, and restarts the
 // store, whose root step sets the old tree aside and whose init step
 // re-initialises it. It goes on only when the root step's record says moved
-// in the store's current run.
+// in the store's current run, and the store provisioner's run for that store
+// run has finished with this boot's record of applied or unchanged and the
+// author present (F-1189-13, F-1189-20): so the write-back, the commit and
+// the terminal hook's tune run only on a store that holds every role the
+// image lists.
 func (m *Migrator) swap(sc *jobs.StepCtx) (json.RawMessage, error) {
 	ctx := stepCtx(sc)
 	r, err := m.get(sc.JobID)
@@ -390,7 +449,33 @@ func (m *Migrator) swap(sc *jobs.StepCtx) (json.RawMessage, error) {
 	}
 	m.d.Log.InfoContext(ctx, "secret store migration swapped the store onto a fresh layout",
 		"component", "secretstore", "event", "secretstore.migrate_swapped", "job_id", sc.JobID, "run_id", runID)
+	if err := m.provisioned(ctx, sc.JobID, r.boot); err != nil {
+		return nil, r.fail("swap", "", err, errNotProvisioned)
+	}
 	return nil, nil
+}
+
+// provisioned waits for the store provisioner's run on the fresh store, then
+// requires its record to be this boot's, applied or unchanged, with the
+// author present. Anything else is an error, logged.
+func (m *Migrator) provisioned(ctx context.Context, jobID, boot string) error {
+	const msg = "secret store migration stopped: the fresh store's provisioning did not finish"
+	attrs := []any{"component", "secretstore", "event", "secretstore.migrate_not_provisioned", "job_id", jobID}
+	if err := m.d.WaitProvisioned(ctx); err != nil {
+		m.d.Log.ErrorContext(ctx, msg, append(attrs, "err", err.Error())...)
+		return fmt.Errorf("waiting for the store's provisioning: %w", err)
+	}
+	rec, err := m.d.Records.Provision()
+	if err != nil {
+		m.d.Log.ErrorContext(ctx, msg, append(attrs, "err", err.Error())...)
+		return fmt.Errorf("reading the store provision record: %w", err)
+	}
+	if rec.BootID != boot || !triggerOutcomes[rec.Outcome] || rec.Author != osoutcome.AuthorPresent {
+		m.d.Log.ErrorContext(ctx, msg, append(attrs, "outcome", rec.Outcome, "author", rec.Author, "boot_id", rec.BootID)...)
+		return fmt.Errorf("the store provision record says outcome=%s author=%s in boot %s; want applied or unchanged with author=present in boot %s",
+			rec.Outcome, rec.Author, rec.BootID, boot)
+	}
+	return nil
 }
 
 // currentOutcome checks that the os.store_migrate record says want, in

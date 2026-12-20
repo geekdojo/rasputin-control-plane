@@ -278,3 +278,38 @@ func TestUpgradeEditRevert_KeepKeys(t *testing.T) {
 		t.Errorf("key rows after release and revert = %v, want [sign wrap]", got)
 	}
 }
+
+// TC-1189-32: TransitKeyCount counts every app_transit_keys row across apps
+// on the real sqlite schema; deleting an app drops its rows from the count;
+// a closed database is an error, never 0.
+func TestTransitKeyCount(t *testing.T) {
+	ctx := context.Background()
+	store := newStore(t)
+	if n, err := store.TransitKeyCount(ctx); n != 0 || err != nil {
+		t.Fatalf("an empty index counts %d, %v; want 0, nil", n, err)
+	}
+	const other = "01J8Z3K5QW6X7Y8Z9A0B1C2D3F"
+	for _, id := range []string{delAppID, other} {
+		if err := store.Create(ctx, makeApp(id, "app-"+id[len(id)-1:])); err != nil {
+			t.Fatal(err)
+		}
+	}
+	recordKeys(t, store, delAppID, "wrap", "sign")
+	recordKeys(t, store, other, "wrap")
+	if n, err := store.TransitKeyCount(ctx); n != 3 || err != nil {
+		t.Errorf("TransitKeyCount = %d, %v; want 3 across both apps", n, err)
+	}
+	if _, _, _, err := store.DeleteWithSecretNames(ctx, delAppID); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := store.TransitKeyCount(ctx); n != 1 || err != nil {
+		t.Errorf("after the delete TransitKeyCount = %d, %v; want 1", n, err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	n, err := store.TransitKeyCount(ctx)
+	if err == nil || n != 0 || !strings.Contains(err.Error(), "apps: count the transit keys") {
+		t.Errorf("on a closed database TransitKeyCount = %d, %v; want an error naming the count", n, err)
+	}
+}

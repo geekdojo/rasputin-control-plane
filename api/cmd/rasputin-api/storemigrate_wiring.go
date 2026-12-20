@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/osoutcome"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/secrets"
@@ -84,6 +85,22 @@ func storeUnitProps(run runFunc) func(ctx context.Context) (sysunit.Unit, error)
 	}
 }
 
+// waitProvisioned is the migration's wait for the fresh store's provisioning
+// (geekdojo/geekdojo-brain#1189): a blocking start of the store provisioner
+// through run. The provisioner is PartOf the store unit, and the store's last
+// ExecStartPost= queues its run before the store's start returns, so this
+// start joins that run and returns once it has finished. There is no timer;
+// the caller's context bounds it. A failure carries systemctl's trimmed
+// output.
+func waitProvisioned(run runFunc) func(ctx context.Context) error {
+	return func(ctx context.Context) error {
+		if out, err := run(ctx, "systemctl", "start", storeProvisionUnit); err != nil {
+			return fmt.Errorf("systemctl start %s: %w: %s", storeProvisionUnit, err, strings.TrimSpace(string(out)))
+		}
+		return nil
+	}
+}
+
 // storeMigrateDeps is what the roll-forward's wiring takes from main.
 type storeMigrateDeps struct {
 	mode      string
@@ -91,6 +108,9 @@ type storeMigrateDeps struct {
 	files     storemigrate.Files
 	provision *storemigrate.LastRecord
 	inventory storemigrate.Inventory
+	// transitKeys is the key index the guard counts (*apps.Store, the same
+	// store as inventory).
+	transitKeys storemigrate.TransitKeys
 	// repo reads and writes over the raw store session, not the Hold.
 	repo     storemigrate.Repo
 	control  storage.SecretStore
@@ -139,6 +159,7 @@ func storeMigrateWiring(d storeMigrateDeps) (storeMigrate, error) {
 		Inventory: d.inventory, Repo: d.repo, Control: d.control, Lock: d.lock, Marker: d.marker,
 		Settings: d.settings, Records: d.records, StoreUnit: storeUnitProps(d.run), Files: d.files,
 		BootID: d.bootID, Hold: d.hold, AfterTerminal: trigger.ReferenceCheck, Log: d.log,
+		TransitKeys: d.transitKeys, WaitProvisioned: waitProvisioned(d.run),
 	})
 	if err != nil {
 		return off, fmt.Errorf("store migration: %w", err)

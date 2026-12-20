@@ -103,6 +103,19 @@ func (s *Store) HasTransitKey(ctx context.Context, appID, name string) (bool, er
 	return true, nil
 }
 
+// TransitKeyCount returns how many Transit keys the index records, across
+// every app: the store's roll-forward re-initialises the Transit engine, so
+// it refuses while this is above zero (geekdojo/geekdojo-brain#1189). A row is
+// recorded before its key is created, so the count is never below the keys
+// the store holds. An unreadable count is an error, never zero.
+func (s *Store) TransitKeyCount(ctx context.Context) (int, error) {
+	var n int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM app_transit_keys`).Scan(&n); err != nil {
+		return 0, fmt.Errorf("apps: count the transit keys: %w", err)
+	}
+	return n, nil
+}
+
 // TransitKeyNames returns the key names app appID's rows record, sorted.
 func (s *Store) TransitKeyNames(ctx context.Context, appID string) ([]string, error) {
 	return indexNames(ctx, s.db, keyIndexTable, appID)

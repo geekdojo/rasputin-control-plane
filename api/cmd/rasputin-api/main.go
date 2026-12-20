@@ -1678,6 +1678,8 @@ func main() {
 		repo: migrateRepo, control: storeMigrateControl, lock: sealRot.captureLock(), marker: storeMarker,
 		settings: setupStore, records: migrateRecords, run: execrun.CombinedOutput, bootID: fileBootID(procBootIDPath),
 		monitor: readiness.monitor, runner: runner, check: storeReadyCheck, log: logger,
+		// The key guard counts the same index the inventory reads (#1189).
+		transitKeys: appsStore,
 	})
 	if err != nil {
 		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: secret store migration", "err", err.Error())

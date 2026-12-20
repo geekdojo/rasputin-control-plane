@@ -27,7 +27,7 @@ functional tests share under their own variables.
 
 ## What it proves
 
-On the CI runner (linux/amd64), against OpenBao v2.7.3 as pinned in
+On the CI runner (linux/amd64), against OpenBao v2.7.4 as pinned in
 `api/internal/secretstoretest/pin.go`:
 
 - The store starts with S8's transport: one TCP listener on 127.0.0.1, TLS, a required and
@@ -289,7 +289,7 @@ is missing or differs. rasputin-os installs them, and the image's self-init read
 file, each role admitting only its own CommonName, carrying only its own policy, with
 `token_no_default_policy` set. Two test-only roles hold half of the rotation policy each.
 
-What it proves, against OpenBao v2.7.3:
+What it proves, against OpenBao v2.7.4:
 
 - **Self-init leaves no recovery material.** `sys/seal-status` shows t=0 and n=0 (T35,
   TC-804-08).
@@ -327,17 +327,24 @@ through `Bootstrap.Policies` with no role, as the image's `init.json` loads it. 
 roles, each labelled in the test, let it read what must not change, show `required_parameters` is
 checked on a read, and show the `policies` alias is honoured.
 
-What it proves, against OpenBao v2.7.3:
+What it proves, against OpenBao v2.7.4:
 
 - **The positive path, with no root token.** The provisioner mounts `rasputin-rel-t` as `kv-v2`,
   reads it back as kv version 2, lists the roles, and writes the role `rasputin-rel-t` with string
-  parameters. A leaf with that CommonName logs in carrying exactly `["rasputin-bindable"]`, reads
-  its own lookup, and gets 403 on the new mount's data and on every `denied` probe (TC-805-07).
+  parameters and the literal CommonName `rasputin-rel-*`. The role reads back holding only its own
+  values. A `rasputin-rel-x` leaf logs in carrying exactly `["rasputin-bindable"]`, reads its own
+  lookup, and gets 403 on the new mount's data and on every `denied` probe; the api's, the
+  provisioner's and the key identity's leaves cannot log in through it (TC-805-07, TC-1189-13).
 - **No policy write.** Every write to `sys/policies/acl/`, and its list and read, get 403, and each
   fixed policy's text is unchanged (TC-805-08).
-- **A role binds only `rasputin-bindable`.** Every other policy, in `token_policies` or in
-  `policies`, a comma-joined pair, a JSON list and a JSON boolean, get 403 (TC-805-09).
-- **No fixed role is written or deleted** (TC-805-10), **every role field is pinned** (TC-805-11),
+- **A role binds only `rasputin-bindable`.** Every other policy, in `token_policies`, in
+  `policies` alone, as a comma-joined pair or as a JSON list pair, gets 403. From OpenBao 2.7.4
+  the store canonicalizes a request before its ACL check, so a JSON list, boolean or integer equal
+  to the pin, and `policies` beside `token_policies` (which the store drops), get 204 and leave the
+  role holding only its own values (TC-805-09, TC-1189-14).
+- **No fixed role is written or deleted** (TC-805-10), **every role field is pinned**: a CommonName
+  other than the literal `rasputin-rel-*`, a lifetime other than the pinned one, every unlisted
+  field and every other role path get 403 (TC-805-11, TC-1189-14),
   and **a mount is only a namespace `kv-v2`**, with no tune, delete or remount (TC-805-12).
 - **Every root and admin route is refused** (TC-805-13), **every route to `rasputin-seal-rotate`**
   is refused, and only that role's own login carries it (TC-805-14), and **the api's token cannot
@@ -345,14 +352,32 @@ What it proves, against OpenBao v2.7.3:
 - Rows T47 to T56 of `.github/third-party-capabilities.tsv` rest on it. Row T57, the unseal log
   lines the provisioner's wait reads, rests on rasputin-os's `test/store-unit-functional.sh`.
 
-Run both tests the same way as the smoke test, with `-run AgainstTheRealStore`:
+### The author's typed roles, and the text a 2026.12.0 store keeps
+
+From OpenBao 2.7.4 a glob matches only a string against a string, and the store compares a list
+field as a list, so the author's policy pins each of its two roles in its own exact, typed stanza
+([geekdojo-brain#1189](https://github.com/geekdojo/geekdojo-brain/issues/1189)).
+`TestAuthorPolicy_TypedAgainstTheRealStore`, in `typed_functional_test.go`, proves on the pinned
+store that the author writes `rasputin-app-keys` and `rasputin-app-cert-tune` with string and with
+typed bodies, each reading back only its own values and logging its own leaf in with exactly its
+own policy (TC-1189-10); that every escalation route the plan lists gets 403 with no role created
+or changed (TC-1189-11); and that the requests the store canonicalizes to the role's own values
+get 204 and change nothing (TC-1189-12). `TestV2026120Policies_AgainstTheRealStore` runs the
+v2026.12.0 author and provisioner text in `storepolicy/testdata/`, the text every 2026.12.0 store
+keeps, with both app roles in place: the old author's rewrite of the `rasputin-app-keys` policy
+gets 204, both roles' leaves log in with exactly their own policy, and every TC-1189-11 and
+TC-1189-14 route gets 403 (TC-1189-37).
+
+Run them the same way as the smoke test, with `-run AgainstTheRealStore`:
 
 ```sh
 RASPUTIN_SECRETSTORE_BIN="$HOME/.cache/openbao/bao" RASPUTIN_SECRETSTORE_FUNCTIONAL=required go test -count=1 -v -run AgainstTheRealStore ./api/internal/secretstore/storepolicy
 ```
 
-Expect `--- PASS: TestStorePolicy_AgainstTheRealStore` and
-`--- PASS: TestProvisionerPolicy_AgainstTheRealStore`, each with one `PASS` line per test case,
+Expect `--- PASS` for `TestStorePolicy_AgainstTheRealStore`,
+`TestProvisionerPolicy_AgainstTheRealStore`, `TestAppKeys_AgainstTheRealStore`,
+`TestCertTunePolicy_AgainstTheRealStore`, `TestAuthorPolicy_TypedAgainstTheRealStore` and
+`TestV2026120Policies_AgainstTheRealStore`, each with one `PASS` line per test case,
 each probe's status in the log, and exit status 0. The static checks on the same text
 (`go test ./api/internal/secretstore/storepolicy` with no binary) and the packing script's tests
 (`./scripts/test-pack-store-policy.sh`) need no store.
@@ -374,7 +399,7 @@ leaf for the rotation role on every handshake through the api's own mint,
 `sealrotate.MintRotationLeaf`. The harness stands in for systemd: a restart is
 `Stop` and then `StartNoWait`, and the rotator waits on `sys/health` itself.
 
-What it proves, against OpenBao v2.7.3:
+What it proves, against OpenBao v2.7.4:
 
 - **Rotation and re-wrap (TC-830-17).** Two rotations in a row each succeed as `rotated`, change
   the key id, leave `rotation/` empty and the fragment naming `seal-key` alone, and survive a cold
@@ -441,7 +466,7 @@ shipped `storepolicy` text; a test-only `revoker`, whose only grant is `update` 
 client, a real readiness `Monitor` and `ObservedStore`, a login counter, and a store wrapper that
 keeps the token each call carried.
 
-What it proves, against OpenBao v2.7.3:
+What it proves, against OpenBao v2.7.4:
 
 - **One login serves many calls.** A write and then a read make one login; a second read makes
   none.
@@ -497,7 +522,7 @@ Self-init creates the `rasputin-secrets` mount and the `rasputin-api` cert role 
 `ObservedStore`, the login session, the repository and the service. Only the apps table is a
 fake, holding one app and its target node.
 
-What it proves, against OpenBao v2.7.3:
+What it proves, against OpenBao v2.7.4:
 
 - **Deploy round trip (TC-761-22).** A deploy job for the app, on its target node, creates
   `apps/<app ID>/db-pass` at version 1 and reads the same bytes back. A second create is
@@ -668,7 +693,7 @@ restore is the real `PrepareRestore` and `ApplyPendingRestore`. A second store p
 node: `Store.Adopt` takes the staged data, seal key, seal fragment and store CA, as #766's
 store-unit step and the api's leaf re-mint will, and restarts on them.
 
-What it proves, against OpenBao v2.7.3:
+What it proves, against OpenBao v2.7.4:
 
 - **The round trip (TC-765-34).** An app secret written through the secrets service survives a
   backup that stops and starts the real store, with the watcher reading `secret-store:quiesced`
@@ -714,7 +739,7 @@ seal-rotation gate and a `SecretStore` like the backup test's whose quiesce is f
 App secrets are resolved by the real `appsecret.StoreSource` over the real secrets service, and
 recorded in a real apps table. The check is the real `store.reference_check` workflow.
 
-What it proves, against OpenBao v2.7.3:
+What it proves, against OpenBao v2.7.4:
 
 - **The copy (TC-800-22).** App X's secret is resolved and recorded. The copy stops the store,
   copies it and gets it back ready; the copy's `store/openbao-version` equals sys/health's
@@ -743,15 +768,16 @@ Expect `--- PASS: TestPreUpdateCopy_AgainstTheRealStore` and exit status 0, in a
 
 ## The pin, and bumping it
 
-`pin.go` holds `OpenBaoRelease` (`openbao/openbao:v2.7.3`) and `OpenBaoLinuxAMD64SHA256`, the
-sha256 of `openbao_2.7.3_linux_amd64.tar.gz`.
+`pin.go` holds `OpenBaoRelease` (`openbao/openbao:v2.7.4`) and `OpenBaoLinuxAMD64SHA256`, the
+sha256 of `openbao_2.7.4_linux_amd64.tar.gz`.
 
 - **Provenance.** The hash is copied only from an upstream `checksums.txt` whose signature has
   been verified with both GPG and cosign, as geekdojo-brain#678's `verify-signatures.sh` does.
-  For v2.7.3 that record is geekdojo-brain
-  `projects/rasputin/research/openbao-evidence/rasputin-os-251/raw/signature-verification-v2.7.3.txt`,
-  the #678 script run with `V=2.7.3` for the pin bump that answers the CVE watch
-  ([rasputin-os#251](https://github.com/geekdojo/rasputin-os/issues/251)). A hash taken
+  For v2.7.4 that record is geekdojo-brain
+  `projects/rasputin/research/openbao-evidence/1024/raw/signature-verification-v2.7.4.txt`,
+  the #678 script run with `V=2.7.4`, which ends `VERDICT: ALL PASS`
+  ([geekdojo-brain#1024](https://github.com/geekdojo/geekdojo-brain/issues/1024), carried into the pin by
+  [geekdojo-brain#1189](https://github.com/geekdojo/geekdojo-brain/issues/1189)). A hash taken
   from an unverified `checksums.txt` proves only that the bytes match what the download host
   served, and gatereg fires on the tag, not on the hash, so nothing else catches it.
 - **A bump** changes both constants together, re-runs that signature verification for the new
@@ -773,9 +799,9 @@ install it with the script CI uses; it refuses any other platform:
 ./scripts/install-openbao.sh "$HOME/.cache/openbao"
 ```
 
-It prints the download URL, `openbao_2.7.3_linux_amd64.tar.gz: OK` from `sha256sum -c`, and
-`OpenBao v2.7.3 (...)`. On another platform, fetch that release's binary for your platform
-yourself; the harness refuses any binary whose `bao version` is not exactly `OpenBao v2.7.3`.
+It prints the download URL, `openbao_2.7.4_linux_amd64.tar.gz: OK` from `sha256sum -c`, and
+`OpenBao v2.7.4 (...)`. On another platform, fetch that release's binary for your platform
+yourself; the harness refuses any binary whose `bao version` is not exactly `OpenBao v2.7.4`.
 
 **Positive: binary present, switch set.** This is what CI runs.
 

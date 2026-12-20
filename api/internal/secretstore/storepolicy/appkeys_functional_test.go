@@ -159,8 +159,10 @@ func TestAppKeys_AgainstTheRealStore(t *testing.T) {
 	plaintext := base64.StdEncoding.EncodeToString([]byte("sentinel-plaintext-1084"))
 	var ciphertext string
 
-	// TC-1084-02: create with the fixed type, encrypt, decrypt to the same
-	// plaintext, set deletion_allowed as the string "true", delete.
+	// TC-1084-02, TC-1189-15: create with the fixed type, encrypt, decrypt to
+	// the same plaintext, set deletion_allowed as the string "true" and as the
+	// boolean (one write to the store from OpenBao 2.7.4, which canonicalizes
+	// the string before the ACL check), delete.
 	t.Run("TC-1084-02 the key identity's grant", func(t *testing.T) {
 		const doomed = "doomed"
 		dk := keyName(fnApp, doomed)
@@ -182,6 +184,7 @@ func TestAppKeys_AgainstTheRealStore(t *testing.T) {
 			t.Errorf("the round trip returned %q, want the original plaintext", dec.Data.Plaintext)
 		}
 		status(t, "key", key, probe{http.MethodPost, mount + "/keys/" + dk + "/config", map[string]string{"deletion_allowed": "true"}}, http.StatusOK)
+		status(t, "key", key, probe{http.MethodPost, mount + "/keys/" + dk + "/config", map[string]any{"deletion_allowed": true}}, http.StatusOK)
 		status(t, "key", key, probe{http.MethodDelete, mount + "/keys/" + dk, nil}, http.StatusNoContent)
 
 		status(t, "key", key, probe{http.MethodPost, mount + "/keys/" + k, map[string]string{"type": secretstore.TransitKeyType}}, http.StatusOK)
@@ -204,6 +207,8 @@ func TestAppKeys_AgainstTheRealStore(t *testing.T) {
 			{http.MethodPost, mount + "/keys/" + k + "/import", map[string]any{"ciphertext": "x"}},
 			{http.MethodPost, mount + "/keys/" + k + "/import_version", map[string]any{"ciphertext": "x"}},
 			{http.MethodPost, mount + "/keys/" + k + "/config", map[string]any{"exportable": "true"}},
+			{http.MethodPost, mount + "/keys/" + k + "/config", map[string]any{"deletion_allowed": "false"}},
+			{http.MethodPost, mount + "/keys/" + k + "/config", map[string]any{"deletion_allowed": false}},
 			{http.MethodPost, mount + "/keys/" + k + "/config", map[string]any{"min_decryption_version": "1"}},
 			{http.MethodGet, mount + "/keys/" + k, nil},
 			{"LIST", mount + "/keys", nil},
@@ -291,6 +296,26 @@ func TestAppKeys_AgainstTheRealStore(t *testing.T) {
 		}
 		if _, err := client.TransitDecrypt(ctx, tok, absent, secret.New([]byte(ciphertext))); !errors.Is(err, secretstore.ErrNotFound) {
 			t.Errorf("decrypt under an absent key = %v, want ErrNotFound", err)
+		}
+		// TC-1189-15: the client's destroy, whose config step sends the string
+		// "true", destroys a real key; with a token the key policy does not
+		// grant, the refused config step is ErrDenied and the key stays.
+		doomed := mustKey(t, mount, keyName(fnApp, "destroyed"))
+		if err := client.TransitCreateKey(ctx, tok, doomed); err != nil {
+			t.Fatal(err)
+		}
+		apiTok := secret.New([]byte(st.token(t, storepolicy.APIPolicy)))
+		if err := client.TransitDestroyKey(ctx, apiTok, doomed); !errors.Is(err, secretstore.ErrDenied) {
+			t.Errorf("destroy with a token the key policy does not grant = %v, want ErrDenied", err)
+		}
+		if code, _ := do(t, insp, probe{http.MethodGet, mount + "/keys/" + keyName(fnApp, "destroyed"), nil}); code != http.StatusOK {
+			t.Errorf("after the refused destroy the key reads %d, want 200: it stays", code)
+		}
+		if err := client.TransitDestroyKey(ctx, tok, doomed); err != nil {
+			t.Errorf("destroy of a real key = %v, want nil", err)
+		}
+		if code, _ := do(t, insp, probe{http.MethodGet, mount + "/keys/" + keyName(fnApp, "destroyed"), nil}); code == http.StatusOK {
+			t.Error("the destroyed key still reads 200")
 		}
 		// The destroy layer, secrets.Service.DestroyKey over the key session,
 		// counts an absent key as destroyed.

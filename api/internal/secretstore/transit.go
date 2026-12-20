@@ -27,7 +27,8 @@ const transitOpPrefix = "transit_"
 
 // Transit answers an absent key, and a ciphertext that does not decrypt, with
 // a 400 and a message, never a 404 (F-1084-05; measured on the pinned OpenBao
-// 2.7.3). These are the messages that tell them from a malformed call.
+// 2.7.3, and again on 2.7.4 for geekdojo/geekdojo-brain#1189). These are the
+// messages that tell them from a malformed call.
 var (
 	transitAbsentTexts = []string{
 		"no existing key named",           // keys/<k>/config on an absent key
@@ -96,8 +97,10 @@ func (c *Client) TransitDecrypt(ctx context.Context, token secret.Value, k Trans
 }
 
 // TransitDestroyKey destroys k: it sets deletion_allowed, sent as the string
-// "true" the policy pins, then deletes the key. An absent key is ErrNotFound
-// at whichever step finds it; the caller decides whether that is done.
+// "true", which the store canonicalizes to the typed [true] the policy pins
+// before its ACL check (OpenBao 2.7.4, geekdojo/geekdojo-brain#1189), then
+// deletes the key. An absent key is ErrNotFound at whichever step finds it;
+// the caller decides whether that is done.
 func (c *Client) TransitDestroyKey(ctx context.Context, token secret.Value, k TransitKey) error {
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
