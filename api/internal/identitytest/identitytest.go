@@ -119,6 +119,10 @@ type Config struct {
 	JavaHome string
 	// ChromePath is the Chrome for Testing binary.
 	ChromePath string
+	// EapolTestPath is the eapol_test scripts/install-radius.sh builds from
+	// the pinned wpa_supplicant, which the RADIUS rig (radius.go) runs; Run
+	// runs it too.
+	EapolTestPath string
 	// DockerBin is the docker CLI.
 	DockerBin string
 	// TempParent is where each Env makes its temporary root.

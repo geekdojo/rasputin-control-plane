@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -55,6 +56,11 @@ type Package struct {
 	env      *Env
 	startErr error
 	starts   int // how many times a start was attempted; for tests
+
+	radiusOnce   sync.Once
+	radius       *RadiusRig // set even when its start failed, so Run tears down what it made
+	radiusErr    error
+	radiusStarts int // how many times a RADIUS start was attempted; for tests
 }
 
 // NewPackage returns a Package whose Config comes from config, called once,
@@ -150,6 +156,44 @@ func (p *Package) Browser(tb TB) (context.Context, *Env) {
 	return ctx, env
 }
 
+// Radius starts the package's RADIUS rig on first call (radius.go): the
+// pinned FreeRADIUS server in its stock state, with radclient and eapol_test
+// to probe it. It starts no Keycloak. docker, the pinned image and
+// eapol_test are checked first, and a missing one skips tb, or fails it when
+// SwitchEnv is required, naming it and scripts/install-radius.sh. A rig that
+// is present but broken always fails tb, and so does every later call: the
+// start is attempted once. With a recorder tb whose Fatalf returns, Radius
+// returns nil.
+func (p *Package) Radius(tb TB) *RadiusRig {
+	tb.Helper()
+	cfg, err := p.loadConfig()
+	if err != nil {
+		functest.SkipOrFail(tb, SwitchEnv, "%v", err)
+		return nil
+	}
+	if !p.preflightDocker(tb, cfg, "the RADIUS server") {
+		return nil
+	}
+	if out, err := cfg.Run(tb.Context(), cfg.DockerBin, "image", "inspect", "--format", "{{.Id}}", FreeRADIUSImage); err != nil {
+		functest.SkipOrFail(tb, SwitchEnv, "the RADIUS server image %s is not installed: docker image inspect: %v: %s (scripts/install-radius.sh)",
+			FreeRADIUSImage, err, strings.TrimSpace(string(out)))
+		return nil
+	}
+	if !executable(cfg.EapolTestPath) {
+		functest.SkipOrFail(tb, SwitchEnv, "eapol_test is not installed: no executable %s (scripts/install-radius.sh)", cfg.EapolTestPath)
+		return nil
+	}
+	p.radiusOnce.Do(func() {
+		p.radiusStarts++
+		p.radius, p.radiusErr = startRadiusRig(tb.Context(), cfg)
+	})
+	if p.radiusErr != nil {
+		tb.Fatalf("identitytest: the RADIUS server did not start: %v", p.radiusErr)
+		return nil
+	}
+	return p.radius
+}
+
 // preflight checks Keycloak, the JRE and docker before anything starts, and
 // reports the first one missing through SkipOrFail, naming it and the path
 // or command it looked for.
@@ -193,8 +237,17 @@ func executable(path string) bool {
 // Close gets a ctx that never ends, so Keycloak is SIGKILLed only if it never
 // honours SIGTERM, and that hangs the job until its own bound (F-966-03, an
 // accepted gap).
+//
+// The RADIUS rig, if one started, is closed with proof first, even when no
+// Env started, and a failed proof makes Run return 1 the same way.
 func (p *Package) Run(m M) int {
 	code := m.Run()
+	if p.radius != nil {
+		if err := p.radius.Close(context.Background()); err != nil {
+			_, _ = fmt.Fprintf(p.stderr, "identitytest: teardown proof failed: %v\n", err)
+			code = 1
+		}
+	}
 	if p.env == nil {
 		return code
 	}
@@ -234,6 +287,8 @@ func ConfigFromEnv() (Config, error) {
 		Run:          CmdRunner(execrun.CombinedOutput),
 		Procs:        ScanProc,
 		ThemeDir:     os.Getenv(ThemeEnv),
+
+		EapolTestPath: filepath.Join(home, "eapol_test", "eapol_test"), // scripts/install-radius.sh
 	}, nil
 }
 
