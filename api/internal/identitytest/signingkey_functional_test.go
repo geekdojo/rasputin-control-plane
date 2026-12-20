@@ -387,49 +387,33 @@ func TestSigningKey_AgainstPinnedKeycloak(t *testing.T) {
 		if installed.cert == nil || len(installed.kids) != 1 {
 			t.Skip("TC-1033-27 did not install a key")
 		}
-		// The running server caches the realms it serves, so the export is
-		// imported as a realm new to it, which it reads from the database.
-		const copyName = "tc1033-imported"
+		// The running server caches the realms it serves, so the original
+		// realm is deleted through the Admin API, which evicts it, and the
+		// export goes back in unchanged: the same name and every id intact.
 		dir := filepath.Join(env.root, "tc1033-export")
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			t.Fatal(err)
 		}
 		kcCommand(t, env, "export of the realm", "export", "--optimized", "--dir", dir, "--realm", baselineRealm, "--users", "realm_file")
-		b, err := os.ReadFile(filepath.Join(dir, baselineRealm+"-realm.json"))
-		if err != nil {
+		file := filepath.Join(dir, baselineRealm+"-realm.json")
+		if _, err := os.Stat(file); err != nil {
 			t.Fatal(err)
 		}
-		var realm map[string]any
-		dec := json.NewDecoder(bytes.NewReader(b))
-		dec.UseNumber()
-		if err := dec.Decode(&realm); err != nil {
-			t.Fatal(err)
+		if _, err := rig.admin.Admin(t.Context(), http.MethodDelete, "/admin/realms/"+baselineRealm, nil, nil); err != nil {
+			t.Fatalf("delete the original realm: %v", err)
 		}
-		realm = stripIDs(realm).(map[string]any)
-		realm["realm"] = copyName
-		out, err := json.Marshal(realm)
-		if err != nil {
-			t.Fatal(err)
-		}
-		importDir := filepath.Join(env.root, "tc1033-import")
-		if err := os.MkdirAll(importDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		file := filepath.Join(importDir, copyName+"-realm.json")
-		if err := os.WriteFile(file, out, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		clear(out)
-		clear(b)
 		kcCommand(t, env, "import of the exported realm", "import", "--optimized", "--file", file)
 
-		// The imported realm, with the record restored beside it.
+		// The imported realm, with the record restored beside it, on a fresh
+		// Session: the old one's sign-in died with the deleted realm.
 		restored := &memSettings{m: map[string]string{signingkey.RecordKey: rig.settings.m[signingkey.RecordKey]}}
-		cp := newSigningRig(t, env, client, copyName, restored)
+		cp := newSigningRig(t, env, client, baselineRealm, restored)
+		// The later subtests run on the imported realm, through this rig.
+		rig = cp
 		if _, err := cp.conv.Run(t.Context()); err != nil {
 			t.Fatalf("converge on the imported realm: %v", err)
 		}
-		got := viewSigning(t, cp.admin, leafHTTP, env.KeycloakURL(), copyName)
+		got := viewSigning(t, cp.admin, leafHTTP, env.KeycloakURL(), baselineRealm)
 		kid := installed.kids[0]
 		if !slices.Equal(got.kids, installed.kids) || !bytes.Equal(got.cert, installed.cert) || got.jwkN(kid) != installed.jwkN(kid) {
 			t.Errorf("after export and import: kids %v, certificate equal %v, JWKS n equal %v; want all unchanged",
@@ -478,28 +462,4 @@ func TestSigningKey_AgainstPinnedKeycloak(t *testing.T) {
 			t.Error("the deleted key came back")
 		}
 	})
-}
-
-// stripIDs removes every id and containerId from an export, so it imports
-// as a realm of its own beside the one it was exported from, as the
-// baseline (which carries none) does.
-func stripIDs(v any) any {
-	switch x := v.(type) {
-	case map[string]any:
-		out := map[string]any{}
-		for k, e := range x {
-			if k == "id" || k == "containerId" || k == "_id" {
-				continue
-			}
-			out[k] = stripIDs(e)
-		}
-		return out
-	case []any:
-		out := make([]any, len(x))
-		for i, e := range x {
-			out[i] = stripIDs(e)
-		}
-		return out
-	}
-	return v
 }
