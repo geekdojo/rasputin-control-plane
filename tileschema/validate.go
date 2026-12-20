@@ -176,6 +176,16 @@ func ValidateTile(t Tile) error {
 		return err
 	}
 
+	// App sign-in (geekdojo/geekdojo-brain#1025). At this head the
+	// must-understand loop above refuses every sso tile before this runs,
+	// because tile.sso is declared but not yet known; see CapabilitySSO.
+	if err := validateSSO(t, secretTokens); err != nil {
+		return err
+	}
+	if err := validatePlatformRefs(t); err != nil {
+		return err
+	}
+
 	// A tile promising public exposure with nothing to expose is a metadata
 	// bug that would otherwise surface as a broken proxy route at install.
 	// Public exposure is a WEB affordance: there is no public-facing story for
