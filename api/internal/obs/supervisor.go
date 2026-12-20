@@ -1175,6 +1175,7 @@ var defaultGrafanaProvisioning = []grafanaFile{
 	{grafanaDashboardsPath, grafanaDashboardsYAML},
 	{grafanaStarterDashboardPath, starterDashboardJSON},
 	{grafanaSecretStoreDashPath, secretStoreDashboardJSON},
+	{grafanaAccountsDashPath, accountsDashboardJSON},
 }
 
 func (s *DockerComposeSupervisor) grafanaProvisioningFiles() []grafanaFile {

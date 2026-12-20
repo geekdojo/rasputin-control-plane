@@ -250,6 +250,14 @@ func (s *Service) Issue(ctx context.Context, hash [32]byte) error {
 	return nil
 }
 
+// Outstanding reports whether a repair code is issued and not yet redeemed
+// or retired: the break-glass health metric (geekdojo/geekdojo-brain#1052).
+func (s *Service) Outstanding() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.code != nil
+}
+
 // raise raises one event alert under a fresh event id, logging a failure.
 func (s *Service) raise(ctx context.Context, which string, fn func(context.Context, string) error) {
 	if err := fn(ctx, s.d.IDs()); err != nil {

@@ -59,8 +59,8 @@ func keys(m map[string]bool) []string {
 var vendorName = regexp.MustCompile(`(?i)openbao|\bbao\b|vault|hashicorp`)
 
 // vendorStrings walks every key and string value of a JSON document and
-// returns those that name the vendor.
-func vendorStrings(t *testing.T, body string) []string {
+// returns those that match the vendor pattern name.
+func vendorStrings(t *testing.T, body string, name *regexp.Regexp) []string {
 	t.Helper()
 	var v any
 	if err := json.Unmarshal([]byte(body), &v); err != nil {
@@ -72,7 +72,7 @@ func vendorStrings(t *testing.T, body string) []string {
 		switch x := v.(type) {
 		case map[string]any:
 			for k, e := range x {
-				if vendorName.MatchString(k) {
+				if name.MatchString(k) {
 					out = append(out, k)
 				}
 				walk(e)
@@ -82,7 +82,7 @@ func vendorStrings(t *testing.T, body string) []string {
 				walk(e)
 			}
 		case string:
-			if vendorName.MatchString(x) {
+			if name.MatchString(x) {
 				out = append(out, x)
 			}
 		}
@@ -94,7 +94,7 @@ func vendorStrings(t *testing.T, body string) []string {
 // TC-939-15: no key or string in the dashboard names the vendor, and the
 // check catches a vendor name planted in a nested panel field.
 func TestSecretStoreDashboard_TC_939_15_VendorNeutralCopy(t *testing.T) {
-	if bad := vendorStrings(t, secretStoreDashboardJSON); len(bad) != 0 {
+	if bad := vendorStrings(t, secretStoreDashboardJSON, vendorName); len(bad) != 0 {
 		t.Errorf("dashboard names the vendor: %q", bad)
 	}
 
@@ -109,7 +109,7 @@ func TestSecretStoreDashboard_TC_939_15_VendorNeutralCopy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bad := vendorStrings(t, string(planted)); len(bad) != 1 || bad[0] != "OpenBao sealed" {
+	if bad := vendorStrings(t, string(planted), vendorName); len(bad) != 1 || bad[0] != "OpenBao sealed" {
 		t.Errorf("planted copy: check found %q, want exactly the planted string", bad)
 	}
 }
