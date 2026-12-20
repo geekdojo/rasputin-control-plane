@@ -61,7 +61,7 @@ func TestSupervisor_LiveBindingsAndRoutes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("tlsca.Ensure: %v", err)
 	}
-	sup, err := NewDockerSupervisor(DockerSupervisorConfig{
+	sup, err := newSup(DockerSupervisorConfig{
 		StateDir: filepath.Join(stateDir, "hs"), ContainerName: bindingsTestContainer,
 		ListenAddr: listenAddr, ServerURL: "https://" + listenAddr,
 		HealthTimeout: 60 * time.Second, PullTimeout: 3 * time.Minute, MeshCA: ca,

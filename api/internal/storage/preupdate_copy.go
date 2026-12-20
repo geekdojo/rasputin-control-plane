@@ -92,6 +92,34 @@ type IdentityPreUpdateDeps struct {
 	Log       *slog.Logger
 }
 
+// MeshSource is the private network coordinator as its pre-update copy uses
+// it (ARCH-ISP, geekdojo/geekdojo-brain#1037): mesh.DockerSupervisor.
+type MeshSource interface {
+	coldSource
+	// Readiness is "" when the coordinator can be copied, else the sentence
+	// that says why not; an error is readiness that could not be read.
+	Readiness(ctx context.Context) (notReady string, err error)
+}
+
+// MeshPreUpdateDeps is everything the coordinator data's PreUpdateCopier
+// needs. NewMeshPreUpdateCopier refuses a nil or empty one.
+type MeshPreUpdateDeps struct {
+	Source MeshSource
+	Lock   UpdateLock
+	// DataDir is the coordinator's data directory; CopyPath is where the copy
+	// is published.
+	DataDir  string
+	CopyPath string
+	// AsidePath is where the mesh data gate sets the live data aside when it
+	// puts a pre-update copy back; RetireCopy deletes it with the copy.
+	AsidePath string
+	// MarkerPath is the data's version marker, which the gate writes; the
+	// copy refuses an update while it is absent.
+	MarkerPath string
+	Free       FreeSpace
+	Log        *slog.Logger
+}
+
 // preUpdateInstance is what one service's copy holds beside the core.
 type preUpdateInstance struct {
 	// component and event are the log fields; what names the data in log
@@ -102,8 +130,14 @@ type preUpdateInstance struct {
 	version                      func(ctx context.Context) (string, error)
 	// versionRequired refuses an empty version; layout lays the data out.
 	versionRequired bool
-	layout          func(version string) coldLayout
-	refusals        preUpdateRefusals
+	// retireEvent is the copy's retirement event; "" uses event, as the
+	// store's and the identity copier's always have.
+	retireEvent string
+	layout      func(version string) coldLayout
+	refusals    preUpdateRefusals
+	// aside names the set-aside copy's retirement in the log: its event and
+	// its three messages. Empty for the store's copier, which has no aside.
+	aside retireNames
 }
 
 // preUpdateRefusals are one instance's sentences. Each opens with the
@@ -153,11 +187,52 @@ func NewIdentityPreUpdateCopier(d IdentityPreUpdateDeps) (*PreUpdateCopier, erro
 		component: "identity", event: "identity.preupdate_copy", what: "sign-in data", noun: identityCopyNoun,
 		src: d.Source, readiness: d.Source.Readiness, version: d.Source.Version,
 		layout: identityCopyLayout, refusals: identityRefusals,
+		aside: retireNames{
+			event:   "identity.aside_retire",
+			retired: "set-aside sign-in data retired; the update committed",
+			absent:  "no set-aside sign-in data to retire; the update committed",
+			failed:  "set-aside sign-in data not retired after the update committed",
+		},
 	}
 	if strings.TrimSpace(d.AsidePath) == "" {
 		return nil, errors.New("storage: NewIdentityPreUpdateCopier: Deps.AsidePath is empty")
 	}
 	c, err := newPreUpdateCopier("NewIdentityPreUpdateCopier", inst, d.Lock, d.DataDir, d.CopyPath, d.Free, d.Log)
+	if err != nil {
+		return nil, err
+	}
+	c.asidePath = d.AsidePath
+	return c, nil
+}
+
+// NewMeshPreUpdateCopier checks d and returns the private network
+// coordinator data's copier (geekdojo/geekdojo-brain#1037). Its version is
+// the data's marker, required. It does no I/O.
+func NewMeshPreUpdateCopier(d MeshPreUpdateDeps) (*PreUpdateCopier, error) {
+	if d.Source == nil {
+		return nil, errors.New("storage: NewMeshPreUpdateCopier: Deps.Source is nil")
+	}
+	switch {
+	case strings.TrimSpace(d.AsidePath) == "":
+		return nil, errors.New("storage: NewMeshPreUpdateCopier: Deps.AsidePath is empty")
+	case strings.TrimSpace(d.MarkerPath) == "":
+		return nil, errors.New("storage: NewMeshPreUpdateCopier: Deps.MarkerPath is empty")
+	}
+	marker := d.MarkerPath
+	inst := preUpdateInstance{
+		component: "mesh", event: "mesh.preupdate_copy", what: "private network data", noun: meshCopyNoun,
+		src: d.Source, readiness: d.Source.Readiness,
+		version:         func(context.Context) (string, error) { return readMeshMarker(marker) },
+		versionRequired: true, layout: meshCopyLayout, refusals: meshRefusals,
+		aside: retireNames{
+			event:   "mesh.aside_retire",
+			retired: "set-aside private network data retired; the update committed",
+			absent:  "no set-aside private network data to retire; the update committed",
+			failed:  "set-aside private network data not retired after the update committed",
+		},
+	}
+	inst.retireEvent = "mesh.preupdate_retire"
+	c, err := newPreUpdateCopier("NewMeshPreUpdateCopier", inst, d.Lock, d.DataDir, d.CopyPath, d.Free, d.Log)
 	if err != nil {
 		return nil, err
 	}
@@ -256,6 +331,34 @@ var identityRefusals = preUpdateRefusals{
 	},
 	spaceShort: func(free, need, size uint64) error {
 		return spaceShortSentence(IdentityUpdateCopyRefused, "the sign-in data's copy", free, need, size)
+	},
+}
+
+// MeshUpdateCopyRefused opens every sentence that refuses an OS update
+// because the private network coordinator's data could not be copied first.
+const MeshUpdateCopyRefused = "Private network data could not be copied before this OS update, so the update was refused and nothing was installed."
+
+// meshCopyNoun is the coordinator's name in coldCopy's job-feed lines. It
+// never names the vendor.
+const meshCopyNoun = "private network coordinator"
+
+// The coordinator data's refusals.
+var meshRefusals = preUpdateRefusals{
+	lockWait:         sentenceError(MeshUpdateCopyRefused + " The update waited for a backup or a seal-key rotation to finish and ran out of time."),
+	readinessUnknown: sentenceError(MeshUpdateCopyRefused + " Whether the private network is ready could not be read; run the update again once it is ready."),
+	versionUnknown:   sentenceError(MeshUpdateCopyRefused + " The private network data's version is not recorded yet; run the update again once the private network has started."),
+	spaceUnknown:     sentenceError(MeshUpdateCopyRefused + " The free space for the copy could not be read; the api log names the cause."),
+	prepare:          sentenceError(MeshUpdateCopyRefused + " The copy's file could not be prepared; the api log names the cause."),
+	stop:             sentenceError(MeshUpdateCopyRefused + " The private network coordinator could not be stopped for its copy; it was started again, and the job feed names the cause."),
+	copy:             sentenceError(MeshUpdateCopyRefused + " The private network data could not be copied; the coordinator was started again, and the job feed names the cause."),
+	start:            sentenceError(MeshUpdateCopyRefused + " The private network coordinator did not start again after its copy; the api keeps retrying it, and the private network alert says why it is held."),
+	ready:            sentenceError(MeshUpdateCopyRefused + " The private network coordinator did not answer healthy after its copy; the api keeps retrying it."),
+	publish:          sentenceError(MeshUpdateCopyRefused + " The copy could not be saved; the job feed names the cause."),
+	notReady: func(clause string) error {
+		return sentenceError(MeshUpdateCopyRefused + " " + clause + " Run the update again once the private network is ready.")
+	},
+	spaceShort: func(free, need, size uint64) error {
+		return spaceShortSentence(MeshUpdateCopyRefused, "the private network data's copy", free, need, size)
 	},
 }
 
@@ -396,8 +499,12 @@ func publishCopy(partial, published string) error {
 // the next commit retires it.
 func (c *PreUpdateCopier) RetireCopy(ctx context.Context, jobID string) error {
 	ctx = jobs.ContextWithJobID(ctx, jobID)
+	event := c.inst.retireEvent
+	if event == "" {
+		event = c.inst.event
+	}
 	err := c.retireFile(ctx, jobID, c.copyPath, retireNames{
-		event:   c.inst.event,
+		event:   event,
 		retired: c.inst.what + "'s pre-update copy retired; the update committed",
 		absent:  "no " + c.inst.what + " pre-update copy to retire; the update committed",
 		failed:  c.inst.what + "'s pre-update copy not retired after the update committed",
@@ -405,13 +512,9 @@ func (c *PreUpdateCopier) RetireCopy(ctx context.Context, jobID string) error {
 	if c.asidePath == "" {
 		return err
 	}
-	aerr := c.retireFile(ctx, jobID, c.asidePath, retireNames{
-		event:   "identity.aside_retire",
-		retired: "set-aside sign-in data retired; the update committed",
-		absent:  "no set-aside sign-in data to retire; the update committed",
-		failed:  "set-aside sign-in data not retired after the update committed",
-		attrs:   []slog.Attr{slog.String("cause", "commit")},
-	})
+	names := c.inst.aside
+	names.attrs = []slog.Attr{slog.String("cause", "commit")}
+	aerr := c.retireFile(ctx, jobID, c.asidePath, names)
 	return errors.Join(err, aerr)
 }
 

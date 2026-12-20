@@ -164,6 +164,25 @@ func outcomeSources(runDir string, obs outcomeObservers) []osoutcome.Source {
 			},
 			Title: "The sign-in service's data was rolled back, or sign-in was held stopped",
 		},
+		{
+			// The private network coordinator's data version check
+			// (geekdojo/geekdojo-brain#1037), run by the api before every
+			// container start its supervisor performs: current when the data
+			// opens on this release's coordinator; restored when the
+			// pre-update copy was put back; refused or failed when the
+			// coordinator was held stopped. restored alerts too: devices added
+			// since the update must be added again. The api writes it and asks
+			// for it to be read (ReadKind) after each write.
+			Kind:     meshVersionKind,
+			Path:     filepath.Join(runDir, meshVersionRecord, "outcome"),
+			Fields:   []string{osoutcome.FieldBootID, osoutcome.FieldReason},
+			KeyField: osoutcome.FieldBootID,
+			Outcomes: map[string]osoutcome.Verdict{
+				"current": osoutcome.OK, "restored": osoutcome.Alert,
+				"refused": osoutcome.Alert, "failed": osoutcome.Alert,
+			},
+			Title: "The private network's data was rolled back, or the private network was held stopped",
+		},
 	}
 }
 

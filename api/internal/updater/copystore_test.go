@@ -74,7 +74,7 @@ func newSagaRig(t *testing.T, nodes map[string]proto.NodeRole, cfg Config) *saga
 	r := &sagaRig{nc: startNATS(t), store: newStoreFixture(t).store, inv: newInventory(t), jobStore: newJobsStore(t), dir: t.TempDir()}
 	log, rec := logkittest.New()
 	r.rec = rec
-	if (cfg.StoreCopy != nil || cfg.IdentityCopy != nil) && cfg.Log == nil {
+	if (cfg.StoreCopy != nil || cfg.IdentityCopy != nil || cfg.MeshCopy != nil) && cfg.Log == nil {
 		cfg.Log = log
 	}
 	for id, role := range nodes {
@@ -185,7 +185,7 @@ func TestUpdateWorkflow_CopyStoreBeforeInstall(t *testing.T) {
 			t.Errorf("copy_store = %+v, want Retries 0, not Irreversible, 20m", s)
 		}
 	}
-	want := []string{"validate", "precheck", "download", "copy_store", "copy_identity", "install", "reboot", "wait_online_and_verify_slot", "health_check_and_commit"}
+	want := []string{"validate", "precheck", "download", "copy_store", "copy_identity", "copy_mesh", "install", "reboot", "wait_online_and_verify_slot", "health_check_and_commit"}
 	if !reflect.DeepEqual(names, want) {
 		t.Fatalf("steps %v, want %v", names, want)
 	}

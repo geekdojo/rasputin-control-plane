@@ -559,6 +559,24 @@ jobs:
             RASPUTIN_SIGNINNAME_FUNCTIONAL=required \
             "$RUNNER_TEMP/signinname.test" -test.v -test.count=1 -test.timeout=10m -test.run '^TestSO19_'
 
+      # The private network coordinator's upgrade to Headscale 0.29.7 on real
+      # images (geekdojo/geekdojo-brain#1037): the stable's state migrated, a
+      # pre-update copy put back, a refusal with no copy, 0.28.0 on 0.29.7's
+      # data, and 0.29.7 on the stable's config. The coordinator writes its
+      # keys as root, 0600, and the copier reads them as the api does, so the
+      # binary is built as the runner user and only RUN under sudo; the api
+      # test step runs the same tests unprivileged, where they skip.
+      # RASPUTIN_MESH_FUNCTIONAL=required turns a missing docker or root into
+      # a failure. What they prove is in headscale_upgrade_functional_test.go.
+      - name: test (mesh coordinator upgrade on real images, root)
+        run: |
+          go test -c -race -o "$RUNNER_TEMP/mesh.test" ./api/internal/mesh
+          cd api/internal/mesh
+          sudo env \
+            PATH="$PATH" \
+            RASPUTIN_MESH_FUNCTIONAL=required \
+            "$RUNNER_TEMP/mesh.test" -test.v -test.count=1 -test.timeout=20m -test.run '^TestMeshUpgrade_'
+
       - name: test (remaining modules)
         env:
           # The agent's Compose test for secret values carried beside the

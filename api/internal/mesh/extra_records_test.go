@@ -58,7 +58,7 @@ func TestRenderExtraRecords_EmptyIsArrayNotNull(t *testing.T) {
 }
 
 func TestExtraRecordsFile_SeedThenReconcile(t *testing.T) {
-	s, err := NewDockerSupervisor(DockerSupervisorConfig{StateDir: t.TempDir()})
+	s, err := newSup(DockerSupervisorConfig{StateDir: t.TempDir()})
 	if err != nil {
 		t.Fatalf("NewDockerSupervisor: %v", err)
 	}

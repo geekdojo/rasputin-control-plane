@@ -67,7 +67,7 @@ func TestUnpinnedImageRefusesConstruction(t *testing.T) {
 		"headscale/headscale:0.28.0@sha1:abc",
 		"headscale/headscale:0.28.0@sha256:tooshort",
 	} {
-		_, err := NewDockerSupervisor(DockerSupervisorConfig{StateDir: t.TempDir(), Image: ref})
+		_, err := newSup(DockerSupervisorConfig{StateDir: t.TempDir(), Image: ref})
 		if err == nil {
 			t.Errorf("image %q was accepted", ref)
 			continue
@@ -120,14 +120,23 @@ func (f *idDocker) run(_ context.Context, name string, args ...string) ([]byte, 
 		if !f.knownIDs[ref] {
 			return nil, errors.New("No such image: " + ref)
 		}
-		return []byte(ref + "\n"), nil
+		if strings.HasPrefix(ref, "sha256:") {
+			return []byte(ref + "\n"), nil
+		}
+		return []byte("sha256:pulled\n"), nil
+	}
+	if len(args) >= 2 && args[0] == "pull" {
+		if f.knownIDs == nil {
+			f.knownIDs = map[string]bool{}
+		}
+		f.knownIDs[args[len(args)-1]] = true
 	}
 	return []byte("ok"), nil
 }
 
 func newPinnedSupervisor(t *testing.T, runner CmdRunner) *DockerSupervisor {
 	t.Helper()
-	s, err := NewDockerSupervisor(DockerSupervisorConfig{StateDir: t.TempDir(), Runner: runner})
+	s, err := newSup(DockerSupervisorConfig{StateDir: t.TempDir(), Runner: runner})
 	if err != nil {
 		t.Fatalf("constructor: %v", err)
 	}
@@ -212,11 +221,11 @@ func TestEnsureImage_NoRecordRunsThePinnedReference(t *testing.T) {
 	}
 }
 
-// createAndStart must never run before ensureImage settled an image: it would
+// docker run must never be built before ensureImage settled an image: it would
 // otherwise `docker run ""` and the daemon's error would say nothing useful.
-func TestCreateAndStart_RefusesBeforeEnsureImage(t *testing.T) {
+func TestRunArgs_RefusesBeforeEnsureImage(t *testing.T) {
 	sup := newPinnedSupervisor(t, (&idDocker{}).run)
-	err := sup.createAndStart(context.Background())
+	_, err := sup.runArgs()
 	if err == nil || !strings.Contains(err.Error(), "before ensureImage") {
 		t.Fatalf("err = %v, want a refusal naming the missing step", err)
 	}

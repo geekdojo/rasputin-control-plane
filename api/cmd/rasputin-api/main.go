@@ -748,7 +748,15 @@ func main() {
 	// NotAfter, not by the tick.
 	leafSweeper := tlsca.NewLeafSweeper(cpCA)
 	defaultLogin := envOr("RASPUTIN_MESH_LOGIN_SERVER", "https://mesh.rasputin.local")
-	mw, err := wireMesh(meshStateDir, cpCA, defaultLogin)
+	// The coordinator data's version check, before every container start the
+	// supervisor performs (geekdojo/geekdojo-brain#1037); its record is read
+	// through the outcome reader built above.
+	meshGate, err := meshDataGateWiring(dataDir, meshStateDir, outcomeRunDir, procBootIDPath, outcomes, logger)
+	if err != nil {
+		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: mesh data gate", "err", err.Error())
+		os.Exit(1)
+	}
+	mw, err := wireMesh(meshStateDir, cpCA, defaultLogin, meshDockerDeps{gate: meshGate, log: logger})
 	if err != nil {
 		log.Fatalf("rasputin-api: mesh: %v", err)
 	}
@@ -1519,12 +1527,24 @@ func main() {
 		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: identity update", "err", err.Error())
 		os.Exit(1)
 	}
-	selfChecks := commitChecks(selfStoreCheck, identityUpd.check)
+	// The coordinator data's copy before an OS update of its host, and the
+	// private network's gate on that update's commit, which retires the copy
+	// (geekdojo/geekdojo-brain#1037), in self-hosted Docker mode only.
+	meshUpd, err := meshUpdateWiring(meshUpdateDeps{
+		docker: mw.docker, started: meshSvc, lock: sealRot.updateLock(), dataDir: dataDir,
+		meshStateDir: meshStateDir, log: logger,
+	})
+	if err != nil {
+		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: mesh update", "err", err.Error())
+		os.Exit(1)
+	}
+	selfChecks := commitChecks(selfStoreCheck, meshUpd.check, identityUpd.check)
 	runner.Register(updater.UpdateWorkflow(updaterStore, invStore, busSrv.Conn(), updater.Config{
 		PublicBaseURL: publicBaseURL,
 		SelfNodeID:    selfNodeID,
 		StoreCopy:     rollback.copier,
 		IdentityCopy:  identityUpd.copier,
+		MeshCopy:      meshUpd.copier,
 		Log:           logger,
 		CommitChecks:  selfChecks,
 		Memory:        metricsStore,
@@ -3272,9 +3292,13 @@ type meshWiring struct {
 	// every other. nodeTrustBundle appends it to the controlplane CA.
 	operatorCA []byte
 	bootstrap  func(context.Context) (mesh.Client, error) // nil for eager (mock/external) modes
+	// docker is the self-hosted supervisor, set on that path only: the
+	// coordinator data's pre-update copy stops and starts it
+	// (geekdojo/geekdojo-brain#1037).
+	docker *mesh.DockerSupervisor
 }
 
-func wireMesh(stateDir string, cpCA *tlsca.CA, defaultLogin string) (meshWiring, error) {
+func wireMesh(stateDir string, cpCA *tlsca.CA, defaultLogin string, md meshDockerDeps) (meshWiring, error) {
 	backend := strings.ToLower(envOr("RASPUTIN_MESH_BACKEND", "auto"))
 	extURL := os.Getenv("RASPUTIN_HEADSCALE_URL")
 	extKey := os.Getenv("RASPUTIN_HEADSCALE_API_KEY")
@@ -3287,10 +3311,10 @@ func wireMesh(stateDir string, cpCA *tlsca.CA, defaultLogin string) (meshWiring,
 		return wireMockMesh(stateDir, defaultLogin)
 	case "auto", "":
 		if hasExternal {
-			return wireExternalMesh(stateDir, cpCA, defaultLogin, extURL, extKey)
+			return wireExternalMesh(stateDir, cpCA, defaultLogin, extURL, extKey, md)
 		}
 		if dockerWanted {
-			return wireSelfHostedMesh(stateDir, cpCA, defaultLogin)
+			return wireSelfHostedMesh(stateDir, cpCA, defaultLogin, md)
 		}
 		// ⚠️ THIS USED TO FALL THROUGH TO THE MOCK, and that is the same
 		// class of bug as the 2026-09-01 storage incident: a missing
@@ -3309,10 +3333,10 @@ func wireMesh(stateDir string, cpCA *tlsca.CA, defaultLogin string) (meshWiring,
 				"self-hosted one is not on PATH")
 	case "headscale":
 		if hasExternal {
-			return wireExternalMesh(stateDir, cpCA, defaultLogin, extURL, extKey)
+			return wireExternalMesh(stateDir, cpCA, defaultLogin, extURL, extKey, md)
 		}
 		if dockerWanted {
-			return wireSelfHostedMesh(stateDir, cpCA, defaultLogin)
+			return wireSelfHostedMesh(stateDir, cpCA, defaultLogin, md)
 		}
 		return meshWiring{}, errors.New("RASPUTIN_MESH_BACKEND=headscale requires either RASPUTIN_HEADSCALE_URL+RASPUTIN_HEADSCALE_API_KEY (external) or the docker CLI on PATH (self-hosted)")
 	default:
@@ -3357,7 +3381,7 @@ func wireMockMesh(stateDir, defaultLogin string) (meshWiring, error) {
 // theirs (noop supervisor) unless they explicitly asked us to drive it. Eager:
 // the client is constructed up front (EnsureUser still runs in the background
 // Start).
-func wireExternalMesh(stateDir string, cpCA *tlsca.CA, defaultLogin, url, key string) (meshWiring, error) {
+func wireExternalMesh(stateDir string, cpCA *tlsca.CA, defaultLogin, url, key string, md meshDockerDeps) (meshWiring, error) {
 	cfg := mesh.RealClientConfig{BaseURL: url, APIKey: key}
 	var operatorCA []byte
 	if caFile := os.Getenv("RASPUTIN_HEADSCALE_CA_FILE"); caFile != "" {
@@ -3390,7 +3414,7 @@ func wireExternalMesh(stateDir string, cpCA *tlsca.CA, defaultLogin, url, key st
 	}
 	var sup mesh.Supervisor = mesh.NewNoopSupervisor()
 	if strings.ToLower(envOr("RASPUTIN_HEADSCALE_SUPERVISOR", "noop")) == "docker" {
-		ds, derr := newDockerSupervisor(stateDir, cpCA)
+		ds, derr := newDockerSupervisor(stateDir, cpCA, md)
 		if derr != nil {
 			return meshWiring{}, derr
 		}
@@ -3413,8 +3437,8 @@ func wireExternalMesh(stateDir string, cpCA *tlsca.CA, defaultLogin, url, key st
 // mint this process's in-memory admin key, and point a real client at the local HTTPS
 // endpoint trusting the per-installation controlplane CA. Nothing here blocks
 // api boot.
-func wireSelfHostedMesh(stateDir string, cpCA *tlsca.CA, defaultLogin string) (meshWiring, error) {
-	sup, err := newDockerSupervisor(stateDir, cpCA)
+func wireSelfHostedMesh(stateDir string, cpCA *tlsca.CA, defaultLogin string, md meshDockerDeps) (meshWiring, error) {
+	sup, err := newDockerSupervisor(stateDir, cpCA, md)
 	if err != nil {
 		return meshWiring{}, err
 	}
@@ -3448,14 +3472,18 @@ func wireSelfHostedMesh(stateDir string, cpCA *tlsca.CA, defaultLogin string) (m
 		sup:       sup,
 		login:     url,
 		bootstrap: bootstrap,
+		docker:    sup,
 	}, nil
 }
 
 // newDockerSupervisor builds a DockerSupervisor from env overrides + the Mesh
-// CA (which switches it into HTTPS mode with a per-installation leaf).
-func newDockerSupervisor(stateDir string, cpCA *tlsca.CA) (*mesh.DockerSupervisor, error) {
+// CA (which switches it into HTTPS mode with a per-installation leaf), with
+// md's data gate and logger, which it refuses nil.
+func newDockerSupervisor(stateDir string, cpCA *tlsca.CA, md meshDockerDeps) (*mesh.DockerSupervisor, error) {
 	cfg := mesh.DockerSupervisorConfig{
-		StateDir:   filepath.Join(stateDir, "headscale"),
+		StateDir:   headscaleStateDir(stateDir),
+		DataGate:   md.gate,
+		Log:        md.log,
 		Image:      os.Getenv("RASPUTIN_HEADSCALE_IMAGE"),
 		ListenAddr: os.Getenv("RASPUTIN_HEADSCALE_LISTEN_ADDR"),
 		// The URL agents dial for `tailscale up --login-server`, and the host

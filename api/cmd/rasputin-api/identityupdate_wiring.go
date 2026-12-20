@@ -114,12 +114,17 @@ func identityUpdateWiring(d identityUpdateDeps) (identityUpdate, error) {
 }
 
 // commitChecks is the commit gate's list: the store's check when there is
-// one, then the identity service's. A nil check is left out, so no typed nil
-// lands in the list.
-func commitChecks(store *updater.SelfStoreCheck, identity *updater.SelfIdentityCheck) []updater.CommitCheck {
+// one, then the private network's (geekdojo/geekdojo-brain#1037), then the
+// identity service's. Both window-bound checks come before identity's, which
+// ignores the window and can outlast it. A nil check is left out, so no
+// typed nil lands in the list.
+func commitChecks(store *updater.SelfStoreCheck, mesh *updater.SelfMeshCheck, identity *updater.SelfIdentityCheck) []updater.CommitCheck {
 	var out []updater.CommitCheck
 	if store != nil {
 		out = append(out, store)
+	}
+	if mesh != nil {
+		out = append(out, mesh)
 	}
 	if identity != nil {
 		out = append(out, identity)

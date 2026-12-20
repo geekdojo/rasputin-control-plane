@@ -24,7 +24,7 @@ import (
 func TestEnsureLeaf_CoversServerURLHost(t *testing.T) {
 	ca := newCAForTest(t)
 	stateDir := t.TempDir()
-	sup, err := NewDockerSupervisor(DockerSupervisorConfig{
+	sup, err := newSup(DockerSupervisorConfig{
 		StateDir:   stateDir,
 		ListenAddr: "127.0.0.1:18080", // deterministic — avoids the dial-trick
 		ServerURL:  "https://rasputin.local:18080",

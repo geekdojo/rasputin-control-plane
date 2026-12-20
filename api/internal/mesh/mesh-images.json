@@ -3,10 +3,10 @@
   "note": "Single source for the container images the OS image bakes for an offline first boot. The control-plane release publishes this file verbatim as mesh-images.json; the OS build reads it instead of carrying its own copy of the refs.",
   "images": {
     "headscale": {
-      "ref": "headscale/headscale:0.28.0@sha256:51b1b9182bb6219e97374fa89af6b9320d6f87ecc739e328d5357ea4fa7a5ce3",
+      "ref": "headscale/headscale:0.29.7@sha256:11f81665e842809db9fe3006a38c56a66e968baa5abd4bac498e86445572b970",
       "platforms": {
-        "linux/amd64": "sha256:f66e9e3dfb3e795f1bf6ea28b0b7eddc1f803e54342fc089af0880b374503cae",
-        "linux/arm64": "sha256:44aa28de565af389d15cd7d695005a570076c6ef373d6563545e0163f4666310"
+        "linux/amd64": "sha256:4f36e125a41713eedc98a7baa5ab6849fd8c4f769281d832997eb2e59d7ace37",
+        "linux/arm64": "sha256:8f64e19972c001efa48be48a9d81a2f86c4f239767ee3ffd50de119b01fe96f1"
       }
     }
   }

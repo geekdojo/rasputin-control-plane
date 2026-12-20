@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -45,6 +44,17 @@ type fakeDocker struct {
 	// prefix -> expired. Seed it to model keys minted before the test.
 	apiKeys   map[string]bool
 	expireErr error // injected failure for `apikeys expire`
+	// label is the container's rasputin.spec label, "" for none; imageID is
+	// what `image inspect --format {{.Id}}` answers, "sha256:abc" when unset.
+	label   string
+	imageID string
+}
+
+func (f *fakeDocker) imageIDValue() string {
+	if f.imageID == "" {
+		return "sha256:abc"
+	}
+	return f.imageID
 }
 
 type dockerCall struct {
@@ -105,6 +115,12 @@ func (f *fakeDocker) run(ctx context.Context, name string, args ...string) ([]by
 				if args[i+1] == "{{.State.Status}}" {
 					return []byte(f.containerState + "\n"), nil
 				}
+				if strings.Contains(args[i+1], "rasputin.spec") {
+					if f.label == "" {
+						return []byte("<no value>\n"), nil
+					}
+					return []byte(f.label + "\n"), nil
+				}
 			}
 		}
 		// Plain inspect (used by ContainerInfo).
@@ -115,7 +131,7 @@ func (f *fakeDocker) run(ctx context.Context, name string, args ...string) ([]by
 		// args: image inspect <ref>
 		if len(args) >= 2 && args[1] == "inspect" {
 			if f.imagePresent {
-				return []byte(`[{"Id":"sha256:abc"}]`), nil
+				return []byte(f.imageIDValue() + "\n"), nil
 			}
 			return []byte("Error: No such image"), errors.New("exit status 1")
 		}
@@ -125,7 +141,20 @@ func (f *fakeDocker) run(ctx context.Context, name string, args ...string) ([]by
 	case "run":
 		f.containerExists = true
 		f.containerState = "running"
+		f.label = ""
+		for i := 0; i+1 < len(args); i++ {
+			if args[i] == "--label" {
+				f.label = strings.TrimPrefix(args[i+1], "rasputin.spec=")
+			}
+		}
 		return []byte("0123abc\n"), nil
+	case "rm":
+		if !f.containerExists || f.containerState == "running" {
+			return nil, errors.New("cannot remove")
+		}
+		f.containerExists = false
+		f.label = ""
+		return []byte("rasputin-headscale\n"), nil
 	case "start":
 		if !f.containerExists {
 			return nil, errors.New("no such container")
@@ -180,22 +209,16 @@ func sub(args []string) string {
 	return ""
 }
 
-// alwaysHealthy is a dialer that succeeds immediately — short-circuits the
-// supervisor's waitHealthy poll when the test doesn't care about TCP.
-func alwaysHealthy() func(network, address string, timeout time.Duration) (net.Conn, error) {
-	return func(network, address string, timeout time.Duration) (net.Conn, error) {
-		c1, c2 := net.Pipe()
-		_ = c2.Close()
-		return c1, nil
-	}
+// alwaysHealthy is a probe that passes at once — short-circuits the
+// supervisor's waitHealthy poll when the test doesn't care about /health.
+func alwaysHealthy() func(context.Context) error {
+	return func(context.Context) error { return nil }
 }
 
-// alwaysUnhealthy fails every dial — drives waitHealthy through its
+// alwaysUnhealthy fails every probe — drives waitHealthy through its
 // time-out branch.
-func alwaysUnhealthy() func(network, address string, timeout time.Duration) (net.Conn, error) {
-	return func(network, address string, timeout time.Duration) (net.Conn, error) {
-		return nil, errors.New("connection refused")
-	}
+func alwaysUnhealthy() func(context.Context) error {
+	return func(context.Context) error { return errors.New("connection refused") }
 }
 
 func newTestSupervisor(t *testing.T, fd *fakeDocker, opts ...func(*DockerSupervisorConfig)) *DockerSupervisor {
@@ -209,11 +232,11 @@ func newTestSupervisor(t *testing.T, fd *fakeDocker, opts ...func(*DockerSupervi
 	for _, opt := range opts {
 		opt(&cfg)
 	}
-	s, err := NewDockerSupervisor(cfg)
+	s, err := newSup(cfg)
 	if err != nil {
 		t.Fatalf("NewDockerSupervisor: %v", err)
 	}
-	s.dialer = alwaysHealthy()
+	s.probe = alwaysHealthy()
 	return s
 }
 
@@ -222,13 +245,13 @@ func newTestSupervisor(t *testing.T, fd *fakeDocker, opts ...func(*DockerSupervi
 // ============================================================================
 
 func TestDockerSupervisor_Constructor_RequiresStateDir(t *testing.T) {
-	if _, err := NewDockerSupervisor(DockerSupervisorConfig{}); err == nil {
+	if _, err := newSup(DockerSupervisorConfig{}); err == nil {
 		t.Fatal("expected error for missing StateDir")
 	}
 }
 
 func TestDockerSupervisor_Constructor_AppliesDefaults(t *testing.T) {
-	s, err := NewDockerSupervisor(DockerSupervisorConfig{StateDir: t.TempDir()})
+	s, err := newSup(DockerSupervisorConfig{StateDir: t.TempDir()})
 	if err != nil {
 		t.Fatalf("NewDockerSupervisor: %v", err)
 	}
@@ -276,7 +299,7 @@ func TestBaseDomainFor(t *testing.T) {
 }
 
 func TestRenderConfig_MagicDNSAndBaseDomain(t *testing.T) {
-	s, err := NewDockerSupervisor(DockerSupervisorConfig{StateDir: t.TempDir(), ClusterID: "home1"})
+	s, err := newSup(DockerSupervisorConfig{StateDir: t.TempDir(), ClusterID: "home1"})
 	if err != nil {
 		t.Fatalf("NewDockerSupervisor: %v", err)
 	}
@@ -332,25 +355,6 @@ func TestPortOf(t *testing.T) {
 // Lifecycle
 // ============================================================================
 
-func TestDockerSupervisor_Start_CreatesWhenMissing(t *testing.T) {
-	fd := newFakeDocker()
-	s := newTestSupervisor(t, fd)
-	if err := s.Start(context.Background()); err != nil {
-		t.Fatalf("Start: %v", err)
-	}
-	got := fd.cmdNames()
-	// Expected sequence: inspect (missing) → image inspect (missing) →
-	// pull → run. waitHealthy uses dialer, not the runner.
-	want := []string{"inspect", "image", "pull", "run"}
-	if !equalStringSlices(got, want) {
-		t.Errorf("docker calls: got %v want %v", got, want)
-	}
-	// Config file written?
-	if _, err := os.Stat(filepath.Join(s.cfg.StateDir, "config", "config.yaml")); err != nil {
-		t.Errorf("config.yaml missing: %v", err)
-	}
-}
-
 func TestDockerSupervisor_Start_NoPullWhenImagePresent(t *testing.T) {
 	fd := newFakeDocker()
 	fd.imagePresent = true
@@ -365,38 +369,8 @@ func TestDockerSupervisor_Start_NoPullWhenImagePresent(t *testing.T) {
 	}
 }
 
-func TestDockerSupervisor_Start_RestartsWhenStopped(t *testing.T) {
-	fd := newFakeDocker()
-	fd.imagePresent = true
-	fd.containerExists = true
-	fd.containerState = "exited"
-	s := newTestSupervisor(t, fd)
-	if err := s.Start(context.Background()); err != nil {
-		t.Fatalf("Start: %v", err)
-	}
-	got := fd.cmdNames()
-	// Expected: inspect (exited) → start. No image inspect, no pull, no run.
-	want := []string{"inspect", "start"}
-	if !equalStringSlices(got, want) {
-		t.Errorf("docker calls: got %v want %v", got, want)
-	}
-}
-
-func TestDockerSupervisor_Start_NoopWhenRunning(t *testing.T) {
-	fd := newFakeDocker()
-	fd.imagePresent = true
-	fd.containerExists = true
-	fd.containerState = "running"
-	s := newTestSupervisor(t, fd)
-	if err := s.Start(context.Background()); err != nil {
-		t.Fatalf("Start: %v", err)
-	}
-	got := fd.cmdNames()
-	want := []string{"inspect"}
-	if !equalStringSlices(got, want) {
-		t.Errorf("running case should be inspect-only; got %v", got)
-	}
-}
+// The container lifecycle by state (stopped → gate, rm, run; running with a
+// matching label → left alone) is TC-1037-04, in container_spec_test.go.
 
 func TestDockerSupervisor_Start_RunArgsIncludePortAndMounts(t *testing.T) {
 	fd := newFakeDocker()
@@ -440,7 +414,7 @@ func TestDockerSupervisor_Start_FailsWhenHealthTimesOut(t *testing.T) {
 	s := newTestSupervisor(t, fd, func(c *DockerSupervisorConfig) {
 		c.HealthTimeout = 300 * time.Millisecond
 	})
-	s.dialer = alwaysUnhealthy()
+	s.probe = alwaysUnhealthy()
 	start := time.Now()
 	err := s.Start(context.Background())
 	if err == nil {
@@ -515,7 +489,7 @@ func TestDockerSupervisor_Healthy_RunningButPortClosed(t *testing.T) {
 	fd.containerExists = true
 	fd.containerState = "running"
 	s := newTestSupervisor(t, fd)
-	s.dialer = alwaysUnhealthy()
+	s.probe = alwaysUnhealthy()
 	ok, err := s.Healthy(context.Background())
 	if err != nil {
 		t.Fatalf("Healthy: %v", err)
@@ -564,7 +538,7 @@ func TestDockerSupervisor_TLSMode_DefaultsServerURLToHTTPS(t *testing.T) {
 	if err != nil {
 		t.Fatalf("tlsca.Ensure: %v", err)
 	}
-	s, err := NewDockerSupervisor(DockerSupervisorConfig{
+	s, err := newSup(DockerSupervisorConfig{
 		StateDir: t.TempDir(),
 		MeshCA:   ca,
 	})
@@ -794,7 +768,7 @@ func TestDockerSupervisor_Start_RespectsContextCancellation(t *testing.T) {
 	s := newTestSupervisor(t, fd, func(c *DockerSupervisorConfig) {
 		c.HealthTimeout = 10 * time.Second
 	})
-	s.dialer = alwaysUnhealthy()
+	s.probe = alwaysUnhealthy()
 	ctx, cancel := context.WithCancel(context.Background())
 	var got atomic.Pointer[error]
 	done := make(chan struct{})
@@ -900,7 +874,7 @@ func TestStunPublish(t *testing.T) {
 // in headscale 0.28.0) and the embedded DERP relay's client verification is
 // written explicitly rather than left to Headscale's default.
 func TestRenderConfig_MetricsOffAndDERPVerifiesClients(t *testing.T) {
-	s, err := NewDockerSupervisor(DockerSupervisorConfig{StateDir: t.TempDir()})
+	s, err := newSup(DockerSupervisorConfig{StateDir: t.TempDir()})
 	if err != nil {
 		t.Fatalf("NewDockerSupervisor: %v", err)
 	}

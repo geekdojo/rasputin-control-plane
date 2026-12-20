@@ -16,7 +16,7 @@ import (
 	"time"
 )
 
-// RealClient implements Client against Headscale's REST API (v0.28.x).
+// RealClient implements Client against Headscale's REST API (v0.28.x and v0.29.x).
 //
 // API shape highlights:
 //   - Bearer-token auth: `Authorization: Bearer hskey-auth-<prefix>-<secret>`.
@@ -436,7 +436,7 @@ func (c *RealClient) SetNodeRoutes(ctx context.Context, nodeID string, cidrs []s
 }
 
 // RenameNode sets the node's given name (its MagicDNS name) through
-// POST /api/v1/node/{id}/rename/{newName}, Headscale 0.28.0 (third-party
+// POST /api/v1/node/{id}/rename/{newName}, Headscale 0.28.0 and 0.29.7 (third-party
 // capability T96).
 func (c *RealClient) RenameNode(ctx context.Context, nodeID, newName string) error {
 	if nodeID == "" || newName == "" {

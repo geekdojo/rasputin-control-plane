@@ -13,7 +13,7 @@ import (
 //  1. Writes /var/lib/rasputin/headscale/config.yaml from a template
 //     parameterized on Config.Public URL, the internal-CA-signed leaf
 //     cert path, and the chosen DERP map.
-//  2. Pulls the pinned image (juanfont/headscale:0.28.x) if missing.
+//  2. Pulls the pinned image (mesh-images.json) if missing.
 //  3. `docker run` with the right mount + port bindings.
 //  4. Health-checks GET /health on startup.
 //  5. Restarts on crash; surfaces failures as mesh change events.

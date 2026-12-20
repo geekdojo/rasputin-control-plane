@@ -596,7 +596,7 @@ func TestWireMesh_AutoNeverInfersMock(t *testing.T) {
 
 	for _, backend := range []string{"auto", ""} {
 		t.Setenv("RASPUTIN_MESH_BACKEND", backend)
-		mw, err := wireMesh(t.TempDir(), nil, "dev@example.com")
+		mw, err := wireMesh(t.TempDir(), nil, "dev@example.com", testMeshDocker(t))
 		if err != nil {
 			t.Fatalf("RASPUTIN_MESH_BACKEND=%q: wireMesh must not fail — the api has to boot and "+
 				"serve /healthz even with no mesh: %v", backend, err)
@@ -625,7 +625,7 @@ func TestWireMesh_AutoNeverInfersMock(t *testing.T) {
 // depend on this, and breaking it would push people back to the inference.
 func TestWireMesh_ExplicitMockIsHonoured(t *testing.T) {
 	t.Setenv("RASPUTIN_MESH_BACKEND", "mock")
-	mw, err := wireMesh(t.TempDir(), nil, "dev@example.com")
+	mw, err := wireMesh(t.TempDir(), nil, "dev@example.com", testMeshDocker(t))
 	if err != nil {
 		t.Fatalf("wireMesh: %v", err)
 	}
@@ -799,7 +799,7 @@ func TestWireExternalMesh_ShipsTheMeshCAPlusTheOperatorCA(t *testing.T) {
 
 	t.Run("no CA file: the controlplane CA alone, unchanged", func(t *testing.T) {
 		t.Setenv("RASPUTIN_HEADSCALE_CA_FILE", "")
-		mw, err := wireExternalMesh(t.TempDir(), meshCA, "dev@example.com", "https://hs.example", "hskey-test")
+		mw, err := wireExternalMesh(t.TempDir(), meshCA, "dev@example.com", "https://hs.example", "hskey-test", testMeshDocker(t))
 		if err != nil {
 			t.Fatalf("wireExternalMesh: %v", err)
 		}
@@ -814,7 +814,7 @@ func TestWireExternalMesh_ShipsTheMeshCAPlusTheOperatorCA(t *testing.T) {
 			t.Fatalf("write CA file: %v", err)
 		}
 		t.Setenv("RASPUTIN_HEADSCALE_CA_FILE", caFile)
-		mw, err := wireExternalMesh(t.TempDir(), meshCA, "dev@example.com", "https://hs.example", "hskey-test")
+		mw, err := wireExternalMesh(t.TempDir(), meshCA, "dev@example.com", "https://hs.example", "hskey-test", testMeshDocker(t))
 		if err != nil {
 			t.Fatalf("wireExternalMesh: %v", err)
 		}
@@ -829,7 +829,7 @@ func TestWireExternalMesh_ShipsTheMeshCAPlusTheOperatorCA(t *testing.T) {
 
 	t.Run("unreadable CA file: the api refuses to start", func(t *testing.T) {
 		t.Setenv("RASPUTIN_HEADSCALE_CA_FILE", filepath.Join(t.TempDir(), "absent.pem"))
-		if _, err := wireExternalMesh(t.TempDir(), meshCA, "dev@example.com", "https://hs.example", "hskey-test"); err == nil {
+		if _, err := wireExternalMesh(t.TempDir(), meshCA, "dev@example.com", "https://hs.example", "hskey-test", testMeshDocker(t)); err == nil {
 			t.Fatal("a CA file that cannot be read was ignored; nodes would be shipped a CA the api itself does not trust")
 		}
 	})
@@ -840,7 +840,7 @@ func TestWireExternalMesh_ShipsTheMeshCAPlusTheOperatorCA(t *testing.T) {
 			t.Fatalf("write CA file: %v", err)
 		}
 		t.Setenv("RASPUTIN_HEADSCALE_CA_FILE", caFile)
-		if _, err := wireExternalMesh(t.TempDir(), meshCA, "dev@example.com", "https://hs.example", "hskey-test"); err == nil {
+		if _, err := wireExternalMesh(t.TempDir(), meshCA, "dev@example.com", "https://hs.example", "hskey-test", testMeshDocker(t)); err == nil {
 			t.Fatal("a CA file with no certificates in it was accepted; the client would fall back to the system pool")
 		}
 	})
@@ -851,7 +851,7 @@ func TestWireExternalMesh_ShipsTheMeshCAPlusTheOperatorCA(t *testing.T) {
 // client on the system pool.
 func TestWireSelfHostedMesh_UnusableMeshCAIsRefused(t *testing.T) {
 	t.Setenv("RASPUTIN_HEADSCALE_URL", "https://127.0.0.1:18080")
-	_, err := wireSelfHostedMesh(t.TempDir(), &tlsca.CA{CertPEM: []byte("not a certificate")}, "dev@example.com")
+	_, err := wireSelfHostedMesh(t.TempDir(), &tlsca.CA{CertPEM: []byte("not a certificate")}, "dev@example.com", testMeshDocker(t))
 	if err == nil {
 		t.Fatal("a controlplane CA with no certificate in it was accepted")
 	}

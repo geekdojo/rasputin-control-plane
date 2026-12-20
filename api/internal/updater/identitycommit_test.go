@@ -23,8 +23,8 @@ import (
 // The copy_identity step and the commit gate's list of checks
 // (geekdojo/geekdojo-brain#1008).
 
-// TC-1008-11: nine steps, copy_identity after copy_store and before
-// install, 20 min, never retried, not irreversible.
+// TC-1008-11: ten steps since copy_mesh (#1037), copy_identity after
+// copy_store and before install, 20 min, never retried, not irreversible.
 func TestUpdateWorkflow_CopyIdentityAfterCopyStore(t *testing.T) {
 	wf := UpdateWorkflow(nil, nil, nil, Config{})
 	var names []string
@@ -34,7 +34,7 @@ func TestUpdateWorkflow_CopyIdentityAfterCopyStore(t *testing.T) {
 			t.Errorf("copy_identity = %+v, want Retries 0, not Irreversible, 20m", s)
 		}
 	}
-	want := []string{"validate", "precheck", "download", "copy_store", "copy_identity", "install", "reboot", "wait_online_and_verify_slot", "health_check_and_commit"}
+	want := []string{"validate", "precheck", "download", "copy_store", "copy_identity", "copy_mesh", "install", "reboot", "wait_online_and_verify_slot", "health_check_and_commit"}
 	if !reflect.DeepEqual(names, want) {
 		t.Fatalf("steps %v, want %v", names, want)
 	}

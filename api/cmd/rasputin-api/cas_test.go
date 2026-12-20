@@ -164,9 +164,11 @@ func TestBundle_PerBackend(t *testing.T) {
 
 	hs := operatorHeadscale(t, op)
 	wired := map[string]func() (meshWiring, error){
-		"self-hosted": func() (meshWiring, error) { return wireSelfHostedMesh(t.TempDir(), cp, "dev@example.com") },
+		"self-hosted": func() (meshWiring, error) {
+			return wireSelfHostedMesh(t.TempDir(), cp, "dev@example.com", testMeshDocker(t))
+		},
 		"external": func() (meshWiring, error) {
-			return wireExternalMesh(t.TempDir(), cp, "dev@example.com", hs.URL, "hskey-test")
+			return wireExternalMesh(t.TempDir(), cp, "dev@example.com", hs.URL, "hskey-test", testMeshDocker(t))
 		},
 		"mock":        func() (meshWiring, error) { return wireMockMesh(t.TempDir(), "dev@example.com") },
 		"unavailable": func() (meshWiring, error) { return wireUnavailableMesh("dev@example.com", "test") },
@@ -258,7 +260,7 @@ func TestWireExternalMesh_ParsesTheOperatorCAFile(t *testing.T) {
 		hs := operatorHeadscale(t, op)
 		annotated := "Bag Attributes\n    localKeyID: 01 00 00 00\nsubject=/CN=operator\nissuer=/CN=operator\n" + string(op.CertPEM)
 		t.Setenv("RASPUTIN_HEADSCALE_CA_FILE", writeCA(t, []byte(annotated)))
-		mw, err := wireExternalMesh(t.TempDir(), cp, "dev@example.com", hs.URL, "hskey-test")
+		mw, err := wireExternalMesh(t.TempDir(), cp, "dev@example.com", hs.URL, "hskey-test", testMeshDocker(t))
 		if err != nil {
 			t.Fatalf("wire: %v", err)
 		}
@@ -287,7 +289,7 @@ func TestWireExternalMesh_ParsesTheOperatorCAFile(t *testing.T) {
 		}
 		cp := &tlsca.CA{CertPEM: golden("controlplane-ca.pem")}
 		t.Setenv("RASPUTIN_HEADSCALE_CA_FILE", writeCA(t, golden("operator-ca.pem")))
-		mw, err := wireExternalMesh(t.TempDir(), cp, "dev@example.com", "https://127.0.0.1:18080", "hskey-test")
+		mw, err := wireExternalMesh(t.TempDir(), cp, "dev@example.com", "https://127.0.0.1:18080", "hskey-test", testMeshDocker(t))
 		if err != nil {
 			t.Fatalf("wire: %v", err)
 		}
@@ -301,7 +303,7 @@ func TestWireExternalMesh_ParsesTheOperatorCAFile(t *testing.T) {
 		key := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: []byte("operator-secret-key-bytes")})
 		file := writeCA(t, append(append([]byte{}, cp.CertPEM...), key...))
 		t.Setenv("RASPUTIN_HEADSCALE_CA_FILE", file)
-		_, err := wireExternalMesh(t.TempDir(), cp, "dev@example.com", "https://127.0.0.1:18080", "hskey-test")
+		_, err := wireExternalMesh(t.TempDir(), cp, "dev@example.com", "https://127.0.0.1:18080", "hskey-test", testMeshDocker(t))
 		if err == nil {
 			t.Fatal("a CA file carrying a private key was accepted")
 		}
