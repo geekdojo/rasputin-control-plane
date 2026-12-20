@@ -195,10 +195,18 @@ func validateOperatorSecrets(t Tile, tokens []SecretToken) error {
 		// that goes nowhere, and usually means a typo: the compose's token then
 		// names a DIFFERENT secret, which the control plane derives at random.
 		// A preview tile with no compose has nothing to check this against.
-		if hasCompose && !used[s.Name] {
+		// The one exemption: an owner-secret sso client's secret, which the
+		// owner types into the app itself rather than the compose carrying it.
+		if hasCompose && !used[s.Name] && !ssoOwnerTypesSecret(t, s.Name) {
 			return fmt.Errorf("operatorSecrets[%d] %q: the compose never uses %s%s} — the owner would be asked for a value that reaches no container",
 				i, s.Name, SecretTokenPrefix, s.Name)
 		}
 	}
 	return nil
+}
+
+// ssoOwnerTypesSecret reports whether name is the client secret of an
+// owner-secret sso client, which the compose deliberately never uses.
+func ssoOwnerTypesSecret(t Tile, name string) bool {
+	return name == SSOClientSecretName && t.SSO != nil && t.SSO.Client == ssoClientOwnerSecret
 }

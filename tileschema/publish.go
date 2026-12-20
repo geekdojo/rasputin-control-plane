@@ -1,6 +1,9 @@
 package tileschema
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 // WebPublishHost is the only host address a tile may publish its web port on.
 // The node proxy dials the web port on loopback and is the app's front door;
@@ -48,4 +51,61 @@ func describeHost(hostIP string) string {
 		return "every interface"
 	}
 	return hostIP
+}
+
+// ComposeConfigs are the top-level compose configs and their mounts, as the
+// publisher reads them from the compose it already parses. They are not on the
+// wire: the reader has no YAML parser, so only the publisher can check them.
+type ComposeConfigs struct {
+	// EnvSources maps each config sourced from `environment:` to the variable
+	// it names. A file-sourced config is not listed.
+	EnvSources map[string]string
+	// Mounts is every service's `configs:` entry.
+	Mounts []ConfigMount
+}
+
+// ConfigMount is one service's use of a top-level config.
+type ConfigMount struct {
+	Service string
+	Config  string
+	// Mode is the mount's file mode, or nil when the entry sets none.
+	Mode *int
+}
+
+// ValidateSSOCAConfig refuses an sso tile whose compose does not mount the
+// controlplane CA read-only (app-sso.md §2.2, §3.2): a top-level config whose
+// environment is PlatformCAPEMKey, mounted into at least one service with mode
+// unset or 0444. Without it the app cannot verify the sign-in origin and
+// sign-in fails for everyone.
+//
+// A tile without sso, or a preview tile with no compose, passes. Publisher
+// only, like ValidateWebPortBind: ValidateTile never performs this check.
+func ValidateSSOCAConfig(t Tile, c ComposeConfigs) error {
+	if t.SSO == nil || strings.TrimSpace(t.ComposeYAML) == "" {
+		return nil
+	}
+	want := fmt.Sprintf("configs: {rasputin_ca: {environment: %s}}, mounted with mode 0444", PlatformCAPEMKey)
+	caConfigs := map[string]bool{}
+	for name, env := range c.EnvSources {
+		if env == PlatformCAPEMKey {
+			caConfigs[name] = true
+		}
+	}
+	if len(caConfigs) == 0 {
+		return fmt.Errorf("an sso tile needs a top-level configs entry with environment %s: write %s into the service that runs the OIDC client", PlatformCAPEMKey, want)
+	}
+	mounted := false
+	for _, m := range c.Mounts {
+		if !caConfigs[m.Config] {
+			continue
+		}
+		if m.Mode != nil && *m.Mode != 0o444 {
+			return fmt.Errorf("configs %q (environment %s) is mounted into %q with mode %#o: mount it read-only, mode 0444", m.Config, PlatformCAPEMKey, m.Service, *m.Mode)
+		}
+		mounted = true
+	}
+	if !mounted {
+		return fmt.Errorf("configs entry with environment %s is mounted into no service: write %s", PlatformCAPEMKey, want)
+	}
+	return nil
 }

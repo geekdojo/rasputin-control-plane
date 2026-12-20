@@ -94,6 +94,12 @@ var (
 // for each declared name, store it, and hand it to the app as the owner's key.
 // Nothing would show that it went wrong. See CapabilityOperatorSecrets.
 //
+// tile.sso is declared (CapabilitySSO, geekdojo/geekdojo-brain#1025) and deliberately NOT yet known:
+// it is absent from the capability history, so every build at this head
+// refuses an sso tile rather than deploying it without platform values, a
+// client or an access gate. The switch-on story, whichever of Identity 7.4
+// and 7.5 merges second, records it.
+//
 // Since geekdojo/geekdojo-brain#897 it is BUILT from the capability history
 // in contract.go, which records the minor each capability arrived in; add a
 // capability there, not here. The exported map keeps its type for importers
@@ -231,6 +237,12 @@ type Tile struct {
 	// stops the control plane deriving it. A tile declaring any must list
 	// tile.operator-secrets in Requires. See OperatorSecret.
 	OperatorSecrets []OperatorSecret `json:"operatorSecrets,omitempty"`
+
+	// SSO declares app sign-in through the cluster's own sign-in (geekdojo/geekdojo-brain#1025,
+	// app-sso.md §2.1). A tile carrying it must list tile.sso in Requires. A
+	// POINTER, like Privilege, so a tile without sign-in emits nothing and
+	// `"sso": null` reads as absent.
+	SSO *SSO `json:"sso,omitempty"`
 
 	// ComposeYAML is loaded from the sibling docker-compose.yml, not tile.json.
 	// A preview tile may omit it — it cannot be installed.
