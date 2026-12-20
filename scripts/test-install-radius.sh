@@ -74,7 +74,7 @@ run() {
 for name in FreeRADIUSImage WPASupplicantRelease WPASupplicantSHA256; do
 	r="$(repo "$name")"
 	run "$r"
-	check "TC-1041-12 no $name in pin.go: exit 1 naming it" \
+	check "TC-1041-12 no $name in the pin file, exit 1 naming it" \
 		"$({ [ "$RC" = 1 ] && grep -qF "install-radius: cannot read $name from $r/api/internal/identitytest/pin.go" <<<"$ERR"; } && echo 0 || echo 1)" "rc=$RC $ERR"
 	check "TC-1041-12 no $name: nothing is pulled or downloaded" \
 		"$({ [ ! -e "$tmp/docker.log" ] && [ ! -e "$tmp/curl.log" ]; } && echo 0 || echo 1)"

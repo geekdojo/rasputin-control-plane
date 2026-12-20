@@ -82,6 +82,11 @@ CONFIG_TLSV12=y
 CONFIG_RADIUS_TLS=y
 CONFIG_L2_PACKET=none
 EOF
+# eapol_test builds with -Werror (wpa_supplicant/Makefile:190). On a current
+# glibc, strchr on a const string returns a const pointer, and 2.12.2's
+# source assigns it to a plain one (ieee802_11_common.c:1407, :3209), so
+# that one warning stays a warning: it is printed, and fails nothing.
+echo 'CFLAGS += -Wno-error=discarded-qualifiers' >>"$src/.config"
 echo "install-radius: building eapol_test from $wpa_file"
 make -C "$src" -j"$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)" eapol_test >/dev/null
 
