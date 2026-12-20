@@ -347,6 +347,19 @@ jobs:
       - name: install the pinned identity service, database and browser
         run: ./scripts/install-identity.sh "$RUNNER_TEMP/identity" "$RUNNER_TEMP/identity-download"
 
+      # Network sign-in's CI gate (geekdojo/geekdojo-brain#1041,
+      # docs/testing-radius.md): the pinned FreeRADIUS image, by digest, and
+      # eapol_test built from the pinned wpa_supplicant into the same
+      # identity home, read from api/internal/identitytest/pin.go. The
+      # tarball shares the identity download cache, whose key hashes pin.go.
+      # The test step's RASPUTIN_IDENTITY_FUNCTIONAL=required turns a missing
+      # image or tool into a failure.
+      - name: test the RADIUS install script
+        run: ./scripts/test-install-radius.sh
+
+      - name: install the pinned RADIUS server and eapol_test
+        run: ./scripts/install-radius.sh "$RUNNER_TEMP/identity" "$RUNNER_TEMP/identity-download"
+
       - name: save the pinned identity downloads
         if: steps.identity-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6

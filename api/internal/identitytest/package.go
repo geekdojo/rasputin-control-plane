@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -22,7 +23,8 @@ import (
 const SwitchEnv = "RASPUTIN_IDENTITY_FUNCTIONAL"
 
 // HomeEnv is the install directory scripts/install-identity.sh fills:
-// keycloak/, jre/ and chrome-linux64/chrome.
+// keycloak/, jre/ and chrome-linux64/chrome; scripts/install-radius.sh adds
+// eapol_test/eapol_test.
 const HomeEnv = "RASPUTIN_IDENTITY_HOME"
 
 // ThemeEnv is the built login theme, `npm run identity-theme:build -- <dir>`
@@ -55,6 +57,11 @@ type Package struct {
 	env      *Env
 	startErr error
 	starts   int // how many times a start was attempted; for tests
+
+	radiusOnce   sync.Once
+	radius       *RadiusRig // set even when its start failed, so Run tears down what it made
+	radiusErr    error
+	radiusStarts int // how many times a RADIUS start was attempted; for tests
 }
 
 // NewPackage returns a Package whose Config comes from config, called once,
@@ -150,6 +157,44 @@ func (p *Package) Browser(tb TB) (context.Context, *Env) {
 	return ctx, env
 }
 
+// Radius starts the package's RADIUS rig on first call (radius.go): the
+// pinned FreeRADIUS server in its stock state, with radclient and eapol_test
+// to probe it. It starts no Keycloak. docker, the pinned image and
+// eapol_test are checked first, and a missing one skips tb, or fails it when
+// SwitchEnv is required, naming it and scripts/install-radius.sh. A rig that
+// is present but broken always fails tb, and so does every later call: the
+// start is attempted once. With a recorder tb whose Fatalf returns, Radius
+// returns nil.
+func (p *Package) Radius(tb TB) *RadiusRig {
+	tb.Helper()
+	cfg, err := p.loadConfig()
+	if err != nil {
+		functest.SkipOrFail(tb, SwitchEnv, "%v", err)
+		return nil
+	}
+	if !p.preflightDocker(tb, cfg, "the RADIUS server") {
+		return nil
+	}
+	if out, err := cfg.Run(tb.Context(), cfg.DockerBin, "image", "inspect", "--format", "{{.Id}}", FreeRADIUSImage); err != nil {
+		functest.SkipOrFail(tb, SwitchEnv, "the RADIUS server image %s is not installed: docker image inspect: %v: %s (scripts/install-radius.sh)",
+			FreeRADIUSImage, err, strings.TrimSpace(string(out)))
+		return nil
+	}
+	if !executable(cfg.EapolTestPath) {
+		functest.SkipOrFail(tb, SwitchEnv, "eapol_test is not installed: no executable %s (scripts/install-radius.sh)", cfg.EapolTestPath)
+		return nil
+	}
+	p.radiusOnce.Do(func() {
+		p.radiusStarts++
+		p.radius, p.radiusErr = startRadiusRig(tb.Context(), cfg)
+	})
+	if p.radiusErr != nil {
+		tb.Fatalf("identitytest: the RADIUS server did not start: %v", p.radiusErr)
+		return nil
+	}
+	return p.radius
+}
+
 // preflight checks Keycloak, the JRE and docker before anything starts, and
 // reports the first one missing through SkipOrFail, naming it and the path
 // or command it looked for.
@@ -186,20 +231,30 @@ func executable(path string) bool {
 	return err == nil && !info.IsDir() && info.Mode().Perm()&0o111 != 0
 }
 
-// Run runs the package's tests, then closes the Env, if one started, with
-// proof. A failed proof is written to stderr and turns the package red: Run
-// returns 1. Otherwise it returns m.Run()'s code.
+// Run runs the package's tests, then closes the RADIUS rig and the Env,
+// each if it started (the rig even with no Env), with proof. A failed proof
+// is written to stderr and turns the package red: Run returns 1. Otherwise
+// it returns m.Run()'s code.
 //
 // Close gets a ctx that never ends, so Keycloak is SIGKILLed only if it never
 // honours SIGTERM, and that hangs the job until its own bound (F-966-03, an
 // accepted gap).
 func (p *Package) Run(m M) int {
 	code := m.Run()
-	if p.env == nil {
-		return code
+	failed := false
+	if p.radius != nil {
+		if err := p.radius.Close(context.Background()); err != nil {
+			_, _ = fmt.Fprintf(p.stderr, "identitytest: teardown proof failed: %v\n", err)
+			failed = true
+		}
 	}
-	if err := p.env.Close(context.Background()); err != nil {
-		_, _ = fmt.Fprintf(p.stderr, "identitytest: teardown proof failed: %v\n", err)
+	if p.env != nil {
+		if err := p.env.Close(context.Background()); err != nil {
+			_, _ = fmt.Fprintf(p.stderr, "identitytest: teardown proof failed: %v\n", err)
+			failed = true
+		}
+	}
+	if failed {
 		return 1
 	}
 	return code
@@ -207,7 +262,8 @@ func (p *Package) Run(m M) int {
 
 // ConfigFromEnv is the identity tests' composition root: the only place the
 // environment is read. It reads HomeEnv (layout keycloak/, jre/,
-// chrome-linux64/chrome, password-blacklists/) and ThemeEnv, and builds the
+// chrome-linux64/chrome, password-blacklists/, eapol_test/eapol_test) and
+// ThemeEnv, and builds the
 // logger (text to
 // stderr, at the level -test.v would want: INFO), the clock, crypto/rand,
 // execrun's runner and the /proc scan. An unset HomeEnv is a missing
@@ -222,18 +278,19 @@ func ConfigFromEnv() (Config, error) {
 		docker = "docker" // the preflight names it
 	}
 	return Config{
-		KeycloakHome: filepath.Join(home, "keycloak"),
-		JavaHome:     filepath.Join(home, "jre"),
-		ChromePath:   filepath.Join(home, "chrome-linux64", "chrome"),
-		DenylistDir:  filepath.Join(home, "password-blacklists"),
-		DockerBin:    docker,
-		TempParent:   os.TempDir(), // each Env makes, and removes, its own root here
-		Logger:       slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})),
-		Now:          time.Now,
-		Rand:         rand.Reader,
-		Run:          CmdRunner(execrun.CombinedOutput),
-		Procs:        ScanProc,
-		ThemeDir:     os.Getenv(ThemeEnv),
+		KeycloakHome:  filepath.Join(home, "keycloak"),
+		JavaHome:      filepath.Join(home, "jre"),
+		ChromePath:    filepath.Join(home, "chrome-linux64", "chrome"),
+		EapolTestPath: filepath.Join(home, "eapol_test", "eapol_test"),
+		DenylistDir:   filepath.Join(home, "password-blacklists"),
+		DockerBin:     docker,
+		TempParent:    os.TempDir(), // each Env and RadiusRig makes, and removes, its own root here
+		Logger:        slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})),
+		Now:           time.Now,
+		Rand:          rand.Reader,
+		Run:           CmdRunner(execrun.CombinedOutput),
+		Procs:         ScanProc,
+		ThemeDir:      os.Getenv(ThemeEnv),
 	}, nil
 }
 

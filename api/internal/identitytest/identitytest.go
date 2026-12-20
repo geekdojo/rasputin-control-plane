@@ -119,6 +119,9 @@ type Config struct {
 	JavaHome string
 	// ChromePath is the Chrome for Testing binary.
 	ChromePath string
+	// EapolTestPath is the eapol_test scripts/install-radius.sh builds from
+	// the pinned wpa_supplicant; the RADIUS rig (radius.go) runs it.
+	EapolTestPath string
 	// DockerBin is the docker CLI.
 	DockerBin string
 	// TempParent is where each Env makes its temporary root.
@@ -129,9 +132,9 @@ type Config struct {
 	// Now dates the test CA and its leaves.
 	Now func() time.Time
 	// Rand feeds the CA keys, the passwords, PKCE, state, nonce and the
-	// container name suffixes.
+	// container, network and label suffixes.
 	Rand io.Reader
-	// Run runs docker and kc.sh --version.
+	// Run runs docker, kc.sh --version and eapol_test.
 	Run CmdRunner
 	// Procs lists live processes for the teardown proof.
 	Procs ProcLister
