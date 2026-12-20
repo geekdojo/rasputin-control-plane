@@ -17,5 +17,5 @@
 # stable release that runs identity.arm, after Identity 3.5's CI import of the
 # baseline. That one change sets armed-at to that release's tag and keeps the
 # sha256 as it is.
-armed-at=none
+armed-at=v2026.11.4
 sha256=e0ec22a0f25bf2b6658301751558a73ec55d15c048681bbf8a033f701bad1682
