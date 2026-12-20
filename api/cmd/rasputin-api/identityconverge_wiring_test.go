@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	cryptorand "crypto/rand"
 	"errors"
 	"io/fs"
 	"log/slog"
@@ -13,6 +14,7 @@ import (
 
 	idclient "github.com/geekdojo/rasputin-control-plane/api/internal/identity/client"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/converge"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/signingkey"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identitystate"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/setup"
 	"github.com/geekdojo/rasputin-control-plane/proto"
@@ -57,6 +59,7 @@ func convergeDeps(t *testing.T, mode string, mon *identityState) identityConverg
 		stat:        func(string) (fs.FileInfo, error) { return nil, fs.ErrNotExist },
 		firstRun:    func(context.Context) (bool, error) { return true, nil },
 		clock:       &clockSyncFact{read: readClockSync, log: slog.New(slog.DiscardHandler)},
+		rand:        cryptorand.Reader,
 		now:         time.Now, log: slog.New(slog.DiscardHandler),
 	}
 }
@@ -86,10 +89,10 @@ func TestIdentityConvergeWiring(t *testing.T) {
 		kinds = append(kinds, wf.Kind)
 		system[wf.Kind] = wf.System
 	}
-	if want := []string{converge.ConvergeKind, converge.MigrateKind, converge.ArmKind}; !slices.Equal(kinds, want) {
+	if want := []string{converge.ConvergeKind, converge.MigrateKind, converge.ArmKind, signingkey.RotateKind}; !slices.Equal(kinds, want) {
 		t.Fatalf("registered %v, want %v", kinds, want)
 	}
-	if system[converge.ConvergeKind] || !system[converge.MigrateKind] || !system[converge.ArmKind] {
+	if system[converge.ConvergeKind] || !system[converge.MigrateKind] || !system[converge.ArmKind] || system[signingkey.RotateKind] {
 		t.Errorf("System = %v, want only migrate and arm", system)
 	}
 	entries := w.entries()
@@ -140,6 +143,7 @@ func TestIdentityConvergeWiring(t *testing.T) {
 		"ledger": func(d *identityConvergeDeps) { d.ledger = nil }, "settings": func(d *identityConvergeDeps) { d.settings = nil },
 		"createArmed": func(d *identityConvergeDeps) { d.createArmed = nil }, "stat": func(d *identityConvergeDeps) { d.stat = nil },
 		"now": func(d *identityConvergeDeps) { d.now = nil }, "log": func(d *identityConvergeDeps) { d.log = nil },
+		"rand": func(d *identityConvergeDeps) { d.rand = nil },
 	} {
 		d := convergeDeps(t, identityModeKeycloak, &st)
 		mut(&d)

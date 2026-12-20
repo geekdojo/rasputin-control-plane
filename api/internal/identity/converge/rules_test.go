@@ -270,7 +270,7 @@ func TestRecheck_FromAdminEvents(t *testing.T) {
 	if gets() != 0 {
 		t.Fatal("a USER event ran a Recheck")
 	}
-	cond := ConvergeCond(r.c, laggingNone{})
+	cond := ConvergeCond(r.c, laggingNone{}, r.sk)
 	_, _, key0, _ := cond(t.Context())
 	for _, typ := range recheckTypes {
 		r.c.AdminEvent(t.Context(), events.AdminEvent{ResourceType: typ})

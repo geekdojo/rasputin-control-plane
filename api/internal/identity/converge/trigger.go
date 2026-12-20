@@ -134,11 +134,19 @@ type lagging interface {
 	Lagging(ctx context.Context) (applied, want int, err error)
 }
 
+// generation is a source of re-arm facts (*signingkey.Keeper): a value
+// above 0 it has not given before re-arms the trigger.
+type generation interface {
+	Generation() uint64
+}
+
 // ConvergeCond is identity.converge's condition: the realm has every shipped
 // migration, and it is wanted on each readiness episode; a desired state
 // whose hash differs from the stored one re-arms it, and so does a Recheck
-// that found a difference (its generation is folded into the key).
-func ConvergeCond(c *Converger, mig lagging) Cond {
+// that found a difference (its generation is folded into the key), and so
+// does a signing-key fact, a rotation's end or a pending device's deletion
+// (sk's generation, folded in beside it; geekdojo/geekdojo-brain#1033).
+func ConvergeCond(c *Converger, mig lagging, sk generation) Cond {
 	return func(ctx context.Context) (bool, string, string, error) {
 		applied, want, err := mig.Lagging(ctx)
 		if err != nil {
@@ -151,15 +159,21 @@ func ConvergeCond(c *Converger, mig lagging) Cond {
 		if err != nil {
 			return false, "", "", err
 		}
-		gen := ""
+		gen, reason := "", ""
 		if g := c.Generation(); g > 0 {
-			gen = "recheck:" + strconv.FormatUint(g, 10)
+			gen, reason = "recheck:"+strconv.FormatUint(g, 10), "a sign-in setting differs from Rasputin's"
+		}
+		if g := sk.Generation(); g > 0 {
+			gen += "signing:" + strconv.FormatUint(g, 10)
+			if reason == "" {
+				reason = "the sign-in signing key's state changed"
+			}
 		}
 		if desired != stored {
 			return true, "the sign-in settings Rasputin wants are not yet applied", desired + gen, nil
 		}
 		if gen != "" {
-			return true, "a sign-in setting differs from Rasputin's", gen, nil
+			return true, reason, gen, nil
 		}
 		return true, "the identity service became ready", "", nil
 	}

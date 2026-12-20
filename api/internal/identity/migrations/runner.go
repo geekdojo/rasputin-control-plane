@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
 	"sync"
+	"time"
 
 	idclient "github.com/geekdojo/rasputin-control-plane/api/internal/identity/client"
 )
@@ -28,7 +30,10 @@ type Deps struct {
 	Lock *sync.Mutex
 	// All is the migrations to apply, IDs 1..n in order (migrations.All).
 	All []Migration
-	Log *slog.Logger
+	// Rand and Now reach each migration's Apply through its Env.
+	Rand io.Reader
+	Now  func() time.Time
+	Log  *slog.Logger
 }
 
 // Runner applies pending migrations in order and records each.
@@ -40,7 +45,7 @@ type Runner struct {
 // New checks d and returns a Runner. It refuses IDs that are not 1..n in
 // order, so a gap, a duplicate or a zero never ships. It does no I/O.
 func New(d Deps) (*Runner, error) {
-	if d.Admin == nil || d.Lock == nil || d.Log == nil {
+	if d.Admin == nil || d.Lock == nil || d.Rand == nil || d.Now == nil || d.Log == nil {
 		return nil, errors.New("migrations: a collaborator is nil")
 	}
 	if d.Realm == "" {
@@ -138,8 +143,9 @@ func (r *Runner) RunJob(ctx context.Context, jobID string) ([]int, error) {
 		return nil, errRecord
 	}
 	var done []int
+	env := Env{Admin: r.d.Admin, Realm: r.d.Realm, Rand: r.d.Rand, Now: r.d.Now}
 	for _, m := range r.d.All[from:] {
-		if err := m.Apply(ctx, r.d.Admin, r.d.Realm); err != nil {
+		if err := m.Apply(ctx, env); err != nil {
 			r.logErr(ctx, jobID, "A realm migration failed.", err, slog.Int("migration_id", m.ID), slog.String("migration", m.Name))
 			return done, errApply
 		}

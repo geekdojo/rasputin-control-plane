@@ -205,7 +205,7 @@ func (f *fakeKC) writes() []call {
 	defer f.mu.Unlock()
 	var out []call
 	for _, c := range f.calls {
-		if c.method != http.MethodGet {
+		if c.method != http.MethodGet && c.method != "CHECK" {
 			out = append(out, c)
 		}
 	}
@@ -254,18 +254,54 @@ type rig struct {
 	rec      *logkittest.Recorder
 	lock     *sync.Mutex
 	readyErr error
+	// sk is the signing-key Check converge runs (geekdojo/geekdojo-brain#1033).
+	sk *fakeSigning
+}
+
+// fakeSigning is the signing-key Check and its generation. Each Check is
+// logged into the fake Admin's calls as "CHECK <job id>", so its place among
+// the Admin calls is on record; onCheck, when set, runs inside it.
+type fakeSigning struct {
+	mu      sync.Mutex
+	kc      *fakeKC
+	checks  []string
+	err     error
+	gen     uint64
+	onCheck func()
+}
+
+func (f *fakeSigning) Check(_ context.Context, jobID string) error {
+	if f.onCheck != nil {
+		f.onCheck()
+	}
+	f.mu.Lock()
+	f.checks = append(f.checks, jobID)
+	f.mu.Unlock()
+	if f.kc != nil {
+		f.kc.mu.Lock()
+		f.kc.calls = append(f.kc.calls, call{method: "CHECK", path: jobID})
+		f.kc.mu.Unlock()
+	}
+	return f.err
+}
+
+func (f *fakeSigning) Generation() uint64 {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.gen
 }
 
 func newRig(t *testing.T) *rig {
 	t.Helper()
 	r := &rig{kc: newFakeKC(), settings: &memSettings{m: map[string]string{}}, inputs: Inputs{InstallName: "Test Home"}, lock: &sync.Mutex{}}
 	r.kc.lock = r.lock
+	r.sk = &fakeSigning{kc: r.kc}
 	log, rec := logkittest.New()
 	r.rec = rec
 	deps := Deps{
 		Admin: r.kc, Settings: r.settings, Realm: testRealm, Lock: r.lock,
 		Inputs: func(context.Context) (Inputs, error) { return r.inputs, nil },
-		Now:    func() time.Time { return testNow }, Ready: func(context.Context) error { return r.readyErr }, Log: log,
+		Now:    func() time.Time { return testNow }, Ready: func(context.Context) error { return r.readyErr }, SigningKey: r.sk, Log: log,
 	}
 	c, err := New(deps)
 	if err != nil {
@@ -293,6 +329,7 @@ func (r *rig) convergeRules(t *testing.T, deps Deps) {
 	r.kc.mu.Lock()
 	r.kc.calls, r.kc.seen = nil, map[string]int{}
 	r.kc.mu.Unlock()
+	r.sk.checks = nil
 	delete(r.settings.m, HashKey)
 }
 

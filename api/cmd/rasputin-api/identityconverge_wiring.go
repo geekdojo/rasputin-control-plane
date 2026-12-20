@@ -4,18 +4,21 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"os"
 	"sync"
 	"time"
 
+	apipkg "github.com/geekdojo/rasputin-control-plane/api/internal/api"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/api/door/policy"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/auth"
 	idclient "github.com/geekdojo/rasputin-control-plane/api/internal/identity/client"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/converge"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/events"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/migrations"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/signingkey"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identitystate"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/jobs"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/scheduler"
@@ -76,8 +79,11 @@ type identityConvergeDeps struct {
 	// console sign-in so an outage has one state and one WARN
 	// (geekdojo/geekdojo-brain#1150).
 	clock auth.ClockFact
-	now   func() time.Time
-	log   *slog.Logger
+	// rand is crypto/rand.Reader: a minted signing certificate's serial
+	// (geekdojo/geekdojo-brain#1033).
+	rand io.Reader
+	now  func() time.Time
+	log  *slog.Logger
 }
 
 // identityConverge is what identityConvergeWiring built. Every field is
@@ -86,7 +92,9 @@ type identityConverge struct {
 	workflows []jobs.Workflow
 	entryList []scheduler.Entry
 	converger *converge.Converger
-	log       *slog.Logger
+	// keeper is the signing key's Check and rotation (#1033).
+	keeper *signingkey.Keeper
+	log    *slog.Logger
 }
 
 // controlGated is the auth service's control-lock setter (*auth.Service).
@@ -129,7 +137,18 @@ func (w identityConverge) eventSinks() convergeSinks {
 	if w.converger == nil {
 		return convergeSinks{}
 	}
-	return convergeSinks{admin: []events.AdminSink{w.converger}, pass: []events.PassSink{w.converger}}
+	return convergeSinks{admin: []events.AdminSink{w.converger, w.keeper}, pass: []events.PassSink{w.converger}}
+}
+
+// installSigningKey gives the api the signing key's rotation under
+// keycloak only. Outside it nothing is set, so the server's field stays a
+// true nil and the route answers 503 (F-1033-08).
+func (w identityConverge) installSigningKey(srv interface {
+	SetSigningKeyRotation(apipkg.SigningKeyRotation)
+}) {
+	if w.keeper != nil {
+		srv.SetSigningKeyRotation(w.keeper)
+	}
 }
 
 // register registers the three workflows.
@@ -142,12 +161,13 @@ func (w identityConverge) register(r interface{ Register(jobs.Workflow) }) {
 // entries is the three triggers' scheduler entries, or none.
 func (w identityConverge) entries() []scheduler.Entry { return w.entryList }
 
-// alerts is converge's drift alert, for the identity alerts composition.
+// alerts is converge's drift alert and the signing-key alert, for the
+// identity alerts composition.
 func (w identityConverge) alerts(ctx context.Context, now time.Time) []proto.Alert {
 	if w.converger == nil {
 		return nil
 	}
-	return w.converger.Alerts(ctx, now)
+	return append(w.converger.Alerts(ctx, now), w.keeper.Alerts(ctx, now)...)
 }
 
 // identityConvergeWiring builds the realm lock, the migrations runner, the
@@ -159,15 +179,21 @@ func identityConvergeWiring(d identityConvergeDeps) (identityConverge, error) {
 		return identityConverge{}, nil
 	}
 	if d.session == nil || d.monitor == nil || d.ledger == nil || d.settings == nil || d.createArmed == nil ||
-		d.stat == nil || d.firstRun == nil || d.clock == nil || d.now == nil || d.log == nil {
+		d.stat == nil || d.firstRun == nil || d.clock == nil || d.rand == nil || d.now == nil || d.log == nil {
 		return identityConverge{}, errors.New("identity converge: a collaborator is nil under keycloak")
 	}
 	lock := &sync.Mutex{}
-	runner, err := migrations.New(migrations.Deps{Admin: d.session, Realm: identityRealm, Lock: lock, All: migrations.All, Log: d.log})
+	runner, err := migrations.New(migrations.Deps{Admin: d.session, Realm: identityRealm, Lock: lock, All: migrations.All,
+		Rand: d.rand, Now: d.now, Log: d.log})
 	if err != nil {
 		return identityConverge{}, fmt.Errorf("identity converge: %w", err)
 	}
 	settings := d.settings
+	keeper, err := signingkey.New(signingkey.Deps{Admin: d.session, Settings: settings, Realm: identityRealm, Lock: lock,
+		Rand: d.rand, Now: d.now, Log: d.log})
+	if err != nil {
+		return identityConverge{}, fmt.Errorf("identity converge: %w", err)
+	}
 	conv, err := converge.New(converge.Deps{
 		Admin: d.session, Settings: settings, Realm: identityRealm, Lock: lock,
 		// The console's redirect and back-channel URLs are set only while
@@ -175,7 +201,7 @@ func identityConvergeWiring(d identityConvergeDeps) (identityConverge, error) {
 		// empty, the baseline's own state, so it fails closed. AppBindings
 		// is nil until Identity 7.3 registers app clients.
 		Inputs: d.inputs(d.clock.Synced),
-		Now:    d.now, Ready: d.monitor.Ready, Log: d.log,
+		Now:    d.now, Ready: d.monitor.Ready, SigningKey: keeper, Log: d.log,
 	})
 	if err != nil {
 		return identityConverge{}, fmt.Errorf("identity converge: %w", err)
@@ -192,8 +218,10 @@ func identityConvergeWiring(d identityConvergeDeps) (identityConverge, error) {
 			converge.ConvergeWorkflow(conv, d.monitor, identityRealmStepTimeout),
 			converge.MigrateWorkflow(runner, identityRealmStepTimeout),
 			converge.ArmWorkflow(armer, identityRealmStepTimeout),
+			signingkey.RotateWorkflow(keeper, d.monitor, identityRealmStepTimeout),
 		},
 		converger: conv,
+		keeper:    keeper,
 		log:       d.log,
 	}
 	for _, t := range []struct {
@@ -201,7 +229,7 @@ func identityConvergeWiring(d identityConvergeDeps) (identityConverge, error) {
 		cond  converge.Cond
 		level slog.Level
 	}{
-		{converge.ConvergeKind, converge.ConvergeCond(conv, runner), slog.LevelWarn},
+		{converge.ConvergeKind, converge.ConvergeCond(conv, runner, keeper), slog.LevelWarn},
 		{converge.MigrateKind, converge.MigrateCond(runner), slog.LevelError},
 		{converge.ArmKind, converge.ArmCond(armer), slog.LevelWarn},
 	} {

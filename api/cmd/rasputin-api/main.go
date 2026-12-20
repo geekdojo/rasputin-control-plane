@@ -1382,7 +1382,7 @@ func main() {
 	// identity.converge, identity.migrate and identity.arm (#981), under keycloak only.
 	identityConv, err := identityConvergeWiring(identityConvergeDeps{mode: identityW.mode, session: identityW.session, monitor: identityState.monitor,
 		ledger: jobStore, settings: setupStore, createArmed: atrest.CreateSecretFile, stat: os.Stat,
-		console: consoleConvergeInputs(doorsOn, consoleHost(), doorTable), firstRun: authStore.FirstRun, clock: clockFact, now: time.Now, log: logger})
+		console: consoleConvergeInputs(doorsOn, consoleHost(), doorTable), firstRun: authStore.FirstRun, clock: clockFact, rand: cryptorand.Reader, now: time.Now, log: logger})
 	if err != nil {
 		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: identity converge", "err", err.Error())
 		os.Exit(1)
@@ -2036,6 +2036,7 @@ func main() {
 	acct.installWaiting(srv)                                   // how many people wait for access (#990), under keycloak only
 	acct.installRequests(srv)                                  // every account change (#994), under keycloak only
 	acct.installAccountsPage(srv)                              // the Accounts page's reads, socket and reset acknowledgement (#1020), under keycloak only
+	identityConv.installSigningKey(srv)                        // the signing key's compromise rotation (#1033), under keycloak only
 	if acct.directory != nil && identityState.monitor != nil { // the Accounts page's status strip (#1020)
 		srv.SetAccountsStatus(apipkg.AccountsStatusDeps{Identity: identityState.monitor, Doors: accountsDoors(doorM),
 			HomeHost: doorTable.Home.Host, AppHost: doorTable.App.Host, Apps: accounts.NoAppSignIns{}})

@@ -2,11 +2,14 @@ package converge
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/migrations"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/jobs"
@@ -162,7 +165,7 @@ func TestTrigger_Converge(t *testing.T) {
 	r := newRig(t)
 	lag := &fakeLagging{applied: 0, want: 1}
 	ready, l := &fakeReady{}, &fakeLedger{}
-	tr, _ := newTrigger(t, ConvergeKind, ready, l, ConvergeCond(r.c, lag), slog.LevelWarn)
+	tr, _ := newTrigger(t, ConvergeKind, ready, l, ConvergeCond(r.c, lag, r.sk), slog.LevelWarn)
 	if due(t, tr) {
 		t.Error("due while the realm lags its migrations")
 	}
@@ -227,10 +230,11 @@ func TestTrigger_MigrateAndArm(t *testing.T) {
 }
 
 // TC-981-19: the upgrade from the previous release: no realm id, no converge
-// hash, no armed marker, a realm with no rasputin.migrations and All empty,
-// the service ready. Arm and converge are due and migrate is not; converge's
-// first run repairs fields, logs INFO with the field list and raises no
-// drift alert.
+// hash, no armed marker, a realm with no rasputin.migrations, the service
+// ready. Arm and migrate are due, and converge is not while m0001 is
+// pending (geekdojo/geekdojo-brain#1033); once the realm records it, converge
+// is due and migrate is not. Converge's first run repairs fields, logs INFO
+// with the field list and raises no drift alert.
 func TestUpgradeFromThePreviousRelease(t *testing.T) {
 	r := newRig(t)
 	// The realm the previous release imported: the baseline as is.
@@ -242,18 +246,24 @@ func TestUpgradeFromThePreviousRelease(t *testing.T) {
 		"webAuthnPolicyPasswordlessRpEntityName": "keycloak", "webAuthnPolicyPasswordlessRpId": "",
 	}
 	log, _ := logkittest.New()
-	runner, err := migrations.New(migrations.Deps{Admin: r.kc, Realm: testRealm, Lock: r.lock, All: migrations.All, Log: log})
+	runner, err := migrations.New(migrations.Deps{Admin: r.kc, Realm: testRealm, Lock: r.lock, All: migrations.All,
+		Rand: rand.Reader, Now: time.Now, Log: log})
 	if err != nil {
 		t.Fatal(err)
 	}
 	a := newArmRig(t)
 	a.kc = r.kc
 	ready, l := &fakeReady{}, &fakeLedger{}
-	conv, _ := newTrigger(t, ConvergeKind, ready, l, ConvergeCond(r.c, runner), slog.LevelWarn)
+	conv, _ := newTrigger(t, ConvergeKind, ready, l, ConvergeCond(r.c, runner, r.sk), slog.LevelWarn)
 	mig, _ := newTrigger(t, MigrateKind, ready, l, MigrateCond(runner), slog.LevelError)
 	arm, _ := newTrigger(t, ArmKind, ready, l, ArmCond(a.a), slog.LevelWarn)
-	if !due(t, arm) || !due(t, conv) || due(t, mig) {
-		t.Fatalf("arm, converge, migrate due = %v, %v, %v; want true, true, false", due(t, arm), due(t, conv), due(t, mig))
+	if !due(t, arm) || due(t, conv) || !due(t, mig) {
+		t.Fatalf("arm, converge, migrate due = %v, %v, %v; want true, false, true", due(t, arm), due(t, conv), due(t, mig))
+	}
+	// identity.migrate applied m0001 and recorded it.
+	r.kc.realm["attributes"].(map[string]any)[migrations.RecordAttr] = strconv.Itoa(len(migrations.All))
+	if !due(t, conv) || due(t, mig) {
+		t.Fatalf("after the migration: converge, migrate due = %v, %v; want true, false", due(t, conv), due(t, mig))
 	}
 	fields, err := r.c.Run(t.Context())
 	if err != nil || len(fields) == 0 {

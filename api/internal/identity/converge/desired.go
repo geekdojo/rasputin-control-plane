@@ -51,10 +51,13 @@ var DefaultClients = []string{"account", "account-console", "admin-cli", "broker
 // converge owns.
 var RasputinClients = []string{"rasputin-account", "rasputin-admin", "rasputin-console", "rasputin-mesh", "rasputin-reset-app", "rasputin-reset-home"}
 
-// KeyProviders are the baseline's four key providers. Each must be present;
-// re-creating one would mint a new signing key (Identity 7.9), so converge
-// never does.
-var KeyProviders = []string{"aes-generated", "hmac-generated-hs512", "rsa-enc-generated", "rsa-generated"}
+// KeyProviders are the baseline's key providers that stay. Each must be
+// present; re-creating one would mint a new key, so converge never does.
+// The RS256 signing key is not among them: migration m0001 replaces the
+// baseline's rsa-generated with the api-minted rasputin-signing, which the
+// signing-key Check holds (geekdojo/geekdojo-brain#1033, Identity 7.9), and
+// converge never writes it.
+var KeyProviders = []string{"aes-generated", "hmac-generated-hs512", "rsa-enc-generated"}
 
 // fallbackPrefix starts the name of a key provider the identity service
 // makes for itself when an algorithm has no key. Converge deletes each.
