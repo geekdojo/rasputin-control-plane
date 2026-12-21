@@ -231,16 +231,25 @@ not prove that #973's hooks write them.
 docker, and root. They skip without them, and fail instead under
 `RASPUTIN_IDENTITY_SYSTEMD_FUNCTIONAL=required`, which only CI's root step sets. Build the test
 binary as yourself and run it under sudo, from the package directory so `testdata/` resolves.
-A test binary run directly has no default timeout, so pass go test's own. The pattern below runs
-every `TestIdentitySystemd_` test, so use the bound CI's root step uses (45m in
-`.github/workflows/ci.yml`); each wait ends before it with an error naming the fact it waited
+The pattern below runs every `TestIdentitySystemd_` test in the package, the same set as CI's
+root step, not only these two. The tests that start the console stack (the console sign-in,
+break-glass, account and audit tests among them) also need the api binary, the UI export and the
+built theme, and under `RASPUTIN_IDENTITY_SYSTEMD_FUNCTIONAL=required` they fail without them, so
+the command builds and passes all three as CI does. A test binary run directly has no default
+timeout, so pass go test's own, at the bound CI's root step uses (45m, in
+`.github/workflows/ci.yml`). Each wait ends before it with an error naming the fact it waited
 for, and the cleanup still runs.
 
 ```sh
 go test -c -race -o /tmp/identitytest.test ./api/internal/identitytest
+go build -o /tmp/rasputin-api ./api/cmd/rasputin-api
+(cd ui && npm ci && npm run build)
+node ui/identity-theme/build.mjs /tmp/rasputin-identity-theme   # a new, empty path each time
 cd api/internal/identitytest
 sudo env PATH="$PATH" RASPUTIN_IDENTITY_HOME="$HOME/.cache/rasputin-identity" \
   RASPUTIN_IDENTITY_FUNCTIONAL=required RASPUTIN_IDENTITY_SYSTEMD_FUNCTIONAL=required \
+  RASPUTIN_IDENTITY_THEME=/tmp/rasputin-identity-theme RASPUTIN_UI_DIR="$PWD/../../../ui/out" \
+  RASPUTIN_API_BIN=/tmp/rasputin-api \
   /tmp/identitytest.test -test.v -test.count=1 -test.timeout=45m -test.run '^TestIdentitySystemd_'
 ```
 
