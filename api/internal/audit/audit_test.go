@@ -623,6 +623,29 @@ func TestRecorder_TC322_13_ListNarrowing(t *testing.T) {
 	}
 }
 
+// F-322-23: List returns a record's detail as it was stored, and no detail
+// for a record without one.
+func TestRecorder_ListReadsTheDetail(t *testing.T) {
+	h := newHarness(t, bigCaps)
+	h.record(Record{ID: "rs", Class: ClassRestored, Outcome: OutcomeSucceeded, Actor: ActorSystem,
+		Detail: RestoredDetail{Generation: "gen-7", GenerationCreatedAt: 5, RestoreID: "rs-1"}})
+	h.record(route("plain"))
+	p, err := h.rec.List(context.Background(), Reader{Caps: caps("X", "admin"), Account: "X"}, Query{Limit: 50})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, e := range p.Records {
+		got[e.ID] = string(e.Detail)
+	}
+	if want := `{"generation":"gen-7","generationCreatedAt":5,"restoreId":"rs-1"}`; got["rs"] != want {
+		t.Errorf("rs detail %q, want %q", got["rs"], want)
+	}
+	if d, ok := got["plain"]; !ok || d != "" {
+		t.Errorf("plain detail %q (present %v), want none", d, ok)
+	}
+}
+
 // TC-322-14: pages are newest first, with no overlap and no gap.
 func TestRecorder_TC322_14_Paging(t *testing.T) {
 	h := newHarness(t, bigCaps)

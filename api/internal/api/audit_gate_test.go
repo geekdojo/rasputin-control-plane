@@ -423,6 +423,28 @@ func TestAuditRead_TC322_36_RoutesAndInput(t *testing.T) {
 	}
 }
 
+// F-322-23: GET /api/audit-records answers a record's detail as it was
+// stored.
+func TestAuditRead_Detail(t *testing.T) {
+	f := newAPIFixture(t)
+	admin := f.authenticate(t)
+	if err := f.audit.Record(context.Background(), audit.Record{ID: "rs", Class: audit.ClassRestored,
+		Outcome: audit.OutcomeSucceeded, Actor: audit.ActorSystem,
+		Detail: audit.RestoredDetail{Generation: "gen-7", GenerationCreatedAt: 5, RestoreID: "rs-1"}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range readPage(t, f.do(t, http.MethodGet, "/api/audit-records", "", admin)).Records {
+		if e.ID != "rs" {
+			continue
+		}
+		if want := `{"generation":"gen-7","generationCreatedAt":5,"restoreId":"rs-1"}`; string(e.Detail) != want {
+			t.Errorf("detail %s, want %s", e.Detail, want)
+		}
+		return
+	}
+	t.Error("the restored record is not in the read")
+}
+
 // probeMyAuditRecordsIDOR (TC-322-36): Alice reads only her own records and
 // the ones about her, with no other person's source, and naming Bob is
 // refused.
