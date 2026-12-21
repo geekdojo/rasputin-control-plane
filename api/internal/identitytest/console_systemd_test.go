@@ -132,6 +132,8 @@ type consoleStack struct {
 	apiBin string
 	// kcHome is Keycloak's home, which startKeycloak builds.
 	kcHome string
+	// clusterHost is consoleStackOpts.clusterHost.
+	clusterHost bool
 }
 
 func TestIdentitySystemd_ConsoleSignIn(t *testing.T) {
@@ -181,6 +183,12 @@ type consoleStackOpts struct {
 	// before the api first starts: state an earlier release left there
 	// (geekdojo/geekdojo-brain#1039, TC-1039-23).
 	beforeAPI func(t *testing.T, dataDir string)
+	// clusterHost starts the api in its own UTS namespace whose hostname is
+	// consoleCID, as rasputin-hostname.service names a controlplane after
+	// its cluster (rasputin-os). The api's leaf carries <hostname>.local, so
+	// only then does it hold ci.local for a client that checks the name
+	// (geekdojo/geekdojo-brain#1039, TC-1039-21).
+	clusterHost bool
 }
 
 // startConsoleStack starts the api built from this tree and the pinned
@@ -216,7 +224,7 @@ func startConsoleStack(t *testing.T, opts consoleStackOpts) (*consoleStack, cont
 	}
 	cfg.ThemeDir = theme
 	s := &consoleStack{t: t, cfg: cfg, port: cmpOr(os.Getenv(ConsolePortEnv), "443"), out: cmpOr(os.Getenv(ConsoleOutEnv), t.TempDir()),
-		httpsHost: "127.0.0.1", apiBin: apiBin, lanAddr: opts.lanAddr}
+		httpsHost: "127.0.0.1", apiBin: apiBin, lanAddr: opts.lanAddr, clusterHost: opts.clusterHost}
 	if opts.lanAddr {
 		s.httpsHost = primaryLANIP(t)
 	}
@@ -418,9 +426,15 @@ func (s *consoleStack) startAPI(bin string) {
 		}
 	}
 	cmd := exec.Command(bin) // G204: the binary the recipe or CI built from this tree
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if s.clusterHost {
+		// The shell names its new UTS namespace and execs the api in place,
+		// so the api keeps the pid the test records and signals.
+		cmd = exec.Command("/bin/sh", "-c", `printf '%s\n' "$1" > /proc/sys/kernel/hostname && exec "$0"`, bin, consoleCID) // #nosec G204 -- the binary under test and a constant
+		cmd.SysProcAttr = newUTSAttr()
+	}
 	cmd.Env = env
 	cmd.Stdout, cmd.Stderr = logf, logf
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start the api: %v", err)
 	}

@@ -129,7 +129,7 @@ func TestIdentitySystemd_MeshPortlessJoin(t *testing.T) {
 		"RASPUTIN_HEADSCALE_CONTAINER=" + p.hs}, "\n")
 	t.Setenv(ConsoleAPIEnvEnv, env)
 
-	s, ctx, admin := startConsoleStack(t, consoleStackOpts{beforeAPI: p.layOutStable})
+	s, ctx, admin := startConsoleStack(t, consoleStackOpts{beforeAPI: p.layOutStable, clusterHost: true})
 	if s == nil {
 		return
 	}
