@@ -83,7 +83,7 @@ func TestRunner_runStep_IrreversibleClampsAttempts(t *testing.T) {
 			return nil, errors.New("boom")
 		},
 	}
-	if err := r.runStep(ctx, j, 0, step, nil); err == nil {
+	if err := r.runStep(ctx, j, 0, step, nil, nil); err == nil {
 		t.Fatal("runStep: want the step's error, got nil")
 	}
 	if got := atomic.LoadInt32(&attempts); got != 1 {
@@ -141,7 +141,7 @@ func TestRunner_Irreversible_RefusesWhenPriorAttemptRecorded(t *testing.T) {
 					return nil, nil
 				},
 			}
-			err := r.runStep(ctx, j, 0, step, nil)
+			err := r.runStep(ctx, j, 0, step, nil, nil)
 			if err == nil {
 				t.Fatal("runStep: want a refusal, got nil")
 			}
@@ -201,7 +201,7 @@ func TestRunner_Irreversible_RunsOnFirstAttempt(t *testing.T) {
 			return json.RawMessage(`{"slot":"B"}`), nil
 		},
 	}
-	if err := r.runStep(ctx, j, 1, step, nil); err != nil {
+	if err := r.runStep(ctx, j, 1, step, nil, nil); err != nil {
 		t.Fatalf("runStep: %v", err)
 	}
 	if got := atomic.LoadInt32(&ran); got != 1 {
@@ -270,7 +270,7 @@ func TestRunner_ReversibleStep_NotRefusedByPriorAttempt(t *testing.T) {
 			return nil, nil
 		},
 	}
-	if err := r.runStep(ctx, j, 0, step, nil); err != nil {
+	if err := r.runStep(ctx, j, 0, step, nil, nil); err != nil {
 		t.Fatalf("runStep: %v", err)
 	}
 	if got := atomic.LoadInt32(&ran); got != 1 {

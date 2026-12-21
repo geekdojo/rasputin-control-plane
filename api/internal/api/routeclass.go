@@ -45,6 +45,9 @@ type routeRule struct {
 	need   authz.Requirement
 	kinds  []string
 	repair bool
+	// marker is how the audit record records the route besides its class
+	// (audit_gate.go, geekdojo/geekdojo-brain#322).
+	marker routeMarker
 }
 
 // needs is a view, control or self route.
@@ -173,8 +176,13 @@ func (r routeRule) unlocked() bool {
 // sentence); any other is 403 route_not_permitted. Either way one WARN
 // refusal record is written under the correlation id, with the route pattern
 // and never the path, the body or the person.
+//
+// It mints the request's one correlation id, and the audit record takes the
+// refusal, or the request rule records (serveRecorded), under it
+// (geekdojo/geekdojo-brain#322).
 func (s *Server) authorize(rule routeRule, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r, base := s.gateRecord(r, rule)
 		var caps authz.Set
 		msg := codeRouteNotPermittedMsg
 		if rule.repair {
@@ -189,9 +197,10 @@ func (s *Server) authorize(rule routeRule, next http.Handler) http.Handler {
 		}
 		err := rule.check(caps)
 		if err == nil {
-			next.ServeHTTP(w, r)
+			s.serveRecorded(w, r, rule, base, next)
 			return
 		}
+		s.recordRefused(r, base)
 		if s.refusedSubmit(w, r, strings.Join(rule.kinds, ","), err) {
 			return
 		}

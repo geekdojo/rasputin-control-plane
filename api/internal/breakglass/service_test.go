@@ -96,6 +96,9 @@ type rig struct {
 	serialCalls int
 	clock       *clock
 	rec         *logkittest.Recorder
+	// audit is the real audit record over a temporary rasputin.db
+	// (geekdojo/geekdojo-brain#322; audit_test.go).
+	audit *auditRig
 }
 
 func newRig(t *testing.T) *rig {
@@ -108,11 +111,11 @@ func newRigOn(t *testing.T, arch string) *rig {
 	t.Helper()
 	log, rec := logkittest.New()
 	r := &rig{alerts: &fakeAlerts{}, jobs: fakeJobs{}, identity: &fakeIdentity{st: identitystate.Failed},
-		clock: &clock{t: time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)}, rec: rec}
+		clock: &clock{t: time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)}, rec: rec, audit: newAuditRig(t, log)}
 	n := 0
 	svc, err := New(Deps{
 		Now: r.clock.Now, Rand: rand.Reader, IDs: func() string { n++; return "ev-" + string(rune('0'+n)) }, Log: log,
-		Alerts: r.alerts, Jobs: r.jobs, Identity: r.identity,
+		Alerts: r.alerts, Jobs: r.jobs, Identity: r.identity, Audit: r.audit,
 		Busy: func(context.Context) (string, bool) { return r.busy, r.busy != "" },
 		Facts: Facts{ConsoleHost: testHost, PrimaryIP: func() net.IP { return testIP },
 			BMCHost: func() bool { return r.bmcHost },
@@ -174,7 +177,7 @@ func (r *rig) events(ev, reason string) []slog.Record {
 func TestNew_RefusesAMissingCollaborator(t *testing.T) {
 	good := func() Deps {
 		return Deps{Now: time.Now, Rand: rand.Reader, IDs: func() string { return "x" }, Log: slog.New(slog.DiscardHandler),
-			Alerts: &fakeAlerts{}, Jobs: fakeJobs{}, Busy: func(context.Context) (string, bool) { return "", false },
+			Alerts: &fakeAlerts{}, Jobs: fakeJobs{}, Audit: nopRecorder{}, Busy: func(context.Context) (string, bool) { return "", false },
 			Facts: Facts{ConsoleHost: "h", PrimaryIP: func() net.IP { return nil }, BMCHost: func() bool { return false },
 				SerialLogin: func(context.Context) (bool, error) { return false, nil }, Arch: "arm64"}}
 	}
@@ -185,6 +188,8 @@ func TestNew_RefusesAMissingCollaborator(t *testing.T) {
 		"Now": func(d *Deps) { d.Now = nil }, "Rand": func(d *Deps) { d.Rand = nil }, "IDs": func(d *Deps) { d.IDs = nil },
 		"Log": func(d *Deps) { d.Log = nil }, "Alerts": func(d *Deps) { d.Alerts = nil }, "Jobs": func(d *Deps) { d.Jobs = nil },
 		"Busy": func(d *Deps) { d.Busy = nil }, "ConsoleHost": func(d *Deps) { d.Facts.ConsoleHost = "" },
+		// geekdojo/geekdojo-brain#322: the audit record is a collaborator too.
+		"Audit":     func(d *Deps) { d.Audit = nil },
 		"PrimaryIP": func(d *Deps) { d.Facts.PrimaryIP = nil }, "BMCHost": func(d *Deps) { d.Facts.BMCHost = nil },
 		// TC-321-74: the serial login fact is a collaborator too.
 		"SerialLogin": func(d *Deps) { d.Facts.SerialLogin = nil },

@@ -77,7 +77,7 @@ func (f *apiFixture) useBusState(t *testing.T, st BusState) {
 	srv, err := NewServer(f.jobsStore, f.runner, f.inv, inventory.NewService(f.inv, f.nc, slog.New(slog.DiscardHandler)),
 		f.fw, f.fwSvc, f.appsStore, f.metricsStore, f.updStore, f.verifier, f.bundleDir, f.srv.trustDir,
 		f.mesh, f.bmcSvc, f.setupSvc, f.authSvc, nil /* obsStatus */, f.srv.busTokens, f.nc,
-		st, f.srv.operatorSecrets, f.srv.nodeApps, f.srv.bmcCSR, f.srv.log, f.srv.newCorrelationID)
+		st, f.srv.operatorSecrets, f.srv.nodeApps, f.srv.bmcCSR, f.srv.log, f.srv.newCorrelationID, f.srv.rec, f.srv.history)
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}
@@ -269,7 +269,7 @@ func TestNewServer_RefusesNilCollaborators(t *testing.T) {
 			srv, err := NewServer(f.jobsStore, f.runner, f.inv, inventory.NewService(f.inv, f.nc, slog.New(slog.DiscardHandler)),
 				f.fw, f.fwSvc, f.appsStore, f.metricsStore, f.updStore, f.verifier, f.bundleDir, f.srv.trustDir,
 				f.mesh, f.bmcSvc, f.setupSvc, f.authSvc, nil, f.srv.busTokens, f.nc,
-				tc.bus, tc.ops, tc.rm, tc.csr, tc.log, tc.ids)
+				tc.bus, tc.ops, tc.rm, tc.csr, tc.log, tc.ids, f.srv.rec, f.srv.history)
 			if err == nil || srv != nil {
 				t.Fatalf("NewServer = (%v, %v), want (nil, an error)", srv, err)
 			}

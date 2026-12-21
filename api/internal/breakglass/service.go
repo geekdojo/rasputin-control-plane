@@ -154,10 +154,15 @@ type Deps struct {
 	Facts Facts
 	// Resets is the repair reset (C1); nil when the sign-in service is off.
 	Resets Resets
+	// Audit is the audit record (geekdojo/geekdojo-brain#322): every write
+	// is best effort (audit.go).
+	Audit Recorder
 }
 
 // session is the one repair session.
 type session struct {
+	// id is the session's audit record ref, drawn from Deps.IDs once.
+	id        string
 	cookie    [32]byte
 	origin    string
 	createdAt time.Time
@@ -175,6 +180,11 @@ type Service struct {
 	code  *[32]byte
 	wrong map[netip.Addr]int
 	sess  *session
+	// codeID is the outstanding code's audit record ref, drawn from
+	// Deps.IDs once, and wrongTotal the wrong codes typed for it from every
+	// source.
+	codeID     string
+	wrongTotal int
 }
 
 // New checks d. It does no I/O.
@@ -194,6 +204,8 @@ func New(d Deps) (*Service, error) {
 		return nil, errors.New("breakglass: Deps.Jobs is nil")
 	case d.Busy == nil:
 		return nil, errors.New("breakglass: Deps.Busy is nil")
+	case d.Audit == nil:
+		return nil, errors.New("breakglass: Deps.Audit is nil")
 	case d.Facts.ConsoleHost == "" || d.Facts.PrimaryIP == nil || d.Facts.BMCHost == nil ||
 		d.Facts.SerialLogin == nil || d.Facts.Arch == "":
 		return nil, errors.New("breakglass: Deps.Facts is incomplete")
@@ -236,16 +248,19 @@ func Hash(code []byte) [32]byte {
 // code still stands: the alert is a notification, not a check, and a broken
 // alert store must not switch the last resort off.
 func (s *Service) Issue(ctx context.Context, hash [32]byte) error {
+	codeID := s.d.IDs()
 	s.mu.Lock()
 	newer := s.code != nil
 	h := hash
 	s.code = &h
+	s.codeID, s.wrongTotal = codeID, 0
 	clear(s.wrong)
 	s.mu.Unlock()
 	if newer {
 		s.log.InfoContext(ctx, "The outstanding repair code was retired.", "event", "breakglass.code_retired", "reason", "newer")
 	}
 	s.log.WarnContext(ctx, "A repair code was issued on the control plane.", "event", "breakglass.code_issued")
+	s.recordIssued(ctx, codeID)
 	s.raise(ctx, "issued", s.d.Alerts.RaiseBreakGlassIssued)
 	return nil
 }
@@ -329,22 +344,32 @@ func (s *Service) Redeem(ctx context.Context, source netip.Addr, origin string, 
 		return secret.Value{}, ErrNoCode
 	case subtle.ConstantTimeCompare(typed[:], s.code[:]) != 1:
 		s.wrong[source]++
+		s.wrongTotal++
+		codeID, n := s.codeID, s.wrongTotal
 		s.mu.Unlock()
 		value.Destroy()
+		s.recordWrong(ctx, codeID, source, n)
 		return secret.Value{}, ErrWrongCode
 	}
-	s.code = nil
+	codeID := s.codeID
+	s.code, s.codeID = nil, ""
 	clear(s.wrong)
-	ended := s.sess != nil
-	s.sess = &session{cookie: cookieHash(value), origin: origin, createdAt: s.d.Now()}
+	var endedID string
+	if s.sess != nil {
+		endedID = s.sess.id
+	}
+	sessID := s.d.IDs()
+	s.sess = &session{id: sessID, cookie: cookieHash(value), origin: origin, createdAt: s.d.Now()}
 	s.mu.Unlock()
 
 	s.log.InfoContext(ctx, "The outstanding repair code was retired.", "event", "breakglass.code_retired", "reason", "redeemed")
-	if ended {
+	if endedID != "" {
 		s.log.InfoContext(ctx, "A repair session ended.", "event", "breakglass.session_ended", "reason", "newer")
+		s.recordClosed(ctx, endedID, "newer")
 	}
 	s.log.WarnContext(ctx, "A repair code opened a repair session.", "event", "breakglass.session_opened",
 		"origin", origin, "source", source.String())
+	s.recordOpened(ctx, codeID, sessID, source)
 	s.raise(ctx, "redeemed", s.d.Alerts.RaiseBreakGlassRedeemed)
 	return value, nil
 }
@@ -367,6 +392,7 @@ func (s *Service) Resolve(ctx context.Context, cookie secret.Value, origin strin
 		s.sess = nil
 		s.mu.Unlock()
 		s.log.InfoContext(ctx, "A repair session ended.", "event", "breakglass.session_ended", "reason", "lifetime")
+		s.recordClosed(ctx, sess.id, "lifetime")
 		return Session{}, false
 	}
 	s.mu.Unlock()
@@ -377,12 +403,15 @@ func (s *Service) Resolve(ctx context.Context, cookie secret.Value, origin strin
 func (s *Service) End(ctx context.Context, sess Session) {
 	s.mu.Lock()
 	live := s.sess != nil && s.sess.cookie == sess.cookie
+	var id string
 	if live {
+		id = s.sess.id
 		s.sess = nil
 	}
 	s.mu.Unlock()
 	if live {
 		s.log.InfoContext(ctx, "A repair session ended.", "event", "breakglass.session_ended", "reason", "operator")
+		s.recordClosed(ctx, id, "operator")
 	}
 }
 
@@ -391,7 +420,11 @@ func (s *Service) End(ctx context.Context, sess Session) {
 func (s *Service) AdminSignedIn(ctx context.Context) {
 	s.mu.Lock()
 	retired, ended := s.code != nil, s.sess != nil
-	s.code, s.sess = nil, nil
+	var id string
+	if ended {
+		id = s.sess.id
+	}
+	s.code, s.codeID, s.sess = nil, "", nil
 	clear(s.wrong)
 	s.mu.Unlock()
 	if retired {
@@ -399,6 +432,7 @@ func (s *Service) AdminSignedIn(ctx context.Context) {
 	}
 	if ended {
 		s.log.InfoContext(ctx, "A repair session ended.", "event", "breakglass.session_ended", "reason", "admin_signin")
+		s.recordClosed(ctx, id, "admin_signin")
 	}
 }
 

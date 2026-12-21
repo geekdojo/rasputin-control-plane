@@ -101,6 +101,15 @@ const accountsDashboardJSON = `{
       "targets": [{"refId": "A", "expr": "max(rasputin_` + MetricIdentityDataBytes + `)", "legendFormat": "Sign-in data"}],
       "fieldConfig": {"defaults": {"unit": "bytes", "noValue": "No data from the sign-in service"}, "overrides": []},
       "gridPos": {"x": 0, "y": 28, "w": 24, "h": 8}
+    },
+    {
+      "type": "timeseries",
+      "title": "History events by class",
+      "description": "The records added to the control plane's history of who did what, by kind of record.",
+      "datasource": {"type": "prometheus", "uid": "` + vmDatasourceUID + `"},
+      "targets": [{"refId": "A", "expr": "sum by (class) (increase(rasputin_` + MetricIdentityHistoryEvents + `[$__rate_interval]))", "legendFormat": "{{class}}"}],
+      "fieldConfig": {"defaults": {"unit": "short", "noValue": "No history recorded in this range"}, "overrides": []},
+      "gridPos": {"x": 0, "y": 36, "w": 24, "h": 8}
     }
   ]
 }

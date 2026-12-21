@@ -64,6 +64,8 @@ var idorProbes = map[string]func(t *testing.T){
 	"DELETE /api/me/credentials/{id}":  probeProfileRemoveIDOR,
 	"PUT /api/me/require-mfa":          probeProfileRequireMFAIDOR,
 	"POST /api/me/sessions/end-others": probeProfileEndOthersIDOR,
+	// TC-322-36: the audit record's own read is the caller's records only.
+	"GET /api/me/audit-records": probeMyAuditRecordsIDOR,
 }
 
 // wantClass is every gated pattern at this change and its class, written out
@@ -96,6 +98,9 @@ var wantClass = map[string]string{
 	"POST /api/me/sessions/end-others": "self",
 	// TC-990-25: how many people wait for access (geekdojo/geekdojo-brain#990).
 	"GET /api/accounts/waiting": "control:iam",
+	// TC-322-28: the audit record's reads (geekdojo/geekdojo-brain#322).
+	"GET /api/audit-records":    "control:iam",
+	"GET /api/me/audit-records": "self",
 	// TC-1020-19: the Accounts page's reads and its socket.
 	"GET /api/accounts":                      "control:iam",
 	"GET /api/accounts/status":               "control:iam",
@@ -375,8 +380,8 @@ func TestRouteClasses_TC1002_02_EveryRouteIsClassified(t *testing.T) {
 	if got := classProblems(real, openRoutes, signinSessionRoutes); len(got) != 0 {
 		t.Errorf("routes() class problems:\n%s", strings.Join(got, "\n"))
 	}
-	if n := len(real.rules); n != 136 { // #1020 adds the four Accounts reads, #1022 /ws/me, #1021 the three definitions' reads, #319 Profile's seven, #1033 the signing-key rotation
-		t.Errorf("%d rules recorded, want 136", n)
+	if n := len(real.rules); n != 138 { // #1020 adds the four Accounts reads, #1022 /ws/me, #1021 the three definitions' reads, #319 Profile's seven, #1033 the signing-key rotation, #322 the audit record's two
+		t.Errorf("%d rules recorded, want 138", n)
 	}
 }
 

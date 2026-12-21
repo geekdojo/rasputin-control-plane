@@ -92,7 +92,7 @@ func TestWireBreakglass_IdentityOff(t *testing.T) {
 				calls = append(calls, name+" "+strings.Join(args, " "))
 				return []byte(listed), nil
 			}
-			deps := breakglassDeps{alerts: nopAlerts{}, jobs: nopJobs{}, host: "ci.local",
+			deps := breakglassDeps{alerts: nopAlerts{}, jobs: nopJobs{}, audit: nopAudit{}, host: "ci.local",
 				primaryIP: func() net.IP { return net.IPv4(192, 0, 2, 1) }, dataDir: dir, log: log, run: run, arch: c.arch}
 			w, err := wireBreakglass(context.Background(), deps)
 			if err != nil {
@@ -143,7 +143,7 @@ func TestWireBreakglass_IdentityOff(t *testing.T) {
 	}
 	// A dev run with no cluster id: no console origin, so break-glass is off
 	// at INFO and the api still starts.
-	off, err := wireBreakglass(context.Background(), breakglassDeps{alerts: nopAlerts{}, jobs: nopJobs{},
+	off, err := wireBreakglass(context.Background(), breakglassDeps{alerts: nopAlerts{}, jobs: nopJobs{}, audit: nopAudit{},
 		primaryIP: func() net.IP { return nil }, dataDir: t.TempDir(), log: log, run: nopRun})
 	if err != nil || off.svc != nil || off.socket != nil {
 		t.Errorf("no cluster id: %+v, %v; want off", off, err)
@@ -264,7 +264,7 @@ func TestWireBreakglass_TC321_52_ResetAndNoMove(t *testing.T) {
 		t.Helper()
 		log, _ := logkittest.New()
 		w, err := wireBreakglass(context.Background(), breakglassDeps{monitor: st.monitor, restarter: restarter,
-			alerts: nopAlerts{}, jobs: nopJobs{}, host: "ci.local", primaryIP: func() net.IP { return nil }, dataDir: t.TempDir(),
+			alerts: nopAlerts{}, jobs: nopJobs{}, audit: nopAudit{}, host: "ci.local", primaryIP: func() net.IP { return nil }, dataDir: t.TempDir(),
 			log: log, resets: r, mode: mode, run: nopRun, arch: "arm64"})
 		if err != nil {
 			t.Fatal(err)

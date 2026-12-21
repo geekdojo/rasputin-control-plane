@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/apps"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/audit"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/auth"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/authz"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/bmc"
@@ -106,6 +107,14 @@ type apiFixture struct {
 	// meEvents is the auth service's /ws/me hub, as main.go wires one
 	// (geekdojo/geekdojo-brain#1022); nil under newAPIFixtureNoMeEvents.
 	meEvents *auth.MeEvents
+	// audit is the real audit record the gate and the runner write
+	// (geekdojo/geekdojo-brain#322), auditDB its database, auditLogs the
+	// Recorder's log, and auditFail makes every write fail, as an
+	// unavailable record does.
+	audit     *audit.Recorder
+	auditDB   string
+	auditLogs *logCapture
+	auditFail *failSwitch
 }
 
 // fakeMeshClient is a minimal in-memory mesh Client implementation just
@@ -330,9 +339,23 @@ func newAPIFixtureMe(t *testing.T, meEvents *auth.MeEvents) *apiFixture {
 	if err != nil {
 		t.Fatalf("NewKindPolicy: %v", err)
 	}
-	runner, err := jobs.NewAuthorizedRunner(jobStore, nc, policy)
+	f.auditDB = open("audit.db")
+	f.auditLogs = &logCapture{}
+	auditStore, err := audit.OpenStore(ctx, f.auditDB, time.Now, slog.New(f.auditLogs))
 	if err != nil {
-		t.Fatalf("NewAuthorizedRunner: %v", err)
+		t.Fatalf("audit OpenStore: %v", err)
+	}
+	t.Cleanup(func() { _ = auditStore.Close() })
+	f.audit, err = audit.NewRecorder(audit.RecorderDeps{Store: auditStore, Now: time.Now, Log: slog.New(f.auditLogs),
+		Tailnet: mesh.TailnetPrefixes, Caps: audit.DefaultCaps})
+	if err != nil {
+		t.Fatalf("audit NewRecorder: %v", err)
+	}
+	f.auditFail = &failSwitch{}
+	rec := switchRecorder{rec: f.audit, fail: f.auditFail}
+	runner, err := jobs.NewRecordedRunner(jobStore, nc, policy, rec, slog.New(f.auditLogs))
+	if err != nil {
+		t.Fatalf("NewRecordedRunner: %v", err)
 	}
 
 	trustDir := dir
@@ -372,7 +395,7 @@ func newAPIFixtureMe(t *testing.T, meEvents *auth.MeEvents) *apiFixture {
 	srv, err := NewServer(jobStore, runner, invStore, invSvc, fwStore, fwSvc, appStore,
 		mtrStore, updStore, verifier, bundleDir, trustDir,
 		meshSvc, bmcSvc, setupSvc, authSvc, nil /* obsStatus */, busTokenStore, nc,
-		bustls.Available(busKey), opSecrets, nodeApps, bmcCSR, slog.New(logs), sequentialIDs())
+		bustls.Available(busKey), opSecrets, nodeApps, bmcCSR, slog.New(logs), sequentialIDs(), rec, f.audit)
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}
@@ -1740,7 +1763,7 @@ func TestHandleMeshState_SurfacesHeadplaneURL(t *testing.T) {
 		f.fw, f.fwSvc, f.appsStore,
 		f.metricsStore, f.updStore, f.verifier, f.bundleDir, f.srv.trustDir,
 		meshSvc, f.bmcSvc, f.setupSvc, f.authSvc, nil /* obsStatus */, f.srv.busTokens, f.nc,
-		f.srv.bus, f.srv.operatorSecrets, f.srv.nodeApps, f.srv.bmcCSR, f.srv.log, f.srv.newCorrelationID)
+		f.srv.bus, f.srv.operatorSecrets, f.srv.nodeApps, f.srv.bmcCSR, f.srv.log, f.srv.newCorrelationID, f.srv.rec, f.srv.history)
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}

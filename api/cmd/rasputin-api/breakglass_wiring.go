@@ -66,6 +66,8 @@ type breakglassDeps struct {
 	// arch is the GOARCH this binary was built for; main sets it to
 	// runtime.GOARCH. amd64 offers no serial way (F-321-62).
 	arch string
+	// audit is the audit record break-glass writes (#322).
+	audit breakglass.Recorder
 }
 
 // breakglassWiring is what wireBreakglass built: both nil when break-glass
@@ -80,7 +82,7 @@ type breakglassWiring struct {
 // origin to type a code at, so break-glass is off, at INFO. An error is a
 // programming error, which main treats as fatal.
 func wireBreakglass(ctx context.Context, d breakglassDeps) (breakglassWiring, error) {
-	if d.alerts == nil || d.jobs == nil || d.primaryIP == nil || d.log == nil || d.dataDir == "" || d.run == nil {
+	if d.alerts == nil || d.jobs == nil || d.primaryIP == nil || d.log == nil || d.dataDir == "" || d.run == nil || d.audit == nil {
 		return breakglassWiring{}, errors.New("break-glass: a collaborator is nil")
 	}
 	if d.host == "" {
@@ -88,7 +90,7 @@ func wireBreakglass(ctx context.Context, d breakglassDeps) (breakglassWiring, er
 		return breakglassWiring{}, nil
 	}
 	deps := breakglass.Deps{
-		Now: time.Now, Rand: rand.Reader, IDs: rand.Text, Log: d.log, Alerts: d.alerts, Jobs: d.jobs,
+		Now: time.Now, Rand: rand.Reader, IDs: rand.Text, Log: d.log, Alerts: d.alerts, Jobs: d.jobs, Audit: d.audit,
 		Busy: func(context.Context) (string, bool) { return "", false },
 		Facts: breakglass.Facts{ConsoleHost: d.host, PrimaryIP: d.primaryIP,
 			BMCHost: markerPresent(filepath.Join(d.dataDir, "bmc-host")), SerialLogin: serialLogin(d.run),

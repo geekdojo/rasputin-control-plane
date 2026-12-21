@@ -41,6 +41,10 @@ const (
 	MetricIdentityRulesIntact = "identity_rules_intact"
 	// MetricBreakglassOutstanding is 1 while a repair code is outstanding.
 	MetricBreakglassOutstanding = "breakglass_outstanding"
+	// MetricIdentityHistoryEvents counts the audit records this api process
+	// wrote, by {class}: the fixed class names only
+	// (geekdojo/geekdojo-brain#322).
+	MetricIdentityHistoryEvents = "identity_history_events_total"
 )
 
 // IdentityState is one readiness reading: the state's name, and whether it
@@ -68,11 +72,12 @@ type IdentityMemory interface {
 	Memory(ctx context.Context) ([]Series, error)
 }
 
-// IdentityGauge is one plain gauge a sample writes as Name. Read's false
-// leaves it out of the sample.
+// IdentityGauge is one plain gauge a sample writes as Name, with Labels.
+// Read's false leaves it out of the sample.
 type IdentityGauge struct {
-	Name string
-	Read func() (float64, bool)
+	Name   string
+	Labels []Label
+	Read   func() (float64, bool)
 }
 
 // IdentityHealthDeps are an IdentityHealthSink's collaborators.
@@ -210,7 +215,7 @@ func (s *IdentityHealthSink) sample(ctx context.Context) {
 	}
 	for _, g := range s.d.Gauges {
 		if v, ok := g.Read(); ok {
-			series = append(series, Series{Name: g.Name, Value: v})
+			series = append(series, Series{Name: g.Name, Labels: g.Labels, Value: v})
 		}
 	}
 	if err := s.d.Writer.WriteSeries(ctx, s.d.SelfNodeID, now, series); err != nil {

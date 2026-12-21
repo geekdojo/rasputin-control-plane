@@ -486,6 +486,14 @@ func main() {
 		log.Fatalf("rasputin-api: storage store: %v", err)
 	}
 	defer backupStore.Close()
+	// The audit record (geekdojo/geekdojo-brain#322): audit_records in
+	// rasputin.db, and the one Recorder every feed writes through.
+	auditStore, auditRec, err := openAudit(ctx, dbPath, logger)
+	if err != nil {
+		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: audit record", "err", err.Error())
+		os.Exit(1)
+	}
+	defer auditStore.Close()
 	// The record of a restore this start applied goes into the database it
 	// restored — the one just opened. Idempotent; nothing to do on an
 	// ordinary start.
@@ -494,10 +502,17 @@ func main() {
 		log.Printf("rasputin-api: record applied restore: %v", err)
 	} else if rep != nil {
 		log.Printf("rasputin-api: restore %s from generation %s recorded in the restored database", rep.ID, rep.GenerationID)
+		// The history rolled back with the database: say so in it (#322).
+		recordRestored(ctx, auditRec, rep)
 		// The restored database caught the generation's own backup run
 		// mid-job; settle it from the manifest before runner.Recover fails it
 		// as restarted mid-job (geekdojo/geekdojo-brain#903).
-		if err := storage.NewRestoredRunReconciler(backupStore, jobStore, logger, time.Now).Reconcile(ctx, rep); err != nil {
+		rc, err := storage.NewRestoredRunReconciler(backupStore, jobStore, auditRec, logger, time.Now)
+		if err != nil {
+			logger.Log(ctx, logkit.LevelFatal, "rasputin-api: restored run reconciler", "err", err.Error())
+			os.Exit(1)
+		}
+		if err := rc.Reconcile(ctx, rep); err != nil {
 			logger.ErrorContext(ctx, "rasputin-api: reconcile the restored generation's backup run", "restore_id", rep.ID, "err", err.Error())
 		}
 	}
@@ -1065,7 +1080,7 @@ func main() {
 		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: job kind policy", "err", err.Error())
 		os.Exit(1)
 	}
-	runner, err := jobs.NewAuthorizedRunner(jobStore, busSrv.Conn(), kindPolicy)
+	runner, err := jobs.NewRecordedRunner(jobStore, busSrv.Conn(), kindPolicy, auditRec, logger)
 	if err != nil {
 		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: job runner", "err", err.Error())
 		os.Exit(1)
@@ -1849,7 +1864,7 @@ func main() {
 	// its gauge reads through a holder set below.
 	breakglassH := &breakglassHolder{}
 	identityHealthIn := identityHealthInputs{mode: identityW.mode, monitor: identityState.monitor, scraper: identityW.metrics,
-		markers: markersW, converger: identityConv.converger, breakglass: breakglassH, dataDir: dataDir, run: execrun.CombinedOutput}
+		markers: markersW, converger: identityConv.converger, breakglass: breakglassH, history: auditRec, dataDir: dataDir, run: execrun.CombinedOutput}
 	// The fan-out adds the secret store's health to the node metrics while
 	// obs is on (geekdojo/geekdojo-brain#939).
 	fanout := func(vm *obs.VMSink) metrics.Sink {
@@ -2020,7 +2035,7 @@ func main() {
 	// busState is a value, never nil: bustls.Available or bustls.Unavailable.
 	// The correlation id a coded error carries is crypto/rand's Text.
 	srv, err := apipkg.NewServer(jobStore, runner, invStore, invSvc, fwStore, fwSvc, appsStore, metricsStore, updaterStore, verifier, bundleDir, trustDir, meshSvc, bmcSvc, setupSvc, authSvc, obsStatus, busTokenStore, busSrv.Conn(),
-		busState, operatorSecrets, nodeApps, bmcCSR, logger, cryptorand.Text)
+		busState, operatorSecrets, nodeApps, bmcCSR, logger, cryptorand.Text, auditRec, auditRec)
 	if err != nil {
 		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: api server", "err", err.Error())
 		os.Exit(1)
@@ -2260,7 +2275,7 @@ func main() {
 		monitor: identityState.monitor, restarter: identityRestart, alerts: alertsSvc, jobs: jobStore,
 		host: consoleHost(), primaryIP: lanWatch.PrimaryIP, dataDir: dataDir, identityCA: identityCA != nil, log: logger,
 		resets: acct.repairResets, mode: identityW.mode, run: execrun.CombinedOutput,
-		arch: runtime.GOARCH,
+		arch: runtime.GOARCH, audit: auditRec,
 	})
 	if err != nil {
 		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: break-glass", "err", err.Error())

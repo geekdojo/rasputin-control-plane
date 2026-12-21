@@ -113,6 +113,7 @@ func TestIdentitySystemd_BreakGlass(t *testing.T) {
 	bg.lan = s.clientAt(bg.ip+":443", nil)
 	bg.tc29FiveWrong(a)
 	s2 := bg.tc27GoRedeem()
+	bg.tc322Records()
 	bg.tc31OnlyRepairRoutes(s2)
 	bg.tc30ReuseAndDoors()
 	chrome := bg.tc27ChromeAndTC32Restart()
@@ -332,6 +333,16 @@ func (bg *breakGlass) tc27GoRedeem() *http.Cookie {
 		bg.t.Fatalf("TC-321-27: redeem at ci.local: %d %s", status, code)
 	}
 	return c
+}
+
+// TC-322-42 (the break-glass leg): the audit record holds the codes'
+// issues and the redemptions' opened sessions, under break-glass.
+func (bg *breakGlass) tc322Records() {
+	issued := bg.count(`SELECT COUNT(*) FROM audit_records WHERE class = 'break-glass' AND outcome = 'succeeded' AND actor = 'break-glass'`)
+	opened := bg.count(`SELECT COUNT(*) FROM audit_records WHERE class = 'break-glass' AND outcome = 'opened' AND actor = 'break-glass'`)
+	if issued == 0 || opened == 0 {
+		bg.t.Errorf("TC-322-42: %d issue and %d opened break-glass records, want both", issued, opened)
+	}
 }
 
 // TC-321-31: with a repair session, a node reboot, a power cycle and the

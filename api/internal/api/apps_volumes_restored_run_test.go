@@ -53,7 +53,10 @@ func TestAppVolumes_LastCapturedNamesTheReconciledGeneration(t *testing.T) {
 		Scope: proto.BackupScopeFull, Complete: report.Complete(), SealedDigest: "d", SealedBytes: 1,
 		GenerationJobID: jobID, GenerationAppVolumes: &report,
 	}
-	rc := storage.NewRestoredRunReconciler(backup, f.jobsStore, slog.New(slog.DiscardHandler), time.Now)
+	rc, err := storage.NewRestoredRunReconciler(backup, f.jobsStore, f.audit, slog.New(slog.DiscardHandler), time.Now)
+	if err != nil {
+		t.Fatalf("NewRestoredRunReconciler: %v", err)
+	}
 	if err := rc.Reconcile(ctx, rep); err != nil {
 		t.Fatalf("Reconcile: %v", err)
 	}

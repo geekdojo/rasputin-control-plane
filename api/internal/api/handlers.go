@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/accounts"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/audit"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/auth"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/authz"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/breakglass"
@@ -218,7 +219,10 @@ func (s *Server) writeSubmitError(w http.ResponseWriter, r *http.Request, kind s
 // and its sentence, under a WARN refusal record carrying the kind and never
 // the spec, the target or the person. A check that could not finish
 // (authz.ErrCheckFailed) or a runner that runs only the system's jobs
-// (jobs.ErrNotSystem) is 500 job_check_failed, under one ERROR record.
+// (jobs.ErrNotSystem) is 500 job_check_failed, under one ERROR record. A
+// Job whose started record the audit record could not take
+// (audit.ErrUnavailable) is 503 audit_unavailable, under one ERROR record:
+// nothing was started (geekdojo/geekdojo-brain#322).
 //
 // CodeQL reports go/log-injection at that ERROR record, since kind can be the
 // requester's own text; the register (.github/codeql-register.tsv) records it
@@ -231,8 +235,15 @@ func (s *Server) refusedSubmit(w http.ResponseWriter, r *http.Request, kind stri
 	case errors.As(err, &kr):
 		s.writeCodedError(w, r, http.StatusForbidden, "job_"+kr.Code, kr.Sentence, slog.String("kind", kind))
 		return true
+	case errors.Is(err, audit.ErrUnavailable):
+		id := s.correlationID(r)
+		s.log.LogAttrs(r.Context(), slog.LevelError, "api: action refused: the audit record is unavailable",
+			slog.String("correlation_id", id), slog.String("action", r.Pattern),
+			slog.String("kind", kind), slog.String("err", err.Error()))
+		writeCodedBody(w, http.StatusServiceUnavailable, codeAuditUnavailable, msgAuditWriteUnavailable, id)
+		return true
 	case errors.Is(err, authz.ErrCheckFailed), errors.Is(err, jobs.ErrNotSystem):
-		id := s.newCorrelationID()
+		id := s.correlationID(r)
 		s.log.LogAttrs(r.Context(), slog.LevelError, "api: job check failed",
 			slog.String("correlation_id", id), slog.String("route", r.Pattern),
 			slog.String("kind", kind), slog.String("err", err.Error()))
