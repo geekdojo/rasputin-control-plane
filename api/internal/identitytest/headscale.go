@@ -14,6 +14,7 @@ import (
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/mesh"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/proctest"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/storage"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/tlsca"
 )
 
@@ -65,13 +66,29 @@ func (e *Env) startHeadscale(ctx context.Context) error {
 		return fmt.Errorf("identitytest: mesh coordinator: %w", err)
 	}
 	name := "rasputin-identitytest-headscale-" + suffix
+	// The product's own data gate, over this temporary root
+	// (geekdojo/geekdojo-brain#1037): the coordinator starts on empty data,
+	// so the gate records current and sets the marker.
+	state := filepath.Join(e.root, "headscale")
+	gate, err := storage.NewMeshDataGate(storage.MeshDataGateDeps{
+		DataDir: filepath.Join(state, "data"), MarkerPath: filepath.Join(state, "headscale-version"),
+		CopyPath: filepath.Join(e.root, "headscale-preupdate.tar"), AsidePath: filepath.Join(e.root, "headscale-rolled-back.tar"),
+		RecordPath: filepath.Join(e.root, "run", "rasputin-mesh-version", "outcome"),
+		BootID:     func() string { return "00000000-0000-4000-8000-000000000000" },
+		Recorded:   func(context.Context) error { return nil }, Log: cfg.Logger,
+	})
+	if err != nil {
+		return fmt.Errorf("identitytest: mesh data gate: %w", err)
+	}
 	sup, err := mesh.NewDockerSupervisor(mesh.DockerSupervisorConfig{
-		StateDir:      filepath.Join(e.root, "headscale"),
+		StateDir:      state,
 		ContainerName: name,
 		ListenAddr:    "127.0.0.1:" + strconv.Itoa(port),
 		DockerBin:     cfg.DockerBin,
 		Runner:        mesh.CmdRunner(cfg.Run),
 		MeshCA:        meshCA,
+		DataGate:      gate,
+		Log:           cfg.Logger,
 	})
 	if err != nil {
 		return fmt.Errorf("identitytest: mesh coordinator: %w", err)
@@ -100,11 +117,10 @@ func (e *Env) startHeadscale(ctx context.Context) error {
 }
 
 // awaitHeadscaleHealth returns once GET <url>/health answers 200 over a
-// client that trusts only roots. The supervisor's own wait is a TCP connect,
-// and docker's port proxy accepts one before Headscale listens (the request
-// then ends in EOF), so the fact waited on here is Headscale's own answer. A
-// container that stops running ends the wait at once; otherwise ctx bounds
-// it.
+// client that trusts only roots, as the tests' own clients do. The
+// supervisor's wait is the same /health (geekdojo/geekdojo-brain#1037), bound
+// by its HealthTimeout; this one is bound by ctx. A container that stops
+// running ends the wait at once.
 func (e *Env) awaitHeadscaleHealth(ctx context.Context, hs *headscaleEnv) error {
 	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: hs.roots}}}
 	defer client.CloseIdleConnections()

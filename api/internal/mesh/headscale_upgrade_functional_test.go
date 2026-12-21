@@ -1,0 +1,646 @@
+package mesh_test
+
+// Headscale 0.29.7 on real images (geekdojo/geekdojo-brain#1037): the
+// upgrade from the newest stable's own state, the put-back of a pre-update
+// copy, the refusal with no copy, whether 0.28.0 opens 0.29.7's data, and
+// 0.29.7 on the stable's configuration.
+//
+// They need the docker CLI and daemon, and root: the coordinator's
+// container writes its data as root, its keys 0600, and the copier and the
+// data gate read them as the api does on a control plane. Without one they
+// skip, or fail under RASPUTIN_MESH_FUNCTIONAL=required, which CI's root
+// step sets (.github/workflows/ci.yml). Proven on amd64, CI's runner.
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/geekdojo/rasputin-control-plane/api/internal/functest"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/jobs"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/mesh"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/storage"
+)
+
+// meshSwitchEnv set to functest.Required turns every skip here into a
+// failure.
+const meshSwitchEnv = "RASPUTIN_MESH_FUNCTIONAL"
+
+// ref028 is the newest stable's (v2026.12.0) Headscale pin.
+const ref028 = "headscale/headscale:0.28.0@sha256:51b1b9182bb6219e97374fa89af6b9320d6f87ecc739e328d5357ea4fa7a5ce3"
+
+// pin0297 is this release's Headscale pin, from mesh-images.json.
+func pin0297(t *testing.T) string {
+	t.Helper()
+	ref, ok := mesh.BakedImageRef("headscale")
+	if !ok || mesh.ImageVersion(ref) != "0.29.7" {
+		t.Fatalf("the pin is %q, want 0.29.7", ref)
+	}
+	return ref
+}
+
+// ansi matches a terminal colour code, stripped from container logs.
+var ansi = regexp.MustCompile(`\x1b\[[0-9;]*m`)
+
+// logStart matches the first line of a zerolog console entry.
+var logStart = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T`)
+
+// fnBoot is the gate's boot id in these tests.
+const fnBoot = "2d0c7f3e-8a1b-4c5d-9e6f-0a1b2c3d4e5f"
+
+// meshPreflight skips, or fails under the switch, without root, the docker
+// CLI or a reachable daemon.
+func meshPreflight(t *testing.T) {
+	t.Helper()
+	if uid := os.Geteuid(); uid != 0 {
+		functest.SkipOrFail(t, meshSwitchEnv, "the Headscale upgrade tests need root to read the coordinator's root-owned data, and this is uid %d", uid)
+		return
+	}
+	if _, err := exec.LookPath("docker"); err != nil {
+		functest.SkipOrFail(t, meshSwitchEnv, "the Headscale upgrade tests need the docker CLI: %v", err)
+		return
+	}
+	if out, err := exec.Command("docker", "info", "--format", "{{.ServerVersion}}").CombinedOutput(); err != nil {
+		functest.SkipOrFail(t, meshSwitchEnv, "the docker daemon is unreachable: %v: %s", err, strings.TrimSpace(string(out)))
+	}
+}
+
+// fnEnv is one coordinator's host state and container.
+type fnEnv struct {
+	t                    *testing.T
+	ctx                  context.Context
+	root, state, data    string
+	marker, copy, aside  string
+	record, name, listen string
+	url                  string
+	gate                 *storage.MeshDataGate
+	log                  *slog.Logger
+}
+
+func newFnEnv(t *testing.T) *fnEnv {
+	t.Helper()
+	meshPreflight(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	t.Cleanup(cancel)
+	root := t.TempDir()
+	state := filepath.Join(root, "mesh", "headscale")
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+	var b [5]byte
+	_, _ = rand.Read(b[:])
+	e := &fnEnv{t: t, ctx: ctx, root: root, state: state, data: filepath.Join(state, "data"),
+		marker: filepath.Join(state, "headscale-version"), copy: filepath.Join(root, "headscale-preupdate.tar"),
+		aside: filepath.Join(root, "headscale-rolled-back.tar"), record: filepath.Join(root, "run", "rasputin-mesh-version", "outcome"),
+		name: "rasputin-1037-" + hex.EncodeToString(b[:]), listen: "127.0.0.1:" + strconv.Itoa(port),
+		log: slog.New(slog.NewTextHandler(newTestWriter(t), &slog.HandlerOptions{Level: slog.LevelDebug}))}
+	e.url = "http://" + e.listen
+	for _, d := range []string{filepath.Join(state, "config"), e.data} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	g, err := storage.NewMeshDataGate(storage.MeshDataGateDeps{DataDir: e.data, MarkerPath: e.marker, CopyPath: e.copy,
+		AsidePath: e.aside, RecordPath: e.record, BootID: func() string { return fnBoot },
+		Recorded: func(context.Context) error { return nil }, Log: e.log})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.gate = g
+	t.Cleanup(func() {
+		if t.Failed() {
+			out, _ := exec.Command("docker", "logs", "--tail", "80", e.name).CombinedOutput()
+			t.Logf("container %s log tail:\n%s", e.name, out)
+		}
+		_ = exec.Command("docker", "rm", "-f", e.name).Run()
+	})
+	return e
+}
+
+// testWriter logs through t until t's cleanup, then drops: TC-1037-18's
+// bring-up goroutine can outlive its test by one cancelled attempt.
+type testWriter struct {
+	t    *testing.T
+	mu   *sync.Mutex
+	done *bool
+}
+
+func newTestWriter(t *testing.T) testWriter {
+	w := testWriter{t: t, mu: &sync.Mutex{}, done: new(bool)}
+	t.Cleanup(func() { w.mu.Lock(); *w.done = true; w.mu.Unlock() })
+	return w
+}
+
+func (w testWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if !*w.done {
+		w.t.Log(strings.TrimRight(string(p), "\n"))
+	}
+	return len(p), nil
+}
+
+// docker runs the docker CLI and returns its trimmed combined output.
+func (e *fnEnv) docker(args ...string) (string, error) {
+	out, err := exec.CommandContext(e.ctx, "docker", args...).CombinedOutput()
+	return strings.TrimSpace(string(out)), err
+}
+
+func (e *fnEnv) mustDocker(args ...string) string {
+	e.t.Helper()
+	out, err := e.docker(args...)
+	if err != nil {
+		e.t.Fatalf("docker %v: %v: %s", args, err, out)
+	}
+	return out
+}
+
+// hs runs the headscale CLI in the container.
+func (e *fnEnv) hs(args ...string) string {
+	e.t.Helper()
+	return e.mustDocker(append([]string{"exec", e.name, "headscale"}, args...)...)
+}
+
+// supervisor is this release's supervisor pinned to image, HTTP mode.
+func (e *fnEnv) supervisor(image string) *mesh.DockerSupervisor {
+	e.t.Helper()
+	sup, err := mesh.NewDockerSupervisor(mesh.DockerSupervisorConfig{StateDir: e.state, ContainerName: e.name,
+		Image: image, ListenAddr: e.listen, HealthTimeout: 90 * time.Second, PullTimeout: 5 * time.Minute,
+		DataGate: e.gate, Log: e.log})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return sup
+}
+
+// stableConfig writes the config v2026.12.0 renders, at this test's URL.
+func (e *fnEnv) stableConfig() {
+	e.t.Helper()
+	b, err := os.ReadFile("testdata/headscale-config-v2026.12.0.golden")
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	cfg := strings.Replace(string(b), "server_url: http://192.0.2.1:8080", "server_url: "+e.url, 1)
+	if err := os.WriteFile(filepath.Join(e.state, "config", "config.yaml"), []byte(cfg), 0o644); err != nil {
+		e.t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(e.state, "config", "extra_records.json"), []byte("[]\n"), 0o644); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+// stableRun is `docker run` with v2026.12.0's createAndStart arguments in
+// HTTP mode: no label, and restart unless the test says otherwise.
+func (e *fnEnv) stableRun(image string, restart bool) {
+	e.t.Helper()
+	e.mustDocker("pull", image)
+	args := []string{"run", "-d", "--name", e.name}
+	if restart {
+		args = append(args, "--restart", "unless-stopped")
+	}
+	args = append(args, "-p", e.listen+":8080", "-p", "127.0.0.1:3478:3478/udp",
+		"-v", filepath.Join(e.state, "config")+":/etc/headscale:ro",
+		"-v", e.data+":/var/lib/headscale", image, "serve")
+	e.mustDocker(args...)
+}
+
+// awaitHealth waits for /health to answer 200 pass.
+func (e *fnEnv) awaitHealth() {
+	e.t.Helper()
+	deadline := time.Now().Add(90 * time.Second)
+	var last string
+	for time.Now().Before(deadline) {
+		resp, err := http.Get(e.url + "/health")
+		if err == nil {
+			var body struct{ Status string }
+			_ = json.NewDecoder(resp.Body).Decode(&body)
+			_ = resp.Body.Close()
+			if resp.StatusCode == http.StatusOK && body.Status == "pass" {
+				return
+			}
+			last = fmt.Sprintf("HTTP %d %q", resp.StatusCode, body.Status)
+		} else {
+			last = err.Error()
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	e.t.Fatalf("/health never answered pass (last: %s)", last)
+}
+
+// userID is the CLI's id for name.
+func (e *fnEnv) userID(name string) string {
+	e.t.Helper()
+	var users []map[string]any
+	if err := json.Unmarshal([]byte(e.hs("users", "list", "-o", "json")), &users); err != nil {
+		e.t.Fatalf("users list: %v", err)
+	}
+	for _, u := range users {
+		if u["name"] == name {
+			return fmt.Sprint(u["id"])
+		}
+	}
+	e.t.Fatalf("no user %q", name)
+	return ""
+}
+
+// apiUsers lists the user names over the REST API with key.
+func (e *fnEnv) apiUsers(key string) []string {
+	e.t.Helper()
+	req, _ := http.NewRequestWithContext(e.ctx, http.MethodGet, e.url+"/api/v1/user", nil)
+	req.Header.Set("Authorization", "Bearer "+key)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		e.t.Fatalf("GET /api/v1/user: HTTP %d", resp.StatusCode)
+	}
+	var out struct {
+		Users []struct {
+			Name string `json:"name"`
+		} `json:"users"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		e.t.Fatal(err)
+	}
+	var names []string
+	for _, u := range out.Users {
+		names = append(names, u.Name)
+	}
+	return names
+}
+
+// apiStatus is the REST API's status for GET /api/v1/node with key.
+func (e *fnEnv) apiStatus(key string) int {
+	e.t.Helper()
+	req, _ := http.NewRequestWithContext(e.ctx, http.MethodGet, e.url+"/api/v1/node", nil)
+	req.Header.Set("Authorization", "Bearer "+key)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	return resp.StatusCode
+}
+
+func (e *fnEnv) recordField(k string) string {
+	e.t.Helper()
+	b, err := os.ReadFile(e.record)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	for _, l := range strings.Split(string(b), "\n") {
+		if v, ok := strings.CutPrefix(l, k+"="); ok {
+			return v
+		}
+	}
+	return ""
+}
+
+func (e *fnEnv) markerIs(want string) {
+	e.t.Helper()
+	b, err := os.ReadFile(e.marker)
+	if err != nil || strings.TrimSpace(string(b)) != want {
+		e.t.Errorf("marker %q (%v), want %q", b, err, want)
+	}
+}
+
+// dataHash is the sha256 of every file under the data directory.
+func (e *fnEnv) dataHash() map[string]string {
+	e.t.Helper()
+	return hashTree(e.t, e.data)
+}
+
+func hashTree(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || !d.Type().IsRegular() {
+			return err
+		}
+		b, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(dir, p)
+		s := sha256.Sum256(b)
+		out[rel] = hex.EncodeToString(s[:])
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func sameHash(a, b map[string]string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, v := range a {
+		if b[k] != v {
+			return false
+		}
+	}
+	return true
+}
+
+func fileSum(t *testing.T, p string) string {
+	t.Helper()
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := sha256.Sum256(b)
+	return hex.EncodeToString(s[:])
+}
+
+func contains(xs []string, x string) bool {
+	for _, v := range xs {
+		if v == x {
+			return true
+		}
+	}
+	return false
+}
+
+// TC-1037-16: from the stable's own state, an unlabelled 0.28.0 container
+// with no marker holding a user, a pre-auth key and a registered node, this
+// release's supervisor re-creates the container on 0.29.7 with the label and
+// the same mounts, the data migrates, and it serves.
+func TestMeshUpgrade_TC1037_16_FromTheStablesState(t *testing.T) {
+	e := newFnEnv(t)
+	e.stableConfig()
+	e.stableRun(ref028, true)
+	e.awaitHealth()
+	e.hs("users", "create", "alice")
+	e.hs("preauthkeys", "create", "-u", e.userID("alice"), "-e", "1h", "--reusable")
+	const regID = "abcdefghijklmnopqrstuvwx" // 24 characters, a registration id
+	e.hs("debug", "create-node", "--user", "alice", "--name", "dev1", "--key", regID)
+	e.hs("nodes", "register", "--user", "alice", "--key", regID)
+	if _, err := os.Stat(e.marker); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal("the stable's state has a marker")
+	}
+
+	sup := e.supervisor(pin0297(t))
+	if err := sup.Start(e.ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	got := e.mustDocker("inspect", "--type", "container", "--format",
+		`{{.Config.Image}}|{{index .Config.Labels "rasputin.spec"}}|{{range .Mounts}}{{.Source}}:{{.Destination}} {{end}}`, e.name)
+	parts := strings.SplitN(got, "|", 3)
+	if len(parts) != 3 || parts[0] != pin0297(t) || len(parts[1]) != 64 {
+		t.Fatalf("container image|label|mounts = %q, want the 0.29.7 ref and a spec label", got)
+	}
+	for _, m := range []string{filepath.Join(e.state, "config") + ":/etc/headscale", e.data + ":/var/lib/headscale"} {
+		if !strings.Contains(parts[2], m) {
+			t.Errorf("mounts %q lack %q", parts[2], m)
+		}
+	}
+	key, err := sup.MintSessionAPIKey(e.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := mesh.NewRealClient(mesh.RealClientConfig{BaseURL: sup.ServerURL(), APIKey: key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !contains(e.apiUsers(key), "alice") {
+		t.Error("the user did not survive the migration")
+	}
+	keys, err := c.ListPreAuthKeys(e.ctx, "alice")
+	if err != nil || len(keys) != 1 {
+		t.Errorf("pre-auth keys %v, %v; want one", keys, err)
+	}
+	nodes, err := c.ListNodes(e.ctx)
+	if err != nil || len(nodes) != 1 {
+		t.Fatalf("nodes %v, %v; want one", nodes, err)
+	}
+	if err := c.RenameNode(e.ctx, nodes[0].ID, "dev1-renamed"); err != nil {
+		t.Fatalf("rename: %v", err)
+	}
+	nodes, err = c.ListNodes(e.ctx)
+	if err != nil || len(nodes) != 1 || nodes[0].GivenName != "dev1-renamed" {
+		t.Errorf("after the rename: %+v, %v", nodes, err)
+	}
+	// A second mint expires the first key by its prefix.
+	if _, err := sup.MintSessionAPIKey(e.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if s := e.apiStatus(key); s != http.StatusUnauthorized {
+		t.Errorf("the expired session key answers HTTP %d, want 401", s)
+	}
+	e.markerIs("0.29.7")
+	if e.recordField("outcome") != "current" || !strings.Contains(e.recordField("reason"), "adopted") {
+		t.Errorf("record outcome %q reason %q", e.recordField("outcome"), e.recordField("reason"))
+	}
+}
+
+// noLock is an UpdateLock with no contention.
+type noLock struct{}
+
+func (noLock) AcquireForUpdate(context.Context, string) error { return nil }
+func (noLock) Release(string)                                 {}
+
+// TC-1037-17: a copy the mesh copier took while 0.28.0 ran is put back when
+// a supervisor pinned to 0.28.0 starts on 0.29.7 data: 0.28.0 starts healthy,
+// the first user is there and the second is not, the aside is 0600, the copy
+// is byte-identical, and the record says restored.
+func TestMeshUpgrade_TC1037_17_PutBack(t *testing.T) {
+	e := newFnEnv(t)
+	old := e.supervisor(ref028)
+	if err := old.Start(e.ctx); err != nil {
+		t.Fatalf("0.28.0 Start: %v", err)
+	}
+	e.hs("users", "create", "alice")
+	copier, err := storage.NewMeshPreUpdateCopier(storage.MeshPreUpdateDeps{Source: old, Lock: noLock{}, DataDir: e.data,
+		CopyPath: e.copy, AsidePath: e.aside, MarkerPath: e.marker, Free: storage.FreeBytes, Log: e.log})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := copier.CopyBeforeUpdate(&jobs.StepCtx{Ctx: e.ctx, JobID: "upd-1037", Log: func(l, m string) { t.Log(l + ": " + m) }}); err != nil {
+		t.Fatalf("copy: %v", err)
+	}
+	if err := e.supervisor(pin0297(t)).Start(e.ctx); err != nil {
+		t.Fatalf("0.29.7 Start: %v", err)
+	}
+	e.markerIs("0.29.7")
+	e.hs("users", "create", "bob")
+	copyBefore := fileSum(t, e.copy)
+
+	back := e.supervisor(ref028)
+	if err := back.Start(e.ctx); err != nil {
+		t.Fatalf("0.28.0 Start after the fallback: %v", err)
+	}
+	if ok, err := back.Healthy(e.ctx); !ok || err != nil {
+		t.Fatalf("0.28.0 not healthy on /health: %v %v", ok, err)
+	}
+	if img := e.mustDocker("inspect", "--type", "container", "--format", "{{.Config.Image}}", e.name); img != ref028 {
+		t.Errorf("running image %q, want 0.28.0", img)
+	}
+	key, err := back.MintSessionAPIKey(e.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	users := e.apiUsers(key)
+	if !contains(users, "alice") || contains(users, "bob") {
+		t.Errorf("users %v, want alice and not bob", users)
+	}
+	info, err := os.Stat(e.aside)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("aside %v, %v; want 0600", info, err)
+	}
+	if fileSum(t, e.copy) != copyBefore {
+		t.Error("the copy changed")
+	}
+	e.markerIs("0.28.0")
+	if o := e.recordField("outcome"); o != "restored" {
+		t.Errorf("record outcome %q, want restored", o)
+	}
+}
+
+// TC-1037-18: on 0.29.7 data with no copy, a supervisor pinned to 0.28.0
+// refuses: no container starts, the data is byte-identical, the record says
+// refused, and the start fact holds the refusal sentence.
+func TestMeshUpgrade_TC1037_18_RefusedWithNoCopy(t *testing.T) {
+	e := newFnEnv(t)
+	if err := e.supervisor(pin0297(t)).Start(e.ctx); err != nil {
+		t.Fatalf("0.29.7 Start: %v", err)
+	}
+	e.hs("users", "create", "alice")
+	e.mustDocker("stop", e.name)
+	before := e.dataHash()
+
+	svc := mesh.NewService(mesh.Config{}, nil, mesh.NewNotReadyClient("headscale"), e.supervisor(ref028))
+	ctx, cancel := context.WithCancel(e.ctx)
+	defer cancel()
+	_, _, changed := svc.StartState()
+	if err := svc.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-changed:
+	case <-e.ctx.Done():
+		t.Fatal("the bring-up never reported an outcome")
+	}
+	cancel()
+	started, refusal, _ := svc.StartState()
+	if started || !strings.HasPrefix(refusal, "The private network's data was last used by a newer coordinator version (0.29.7) than this release's (0.28.0)") {
+		t.Errorf("StartState = %v %q", started, refusal)
+	}
+	if running := e.mustDocker("inspect", "--type", "container", "--format", "{{.State.Running}}|{{.Config.Image}}", e.name); running != "false|"+pin0297(t) {
+		t.Errorf("container running|image = %q, want the stopped 0.29.7 container", running)
+	}
+	if !sameHash(before, e.dataHash()) {
+		t.Error("the data changed")
+	}
+	if o, r := e.recordField("outcome"), e.recordField("reason"); o != "refused" || r != refusal {
+		t.Errorf("record %q %q", o, r)
+	}
+	if _, err := os.Stat(e.aside); !errors.Is(err, fs.ErrNotExist) {
+		t.Error("a refusal wrote an aside")
+	}
+}
+
+// TC-1037-19: 0.28.0 run directly, with no gate, on data 0.29.7 migrated
+// from 0.28.0 refuses to start: 0.28.0 validates its database schema on
+// open (hscontrol/db/db.go:782 at v0.28.0) and 0.29.7's adds the
+// database_versions table. The capability row records this answer.
+func TestMeshUpgrade_TC1037_19_028On0297Data(t *testing.T) {
+	e := newFnEnv(t)
+	if err := e.supervisor(ref028).Start(e.ctx); err != nil {
+		t.Fatalf("0.28.0 Start: %v", err)
+	}
+	e.hs("users", "create", "alice")
+	if err := e.supervisor(pin0297(t)).Start(e.ctx); err != nil {
+		t.Fatalf("0.29.7 Start: %v", err)
+	}
+	e.mustDocker("rm", "-f", e.name)
+	e.stableConfig()
+	e.stableRun(ref028, false)
+	deadline := time.Now().Add(90 * time.Second)
+	state := ""
+	for time.Now().Before(deadline) {
+		state = e.mustDocker("inspect", "--type", "container", "--format", "{{.State.Running}}|{{.State.ExitCode}}", e.name)
+		if strings.HasPrefix(state, "false|") {
+			break
+		}
+		time.Sleep(time.Second)
+	}
+	logs, _ := e.docker("logs", e.name)
+	t.Logf("0.28.0 on 0.29.7 data: state %s, log:\n%s", state, logs)
+	if state == "false|0" || !strings.HasPrefix(state, "false|") {
+		t.Fatalf("0.28.0 on 0.29.7 data: running|exit = %q, want an exit with an error", state)
+	}
+	if !strings.Contains(logs, "validating schema") {
+		t.Errorf("0.28.0's refusal does not name the schema check")
+	}
+}
+
+// TC-1037-20: 0.29.7 started on the configuration v2026.12.0 renders answers
+// /health with pass, logs only the deprecation warning, and serves the API.
+func TestMeshUpgrade_TC1037_20_StableConfigOn0297(t *testing.T) {
+	e := newFnEnv(t)
+	e.stableConfig()
+	e.stableRun(pin0297(t), true)
+	e.awaitHealth()
+	sup := e.supervisor(pin0297(t))
+	key, err := sup.MintSessionAPIKey(e.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := e.apiStatus(key); s != http.StatusOK {
+		t.Errorf("GET /api/v1/node: HTTP %d", s)
+	}
+	logs, _ := e.docker("logs", e.name)
+	logs = ansi.ReplaceAllString(logs, "")
+	// One entry per timestamped line: the deprecation warning is logged as
+	// "WRN" and a newline, then its text (hscontrol/types/config.go at
+	// v0.29.7, deprecator.Log).
+	var entries []string
+	for _, l := range strings.Split(logs, "\n") {
+		if logStart.MatchString(l) || len(entries) == 0 {
+			entries = append(entries, l)
+		} else {
+			entries[len(entries)-1] += "\n" + l
+		}
+	}
+	deprecation := false
+	for _, en := range entries {
+		head, _, _ := strings.Cut(en, "\n")
+		switch {
+		case strings.Contains(head, " ERR ") || strings.Contains(head, " FTL "):
+			t.Errorf("an error entry: %s", en)
+		case strings.Contains(head, " WRN "):
+			if strings.Contains(en, `"ephemeral_node_inactivity_timeout" configuration key is deprecated`) {
+				deprecation = true
+			} else {
+				t.Errorf("a warning other than the deprecation: %s", en)
+			}
+		}
+	}
+	if !deprecation {
+		t.Errorf("no deprecation warning for ephemeral_node_inactivity_timeout:\n%s", logs)
+	}
+}

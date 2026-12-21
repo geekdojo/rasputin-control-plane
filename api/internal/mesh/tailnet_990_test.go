@@ -10,11 +10,12 @@ import (
 )
 
 // TC-990-17: the Headscale config's prefixes render from TailnetPrefixes,
-// byte-identical to the literal render before geekdojo/geekdojo-brain#990
+// byte-identical to the golden render (regenerated for Headscale 0.29.7 by
+// geekdojo/geekdojo-brain#1037)
 // (testdata/headscale-config.golden), and the prefixes it names are
 // TailnetPrefixes.
 func TestRenderConfig_TC990_17_PrefixesFromTailnetPrefixes(t *testing.T) {
-	s, err := NewDockerSupervisor(DockerSupervisorConfig{StateDir: t.TempDir(), ClusterID: "home1", ServerURL: "http://192.0.2.1:8080"})
+	s, err := newSup(DockerSupervisorConfig{StateDir: t.TempDir(), ClusterID: "home1", ServerURL: "http://192.0.2.1:8080"})
 	if err != nil {
 		t.Fatal(err)
 	}

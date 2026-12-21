@@ -2,6 +2,7 @@ package mesh
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log"
 	"log/slog"
@@ -93,6 +94,15 @@ type Service struct {
 	// rather than on a timer.
 	ready atomic.Bool
 
+	// startMu guards the start fact StartState reads: started is set where
+	// ready is, refusal is the latest bring-up attempt's *StartRefused
+	// sentence, and changed is closed and replaced on every bring-up outcome
+	// (geekdojo/geekdojo-brain#1037).
+	startMu sync.Mutex
+	started bool
+	refusal string
+	changed chan struct{}
+
 	// heldEnrolKey, when set, is handed each node enrolment key enrollDispatch
 	// mints, before the send. Unset in production; it is how a test observes
 	// that the key is destroyed once the step returns, which nothing outside
@@ -110,7 +120,36 @@ func NewService(cfg Config, store *Store, client Client, sup Supervisor) *Servic
 	if cfg.Log == nil {
 		cfg.Log = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
-	return &Service{cfg: cfg, store: store, client: client, sup: sup}
+	return &Service{cfg: cfg, store: store, client: client, sup: sup, changed: make(chan struct{})}
+}
+
+// StartState is the bring-up's fact for the self-update commit: whether the
+// mesh started (container up, admin key minted against the running server,
+// the default user ensured over REST), the data gate's sentence when the
+// latest attempt was held back, and a channel closed at the next bring-up
+// outcome.
+func (s *Service) StartState() (started bool, refusal string, changed <-chan struct{}) {
+	s.startMu.Lock()
+	defer s.startMu.Unlock()
+	return s.started, s.refusal, s.changed
+}
+
+// noteAttempt records one bring-up attempt's outcome and wakes every
+// StartState waiter.
+func (s *Service) noteAttempt(started bool, err error) {
+	var refused *StartRefused
+	s.startMu.Lock()
+	defer s.startMu.Unlock()
+	switch {
+	case started:
+		s.started, s.refusal = true, ""
+	case errors.As(err, &refused):
+		s.refusal = refused.Sentence
+	default:
+		s.refusal = ""
+	}
+	close(s.changed)
+	s.changed = make(chan struct{})
 }
 
 // Ready reports whether bring-up has completed: the real client is in place
@@ -160,6 +199,7 @@ func (s *Service) bringUp(ctx context.Context) {
 		if !s.retry(ctx, "headscale bring-up", func() error {
 			c, err := s.bootstrap(ctx)
 			if err != nil {
+				s.noteAttempt(false, err)
 				return err
 			}
 			s.setClient(c)
@@ -167,7 +207,13 @@ func (s *Service) bringUp(ctx context.Context) {
 		}) {
 			return
 		}
-	} else if !s.retry(ctx, "supervisor start", func() error { return s.sup.Start(ctx) }) {
+	} else if !s.retry(ctx, "supervisor start", func() error {
+		err := s.sup.Start(ctx)
+		if err != nil {
+			s.noteAttempt(false, err)
+		}
+		return err
+	}) {
 		return
 	}
 	if !s.retry(ctx, "ensure user", func() error { return s.Client().EnsureUser(ctx, s.cfg.DefaultUser) }) {
@@ -175,6 +221,7 @@ func (s *Service) bringUp(ctx context.Context) {
 	}
 	log.Printf("mesh: ready (backend=%s, user=%s)", s.Client().Backend(), s.cfg.DefaultUser)
 	s.ready.Store(true)
+	s.noteAttempt(true, nil)
 	// Seed the tailnet app-name projection once Headscale is up; the
 	// mesh.reconcile tick keeps it fresh thereafter (ADR-0004 §9). Best-effort —
 	// a failure here must not fail bring-up.

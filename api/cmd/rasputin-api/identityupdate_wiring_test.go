@@ -108,10 +108,10 @@ func TestCommitChecks(t *testing.T) {
 	for name, tc := range map[string]struct {
 		got, want []updater.CommitCheck
 	}{
-		"both":          {commitChecks(store, w.check), []updater.CommitCheck{store, w.check}},
-		"store only":    {commitChecks(store, nil), []updater.CommitCheck{store}},
-		"identity only": {commitChecks(nil, w.check), []updater.CommitCheck{w.check}},
-		"neither":       {commitChecks(nil, nil), nil},
+		"both":          {commitChecks(store, nil, w.check), []updater.CommitCheck{store, w.check}},
+		"store only":    {commitChecks(store, nil, nil), []updater.CommitCheck{store}},
+		"identity only": {commitChecks(nil, nil, w.check), []updater.CommitCheck{w.check}},
+		"neither":       {commitChecks(nil, nil, nil), nil},
 	} {
 		if !reflect.DeepEqual(tc.got, tc.want) {
 			t.Errorf("%s: %v, want %v", name, tc.got, tc.want)

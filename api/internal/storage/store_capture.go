@@ -351,6 +351,20 @@ func identityCopyLayout(version string) coldLayout {
 	return l
 }
 
+// Archive paths of the private network coordinator's copy
+// (geekdojo/geekdojo-brain#1037).
+const (
+	meshDataArchivePrefix  = "mesh/data"
+	meshVersionArchivePath = "mesh/headscale-version"
+)
+
+// meshCopyLayout is the coordinator's copy: mesh/data/<rel> for each regular
+// file, then mesh/headscale-version holding exactly version.
+func meshCopyLayout(version string) coldLayout {
+	return coldLayout{prefix: meshDataArchivePrefix,
+		trailer: []coldMember{{name: meshVersionArchivePath, b: []byte(version)}}}
+}
+
 // writeColdCopy writes dataDir's cold copy to w as a tar in layout, sorted.
 // It refuses any file that is neither a directory nor regular, a name a
 // restore would refuse, an owner it cannot read (keepTree) and a data

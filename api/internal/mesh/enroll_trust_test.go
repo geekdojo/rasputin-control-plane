@@ -156,7 +156,7 @@ func TestExistingLeafSpecsAreServerLeaves(t *testing.T) {
 		t.Error("appLeafSpec is not a server spec")
 	}
 
-	sup, err := NewDockerSupervisor(DockerSupervisorConfig{StateDir: t.TempDir(), ListenAddr: "127.0.0.1:18080", MeshCA: ca})
+	sup, err := newSup(DockerSupervisorConfig{StateDir: t.TempDir(), ListenAddr: "127.0.0.1:18080", MeshCA: ca})
 	if err != nil {
 		t.Fatal(err)
 	}

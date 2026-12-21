@@ -3,11 +3,16 @@ package mesh
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
+	"log/slog"
 	"net"
+	"net/http"
 	"net/netip"
 	"net/url"
 	"os"
@@ -33,21 +38,29 @@ import (
 //
 // Lifecycle (Start):
 //
-//  1. Ensure image present locally (`docker image inspect`; pull on miss).
-//  2. Render config.yaml into the host state directory.
-//  3. Inspect the container:
-//     - missing       → create + start
-//     - exists/stopped → start
-//     - exists/running → no-op
-//  4. Poll the listen port until healthy (or context deadline).
+//  1. Render config.yaml into the host state directory.
+//  2. Ensure the image is present locally and resolve its image ID
+//     (`docker image inspect`; pull on miss). A failure here returns before
+//     anything is stopped.
+//  3. The container follows its specification (geekdojo/geekdojo-brain#1037):
+//     the label rasputin.spec is the sha256 of the image ID and the run
+//     arguments, and
+//     - running, label matches → left alone
+//     - running, label stale   → stop, data gate, rm, run
+//     - stopped                → data gate, rm, run
+//     - missing                → data gate, run
+//     A data gate refusal leaves the container stopped.
+//  4. Poll Headscale's /health until it answers pass (or HealthTimeout).
 //
-// Stop issues `docker stop` but deliberately leaves the container in
-// place so on-disk state (sqlite db, noise key) survives across restarts.
-// Re-running Start picks the container back up.
+// Stop issues `docker stop` but leaves the container in place; the data
+// lives in the bind-mounted host directories, so a re-create keeps it.
 type DockerSupervisor struct {
 	cfg    DockerSupervisorConfig
 	runner CmdRunner
-	dialer func(network, address string, timeout time.Duration) (net.Conn, error)
+	// probe is one bounded health probe: healthOK, a seam for tests.
+	probe func(ctx context.Context) error
+	// healthClient is healthOK's client, trusting only MeshCA in HTTPS mode.
+	healthClient *http.Client
 
 	// apiKeyMu serialises MintSessionAPIKey: concurrent 401s must not race
 	// two mints over the recorded prefixes.
@@ -58,6 +71,9 @@ type DockerSupervisor struct {
 	// appliance -- where the digest-pinned reference cannot be resolved
 	// locally at all. See ensureImage.
 	runImage string
+	// imageID is the content ID of runImage, settled by ensureImage; with the
+	// run arguments it is the container's specification.
+	imageID string
 }
 
 // CmdRunner runs a binary and returns its combined output. Injected so
@@ -131,6 +147,12 @@ type DockerSupervisorConfig struct {
 	// they advertise via mDNS or local DNS. The resolved listen host is
 	// included automatically.
 	ExtraLeafDNSNames []string
+
+	// DataGate is the data's version check, run before every container
+	// start (geekdojo/geekdojo-brain#1037). Required.
+	DataGate DataGate
+	// Log takes the supervisor's structured records. Required.
+	Log *slog.Logger
 }
 
 // defaultImage is the pinned Headscale reference, read from the embedded
@@ -164,6 +186,12 @@ const (
 func NewDockerSupervisor(cfg DockerSupervisorConfig) (*DockerSupervisor, error) {
 	if cfg.StateDir == "" {
 		return nil, errors.New("mesh supervisor: StateDir required")
+	}
+	if cfg.DataGate == nil {
+		return nil, errors.New("mesh supervisor: DataGate required")
+	}
+	if cfg.Log == nil {
+		return nil, errors.New("mesh supervisor: Log required")
 	}
 	if cfg.ContainerName == "" {
 		cfg.ContainerName = defaultContainerName
@@ -205,11 +233,23 @@ func NewDockerSupervisor(cfg DockerSupervisorConfig) (*DockerSupervisor, error) 
 	if runner == nil {
 		runner = execrun.CombinedOutput
 	}
-	return &DockerSupervisor{
-		cfg:    cfg,
-		runner: runner,
-		dialer: net.DialTimeout,
-	}, nil
+	transport := &http.Transport{Proxy: nil, DisableKeepAlives: true}
+	if cfg.MeshCA != nil {
+		// The same helper the api's own Headscale client uses: only the
+		// controlplane CA, which signs the leaf Headscale serves.
+		tlsCfg, err := proto.CATLSConfig(cfg.MeshCA.CertPEM, "the controlplane CA")
+		if err != nil {
+			return nil, fmt.Errorf("mesh supervisor: %w", err)
+		}
+		transport.TLSClientConfig = tlsCfg
+	}
+	s := &DockerSupervisor{
+		cfg:          cfg,
+		runner:       runner,
+		healthClient: &http.Client{Transport: transport},
+	}
+	s.probe = s.healthOK
+	return s, nil
 }
 
 // resolveServerHost picks the hostname that goes into Headscale's
@@ -289,27 +329,81 @@ func (s *DockerSupervisor) Start(ctx context.Context) error {
 	if err := s.ensureExtraRecordsFile(); err != nil {
 		return err
 	}
+	// The image first, every time: a failed inspect or pull returns here,
+	// before a running container is touched.
+	if err := s.ensureImage(ctx); err != nil {
+		return err
+	}
+	args, err := s.runArgs()
+	if err != nil {
+		return err
+	}
+	want := specHash(s.imageID, args)
 	state, err := s.inspect(ctx)
 	if err != nil {
 		return err
 	}
-	switch state {
-	case containerMissing:
-		if err := s.ensureImage(ctx); err != nil {
+	if state == containerRunning {
+		have, err := s.containerSpec(ctx)
+		if err != nil {
 			return err
 		}
-		if err := s.createAndStart(ctx); err != nil {
-			return err
+		if have == want {
+			return s.waitHealthy(ctx)
 		}
-	case containerStopped:
-		log.Printf("mesh supervisor: starting existing container %q", s.cfg.ContainerName)
-		if _, err := s.runner(ctx, s.cfg.DockerBin, "start", s.cfg.ContainerName); err != nil {
-			return fmt.Errorf("docker start %s: %w", s.cfg.ContainerName, err)
+		s.cfg.Log.LogAttrs(ctx, slog.LevelInfo, "re-creating the private network coordinator's container from its specification",
+			slog.String("component", "mesh"), slog.String("event", "mesh.container_recreate"),
+			slog.String("container", s.cfg.ContainerName), slog.String("old_spec", have),
+			slog.String("new_spec", want), slog.String("image", s.runImage))
+		if _, err := s.runner(ctx, s.cfg.DockerBin, "stop", s.cfg.ContainerName); err != nil {
+			return fmt.Errorf("docker stop %s: %w", s.cfg.ContainerName, err)
 		}
-	case containerRunning:
-		// no-op
+	}
+	// Every start this supervisor performs passes the data gate first. A
+	// refusal leaves the container stopped (or absent): no rm, no run.
+	if err := s.cfg.DataGate.BeforeStart(ctx, ImageVersion(s.cfg.Image)); err != nil {
+		return err
+	}
+	if state != containerMissing {
+		if _, err := s.runner(ctx, s.cfg.DockerBin, "rm", s.cfg.ContainerName); err != nil {
+			return fmt.Errorf("docker rm %s: %w", s.cfg.ContainerName, err)
+		}
+	}
+	if err := s.run(ctx, args, want); err != nil {
+		return err
 	}
 	return s.waitHealthy(ctx)
+}
+
+// specLabel is the container label that carries its specification's hash.
+const specLabel = "rasputin.spec"
+
+// specHash is the container's specification: the sha256 of the resolved
+// image ID and the run arguments, in order. The config file's contents are
+// not in it, so a re-render never re-creates the container.
+func specHash(imageID string, args []string) string {
+	h := sha256.New()
+	h.Write([]byte(imageID))
+	for _, a := range args {
+		h.Write([]byte{0})
+		h.Write([]byte(a))
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// containerSpec reads the running container's rasputin.spec label; "" when
+// it has none (every container created before geekdojo/geekdojo-brain#1037).
+func (s *DockerSupervisor) containerSpec(ctx context.Context) (string, error) {
+	out, err := s.runner(ctx, s.cfg.DockerBin, "inspect", "--type", "container",
+		"--format", `{{index .Config.Labels "`+specLabel+`"}}`, s.cfg.ContainerName)
+	if err != nil {
+		return "", fmt.Errorf("docker inspect %s: %w", s.cfg.ContainerName, err)
+	}
+	v := strings.TrimSpace(string(out))
+	if v == "<no value>" {
+		v = ""
+	}
+	return v, nil
 }
 
 // Stop gracefully stops the container but leaves the on-disk state intact.
@@ -329,8 +423,8 @@ func (s *DockerSupervisor) Stop(ctx context.Context) error {
 	return nil
 }
 
-// Healthy is true when the container is running AND the listen port
-// accepts a TCP connection.
+// Healthy is true when the container is running AND Headscale's /health
+// answers pass, which it does only once its database answers a ping.
 func (s *DockerSupervisor) Healthy(ctx context.Context) (bool, error) {
 	state, err := s.inspect(ctx)
 	if err != nil {
@@ -339,11 +433,37 @@ func (s *DockerSupervisor) Healthy(ctx context.Context) (bool, error) {
 	if state != containerRunning {
 		return false, nil
 	}
-	if err := s.tcpPing(ctx); err != nil {
+	if err := s.probe(ctx); err != nil {
 		return false, nil
 	}
 	return true, nil
 }
+
+// NotHealthySentence is Readiness's sentence for a coordinator that does not
+// answer healthy.
+const NotHealthySentence = "The private network's coordinator is not answering healthy."
+
+// Readiness is "" when the coordinator is running and healthy, else the
+// sentence that says it is not; an error is a state that could not be read.
+// With Stop, Start, WaitReady and Quiesce it is the coordinator as its
+// pre-update copy uses it (storage.MeshSource).
+func (s *DockerSupervisor) Readiness(ctx context.Context) (string, error) {
+	ok, err := s.Healthy(ctx)
+	if err != nil {
+		return "", err
+	}
+	if !ok {
+		return NotHealthySentence, nil
+	}
+	return "", nil
+}
+
+// WaitReady returns once /health answers pass, or HealthTimeout's error.
+func (s *DockerSupervisor) WaitReady(ctx context.Context) error { return s.waitHealthy(ctx) }
+
+// Quiesce holds nothing: the coordinator has no in-process writer to hold
+// off, and its stop is what makes the copy cold.
+func (s *DockerSupervisor) Quiesce(string) func() { return func() {} }
 
 // ----- API key bootstrap --------------------------------------------------
 
@@ -499,7 +619,7 @@ func (s *DockerSupervisor) mintAPIKey(ctx context.Context) (string, error) {
 }
 
 // expireAPIKeyPrefix runs `headscale apikeys expire --prefix <p>` inside the
-// container (flag syntax checked against the pinned headscale 0.28.0) and
+// container (flag syntax checked against the pinned headscale 0.29.7) and
 // reports whether Headscale had the key. A key Headscale does not have is
 // already as unusable as it can be, so Headscale's "record not found" is
 // done (known=false); every other failure (docker, the CLI, the daemon)
@@ -558,7 +678,7 @@ func appendUnique(xs []string, x string) []string {
 	return append(xs, x)
 }
 
-// Headscale API key formats (headscale 0.28.0 hscontrol/db/api_key.go):
+// Headscale API key formats (headscale 0.28.0 and 0.29.7 hscontrol/db/api_key.go):
 // current keys are "hskey-api-" + a 12-character URL-safe prefix + "-" +
 // secret; legacy keys are a 7-character prefix + "." + secret.
 const (
@@ -680,10 +800,10 @@ func (s *DockerSupervisor) inspect(ctx context.Context) (containerState, error) 
 func (s *DockerSupervisor) ensureImage(ctx context.Context) error {
 	path := bakedImageIDsPath()
 	if id, ok := readBakedImageID(path, s.cfg.Image); ok {
-		if _, err := s.runner(ctx, s.cfg.DockerBin, "image", "inspect", id); err == nil {
+		if got, err := s.imageIDOf(ctx, id); err == nil {
 			log.Printf("mesh supervisor: running the OS-baked image %s (%s, recorded in %s)",
 				id, s.cfg.Image, path)
-			s.runImage = id
+			s.runImage, s.imageID = id, got
 			return nil
 		}
 		// A record with no image behind it is the normal state on a node whose
@@ -696,8 +816,9 @@ func (s *DockerSupervisor) ensureImage(ctx context.Context) error {
 			path, id, s.cfg.Image)
 	}
 
-	s.runImage = s.cfg.Image
-	if _, err := s.runner(ctx, s.cfg.DockerBin, "image", "inspect", s.cfg.Image); err == nil {
+	s.runImage, s.imageID = "", ""
+	if got, err := s.imageIDOf(ctx, s.cfg.Image); err == nil {
+		s.runImage, s.imageID = s.cfg.Image, got
 		return nil
 	}
 	log.Printf("mesh supervisor: pulling image %s", s.cfg.Image)
@@ -706,13 +827,47 @@ func (s *DockerSupervisor) ensureImage(ctx context.Context) error {
 	if _, err := s.runner(pullCtx, s.cfg.DockerBin, "pull", s.cfg.Image); err != nil {
 		return fmt.Errorf("docker pull %s: %w", s.cfg.Image, err)
 	}
+	got, err := s.imageIDOf(ctx, s.cfg.Image)
+	if err != nil {
+		return fmt.Errorf("docker image inspect %s after its pull: %w", s.cfg.Image, err)
+	}
+	s.runImage, s.imageID = s.cfg.Image, got
 	return nil
 }
 
-// createAndStart issues `docker run` with the standardised flag set. We
-// use --restart=unless-stopped so the Docker daemon (not us) handles
-// crash recovery — simpler than reinventing it.
-func (s *DockerSupervisor) createAndStart(ctx context.Context) error {
+// imageIDOf resolves ref to the content ID of the local image it names.
+func (s *DockerSupervisor) imageIDOf(ctx context.Context, ref string) (string, error) {
+	out, err := s.runner(ctx, s.cfg.DockerBin, "image", "inspect", "--format", "{{.Id}}", ref)
+	if err != nil {
+		return "", err
+	}
+	id := strings.TrimSpace(string(out))
+	if !strings.HasPrefix(id, "sha256:") {
+		return "", fmt.Errorf("docker image inspect %s gave no image ID", ref)
+	}
+	return id, nil
+}
+
+// run issues `docker run` with args and the specification label spec, which
+// goes in front of the image.
+func (s *DockerSupervisor) run(ctx context.Context, args []string, spec string) error {
+	n := len(args) - 2 // the image and "serve"
+	full := append(append(append([]string(nil), args[:n]...), "--label", specLabel+"="+spec), args[n:]...)
+	s.cfg.Log.LogAttrs(ctx, slog.LevelInfo, "creating the private network coordinator's container",
+		slog.String("component", "mesh"), slog.String("event", "mesh.container_create"),
+		slog.String("container", s.cfg.ContainerName), slog.String("image", s.runImage),
+		slog.String("listen", s.cfg.ListenAddr), slog.Bool("tls", s.cfg.MeshCA != nil))
+	if _, err := s.runner(ctx, s.cfg.DockerBin, full...); err != nil {
+		return fmt.Errorf("docker run %s: %w", s.cfg.ContainerName, err)
+	}
+	return nil
+}
+
+// runArgs is the `docker run` argument list, the image and its command last,
+// without the label: what the specification hashes. We use
+// --restart=unless-stopped so the Docker daemon (not us) handles crash
+// recovery — simpler than reinventing it.
+func (s *DockerSupervisor) runArgs() ([]string, error) {
 	confDir := filepath.Join(s.cfg.StateDir, "config")
 	dataDir := filepath.Join(s.cfg.StateDir, "data")
 	args := []string{
@@ -736,16 +891,9 @@ func (s *DockerSupervisor) createAndStart(ctx context.Context) error {
 	// runs before every path that reaches here.
 	img := s.runImage
 	if img == "" {
-		return fmt.Errorf("mesh supervisor: createAndStart before ensureImage settled an image")
+		return nil, fmt.Errorf("mesh supervisor: docker run before ensureImage settled an image")
 	}
-	args = append(args, img, "serve")
-
-	log.Printf("mesh supervisor: creating container %q (image=%s listen=%s tls=%v)",
-		s.cfg.ContainerName, img, s.cfg.ListenAddr, s.cfg.MeshCA != nil)
-	if _, err := s.runner(ctx, s.cfg.DockerBin, args...); err != nil {
-		return fmt.Errorf("docker run %s: %w", s.cfg.ContainerName, err)
-	}
-	return nil
+	return append(args, img, "serve"), nil
 }
 
 // ----- Host state + config ------------------------------------------------
@@ -1041,7 +1189,7 @@ func baseDomainFor(clusterID string) string { return proto.BaseDomain(clusterID)
 
 var configTmpl = template.Must(template.New("headscale-config").Parse(`server_url: {{.ServerURL}}
 listen_addr: {{.ListenAddr}}
-# Empty disables Headscale's metrics and debug listener (headscale 0.28.0
+# Empty disables Headscale's metrics and debug listener (headscale 0.29.7
 # serves nothing on it when the address is empty). Nothing scrapes it.
 metrics_listen_addr: ""
 grpc_listen_addr: 127.0.0.1:50443
@@ -1073,7 +1221,17 @@ derp:
   update_frequency: 24h
 
 disable_check_updates: true
-ephemeral_node_inactivity_timeout: 30m
+
+# 0.29's node block (geekdojo/geekdojo-brain#1037): expiry 0 is no node expiry,
+# the default 0.29.7 sets itself, written so it is not left to one; the
+# ephemeral timeout replaces ephemeral_node_inactivity_timeout, which 0.29.7
+# still reads with a deprecation warning. No oidc block and no
+# randomize_client_port, which 0.29.7 refuses to start on (oidc.expiry and
+# randomize_client_port are fatal there).
+node:
+  expiry: 0
+  ephemeral:
+    inactivity_timeout: 30m
 
 database:
   type: sqlite
@@ -1115,44 +1273,81 @@ unix_socket_permission: "0770"
 
 // ----- Health -------------------------------------------------------------
 
-// waitHealthy polls tcpPing every 500ms until success or HealthTimeout.
+// healthProbeBound bounds each /health probe, as the TCP probe it replaced
+// was bounded: a listener that accepts and never answers cannot hold a
+// bring-up past HealthTimeout.
+const healthProbeBound = 2 * time.Second
+
+// healthPollInterval is how long waitHealthy waits between probes.
+const healthPollInterval = 500 * time.Millisecond
+
+// waitHealthy probes /health every healthPollInterval until it answers pass,
+// or HealthTimeout runs out. Each probe is bounded by healthProbeBound and by
+// the time left, so the wait ends at HealthTimeout.
 func (s *DockerSupervisor) waitHealthy(ctx context.Context) error {
-	deadline := time.Now().Add(s.cfg.HealthTimeout)
+	wctx, cancel := context.WithTimeout(ctx, s.cfg.HealthTimeout)
+	defer cancel()
 	var lastErr error
 	for {
-		if err := s.tcpPing(ctx); err == nil {
+		err := s.probe(wctx)
+		if err == nil {
 			return nil
-		} else {
-			lastErr = err
 		}
-		if time.Now().After(deadline) {
+		lastErr = err
+		select {
+		case <-wctx.Done():
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			return fmt.Errorf("mesh supervisor: %s not healthy after %s (last error: %w)",
 				s.cfg.ContainerName, s.cfg.HealthTimeout, lastErr)
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(500 * time.Millisecond):
+		case <-time.After(healthPollInterval):
 		}
 	}
 }
 
-// tcpPing dials the host listen addr. A successful TCP handshake is
-// sufficient — anything richer (HTTP, Headscale's /api/v1/health) would
-// require an API key, which the supervisor doesn't own.
-func (s *DockerSupervisor) tcpPing(ctx context.Context) error {
-	deadline, ok := ctx.Deadline()
-	timeout := 2 * time.Second
-	if ok {
-		if rem := time.Until(deadline); rem < timeout && rem > 0 {
-			timeout = rem
-		}
+// healthURL is Headscale's /health on the host listener: 127.0.0.1 when
+// ListenAddr is a wildcard, else ListenAddr's own host.
+func (s *DockerSupervisor) healthURL() string {
+	host, port, err := net.SplitHostPort(s.cfg.ListenAddr)
+	if err != nil || host == "" || host == "0.0.0.0" || host == "::" {
+		host = "127.0.0.1"
 	}
-	conn, err := s.dialer("tcp", s.cfg.ListenAddr, timeout)
+	if port == "" {
+		port = portOf(s.cfg.ListenAddr)
+	}
+	scheme := "http"
+	if s.cfg.MeshCA != nil {
+		scheme = "https"
+	}
+	return scheme + "://" + net.JoinHostPort(host, port) + "/health"
+}
+
+// healthOK is one probe of Headscale's /health, bounded by
+// healthProbeBound: nil only on 200 with "status":"pass", which Headscale
+// answers once its database answers a ping. In HTTPS mode the leaf must be
+// signed by MeshCA and valid for the probed host (127.0.0.1 is always on it).
+func (s *DockerSupervisor) healthOK(ctx context.Context) error {
+	pctx, cancel := context.WithTimeout(ctx, healthProbeBound)
+	defer cancel()
+	req, err := http.NewRequestWithContext(pctx, http.MethodGet, s.healthURL(), nil)
 	if err != nil {
 		return err
 	}
-	_ = conn.Close()
+	resp, err := s.healthClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var body struct {
+		Status string `json:"status"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&body); err != nil {
+		return fmt.Errorf("health: HTTP %d with an unreadable body: %w", resp.StatusCode, err)
+	}
+	if resp.StatusCode != http.StatusOK || body.Status != "pass" {
+		return fmt.Errorf("health: HTTP %d, status %q", resp.StatusCode, body.Status)
+	}
 	return nil
 }
 

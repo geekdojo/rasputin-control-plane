@@ -48,6 +48,10 @@ type Config struct {
 	// (geekdojo/geekdojo-brain#1008). Nil means this api runs no identity
 	// service: the copy_identity step skips.
 	IdentityCopy StoreCopier
+	// MeshCopy copies the private network coordinator's data before an OS
+	// update of its host (geekdojo/geekdojo-brain#1037). Nil means this api
+	// does not run the coordinator in Docker: the copy_mesh step skips.
+	MeshCopy StoreCopier
 	// CommitChecks are this api's gates on the commit of its own update, in
 	// the order they are asked (geekdojo/geekdojo-brain#767, #1008): step 8
 	// consults them only when the target is SelfNodeID. Empty means the
@@ -72,19 +76,20 @@ type nodeRoles interface {
 	Get(ctx context.Context, id string) (*proto.Node, error)
 }
 
-// UpdateWorkflow returns the nine-step node.update saga.
+// UpdateWorkflow returns the ten-step node.update saga.
 //
 //  1. validate                    — spec sanity + bundle exists in store
 //  2. precheck                    — RPC agent: which slot would we write?
 //  3. download                    — RPC agent: pull bundle from PublicBaseURL
 //  4. copy_store                  — copy the secret store when the target hosts it
 //  5. copy_identity               — copy the identity data when the target hosts it
-//  6. install                     — RPC agent: rauc install → inactive slot
-//  7. reboot                      — sub-before-RPC for the reboot event
-//  8. wait_online_and_verify_slot — wait for a NEW boot, then verify (a)(b)(c)
-//  9. health_check_and_commit     — diag.health, the commit checks, then mark-good (or mark-bad)
+//  6. copy_mesh                   — copy the private network data when the target hosts it
+//  7. install                     — RPC agent: rauc install → inactive slot
+//  8. reboot                      — sub-before-RPC for the reboot event
+//  9. wait_online_and_verify_slot — wait for a NEW boot, then verify (a)(b)(c)
+//  10. health_check_and_commit    — diag.health, the commit checks, then mark-good (or mark-bad)
 //
-// The store is updated in steps 1, 6, 7, 8 so the UI's Updates view can
+// The store is updated in steps 1, 7, 8, 9 so the UI's Updates view can
 // follow progress without subscribing to NATS.
 func UpdateWorkflow(store *Store, inv *inventory.Store, nc *nats.Conn, cfg Config) jobs.Workflow {
 	return jobs.Workflow{
@@ -102,6 +107,11 @@ func UpdateWorkflow(store *Store, inv *inventory.Store, nc *nats.Conn, cfg Confi
 			// identity upgrade migrates its database forward, so a fallback
 			// needs the data as it was. Same time, same reason, never retried.
 			{Name: "copy_identity", Timeout: 20 * time.Minute, Do: updatePreUpdateCopy(inv, cfg, copyIdentityStep)},
+			// copy_mesh copies the private network coordinator's data the same
+			// way (geekdojo/geekdojo-brain#1037): a newer Headscale migrates
+			// its database forward and an older one refuses it. Same time,
+			// same reason, never retried.
+			{Name: "copy_mesh", Timeout: 20 * time.Minute, Do: updatePreUpdateCopy(inv, cfg, copyMeshStep)},
 			// install is Irreversible: it dd's a bundle into the inactive slot,
 			// and the runner has no compensation to undo that. It has been safe
 			// against a repeat only because RAUC's A/B target makes a
@@ -405,7 +415,7 @@ func IsLoopbackURL(raw string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-// ----- Steps 4 and 5: copy_store and copy_identity -----------------------
+// ----- Steps 4 to 6: copy_store, copy_identity and copy_mesh -------------
 
 // sentenceError is an error whose text is a sentence a person reads as the
 // job's error (ERR-MESSAGE); the string type follows storage's sentenceError.
@@ -422,8 +432,12 @@ const errStoreHostUnknown sentenceError = "The secret store could not be copied 
 // (geekdojo/geekdojo-brain#1008).
 const errIdentityHostUnknown sentenceError = "Sign-in data could not be copied before this OS update, so the update was refused and nothing was installed. This node is a control plane, and only its own api can copy its sign-in data; run the update from that control plane."
 
+// errMeshHostUnknown is errStoreHostUnknown for the private network data
+// (geekdojo/geekdojo-brain#1037).
+const errMeshHostUnknown sentenceError = "Private network data could not be copied before this OS update, so the update was refused and nothing was installed. This node is a control plane, and only its own api can copy its private network data; run the update from that control plane."
+
 // preUpdateCopyStep is what one pre-update copy step holds beside the
-// shared step function: copy_store's and copy_identity's.
+// shared step function: copy_store's, copy_identity's and copy_mesh's.
 type preUpdateCopyStep struct {
 	// step names the step in its log records.
 	step string
@@ -437,12 +451,14 @@ type preUpdateCopyStep struct {
 	otherHost sentenceError
 }
 
-// The two copy steps (geekdojo/geekdojo-brain#800, #1008).
+// The three copy steps (geekdojo/geekdojo-brain#800, #1008, #1037).
 var (
 	copyStoreStep = preUpdateCopyStep{step: "copy_store", copier: func(c Config) StoreCopier { return c.StoreCopy },
 		what: "secret store", noCopier: "no-store", notHost: "not-store-host", otherHost: errStoreHostUnknown}
 	copyIdentityStep = preUpdateCopyStep{step: "copy_identity", copier: func(c Config) StoreCopier { return c.IdentityCopy },
 		what: "sign-in data", noCopier: "no identity service", notHost: "not the identity host", otherHost: errIdentityHostUnknown}
+	copyMeshStep = preUpdateCopyStep{step: "copy_mesh", copier: func(c Config) StoreCopier { return c.MeshCopy },
+		what: "private network data", noCopier: "no self-hosted private network", notHost: "not the private network host", otherHost: errMeshHostUnknown}
 )
 
 // updateCopyStore copies the secret store before install when the target

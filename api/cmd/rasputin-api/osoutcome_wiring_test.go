@@ -176,7 +176,7 @@ func TestOutcomeSources_Paths(t *testing.T) {
 	}
 	want := []string{"/run/rasputin-seal-key/outcome", "/run/rasputin-store-init/outcome", "/run/rasputin-store-provision/outcome",
 		"/run/rasputin-store-rollback/outcome", "/run/rasputin-store-migrate/outcome", "/run/rasputin-identity-db-init/outcome",
-		"/run/rasputin-identity-rollback/outcome"}
+		"/run/rasputin-identity-rollback/outcome", "/run/rasputin-mesh-version/outcome"}
 	if !slices.Equal(paths, want) {
 		t.Errorf("paths = %v, want %v", paths, want)
 	}

@@ -10,7 +10,7 @@ import (
 // TC-758-36: a supervisor built without a Runner runs docker through the one
 // shared runner, not a private copy.
 func TestNewDockerSupervisor_DefaultRunnerIsExecrun(t *testing.T) {
-	s, err := NewDockerSupervisor(DockerSupervisorConfig{StateDir: t.TempDir()})
+	s, err := newSup(DockerSupervisorConfig{StateDir: t.TempDir()})
 	if err != nil {
 		t.Fatalf("NewDockerSupervisor: %v", err)
 	}

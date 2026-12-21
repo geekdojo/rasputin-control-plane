@@ -24,7 +24,7 @@ func benchCA(t *testing.T) *tlsca.CA {
 
 func benchSupervisor(t *testing.T, ca *tlsca.CA, serverURL, listenAddr string, extra []string) *DockerSupervisor {
 	t.Helper()
-	s, err := NewDockerSupervisor(DockerSupervisorConfig{StateDir: t.TempDir(), ServerURL: serverURL, ListenAddr: listenAddr,
+	s, err := newSup(DockerSupervisorConfig{StateDir: t.TempDir(), ServerURL: serverURL, ListenAddr: listenAddr,
 		ExtraLeafDNSNames: extra, MeshCA: ca})
 	if err != nil {
 		t.Fatal(err)
