@@ -9,12 +9,14 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/functest"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/mesh"
 	"github.com/geekdojo/rasputin-control-plane/logkit/logkittest"
 	"github.com/geekdojo/rasputin-control-plane/proto"
 )
@@ -662,8 +664,11 @@ func TestRadius_CaseTable(t *testing.T) {
 	owners := []string{"geekdojo/geekdojo-brain#1042", "geekdojo/geekdojo-brain#1043", "geekdojo/geekdojo-brain#1045", "geekdojo/geekdojo-brain#1046"}
 	for _, c := range ciRCases {
 		seen[c.id]++
-		if c.proves == "" || c.want == nil || c.body == nil {
-			t.Errorf("%s: proves %q, want %v, body nil %v", c.id, c.proves, c.want, c.body == nil)
+		// A pending row carries its reason; a row whose mark its owner
+		// removed carries none, since checkPending never reads it
+		// (geekdojo/geekdojo-brain#1042 removed CI-R2's and CI-R9's).
+		if c.proves == "" || c.pending != (c.want != nil) || c.body == nil {
+			t.Errorf("%s: proves %q, pending %v with want %v, body nil %v", c.id, c.proves, c.pending, c.want, c.body == nil)
 		}
 		if c.pending && !containsString(owners, c.owner) {
 			t.Errorf("%s: owner %q is not one of %v", c.id, c.owner, owners)
@@ -787,5 +792,21 @@ func TestRadius_ProveDelivery(t *testing.T) {
 	}
 	if err := r.ProveDelivery(t.Context()); err != nil || len(f.log()) != before+3 {
 		t.Errorf("a second ProveDelivery = %v and %d more calls, want the cached nil and none", err, len(f.log())-before-3)
+	}
+}
+
+// TC-1042-22: one pin. The rig's FreeRADIUS image is the freeradius entry of
+// mesh-images.json, and pin.go names no FreeRADIUS constant.
+func TestRadius_OnePin(t *testing.T) {
+	ref, ok := mesh.BakedImageRef("freeradius")
+	if !ok || ref == "" || FreeRADIUSImage != ref {
+		t.Errorf("FreeRADIUSImage = %q, mesh.BakedImageRef(freeradius) = %q, %v", FreeRADIUSImage, ref, ok)
+	}
+	src, err := os.ReadFile("pin.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if regexp.MustCompile(`(?m)^\s*FreeRADIUS\w*\s*=`).Match(src) || strings.Contains(string(src), "freeradius-server:") {
+		t.Error("pin.go still pins FreeRADIUS")
 	}
 }

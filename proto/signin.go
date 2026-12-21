@@ -14,8 +14,9 @@ import (
 const (
 	// SignInLabel is the app door's first label: signin.<cid>.internal.
 	SignInLabel = "signin"
-	// RadiusLabel is reserved for the network-access server's name. Nothing
-	// answers it yet; it is reserved so no app or device takes it first.
+	// RadiusLabel is the RADIUS server's first label, radius.<cid>.internal
+	// (RadiusServerName): the name its server leaf carries. It is reserved so
+	// no app or device takes it.
 	RadiusLabel = "radius"
 	// SignInHomePrefix prefixes the cluster id in the home door's name:
 	// sso-<cid>.local.
@@ -39,6 +40,12 @@ func BaseDomain(clusterID string) string {
 // SignInFQDN is the app door's host, signin.<cid>.internal.
 func SignInFQDN(clusterID string) string {
 	return SignInLabel + "." + BaseDomain(clusterID)
+}
+
+// RadiusServerName is the RADIUS server's name, radius.<cid>.internal: the
+// one DNS SAN of its server leaf (geekdojo/geekdojo-brain#1042).
+func RadiusServerName(clusterID string) string {
+	return RadiusLabel + "." + BaseDomain(clusterID)
 }
 
 // SignInHomeFQDN is the home door's host, sso-<cid>.local (D25).

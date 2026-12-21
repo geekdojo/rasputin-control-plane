@@ -8,6 +8,13 @@
         "linux/amd64": "sha256:4f36e125a41713eedc98a7baa5ab6849fd8c4f769281d832997eb2e59d7ace37",
         "linux/arm64": "sha256:8f64e19972c001efa48be48a9d81a2f86c4f239767ee3ffd50de119b01fe96f1"
       }
+    },
+    "freeradius": {
+      "ref": "freeradius/freeradius-server:3.2.10-alpine@sha256:01b03eb6a699683727b0bd8ae34e6b9a7bf5a9716dccd4893535a678e27dfbe2",
+      "platforms": {
+        "linux/amd64": "sha256:a91800b6dfebb704a1f223d7f4dc20fbe0bfea1abd88675d47c2c2152b1210bd",
+        "linux/arm64": "sha256:e1261533fb0c3f128c787ec98b1ecf50a1d56d864300fa4a6a40f66abca58dd2"
+      }
     }
   }
 }

@@ -65,6 +65,11 @@
 //     device holds the home sign-in name, the name is not being published, or
 //     the cluster id cannot carry it. Computed on read from the responder's
 //     facts, so it clears the moment the name is published again.
+//   - security   → radius:not-running (crit), at most one, from the source
+//     SetRadiusAlerts wires (radius.Converger.Alerts,
+//     geekdojo/geekdojo-brain#1042): RADIUS is enabled and its last converge
+//     failed or was refused, or its container is not the one that converge
+//     left running. Computed on read, so it clears once it runs again.
 //
 // Adding a source is a single function on Service that appends to the
 // accumulator; everything else (HTTP handler, UI types, drill-through) is
@@ -166,6 +171,9 @@ type Service struct {
 	// signinNameAlerts, when set, reports the home sign-in name's state
 	// (signinname.Responder.Alerts). Nil means no such alert.
 	signinNameAlerts func(now time.Time) []proto.Alert
+	// radiusAlerts, when set, reports RADIUS enabled but not running
+	// (radius.Converger.Alerts). Nil means no such alert.
+	radiusAlerts func(ctx context.Context, now time.Time) []proto.Alert
 	// lastResortAlerts, when set, reports a control plane nobody can become
 	// root on to make a repair code (LastResort.Alerts,
 	// geekdojo/geekdojo-brain#321). Nil means no such alert.
@@ -305,6 +313,9 @@ func (s *Service) List(ctx context.Context) ([]proto.Alert, error) {
 	}
 	if s.signinNameAlerts != nil {
 		out = append(out, s.signinNameAlerts(now)...)
+	}
+	if s.radiusAlerts != nil {
+		out = append(out, s.radiusAlerts(ctx, now)...)
 	}
 	if s.lastResortAlerts != nil {
 		out = append(out, s.lastResortAlerts(ctx, now)...)

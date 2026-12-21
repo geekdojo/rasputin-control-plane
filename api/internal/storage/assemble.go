@@ -19,6 +19,7 @@ import (
 	"github.com/geekdojo/rasputin-control-plane/api/internal/busauth"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/bustls"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/secretstore/sealrotate"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/tlsca"
 	"github.com/geekdojo/rasputin-control-plane/proto"
 )
 
@@ -485,6 +486,19 @@ func trustFiles(src IdentitySources) []trustFile {
 				arc:  appSecretSeedArchivePath,
 				note: appSecretSeedNote,
 			},
+			// The network-access CA (geekdojo/geekdojo-brain#1042): present
+			// only once RADIUS was enabled, skipped like any absent
+			// optional member otherwise.
+			trustFile{
+				abs:  filepath.Join(src.TrustDir, tlsca.NetworkAccessKeyFile),
+				arc:  networkCAKeyArchivePath,
+				note: networkCAKeyNote,
+			},
+			trustFile{
+				abs:  filepath.Join(src.TrustDir, tlsca.NetworkAccessCertFile),
+				arc:  networkCACertArchivePath,
+				note: networkCACertNote,
+			},
 		)
 	}
 	if strings.TrimSpace(src.BusDir) != "" {
@@ -522,6 +536,16 @@ func trustFiles(src IdentitySources) []trustFile {
 // seed.go says why): a version that could be separated from its seed is a way to
 // restore half a key.
 const appSecretSeedArchivePath = "trust/" + appsecret.SeedFileName
+
+// networkCAKeyArchivePath and networkCACertArchivePath are where the
+// network-access CA sits in an identity archive. Every device certificate a
+// Wi-Fi client holds chains to it, so a restore without it orphans them.
+const (
+	networkCAKeyArchivePath  = "trust/" + tlsca.NetworkAccessKeyFile
+	networkCACertArchivePath = "trust/" + tlsca.NetworkAccessCertFile
+	networkCAKeyNote         = "the network-access CA's PRIVATE key — every device certificate RADIUS accepts chains to it"
+	networkCACertNote        = "the network-access CA certificate"
+)
 
 const appSecretSeedNote = "the per-installation app-secret seed — every generated app credential on the cluster is derived from it, the apps' own data volumes still hold the values, and nothing can re-derive them without this file"
 

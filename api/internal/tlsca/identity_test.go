@@ -21,7 +21,7 @@ import (
 )
 
 // The identity CA (geekdojo/geekdojo-brain#977): its config through Ensure,
-// the PKCS-8 key form, chaining across three instances, and serialised
+// the PKCS-8 key form, chaining across four instances, and serialised
 // sweeps.
 
 func newIdentityCAForTest(t *testing.T) *CA {
@@ -187,10 +187,11 @@ func TestLeafUsable_PKCS8(t *testing.T) {
 	})
 }
 
-// TC-977-04: x509.Verify against single-CA pools across the three
-// instances. Only the two positive rows verify.
-func TestThreeCAsNeverChain(t *testing.T) {
+// TC-977-04, extended by TC-1042-15: x509.Verify against single-CA pools
+// across the four instances. Only the positive rows verify.
+func TestFourCAsNeverChain(t *testing.T) {
 	cp, store, id := newCAForTest(t), newStoreCAForTest(t), newIdentityCAForTest(t)
+	netCA := mustEnsure(t, NetworkAccessConfig(), t.TempDir(), testDeps())
 	pool := func(ca *CA) *x509.CertPool {
 		p := x509.NewCertPool()
 		p.AddCert(ca.Cert)
@@ -210,6 +211,7 @@ func TestThreeCAsNeverChain(t *testing.T) {
 	cpServer := mint(cp, serverSpec("api.local"))
 	storeClient := mint(store, clientSpec("rasputin-api"))
 	storeServer := mint(store, serverSpec("store.local"))
+	netClient := mint(netCA, clientSpec("device-1"))
 	verify := func(leaf *x509.Certificate, roots *CA, usage x509.ExtKeyUsage) error {
 		_, err := leaf.Verify(x509.VerifyOptions{Roots: pool(roots), KeyUsages: []x509.ExtKeyUsage{usage}})
 		return err
@@ -226,6 +228,34 @@ func TestThreeCAsNeverChain(t *testing.T) {
 		{"store client, store pool, ClientAuth (pre-existing row)", verify(storeClient, store, client), true},
 		{"store client, controlplane pool (pre-existing row)", verify(storeClient, cp, client), false},
 		{"controlplane server, store pool (pre-existing row)", verify(cpServer, store, server), false},
+		{"network-access client, network-access pool, ClientAuth", verify(netClient, netCA, client), true},
+		{"network-access client, network-access pool, ServerAuth", verify(netClient, netCA, server), false},
+	}
+	// The network-access CA's leaf in every other pool, and every other
+	// instance's leaves in the network-access pool, never verify.
+	for _, other := range []struct {
+		name string
+		ca   *CA
+	}{{"controlplane", cp}, {"store", store}, {"identity", id}} {
+		for _, u := range []x509.ExtKeyUsage{client, server} {
+			rows = append(rows, struct {
+				name  string
+				err   error
+				valid bool
+			}{"network-access client, " + other.name + " pool", verify(netClient, other.ca, u), false})
+		}
+	}
+	for _, leaf := range []struct {
+		name string
+		c    *x509.Certificate
+	}{{"controlplane server", cpServer}, {"store client", storeClient}, {"store server", storeServer}, {"identity client", idClient}, {"identity server", idServer}} {
+		for _, u := range []x509.ExtKeyUsage{client, server} {
+			rows = append(rows, struct {
+				name  string
+				err   error
+				valid bool
+			}{leaf.name + ", network-access pool", verify(leaf.c, netCA, u), false})
+		}
 	}
 	for _, leaf := range []struct {
 		name string

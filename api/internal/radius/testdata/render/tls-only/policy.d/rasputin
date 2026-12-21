@@ -1,0 +1,7 @@
+# Sends no reply at all: neither Accept nor Reject.
+do_not_respond {
+	update control {
+		&Response-Packet-Type := Do-Not-Respond
+	}
+	handled
+}

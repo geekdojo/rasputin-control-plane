@@ -1,0 +1,10 @@
+# The TTLS inner server, rendered only while password Wi-Fi is on. It ends
+# in do_not_respond until Identity 9.2.
+server inner-tunnel {
+	authorize {
+		do_not_respond
+	}
+
+	authenticate {
+	}
+}

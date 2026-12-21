@@ -44,6 +44,12 @@ const (
 	IdentityCertFile = "identity-ca.pem"
 	// IdentityKeyFile is the identity CA's private key. 0600.
 	IdentityKeyFile = "identity-ca.key"
+	// NetworkAccessCertFile is the network-access CA's public cert
+	// (geekdojo/geekdojo-brain#1042): the RADIUS server's EAP-TLS trust
+	// anchor for device certificates. Backup archives carry it with its key.
+	NetworkAccessCertFile = "network-ca.pem"
+	// NetworkAccessKeyFile is its private key. 0600.
+	NetworkAccessKeyFile = "network-ca.key"
 
 	// controlplaneCALifetime is intentionally long: the operator installs the
 	// CA on their devices exactly once and should not have to re-trust it for
@@ -57,6 +63,11 @@ const (
 	// listeners and its database's) re-read the CA file at each start, so
 	// there is no device to re-trust either.
 	identityCALifetime = 10 * 365 * 24 * time.Hour
+	// networkAccessCALifetime matches them. Its verifier is the RADIUS
+	// server, which re-reads the CA file at each container start, and the
+	// devices it signs for hold leaves that renew under it; there is no
+	// device to re-trust it on.
+	networkAccessCALifetime = 10 * 365 * 24 * time.Hour
 )
 
 // Config is one CA instance. Every instance goes through the same code; the
@@ -131,6 +142,22 @@ func IdentityConfig() Config {
 		SubjectFormat: "Rasputin Identity CA (%s)",
 		Lifetime:      identityCALifetime,
 		Usages:        []Usage{UsageClient, UsageServer},
+	}
+}
+
+// NetworkAccessConfig is the CA the RADIUS server trusts, alone, for EAP-TLS
+// device certificates (geekdojo/geekdojo-brain#1042). It issues client leaves
+// only: it can never sign a server, so no leaf it issues verifies as any
+// service. It is created the first time an administrator enables RADIUS
+// (radius.enable), never at api start.
+func NetworkAccessConfig() Config {
+	return Config{
+		Name:          "network-access",
+		CertFile:      NetworkAccessCertFile,
+		KeyFile:       NetworkAccessKeyFile,
+		SubjectFormat: "Rasputin Network Access CA (%s)",
+		Lifetime:      networkAccessCALifetime,
+		Usages:        []Usage{UsageClient},
 	}
 }
 
@@ -237,6 +264,43 @@ func Ensure(cfg Config, dir, installName string, d Deps) (*CA, error) {
 	d.Log.Info(msg, "ca", cfg.Name, "subject", ca.Cert.Subject.CommonName,
 		"not_after", ca.Cert.NotAfter.UTC().Format(time.RFC3339), "sha256", hex.EncodeToString(sum[:]),
 		"constrained", !ca.Constraints().IsZero())
+	return ca, nil
+}
+
+// ErrCAAbsent is Load's answer when neither of the instance's files exists.
+var ErrCAAbsent = errors.New("tlsca: the CA does not exist")
+
+// Load reads the cfg instance from dir and never creates it: a caller that
+// only uses an existing CA (the RADIUS converge, which runs on every LAN
+// change) must not mint one by accident. Neither file present is
+// ErrCAAbsent; one without the other is refused, as Ensure refuses it. It
+// writes nothing, and does not touch dir's mode.
+func Load(cfg Config, dir string, d Deps) (*CA, error) {
+	if err := cfg.validate(); err != nil {
+		return nil, err
+	}
+	if err := d.validate(cfg.Name); err != nil {
+		return nil, err
+	}
+	if dir == "" {
+		return nil, fmt.Errorf("tlsca %s: trust dir required", cfg.Name)
+	}
+	certPath := filepath.Join(dir, cfg.CertFile)
+	keyPath := filepath.Join(dir, cfg.KeyFile)
+	certExists := fileExists(certPath)
+	keyExists := fileExists(keyPath)
+	switch {
+	case !certExists && !keyExists:
+		return nil, fmt.Errorf("tlsca %s: %w in %s", cfg.Name, ErrCAAbsent, dir)
+	case certExists != keyExists:
+		return nil, fmt.Errorf("tlsca %s: partial CA state in %s — found %s=%v %s=%v; refusing to use half a CA",
+			cfg.Name, dir, cfg.CertFile, certExists, cfg.KeyFile, keyExists)
+	}
+	ca, err := load(cfg, certPath, keyPath)
+	if err != nil {
+		return nil, err
+	}
+	ca.deps = d
 	return ca, nil
 }
 

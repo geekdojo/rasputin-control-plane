@@ -37,10 +37,19 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/geekdojo/rasputin-control-plane/api/internal/mesh"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/proctest"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/tlsca"
 	"github.com/geekdojo/rasputin-control-plane/proto"
 )
+
+// FreeRADIUSImage is the RADIUS server image: the freeradius entry of the
+// embedded mesh-images.json, the same pin the product's converger runs and
+// the OS build bakes (geekdojo/geekdojo-brain#1042), digest-addressed so
+// docker verifies what it pulls. radclient ships in it, at /opt/bin/radclient,
+// so the digest pins that tool too. "" when the build carries no entry;
+// Package.Radius then fails naming it.
+var FreeRADIUSImage, _ = mesh.BakedImageRef("freeradius")
 
 const (
 	// radiusLabelKey labels the rig's network and every container it runs,
@@ -168,8 +177,10 @@ type RadiusRig struct {
 	radsecErr   error
 	deliverOnce sync.Once
 	deliverErr  error
-	closeOnce   sync.Once
-	closeErr    error
+	// rendered is the product's own converged server (radius_rendered.go).
+	rendered  renderedState
+	closeOnce sync.Once
+	closeErr  error
 }
 
 // radsecFiles are eapol_test's -j, -J and -k for RadSec.
@@ -599,7 +610,8 @@ func (r *RadiusRig) Close(ctx context.Context) error {
 }
 
 func (r *RadiusRig) teardown(ctx context.Context) error {
-	var errs []error
+	// The rendered server first: its files are under r.root.
+	errs := r.closeRendered(ctx)
 	containers, err := r.labelled(ctx, "ps", "-aq", "--no-trunc")
 	if err != nil {
 		errs = append(errs, fmt.Errorf("identitytest: list the RADIUS rig's containers: %w", err))

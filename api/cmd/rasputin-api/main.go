@@ -55,6 +55,7 @@ import (
 	"github.com/geekdojo/rasputin-control-plane/api/internal/nameserver"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/nodetrust"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/obs"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/radius"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/releases"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/scheduler"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/sdnotify"
@@ -2295,6 +2296,16 @@ func main() {
 	// OFF BUS vs OFFLINE (#401): the same join /api/nodes reads.
 	alertsSvc.SetMeshMembership(meshSvc.Membership)
 	alertsSvc.SetAppDoorReachAlerts(meshSvc.AppDoorReachAlerts)
+	// The RADIUS server (geekdojo/geekdojo-brain#1042): off by default; its
+	// workflows, server leaf, alert and LAN-change converge.
+	if err := wireRadius(ctx, radiusWiringDefaults(radiusWiring{
+		dbPath: dbPath, dataDir: dataDir, trustDir: trustDir, clusterID: strings.TrimSpace(os.Getenv("RASPUTIN_CLUSTER_ID")),
+		runner: runner, lan: lanWatch, cpCA: cpCA, sweeper: leafSweeper, alerts: alertsSvc,
+		caDeps: tlsca.Deps{Now: time.Now, Rand: cryptorand.Reader, LeafClock: clockGate.ok, Log: logger},
+		run:    execrun.CombinedOutput, stream: radius.ExecStream, rand: cryptorand.Reader, log: logger,
+	})); err != nil {
+		log.Fatalf("rasputin-api: %v", err)
+	}
 	srv.SetAlertsService(alertsSvc)
 	// Break-glass (#321): the repair-code socket, the repair session's
 	// routes, an administrator's normal sign-in ending it, and the warning
@@ -2551,7 +2562,7 @@ func main() {
 	// the one renewal driver or it is not, and there is no third state — so say
 	// which, here, while the answer is still cheap. See requiredLeafConsumers.
 	if err := verifyLeafConsumers(append(append(leafSweeper.RegisteredNames(), storeW.registeredNames()...), identitySweeper.RegisteredNames()...),
-		append(requiredLeafConsumers(httpsAddr != "", selfHostedMesh, storeW.mode == storeModeOpenBao, doorsOn), identityLeafNames(identityCA != nil)...)); err != nil {
+		append(append(requiredLeafConsumers(httpsAddr != "", selfHostedMesh, storeW.mode == storeModeOpenBao, doorsOn), identityLeafNames(identityCA != nil)...), radius.LeafConsumerName)); err != nil {
 		log.Fatalf("rasputin-api: %v", err)
 	}
 

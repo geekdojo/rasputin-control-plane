@@ -616,6 +616,10 @@ func identityRestorePath(p string) (note string, ok bool) {
 		return storeCAKeyNote, true
 	case p == storeCACertArchivePath:
 		return storeCACertNote, true
+	case p == networkCAKeyArchivePath:
+		return networkCAKeyNote, true
+	case p == networkCACertArchivePath:
+		return networkCACertNote, true
 	case p == identityDataArchivePrefix, p == identityDataArchivePrefix+"/":
 		// The data directory's own entry: created 0700 in staging, never
 		// listed as restored (geekdojo/geekdojo-brain#1006).

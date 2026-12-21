@@ -49,12 +49,9 @@ package identitytest
 //     those bytes. scripts/fetch-denylist.sh downloads them, cuts the list
 //     to the realm's minimum length, and the release ships the cut and both
 //     MIT notices.
-//   - FreeRADIUSImage, the RADIUS server the network sign-in cases run
-//     against (geekdojo/geekdojo-brain#1041), is addressed by digest, so
-//     docker verifies the content it pulls; the digest is Docker Hub's index
-//     for tag 3.2.10-alpine (built 2026-10-26 on alpine-minirootfs 3.24.3;
-//     amd64 sha256:a91800b6…, arm64 sha256:e1261533…). radclient ships in
-//     it, at /opt/bin/radclient, so the digest pins that tool too.
+//   - The FreeRADIUS image is not pinned here: FreeRADIUSImage (radius.go)
+//     is the freeradius entry of api/internal/mesh/mesh-images.json, the
+//     one pin the product runs and the OS bakes (geekdojo/geekdojo-brain#1042).
 //   - WPASupplicantSHA256 is the sha256 of w1.fi's wpa_supplicant-2.12.2.tar.gz
 //     (published 2026-12-07, the newest release on w1.fi/releases), copied
 //     only after its .asc gave "Good signature" under Jouni Malinen's DSA key
@@ -85,8 +82,6 @@ const (
 	DenylistLicenceSHA256       = "3dbdc93d5f8829de0941744841730a09c106d0732e5ae0e98ca1d77be7ded66c"
 	DenylistOriginRelease       = "ignis-sec/Pwdb-Public:9b53917431ed5cd57cd6cbec8c3a19cf9a5cd8dd"
 	DenylistOriginLicenceSHA256 = "4088d581cba171b1aa6f880ad3fb5327e2d6de415621cf8b80685ac506c0cae1"
-
-	FreeRADIUSImage = "freeradius/freeradius-server:3.2.10-alpine@sha256:01b03eb6a699683727b0bd8ae34e6b9a7bf5a9716dccd4893535a678e27dfbe2"
 
 	WPASupplicantRelease = "w1.fi/wpa_supplicant:2.12.2"
 	WPASupplicantSHA256  = "69355cba5418b1beefbb0ab1dee8516ad863b19abab942b22535b6cd113012c5"

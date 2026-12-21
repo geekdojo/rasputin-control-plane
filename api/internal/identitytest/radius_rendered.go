@@ -1,0 +1,411 @@
+package identitytest
+
+// The rendered RADIUS server (geekdojo/geekdojo-brain#1042): the product's
+// own radius.Converger, on real docker, rendering its own configuration for
+// the pinned image and publishing it on the runner's LAN IPv4. CI-R2 and
+// CI-R9 run against it; every other CI-R case runs against the stock server
+// in radius.go.
+//
+// One device is registered: the runner's own LAN IPv4, with nasSecret. A
+// probe from `docker run --network host` reaches the published port from
+// that address, so the server knows it; a probe from a container on the
+// server's bridge comes from an address no device holds, so the server
+// drops it as an unknown client.
+//
+// The container and bridge carry the product's names (radius.ContainerName,
+// radius.NetworkName), not the rig's label: the converger names them. One
+// mutex serialises every user, because CI-R9 recreates and disables the
+// server that CI-R2 probes. Teardown disables it, removes the bridge, and
+// proves both are gone.
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+
+	"github.com/geekdojo/rasputin-control-plane/api/internal/lanaddr"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/radius"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/tlsca"
+	"github.com/geekdojo/rasputin-control-plane/secret"
+)
+
+// renderedSiblingIP is the unregistered sibling's fixed address on the
+// server's bridge (10.255.18.0/29; the server is .2).
+const renderedSiblingIP = "10.255.18.5"
+
+// renderedStatusPort is the server's statistics listener, on its own
+// loopback.
+const renderedStatusPort = 18121
+
+// renderedState is the rig's rendered server, made on first use.
+type renderedState struct {
+	mu      sync.Mutex
+	started bool
+	srv     *RenderedServer
+	err     error
+}
+
+// RenderedServer is the product's converger and the facts a case reads.
+type RenderedServer struct {
+	rig    *RadiusRig
+	store  *radius.Store
+	conv   *radius.Converger
+	root   string
+	runDir string
+	// HostIP is the runner's LAN IPv4: the address the ports are published
+	// on, and the one registered device.
+	HostIP net.IP
+}
+
+// renderedDevice is the one registered device: the runner's own address,
+// with a synthetic shared secret.
+type renderedDevice struct {
+	addr   netip.Addr
+	secret string
+}
+
+func (d renderedDevice) Devices(context.Context) (int64, []radius.Client, bool, error) {
+	return 1, []radius.Client{{Addr: d.addr, Secret: secret.New([]byte(d.secret))}}, false, nil
+}
+
+// Rendered returns the rendered server, enabled and converged, with the
+// rig's rendered-server lock held; the caller runs release when done. The
+// server is made once, registering the runner's address with deviceSecret
+// (synthetic test data); a later call converges it again, so a case that
+// disabled it hands the next one a running server.
+func (r *RadiusRig) Rendered(ctx context.Context, deviceSecret string) (*RenderedServer, func(), error) {
+	st := &r.rendered
+	st.mu.Lock()
+	if !st.started {
+		st.started = true
+		st.srv, st.err = r.newRendered(ctx, deviceSecret)
+	}
+	if st.err != nil {
+		st.mu.Unlock()
+		return nil, func() {}, st.err
+	}
+	s := st.srv
+	if err := s.store.SetEnabled(ctx, true); err != nil {
+		st.mu.Unlock()
+		return nil, func() {}, err
+	}
+	if err := s.conv.Converge(ctx); err != nil {
+		st.mu.Unlock()
+		return nil, func() {}, fmt.Errorf("identitytest: converge the rendered RADIUS server: %w", err)
+	}
+	return s, st.mu.Unlock, nil
+}
+
+func (r *RadiusRig) newRendered(ctx context.Context, deviceSecret string) (*RenderedServer, error) {
+	addrs, err := lanaddr.SystemSource().List()
+	if err != nil {
+		return nil, fmt.Errorf("identitytest: the runner's addresses: %w", err)
+	}
+	snap := lanaddr.Select(addrs)
+	host := snap.PrimaryIP()
+	if host == nil {
+		return nil, errors.New("identitytest: the runner has no usable LAN IPv4 for the rendered RADIUS server")
+	}
+	hostAddr, _ := netip.AddrFromSlice(host.To4())
+	root := filepath.Join(r.root, "rendered")
+	deps := tlsca.Deps{Now: r.cfg.Now, Rand: r.cfg.Rand, Log: r.cfg.Logger}
+	cp, err := tlsca.Ensure(tlsca.ControlplaneConfig(), filepath.Join(root, "cp"), "identitytest", deps)
+	if err != nil {
+		return nil, fmt.Errorf("identitytest: the rendered server's controlplane CA: %w", err)
+	}
+	trust := filepath.Join(root, "trust")
+	if _, err := tlsca.Ensure(tlsca.NetworkAccessConfig(), trust, "identitytest", deps); err != nil {
+		return nil, fmt.Errorf("identitytest: the rendered server's network-access CA: %w", err)
+	}
+	store, err := radius.OpenStore(ctx, filepath.Join(root, "rasputin.db"))
+	if err != nil {
+		return nil, err
+	}
+	s := &RenderedServer{rig: r, store: store, root: root, runDir: filepath.Join(root, "run"), HostIP: host}
+	conv, err := radius.NewConverger(radius.ConvergerDeps{
+		Store:  store,
+		Docker: radius.Docker{Bin: r.cfg.DockerBin, Run: radius.CmdRunner(r.cfg.Run), Stream: radius.ExecStream},
+		ResolveImage: func(ctx context.Context) (string, string, error) {
+			out, err := r.cfg.Run(ctx, r.cfg.DockerBin, "image", "inspect", "--format", "{{.Id}}", FreeRADIUSImage)
+			if err != nil {
+				return "", "", fmt.Errorf("docker image inspect %s: %w", FreeRADIUSImage, err)
+			}
+			return FreeRADIUSImage, strings.TrimSpace(string(out)), nil
+		},
+		NetworkCA:      func() (*tlsca.CA, error) { return tlsca.Load(tlsca.NetworkAccessConfig(), trust, deps) },
+		ControlplaneCA: cp, LeafDir: filepath.Join(root, "tls", "radius"),
+		LAN:     func() lanaddr.Snapshot { return snap },
+		Devices: renderedDevice{addr: hostAddr, secret: deviceSecret},
+		RunDir:  s.runDir, ClusterID: "identitytest",
+		Owner: radius.Owner{UID: os.Getuid(), GID: os.Getgid()}, Chown: os.Chown,
+		Rand: r.cfg.Rand, Log: r.cfg.Logger,
+	})
+	if err != nil {
+		_ = store.Close()
+		return nil, err
+	}
+	s.conv = conv
+	return s, nil
+}
+
+// Converge runs the product's converge once.
+func (s *RenderedServer) Converge(ctx context.Context) error { return s.conv.Converge(ctx) }
+
+// Disable runs the product's disable.
+func (s *RenderedServer) Disable(ctx context.Context) error { return s.conv.Disable(ctx) }
+
+// SetPasswordWiFi sets the flag and converges, as radius.set_password_wifi
+// and its converge child do.
+func (s *RenderedServer) SetPasswordWiFi(ctx context.Context, on bool) error {
+	if err := s.store.SetPasswordWiFi(ctx, on); err != nil {
+		return err
+	}
+	return s.conv.Converge(ctx)
+}
+
+// Generation is the directory the running container mounts.
+func (s *RenderedServer) Generation(ctx context.Context) (string, error) {
+	st, err := s.store.Get(ctx)
+	if err != nil {
+		return "", err
+	}
+	if len(st.Hash) < 16 {
+		return "", errors.New("identitytest: the rendered server has no converged generation")
+	}
+	return filepath.Join(s.runDir, st.Hash[:16]), nil
+}
+
+// RemoveGeneration deletes the mounted generation from the host, as a
+// reboot clears tmpfs. Its directories are 0500, so they get the owner's
+// write bit back first.
+func (s *RenderedServer) RemoveGeneration(ctx context.Context) error {
+	gen, err := s.Generation(ctx)
+	if err != nil {
+		return err
+	}
+	if err := filepath.WalkDir(gen, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && d.IsDir() {
+			err = os.Chmod(p, 0o700)
+		}
+		return err
+	}); err != nil {
+		return fmt.Errorf("identitytest: open the generation for removal: %w", err)
+	}
+	return os.RemoveAll(gen)
+}
+
+// ContainerState is the server container's id, label, state and error, as
+// docker inspect reports them. A missing container is Exists false.
+type ContainerState struct {
+	Exists, Running bool
+	ID, Label       string
+	Error           string
+}
+
+// State inspects the server container.
+func (s *RenderedServer) State(ctx context.Context) (ContainerState, error) {
+	out, err := s.rig.cfg.Run(ctx, s.rig.cfg.DockerBin, "inspect", "--type", "container", "--format",
+		`{{json .Id}} {{json .State.Running}} {{json (index .Config.Labels "`+radius.GenerationLabel+`")}} {{json .State.Error}}`, radius.ContainerName)
+	if err != nil {
+		if strings.Contains(strings.ToLower(string(out)+err.Error()), "no such") {
+			return ContainerState{}, nil
+		}
+		return ContainerState{}, fmt.Errorf("identitytest: inspect %s: %w: %s", radius.ContainerName, err, strings.TrimSpace(string(out)))
+	}
+	dec := json.NewDecoder(bytes.NewReader(out))
+	st := ContainerState{Exists: true}
+	for _, v := range []any{&st.ID, &st.Running, &st.Label, &st.Error} {
+		if err := dec.Decode(v); err != nil {
+			return ContainerState{}, fmt.Errorf("identitytest: inspect %s: %q: %w", radius.ContainerName, strings.TrimSpace(string(out)), err)
+		}
+	}
+	return st, nil
+}
+
+// Inspect is the server container's docker inspect JSON object.
+func (s *RenderedServer) Inspect(ctx context.Context) (map[string]any, error) {
+	out, err := s.rig.cfg.Run(ctx, s.rig.cfg.DockerBin, "inspect", "--type", "container", radius.ContainerName)
+	if err != nil {
+		return nil, fmt.Errorf("identitytest: inspect %s: %w", radius.ContainerName, err)
+	}
+	var list []map[string]any
+	if err := json.Unmarshal(out, &list); err != nil || len(list) != 1 {
+		return nil, fmt.Errorf("identitytest: inspect %s: %d objects (%v)", radius.ContainerName, len(list), err)
+	}
+	return list[0], nil
+}
+
+// Restart is docker restart of the server container; its error is docker's.
+func (s *RenderedServer) Restart(ctx context.Context) ([]byte, error) {
+	return s.rig.cfg.Run(ctx, s.rig.cfg.DockerBin, "restart", radius.ContainerName)
+}
+
+// Logs is the server container's log.
+func (s *RenderedServer) Logs(ctx context.Context) ([]byte, error) {
+	return s.rig.cfg.Run(ctx, s.rig.cfg.DockerBin, "logs", radius.ContainerName)
+}
+
+// RadclientHost sends req from the runner's own network namespace
+// (`docker run --network host`) to the published 1812 on HostIP: the
+// registered device. extra are radclient flags added before the server
+// (-x -x to print the sent packet's bytes). It returns the answer and
+// radclient's output.
+func (s *RenderedServer) RadclientHost(ctx context.Context, req RadiusRequest, extra ...string) (RadiusReply, string, error) {
+	return s.radclient(ctx, []string{"--network", "host"}, s.HostIP.String(), req, extra)
+}
+
+// RadclientSibling sends req from a container on the server's bridge at
+// renderedSiblingIP, an address no device holds, straight to the server.
+func (s *RenderedServer) RadclientSibling(ctx context.Context, req RadiusRequest) (RadiusReply, string, error) {
+	return s.radclient(ctx, []string{"--network", radius.NetworkName, "--ip", renderedSiblingIP}, "10.255.18.2", req, nil)
+}
+
+func (s *RenderedServer) radclient(ctx context.Context, net []string, host string, req RadiusRequest, extra []string) (RadiusReply, string, error) {
+	ctx, cancel := context.WithTimeout(ctx, radiusCallBound)
+	defer cancel()
+	args := append(append([]string{"run", "--rm", "--label", s.rig.label}, net...), FreeRADIUSImage)
+	args = append(args, radclientArgsWith(host, req, extra)...)
+	out, err := s.rig.cfg.Run(ctx, s.rig.cfg.DockerBin, args...)
+	reply, cerr := classifyRadclient(out, err)
+	return reply, string(out), cerr
+}
+
+// radclientArgsWith is radclientArgs with extra radclient flags.
+func radclientArgsWith(host string, req RadiusRequest, extra []string) []string {
+	if len(extra) == 0 {
+		return radclientArgs(host, req)
+	}
+	port := req.Port
+	if port == 0 {
+		port = 1812
+	}
+	script := `server="$1" code="$2" secret="$3"; shift 3; printf '%s\n' "$@" | ` +
+		radclientPath + " " + strings.Join(append(append([]string{}, radclientFlags...), extra...), " ") + ` "$server" "$code" "$secret"`
+	return append([]string{"sh", "-c", script, "sh", net.JoinHostPort(host, strconv.Itoa(port)), req.Code, req.Secret}, req.Attrs...)
+}
+
+// statsLine is one "FreeRADIUS-Total-… = N" line of a statistics reply.
+var statsLine = regexp.MustCompile(`(FreeRADIUS-Total-[A-Za-z-]+) = (\d+)`)
+
+// Stats asks the statistics listener, from inside the container, for the
+// authentication counters (FreeRADIUS-Statistics-Type = 1), with the
+// generation's own status secret.
+func (s *RenderedServer) Stats(ctx context.Context) (map[string]int, error) {
+	gen, err := s.Generation(ctx)
+	if err != nil {
+		return nil, err
+	}
+	line, err := os.ReadFile(filepath.Join(gen, radius.StatusSecretFile))
+	if err != nil {
+		return nil, fmt.Errorf("identitytest: the status secret: %w", err)
+	}
+	sec := strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(string(line)), `secret = "`), `"`)
+	ctx, cancel := context.WithTimeout(ctx, radiusCallBound)
+	defer cancel()
+	out, err := s.rig.docker.exec(ctx, radius.ContainerName, radclientArgs("127.0.0.1", RadiusRequest{
+		Code: "status", Port: renderedStatusPort, Secret: sec, Attrs: []string{"FreeRADIUS-Statistics-Type = 1"},
+	})...)
+	if _, cerr := classifyRadclient(out, err); cerr != nil {
+		return nil, fmt.Errorf("identitytest: the statistics request: %w", cerr)
+	}
+	stats := map[string]int{}
+	for _, m := range statsLine.FindAllStringSubmatch(string(out), -1) {
+		n, _ := strconv.Atoi(m[2])
+		stats[m[1]] = n
+	}
+	if len(stats) == 0 {
+		return nil, fmt.Errorf("identitytest: the statistics reply holds no counter: %s", strings.TrimSpace(string(out)))
+	}
+	return stats, nil
+}
+
+// hexAttr is an attribute's type and length at the start of a line of
+// radclient's packet dump (rad_print_hex: "\t\t%02x  %02x  ").
+var hexAttr = regexp.MustCompile(`^(?:  Data:)?\t\t([0-9a-f]{2})  ([0-9a-f]{2})  `)
+
+// SentAttributeTypes are the attribute types in every packet dump in a
+// radclient -x -x -x output, in order.
+func SentAttributeTypes(out string) []int {
+	var types []int
+	sc := bufio.NewScanner(strings.NewReader(out))
+	for sc.Scan() {
+		if m := hexAttr.FindStringSubmatch(sc.Text()); m != nil {
+			n, _ := strconv.ParseUint(m[1], 16, 8)
+			types = append(types, int(n))
+		}
+	}
+	return types
+}
+
+// CgroupPeaks are the container's memory.peak (bytes) and pids.peak, read
+// from its own cgroup.
+func (s *RenderedServer) CgroupPeaks(ctx context.Context) (memory, pids int64, err error) {
+	out, err := s.rig.docker.exec(ctx, radius.ContainerName, "cat", "/sys/fs/cgroup/memory.peak", "/sys/fs/cgroup/pids.peak")
+	if err != nil {
+		return 0, 0, fmt.Errorf("identitytest: read the cgroup peaks: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+	f := strings.Fields(string(out))
+	if len(f) != 2 {
+		return 0, 0, fmt.Errorf("identitytest: the cgroup peaks: %q", strings.TrimSpace(string(out)))
+	}
+	if memory, err = strconv.ParseInt(f[0], 10, 64); err != nil {
+		return 0, 0, err
+	}
+	if pids, err = strconv.ParseInt(f[1], 10, 64); err != nil {
+		return 0, 0, err
+	}
+	return memory, pids, nil
+}
+
+// UDPListeners is `ss -Hlun` on the runner.
+func (s *RenderedServer) UDPListeners(ctx context.Context) (string, error) {
+	out, err := s.rig.cfg.Run(ctx, "ss", "-Hlun")
+	if err != nil {
+		return "", fmt.Errorf("identitytest: ss -Hlun: %w", err)
+	}
+	return string(out), nil
+}
+
+// closeRendered disables the rendered server, removes its bridge and its
+// files, and proves the container and the bridge are gone.
+func (r *RadiusRig) closeRendered(ctx context.Context) []error {
+	st := &r.rendered
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.srv == nil {
+		return nil
+	}
+	s := st.srv
+	var errs []error
+	if err := s.conv.Disable(ctx); err != nil {
+		errs = append(errs, fmt.Errorf("identitytest: disable the rendered RADIUS server: %w", err))
+	}
+	if out, err := r.cfg.Run(ctx, r.cfg.DockerBin, "network", "rm", radius.NetworkName); err != nil &&
+		!strings.Contains(strings.ToLower(string(out)+err.Error()), "not found") {
+		errs = append(errs, fmt.Errorf("identitytest: remove network %s: %w: %s", radius.NetworkName, err, strings.TrimSpace(string(out))))
+	}
+	if err := s.store.Close(); err != nil {
+		errs = append(errs, err)
+	}
+	if c, err := s.State(ctx); err != nil || c.Exists {
+		errs = append(errs, fmt.Errorf("identitytest: teardown left container %s behind (%v)", radius.ContainerName, err))
+	}
+	if out, err := r.cfg.Run(ctx, r.cfg.DockerBin, "network", "inspect", radius.NetworkName); err == nil {
+		errs = append(errs, fmt.Errorf("identitytest: teardown left network %s behind", radius.NetworkName))
+	} else if !strings.Contains(strings.ToLower(string(out)+err.Error()), "not found") {
+		errs = append(errs, fmt.Errorf("identitytest: cannot show teardown removed network %s: %w", radius.NetworkName, err))
+	}
+	return errs
+}
