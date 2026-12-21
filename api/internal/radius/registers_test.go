@@ -77,3 +77,68 @@ func TestRegisterRows(t *testing.T) {
 		}
 	}
 }
+
+// TC-1043-35: the bridge's register rows. The C07 exception is anchored to
+// the password route and the radius-key exception to EnsureBridgeKey; the
+// person-to-gear row names the waits; the wait has its own exception
+// (F-1043-17), which the two wait timer rows cite; the capability rows are
+// pinned to the image.
+func TestRegisterRows_TC1043_35(t *testing.T) {
+	byAnchor := map[string]map[string]string{}
+	byID := map[string]map[string]string{}
+	for _, r := range registerRows(t, "auth-register.tsv") {
+		byAnchor[r["anchor"]] = r
+		byID[r["id"]] = r
+	}
+	c07 := byAnchor["go:api/internal/api/radius_bridge.go#Server.handleRadiusPassword"]
+	if c07 == nil || c07["kind"] != "exception" || c07["cell"] != byID["C07"]["cell"] {
+		t.Errorf("C07 exception row = %v", c07)
+	}
+	key := byAnchor["go:api/internal/radius/bridgekey.go#EnsureBridgeKey"]
+	if key == nil || key["kind"] != "exception" || key["revisit"] != "FreeRADIUS presents a key an agent generated." {
+		t.Errorf("radius-key exception row = %v", key)
+	}
+	pap := byAnchor["go:api/internal/radius/decider.go#Decider.DecidePassword"]
+	if pap == nil || pap["kind"] != "canonical" || pap["cell"] != "person to gear, authenticate, RADIUS PAP" {
+		t.Fatalf("person-to-gear row = %v", pap)
+	}
+	for _, want := range []string{"After 5 consecutive failures", "waits 30 s, doubling to at most 1 h, before it is checked",
+		"Bryce, 2026-12-21", "100 consecutive checked failures clear it"} {
+		if !strings.Contains(pap["method"], want) {
+			t.Errorf("the person-to-gear method lacks %q: %s", want, pap["method"])
+		}
+	}
+	wait := byAnchor["go:api/internal/radius/decider.go#failureWaitMaxLifetime"]
+	if wait == nil || wait["kind"] != "exception" || !strings.Contains(wait["constraint"], "2026-12-21") {
+		t.Fatalf("growing-wait exception row = %v", wait)
+	}
+	timers := map[string]map[string]string{}
+	for _, r := range registerRows(t, "timer-audit.tsv") {
+		timers[r["path"]+"#"+r["symbol"]] = r
+	}
+	for sym, cite := range map[string]string{
+		"radiusSessionLifetime":  "",
+		"failureWaitMinLifetime": "auth-register.tsv#" + wait["id"],
+		"failureWaitMaxLifetime": "auth-register.tsv#" + wait["id"],
+	} {
+		r := timers["api/internal/radius/decider.go#"+sym]
+		if r == nil || r["class"] != "ttl" || r["fact"] != "none" || r["cite"] == "" || (cite != "" && r["cite"] != cite) {
+			t.Errorf("timer row %s = %v, want ttl, none, cite %q", sym, r, cite)
+		}
+	}
+	if !strings.Contains(timers["api/internal/radius/decider.go#radiusSessionLifetime"]["note"], "D22") {
+		t.Error("the radiusSessionLifetime row does not cite D22")
+	}
+	const pin = "json-image:api/internal/mesh/mesh-images.json#freeradius"
+	for _, prefix := range []string{"FR-REST-CODES:", "FR-REST-XLAT:", "FR-REST-CAINFO:", "FR-SESSION-STATE:", "D-HOSTGW:"} {
+		n := 0
+		for _, r := range registerRows(t, "third-party-capabilities.tsv") {
+			if strings.HasPrefix(r["capability"], prefix) && r["pin"] == pin {
+				n++
+			}
+		}
+		if n != 1 {
+			t.Errorf("third-party-capabilities.tsv has %d %s rows pinned %s, want 1", n, prefix, pin)
+		}
+	}
+}

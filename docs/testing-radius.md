@@ -1,6 +1,6 @@
-# Testing network sign-in against the real RADIUS server
+# Testing RADIUS against the real RADIUS server
 
-`api/internal/identitytest` runs a RADIUS rig for network sign-in's CI cases
+`api/internal/identitytest` runs a RADIUS rig for RADIUS's CI cases
 ([geekdojo-brain#1041](https://github.com/geekdojo/geekdojo-brain/issues/1041)). The rig has three
 parts:
 
@@ -67,7 +67,14 @@ the log holds "Ready to process requests".
     path, and a converge brings it back. Disable leaves no container and no 1812/udp listener on
     the LAN IP.
 
-  Every request still ends in no reply: the server decides nothing until Identity 9.2. It is proven
+  Since Identity 9.2 ([geekdojo-brain#1043](https://github.com/geekdojo/geekdojo-brain/issues/1043))
+  the rendered server asks the api for every decision, through `rlm_rest` to the api's node
+  listener under the control plane's own `radius` key (`mods/rest`; the api's routes are
+  `/radius/v1/password`, `/certificate` and `/accounting`). In the rig the bridge points at
+  `identitytest.local`, where nothing listens, so every request the api would decide gets no
+  reply: silence, never a reject. CI-R2 and CI-R9 send none. The decisions themselves (every
+  refusal the same, the growing waits, the clear after 100 failures, the bridge's 401, 400, 403
+  and 503) are unit tests in `api/internal/radius` and `api/internal/api`. It is proven
   on amd64, which is the CI runner. arm64 is not run, and there is no architecture-specific code.
   The remote-LAN-host path is not CI's: a host on the runner reaches its own LAN address.
 

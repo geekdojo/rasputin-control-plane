@@ -44,6 +44,10 @@ import (
 // server's bridge (10.255.18.0/29; the server is .2).
 const renderedSiblingIP = "10.255.18.5"
 
+// renderedBridgeHost is the name the rendered server reaches the api by,
+// mapped to the host gateway.
+const renderedBridgeHost = "identitytest.local"
+
 // renderedStatusPort is the server's statistics listener, on its own
 // loopback.
 const renderedStatusPort = 18121
@@ -76,7 +80,8 @@ type renderedDevice struct {
 }
 
 func (d renderedDevice) Devices(context.Context) (int64, []radius.Client, bool, error) {
-	return 1, []radius.Client{{Addr: d.addr, Secret: secret.New([]byte(d.secret))}}, false, nil
+	return 1, []radius.Client{{Device: radius.Device{ID: "identitytest-gear", Uses: radius.Uses{Gear: true, Access: true}},
+		Addr: d.addr, Secret: secret.New([]byte(d.secret))}}, false, nil
 }
 
 // Rendered returns the rendered server, enabled and converged, with the
@@ -150,6 +155,12 @@ func (r *RadiusRig) newRendered(ctx context.Context, deviceSecret string) (*Rend
 		Devices: renderedDevice{addr: hostAddr, secret: deviceSecret},
 		RunDir:  s.runDir, ClusterID: "identitytest",
 		Owner: radius.Owner{UID: os.Getuid(), GID: os.Getgid()}, Chown: os.Chown,
+		// The bridge to the api (geekdojo/geekdojo-brain#1043): CI-R2 and
+		// CI-R9 send no request the api decides, so the key is kept but
+		// registered nowhere and nothing listens at the URL.
+		BridgeKeyDir:      filepath.Join(root, "tls", "radius-bridge"),
+		RegisterBridgeKey: func(context.Context, string) error { return nil },
+		BridgeHost:        renderedBridgeHost, BridgeURL: "https://" + renderedBridgeHost + ":8443",
 		Rand: r.cfg.Rand, Log: r.cfg.Logger,
 	})
 	if err != nil {

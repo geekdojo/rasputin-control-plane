@@ -18,7 +18,8 @@ import (
 var twoLAN = []netip.Addr{netip.MustParseAddr("192.168.1.10"), netip.MustParseAddr("10.0.0.5")}
 
 func runInput(radsec bool) RunInput {
-	return RunInput{LANIPs: twoLAN, RadSec: radsec, GenDir: "/run/rasputin/radius/0123456789abcdef", Owner: Owner{UID: 1812, GID: 1812}, Image: "sha256:img"}
+	return RunInput{LANIPs: twoLAN, RadSec: radsec, GenDir: "/run/rasputin/radius/0123456789abcdef", Owner: Owner{UID: 1812, GID: 1812}, Image: "sha256:img",
+		BridgeHost: "home1.local"}
 }
 
 // pairs returns the value after every occurrence of flag.

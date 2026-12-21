@@ -61,7 +61,17 @@ type ConvergerDeps struct {
 	ClusterID string
 	Owner     Owner
 	Chown     ChownFunc
-	// Rand draws each generation's status secret.
+	// BridgeKeyDir keeps the bridge key (EnsureBridgeKey), and
+	// RegisterBridgeKey records its SPKI for the control plane's own node
+	// under proto.NodeKeyRadius, so the node listener admits it.
+	BridgeKeyDir      string
+	RegisterBridgeKey func(ctx context.Context, spki string) error
+	// BridgeHost is the name the api's node listener is reached by, and
+	// BridgeURL that listener's base URL under it. Both are "" when this api
+	// runs no node listener (HTTPS off, a dev box): every converge is then
+	// refused with reasonNoNodeListener.
+	BridgeHost, BridgeURL string
+	// Rand draws each generation's status secret, and the bridge key.
 	Rand io.Reader
 	Log  *slog.Logger
 }
@@ -77,7 +87,8 @@ type Converger struct {
 // NewConverger returns a converger over d.
 func NewConverger(d ConvergerDeps) (*Converger, error) {
 	if d.Store == nil || d.Docker == nil || d.ResolveImage == nil || d.NetworkCA == nil || d.ControlplaneCA == nil ||
-		d.LeafDir == "" || d.LAN == nil || d.Devices == nil || d.RunDir == "" || d.Chown == nil || d.Rand == nil || d.Log == nil {
+		d.LeafDir == "" || d.LAN == nil || d.Devices == nil || d.RunDir == "" || d.Chown == nil || d.Rand == nil || d.Log == nil ||
+		d.BridgeKeyDir == "" || d.RegisterBridgeKey == nil || (d.BridgeHost == "") != (d.BridgeURL == "") {
 		return nil, errors.New("radius: NewConverger: a collaborator is missing")
 	}
 	return &Converger{d: d}, nil
@@ -87,6 +98,12 @@ func NewConverger(d ConvergerDeps) (*Converger, error) {
 const (
 	reasonCAAbsent  = "ca_absent"
 	reasonNoLANIPv4 = "no_lan_ipv4"
+	// reasonBridge is a converge that could not make or register the
+	// bridge key.
+	reasonBridge = "bridge"
+	// reasonNoNodeListener is an api with no node listener: RADIUS would
+	// have nobody to ask for a decision.
+	reasonNoNodeListener = "no_node_listener"
 )
 
 // Converge makes the container match the state. Disabled: the container and
@@ -151,6 +168,17 @@ func (c *Converger) converge(ctx context.Context, st State) error {
 	if err != nil {
 		return fail(OutcomeFailed, "leaf", "", fmt.Errorf("radius: read the server leaf: %w", err))
 	}
+	if c.d.BridgeURL == "" {
+		return fail(OutcomeRefused, reasonNoNodeListener, "", errors.New("radius: the api runs no node listener for RADIUS to ask"))
+	}
+	bridge, err := EnsureBridgeKey(c.d.BridgeKeyDir, c.d.Rand)
+	if err != nil {
+		return fail(OutcomeFailed, reasonBridge, "", err)
+	}
+	defer bridge.Key.Destroy()
+	if err := c.d.RegisterBridgeKey(ctx, bridge.SPKI); err != nil {
+		return fail(OutcomeFailed, reasonBridge, "", fmt.Errorf("radius: register the bridge key: %w", err))
+	}
 	runRef, imageID, err := c.d.ResolveImage(ctx)
 	if err != nil {
 		return fail(OutcomeFailed, "image", "", err)
@@ -164,8 +192,9 @@ func (c *Converger) converge(ctx context.Context, st State) error {
 		Enabled: true, PasswordWiFi: st.PasswordWiFi, LANIPs: lan,
 		CAFingerprint: fingerprint(netCA.Cert.Raw), LeafFingerprint: pemFingerprint(leafCert),
 		ImageID: imageID, DeviceGeneration: gen, Devices: devices, RadSec: radsec,
+		BridgeURL: c.d.BridgeURL, BridgeKeySPKI: bridge.SPKI, ControlplaneCAFingerprint: fingerprint(cp.Cert.Raw),
 	}
-	in := RunInput{LANIPs: lan, RadSec: radsec, Owner: c.d.Owner, Image: runRef, GenDir: genPlaceholder}
+	in := RunInput{LANIPs: lan, RadSec: radsec, Owner: c.d.Owner, Image: runRef, GenDir: genPlaceholder, BridgeHost: c.d.BridgeHost}
 	unlabelled, err := RunArgs(in)
 	if errors.Is(err, errNoLANIPv4) {
 		return fail(OutcomeRefused, reasonNoLANIPv4, "", err)
@@ -183,7 +212,7 @@ func (c *Converger) converge(ctx context.Context, st State) error {
 		c.d.Log.DebugContext(ctx, "radius converge", "outcome", "unchanged", "generation", genName)
 		return c.d.Store.RecordOutcome(ctx, hash, OutcomeOK, "")
 	}
-	if err := c.renderGeneration(facts, netCA, leafPaths, leafCert, genName); err != nil {
+	if err := c.renderGeneration(facts, netCA, leafPaths, leafCert, bridge, genName); err != nil {
 		return fail(OutcomeFailed, "render", hash, err, "generation", genName)
 	}
 	in.GenDir = filepath.Join(c.d.RunDir, genName)
@@ -220,7 +249,7 @@ func (c *Converger) converge(ctx context.Context, st State) error {
 }
 
 // renderGeneration renders the generation and writes it as genName.
-func (c *Converger) renderGeneration(f Facts, netCA *tlsca.CA, leaf tlsca.LeafPaths, leafCert []byte, genName string) error {
+func (c *Converger) renderGeneration(f Facts, netCA *tlsca.CA, leaf tlsca.LeafPaths, leafCert []byte, bridge BridgeKey, genName string) error {
 	keyBytes, err := os.ReadFile(leaf.KeyPath)
 	if err != nil {
 		return fmt.Errorf("radius: read the server leaf key: %w", err)
@@ -228,7 +257,13 @@ func (c *Converger) renderGeneration(f Facts, netCA *tlsca.CA, leaf tlsca.LeafPa
 	key := secret.New(keyBytes)
 	clear(keyBytes)
 	defer key.Destroy()
-	g, err := Render(RenderInput{Facts: f, ServerCert: leafCert, ServerKey: key, NetworkCA: netCA.Cert}, c.d.Rand)
+	// The generation holds the bridge key itself, and destroys it with
+	// the generation; the caller's Destroy of it is then a no-op.
+	g, err := Render(RenderInput{
+		Facts: f, ServerCert: leafCert, ServerKey: key, NetworkCA: netCA.Cert,
+		BridgeCert: bridge.CertPEM, BridgeKey: bridge.Key,
+		ControlplaneCA: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c.d.ControlplaneCA.Cert.Raw}),
+	}, c.d.Rand)
 	if err != nil {
 		return err
 	}

@@ -12,6 +12,8 @@ import (
 	"slices"
 	"time"
 
+	apipkg "github.com/geekdojo/rasputin-control-plane/api/internal/api"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/inventory"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/jobs"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/lanaddr"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/mesh"
@@ -61,6 +63,23 @@ type radiusWiring struct {
 	stream radius.StreamFunc
 	rand   io.Reader
 	log    *slog.Logger
+	// The RADIUS bridge (geekdojo/geekdojo-brain#1043). nodeKeys registers
+	// the bridge key for selfNodeID. bridgeURL and bridgeHost are the node
+	// listener's base URL and name, "" when this api runs none. The decider
+	// is built only when identityMode is keycloak, over admin and clearer,
+	// and set on srv; otherwise the bridge's routes answer 503.
+	nodeKeys interface {
+		SetNodeKeys(ctx context.Context, nodeID string, keys proto.NodeKeys) (inventory.NodeKeyChange, error)
+	}
+	selfNodeID, bridgeURL, bridgeHost string
+	identityMode                      string
+	admin                             radius.Admin
+	clearer                           interface {
+		ClearNetworkVerifier(ctx context.Context, accountID string) error
+	}
+	srv interface {
+		SetRadiusBridge(b apipkg.RadiusBridge)
+	}
 	// The appliance defaults; a test passes its own.
 	runDir string
 	owner  radius.Owner
@@ -97,8 +116,14 @@ func wireRadius(ctx context.Context, w radiusWiring) error {
 		ControlplaneCA: w.cpCA, LeafDir: leafDir,
 		LAN: w.lan.Snapshot, Devices: radius.NoDevices{},
 		RunDir: w.runDir, ClusterID: w.clusterID, Owner: w.owner, Chown: w.chown,
+		BridgeKeyDir: filepath.Join(w.dataDir, "tls", "radius-bridge"), RegisterBridgeKey: registerBridgeKey(w),
+		BridgeHost: w.bridgeHost, BridgeURL: w.bridgeURL,
 		Rand: w.rand, Log: w.log,
 	})
+	if err != nil {
+		return err
+	}
+	dec, err := wireRadiusDecider(w, store)
 	if err != nil {
 		return err
 	}
@@ -116,7 +141,11 @@ func wireRadius(ctx context.Context, w radiusWiring) error {
 	if err := w.sweeper.Register(radius.LeafConsumer(store, w.cpCA, leafDir, w.clusterID, submit)); err != nil {
 		return err
 	}
-	w.alerts.SetRadiusAlerts(conv.Alerts)
+	alertSources := []radius.AlertSource{conv.Alerts}
+	if dec != nil {
+		alertSources = append(alertSources, dec.Alerts)
+	}
+	w.alerts.SetRadiusAlerts(radius.JoinAlerts(alertSources...))
 	first := true
 	w.lan.Subscribe(func(prev, next lanaddr.Snapshot) {
 		if !first && sameIPs(prev.LinkIPs(), next.LinkIPs()) {
@@ -128,6 +157,53 @@ func wireRadius(ctx context.Context, w radiusWiring) error {
 		}
 	})
 	return nil
+}
+
+// registerBridgeKey records the bridge key's SPKI as the control plane's
+// own node's radius key. With no self node id there is nobody to register
+// it for, and the converge fails with reason bridge.
+func registerBridgeKey(w radiusWiring) func(ctx context.Context, spki string) error {
+	return func(ctx context.Context, spki string) error {
+		if w.selfNodeID == "" {
+			return errors.New("radius: RASPUTIN_SELF_NODE_ID is unset, so the bridge key has no node to register under")
+		}
+		_, err := w.nodeKeys.SetNodeKeys(ctx, w.selfNodeID, proto.NodeKeys{proto.NodeKeyRadius: spki})
+		return err
+	}
+}
+
+// wireRadiusDecider builds the decider over the identity service and sets it
+// on the api's bridge routes. With the identity service off it builds none,
+// and returns nil: the routes answer 503, which RADIUS takes as silence.
+func wireRadiusDecider(w radiusWiring, store *radius.Store) (*radius.Decider, error) {
+	if w.identityMode != identityModeKeycloak {
+		return nil, nil
+	}
+	deps, err := radiusDeciderDeps(w, store)
+	if err != nil {
+		return nil, err
+	}
+	dec, err := radius.NewDecider(deps)
+	if err != nil {
+		return nil, err
+	}
+	w.srv.SetRadiusBridge(dec)
+	return dec, nil
+}
+
+// radiusDeciderDeps is the decider's collaborators: the identity service's
+// accounts, the real Argon2id checker and the wall clock. No device
+// registry exists yet, so NoDevices refuses every device.
+func radiusDeciderDeps(w radiusWiring, store *radius.Store) (radius.DeciderDeps, error) {
+	accounts, err := radius.NewKeycloakAccounts(w.admin, identityRealm, w.rand)
+	if err != nil {
+		return radius.DeciderDeps{}, err
+	}
+	return radius.DeciderDeps{
+		Accounts: accounts, Clearer: w.clearer, Checker: radius.Argon2Checker{}, Devices: radius.NoDevices{},
+		Failures: store, State: store, Now: time.Now, SelfNodeID: w.selfNodeID, Cap: radius.CheckCap,
+		Rand: w.rand, Log: w.log,
+	}, nil
 }
 
 // radiusWiringDefaults fills the appliance's run dir, owner and chown.

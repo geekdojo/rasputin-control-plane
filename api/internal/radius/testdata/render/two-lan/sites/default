@@ -1,6 +1,8 @@
-# Status-Server is answered. Every Access-Request and Accounting-Request
-# ends in do_not_respond until Identity 9.2 (geekdojo/geekdojo-brain#1043)
-# adds the decisions.
+# Status-Server is answered. EAP goes to eap; a PAP request is decided by
+# the api's password route; anything else gets no reply. Each bridge call
+# carries every return code at priority 1, so the section goes on to the
+# condition after it: an answer is ok or updated (accept) or reject
+# (refuse), and anything else is silence (radius.md §5.1, FR-REST-CODES).
 server default {
 	listen {
 		type = auth
@@ -17,26 +19,82 @@ server default {
 	}
 
 	authorize {
-		do_not_respond
+		if (&EAP-Message) {
+			eap {
+				ok = return
+				updated = return
+			}
+		}
+		if (&User-Password) {
+			update control {
+				&Auth-Type := rasputin-pap
+			}
+		}
+		else {
+			do_not_respond
+		}
 
 		Autz-Type Status-Server {
 			ok
 		}
 	}
 
-	# rlm_eap refuses to instantiate unless some server names an
-	# Auth-Type EAP section. authorize above ends every request first, so
-	# this one is never entered.
 	authenticate {
 		Auth-Type EAP {
 			eap
 		}
+
+		# An authenticate section that ends in updated is a reject
+		# (auth.c), so an accept ends in ok.
+		Auth-Type rasputin-pap {
+			rest {
+				ok = 1
+				updated = 1
+				reject = 1
+				userlock = 1
+				notfound = 1
+				invalid = 1
+				fail = 1
+			}
+			if (ok || updated) {
+				ok
+			}
+			elsif (reject) {
+				reject
+			}
+			else {
+				do_not_respond
+			}
+		}
+	}
+
+	# The inner tunnel's accept writes the outer session-state; it reaches
+	# the Access-Accept here.
+	post-auth {
+		update {
+			&reply: += &session-state:
+		}
 	}
 
 	preacct {
-		do_not_respond
+		ok
 	}
 
 	accounting {
+		rest {
+			ok = 1
+			updated = 1
+			reject = 1
+			userlock = 1
+			notfound = 1
+			invalid = 1
+			fail = 1
+		}
+		if (ok || updated) {
+			ok
+		}
+		else {
+			do_not_respond
+		}
 	}
 }

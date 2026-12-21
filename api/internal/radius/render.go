@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"strconv"
 	"strings"
 	"text/template"
 	"time"
@@ -36,6 +35,11 @@ const (
 	// statusSecretBytes is the length of the status listener's secret,
 	// drawn fresh for each generation.
 	statusSecretBytes = 32
+	// bridgeRequestTimeout bounds one bridge call from FreeRADIUS to the
+	// api (rlm_rest's timeout): a decision takes one Argon2id check, so a
+	// call still running at it is far outside normal bounds. It ends in
+	// silence, never an answer.
+	bridgeRequestTimeout = 4 * time.Second
 )
 
 // The generation's layout. Paths are relative to the generation directory,
@@ -45,6 +49,8 @@ const (
 	fileClients      = "clients.conf"
 	fileAlways       = "mods/always"
 	fileEAP          = "mods/eap"
+	fileRest         = "mods/rest"
+	fileExpr         = "mods/expr"
 	filePolicy       = "policy.d/rasputin"
 	fileSiteDefault  = "sites/default"
 	fileSiteStatus   = "sites/status"
@@ -53,6 +59,9 @@ const (
 	fileServerCert   = "tls/server.pem"
 	fileServerKey    = "tls/server.key"
 	fileNetworkCA    = "tls/network-ca.pem"
+	fileBridgeCert   = "tls/bridge.pem"
+	fileBridgeKey    = "tls/bridge.key"
+	fileCPCA         = "tls/controlplane-ca.pem"
 	// StatusSecretFile holds the status listener's secret line.
 	StatusSecretFile = "secrets/status"
 )
@@ -67,6 +76,13 @@ type RenderInput struct {
 	// NetworkCA is the network-access CA's certificate: EAP-TLS's only
 	// trust anchor, and the issuer every device certificate must have.
 	NetworkCA *x509.Certificate
+	// BridgeCert and BridgeKey are the bridge key's PEM files (the key
+	// FreeRADIUS presents to the api); the generation holds BridgeKey
+	// itself, as it does ServerKey. ControlplaneCA is the PEM the api's
+	// leaf is verified by.
+	BridgeCert     []byte
+	BridgeKey      secret.Value
+	ControlplaneCA []byte
 }
 
 // Generation is one rendered configuration directory: Files are public,
@@ -94,6 +110,8 @@ type tmplData struct {
 	PasswordWiFi    bool
 	CheckCertIssuer string
 	Clients         []tmplClient
+	BridgeURL       string
+	BridgeTimeout   int
 }
 
 var templates = template.Must(template.New("radius").Option("missingkey=error").ParseFS(templateFS, "templates/*.tmpl"))
@@ -108,6 +126,8 @@ var renderPlan = []struct {
 	{fileClients, "clients.conf.tmpl", false},
 	{fileAlways, "always.tmpl", false},
 	{fileEAP, "eap.tmpl", false},
+	{fileRest, "rest.tmpl", false},
+	{fileExpr, "expr.tmpl", false},
 	{filePolicy, "rasputin.policy.tmpl", false},
 	{fileSiteDefault, "default.site.tmpl", false},
 	{fileSiteStatus, "status.site.tmpl", false},
@@ -126,6 +146,9 @@ func Render(in RenderInput, rand io.Reader) (Generation, error) {
 	if len(in.ServerCert) == 0 || in.ServerKey.Len() == 0 {
 		return Generation{}, errors.New("radius: render: no server leaf")
 	}
+	if len(in.BridgeCert) == 0 || in.BridgeKey.Len() == 0 || len(in.ControlplaneCA) == 0 || in.Facts.BridgeURL == "" {
+		return Generation{}, errors.New("radius: render: no bridge to the api")
+	}
 	issuer, err := opensslOneline(in.NetworkCA.Subject)
 	if err != nil {
 		return Generation{}, fmt.Errorf("radius: render: the network-access CA's subject: %w", err)
@@ -140,12 +163,23 @@ func Render(in RenderInput, rand io.Reader) (Generation, error) {
 	data := tmplData{
 		ConfDir: configMount, BindIP: containerIP, StatusPort: statusPort, MaxServers: radiusMaxServers,
 		TimerExpire: int(eapStateLifetime / time.Second), PasswordWiFi: in.Facts.PasswordWiFi, CheckCertIssuer: issuer,
+		BridgeURL: in.Facts.BridgeURL, BridgeTimeout: int(bridgeRequestTimeout / time.Second),
 	}
+	seen := map[string]bool{}
 	for i, c := range in.Facts.Devices {
+		if seen[c.ID] {
+			return Generation{}, fmt.Errorf("radius: render: device %d (%s) repeats device id %s", i, c.Addr, c.ID)
+		}
+		seen[c.ID] = true
 		if !c.Addr.Is4() || c.Addr.IsUnspecified() {
 			return Generation{}, fmt.Errorf("radius: render: device %d has no usable IPv4 source address (%s)", i, c.Addr)
 		}
-		name := "device" + strconv.Itoa(i)
+		if !ValidDeviceID(c.ID) {
+			return Generation{}, fmt.Errorf("radius: render: device %d (%s) has no valid device id", i, c.Addr)
+		}
+		// The client is named by the device's id: its shortname, which every
+		// bridge call sends as the device.
+		name := c.ID
 		line, err := secretLine(c.Secret)
 		if err != nil {
 			return Generation{}, fmt.Errorf("radius: render: device %d (%s): %w", i, c.Addr, err)
@@ -177,6 +211,9 @@ func Render(in RenderInput, rand io.Reader) (Generation, error) {
 	}
 	g.Files[fileServerCert] = append([]byte(nil), in.ServerCert...)
 	g.Files[fileNetworkCA] = append([]byte(nil), in.NetworkCAPEM()...)
+	g.Files[fileBridgeCert] = append([]byte(nil), in.BridgeCert...)
+	g.Files[fileCPCA] = append([]byte(nil), in.ControlplaneCA...)
+	g.Secrets[fileBridgeKey] = in.BridgeKey
 	// The generation holds the caller's key itself, not a copy: its
 	// Destroy zeroes it, and so may the caller's own (Destroy is idempotent).
 	g.Secrets[fileServerKey] = in.ServerKey

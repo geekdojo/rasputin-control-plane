@@ -176,6 +176,9 @@ type Server struct {
 	// refuses one.
 	rec     AuditRecorder
 	history AuditReader
+	// radius decides the RADIUS bridge's requests (SetRadiusBridge,
+	// geekdojo/geekdojo-brain#1043); nil keeps its routes at 503.
+	radius RadiusBridge
 }
 
 // SetReleaseSource wires the update-channel source used by
@@ -224,6 +227,10 @@ func (s *Server) SetBackupIngest(in *backupxfer.Ingest) { s.backupIngest = in }
 // says where the app stands against its backup cadence. Wired by main beside
 // the alerts service that reads the same derivation.
 func (s *Server) SetBackupStates(b *storage.BackupStates) { s.backupStates = b }
+
+// SetRadiusBridge wires the RADIUS decider behind the node listener's
+// /radius/v1 routes. Unset, they answer 503.
+func (s *Server) SetRadiusBridge(b RadiusBridge) { s.radius = b }
 
 // SetAlertsService overrides the default aggregator-only alerts service
 // with one that has a persistence store + nats conn wired. main.go

@@ -42,13 +42,26 @@ func GroupsMapperConfig(attr string) map[string]string {
 
 // AdminOnlyAttributes are the user attributes only an administrator sees or
 // edits, by name, with whether each holds more than one value: the app role,
-// the network grants, the confirmed email, the require-a-second-step setting
-// and the five markers. The flows' conditions read them.
+// the network grants, the confirmed email, the require-a-second-step setting,
+// the five markers, and RADIUS's network password verifier and device
+// records. The flows' conditions read the first nine; the RADIUS decider
+// reads the last two.
 var AdminOnlyAttributes = map[string]bool{
 	attrAppRole: false, attrNetwork: true, AttrConfirmedEmail: false, AttrRequireMFA: false,
 	MarkerWebAuthnHome: false, MarkerWebAuthnApp: false,
 	MarkerSecondStepHome: false, MarkerSecondStepApp: false, MarkerSecondStepAny: false,
+	AttrNetworkVerifier: false, AttrNetworkDevices: true,
 }
+
+// AttrNetworkVerifier is the account's network password verifier
+// (geekdojo/geekdojo-brain#1043): one Argon2id PHC string, never the
+// password. Only an administrator, or the api on a person's behalf, sees
+// or writes it.
+const AttrNetworkVerifier = "rasputin_network_verifier"
+
+// AttrNetworkDevices is the account's device certificate records, one per
+// device, which the RADIUS certificate decision matches by serial.
+const AttrNetworkDevices = "rasputin_network_devices"
 
 // AttrConfirmedEmail is the confirmed email (geekdojo/geekdojo-brain#994):
 // the address an administrator confirmed, which the rasputin-app-email
