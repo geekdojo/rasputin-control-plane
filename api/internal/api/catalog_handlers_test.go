@@ -5,7 +5,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/geekdojo/rasputin-control-plane/api/internal/apps"
 	"github.com/geekdojo/rasputin-control-plane/proto"
+	"github.com/geekdojo/rasputin-control-plane/proto/tlstest"
 )
 
 func TestCatalog_ListAndGet(t *testing.T) {
@@ -104,4 +106,19 @@ func TestCatalog_InstallRefusesPreviewTile(t *testing.T) {
 	if w.Code != http.StatusConflict {
 		t.Errorf("preview install: want 409, got %d (%s)", w.Code, w.Body.String())
 	}
+}
+
+// testPlatformValues is the platform value source the push-family workflows
+// in this package's tests are wired with (geekdojo/geekdojo-brain#1026).
+func testPlatformValues(t *testing.T) *apps.PlatformValues {
+	t.Helper()
+	p, err := apps.NewPlatformValues(apps.PlatformDeps{
+		Issuer:  "https://signin.c1.internal/realms/rasputin",
+		AppHost: func(name string) string { return name + ".c1.internal" },
+		CAPEM:   tlstest.NewCA(t, "cp").PEM,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
 }

@@ -45,6 +45,7 @@ var (
 	RevertSpecJSON  = revertSpec
 	NewStepCtxNATS  = newStepCtxNATS
 	DeployGoldenDir = deployGoldenDir
+	TestPlatform    = testPlatform
 )
 
 // ComposeV1 and ComposeV2 are the upgrade tests' two composes of the kuma tile.

@@ -604,7 +604,7 @@ func TestWorkflowShapes(t *testing.T) {
 	}
 	// Direct calls — checking Kind + step names. Even with nil deps the
 	// closures are constructed lazily and never invoked here.
-	d := wf(t)(DeployWorkflow(nil, nil, nil, nil, testSource(t), AppIdentity{}))
+	d := wf(t)(DeployWorkflow(nil, nil, nil, nil, testSource(t), AppIdentity{}, testPlatform(t)))
 	if d.Kind != "app.deploy" {
 		t.Errorf("DeployWorkflow Kind: %q", d.Kind)
 	}
@@ -617,7 +617,7 @@ func TestWorkflowShapes(t *testing.T) {
 		t.Errorf("StopWorkflow Kind: %q", s.Kind)
 	}
 
-	r := ReconcileWorkflow(nil, nil, nil, nil)
+	r := wf(t)(ReconcileWorkflow(nil, nil, nil, nil, testPlatform(t), &fakeSubmitter{}))
 	if r.Kind != "apps.reconcile" {
 		t.Errorf("ReconcileWorkflow Kind: %q", r.Kind)
 	}

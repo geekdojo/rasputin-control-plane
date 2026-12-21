@@ -15,6 +15,7 @@ import (
 	"github.com/geekdojo/rasputin-control-plane/api/internal/jobs"
 	"github.com/geekdojo/rasputin-control-plane/proto"
 	"github.com/geekdojo/rasputin-control-plane/secret"
+	"github.com/geekdojo/rasputin-control-plane/tileschema"
 	"github.com/nats-io/nats.go"
 )
 
@@ -58,11 +59,15 @@ type DeleteSpec struct {
 // The agent owns whether the deploy actually succeeded (container running,
 // healthchecks passing). The api just records what the agent reported.
 //
-// It refuses a nil secrets source, returning the zero Workflow. identity is
-// the app-identity switch the push step consults (AppIdentity).
-func DeployWorkflow(store *Store, inv *inventory.Store, nc *nats.Conn, rotate LeafRotator, secrets SecretSource, identity AppIdentity) (jobs.Workflow, error) {
+// It refuses a nil secrets source or a nil platform source, returning the
+// zero Workflow. identity is the app-identity switch the push step consults
+// (AppIdentity); platform builds a sign-in app's platform values (#1026).
+func DeployWorkflow(store *Store, inv *inventory.Store, nc *nats.Conn, rotate LeafRotator, secrets SecretSource, identity AppIdentity, platform platformSource) (jobs.Workflow, error) {
 	const kind = "app.deploy"
 	if err := requireSecretSource(kind, secrets); err != nil {
+		return jobs.Workflow{}, err
+	}
+	if err := requirePlatform(kind, platform); err != nil {
 		return jobs.Workflow{}, err
 	}
 	return jobs.Workflow{
@@ -79,7 +84,7 @@ func DeployWorkflow(store *Store, inv *inventory.Store, nc *nats.Conn, rotate Le
 			// Both are longer than the agent's work budget on purpose, so the
 			// agent answers with the real failure instead of a step timing out
 			// on top of it — see proto.AppDeployWorkFor.
-			{Name: "push", Timeout: proto.AppDeployRPCFor(int(proto.AppDeployWorkMax.Seconds())), Do: deployPush(store, inv, nc, secrets, identity)},
+			{Name: "push", Timeout: proto.AppDeployRPCFor(int(proto.AppDeployWorkMax.Seconds())), Do: deployPush(store, inv, nc, secrets, identity, platform)},
 			{Name: "leaf", Timeout: 15 * time.Second, Do: deployLeaf(store, inv, nc, rotate)},
 		},
 	}, nil
@@ -404,14 +409,23 @@ func deleteRelay(store *Store, inv *inventory.Store, identity AppIdentity) jobs.
 // The saga never fails as a whole — individual app failures are logged
 // and counted but don't abort the sweep. This is "honest drift
 // reporting", not "apply intent".
-func ReconcileWorkflow(store *Store, inv *inventory.Store, nc *nats.Conn, rotate LeafRotator) jobs.Workflow {
+//
+// A third step, platform_ca (geekdojo/geekdojo-brain#1026), submits app.deploy
+// through submit for each running sign-in app whose last deploy carried a
+// cluster CA other than platform's (reconcilePlatformCA). It refuses a nil
+// platform or submit, returning the zero Workflow.
+func ReconcileWorkflow(store *Store, inv *inventory.Store, nc *nats.Conn, rotate LeafRotator, platform caFingerprinter, submit jobSubmitter) (jobs.Workflow, error) {
+	if platform == nil || submit == nil {
+		return jobs.Workflow{}, errors.New("apps: apps.reconcile workflow: a CA fingerprint source and a job submitter are required; without them a sign-in app would keep a CA the cluster no longer uses")
+	}
 	return jobs.Workflow{
 		Kind: "apps.reconcile",
 		Steps: []jobs.WorkflowStep{
 			{Name: "list", Timeout: 2 * time.Second, Do: reconcileList(store)},
 			{Name: "sweep", Timeout: 90 * time.Second, Do: reconcileSweep(store, inv, nc, rotate)},
+			{Name: "platform_ca", Timeout: 30 * time.Second, Do: reconcilePlatformCA(store, platform, submit)},
 		},
-	}
+	}, nil
 }
 
 // Leaf is a per-app TLS leaf ready for delivery: the command with its KeyPEM
@@ -980,8 +994,9 @@ func deployLoad(store *Store, inv *inventory.Store) jobs.DoFn {
 // (geekdojo/geekdojo-brain#776). An empty env sends no map. relay is whether
 // the app was issued its runtime identity (geekdojo/geekdojo-brain#1081);
 // false sends no field, so an app that is not granted gets the bytes it got
-// before the field existed.
-func deployCommand(app *App, compose secret.Value, env map[string]secret.Value, relay bool) ([]byte, error) {
+// before the field existed. penv is the app's platform values
+// (geekdojo/geekdojo-brain#1026); nil sends no field, likewise.
+func deployCommand(app *App, compose secret.Value, env map[string]secret.Value, relay bool, penv proto.AppPlatformEnv) ([]byte, error) {
 	var secretEnv proto.AppSecretEnv
 	if len(env) > 0 {
 		secretEnv = make(proto.AppSecretEnv, len(env))
@@ -996,6 +1011,7 @@ func deployCommand(app *App, compose secret.Value, env map[string]secret.Value, 
 		WorkBudgetSeconds: app.DeployBudgetSeconds,
 		SecretEnv:         secretEnv,
 		Relay:             relay,
+		PlatformEnv:       penv,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("encode deploy command: %w", err)
@@ -1003,12 +1019,12 @@ func deployCommand(app *App, compose secret.Value, env map[string]secret.Value, 
 	return cmd, nil
 }
 
-func deployPush(store *Store, inv *inventory.Store, nc *nats.Conn, secrets SecretSource, identity AppIdentity) jobs.DoFn {
-	return pushStep(store, inv, nc, deploySpecAppID, secrets, identity)
+func deployPush(store *Store, inv *inventory.Store, nc *nats.Conn, secrets SecretSource, identity AppIdentity, platform platformSource) jobs.DoFn {
+	return pushStep(store, inv, nc, deploySpecAppID, secrets, identity, platform)
 }
 
 // pushStep is deployPush for a saga whose spec has its own shape.
-func pushStep(store *Store, inv *inventory.Store, nc *nats.Conn, appID specAppID, secrets SecretSource, identity AppIdentity) jobs.DoFn {
+func pushStep(store *Store, inv *inventory.Store, nc *nats.Conn, appID specAppID, secrets SecretSource, identity AppIdentity, platform platformSource) jobs.DoFn {
 	return func(sc *jobs.StepCtx) (json.RawMessage, error) {
 		app, err := loadAppFor(sc, store, inv, appID)
 		if err != nil {
@@ -1045,8 +1061,21 @@ func pushStep(store *Store, inv *inventory.Store, nc *nats.Conn, appID specAppID
 		// before DEPLOYING, so nothing is announced or published. This is the
 		// only check on a plain deploy; a compose change was checked by its
 		// pull step already, before the change was persisted.
+		//
+		// An app that signs people in with the cluster's account goes out on
+		// docker.deploy_platform with its platform values, checked here and
+		// only to an agent at that verb's floor (#1026). That floor is above
+		// the secrets floor, so it is the one check for such an app with
+		// secrets too. Refused here, before DEPLOYING, like the secrets check.
 		subject := proto.AppDeploySubject(app.TargetNode)
-		if len(env) > 0 {
+		penv, err := checkPlatform(sc.Ctx, inv, platform, app, app.SSO)
+		if err != nil {
+			return nil, err
+		}
+		switch {
+		case penv != nil:
+			subject = proto.AppDeployPlatformSubject(app.TargetNode)
+		case len(env) > 0:
 			if err := refuseAgentWithoutSecrets(sc.Ctx, inv, app); err != nil {
 				return nil, err
 			}
@@ -1069,7 +1098,7 @@ func pushStep(store *Store, inv *inventory.Store, nc *nats.Conn, appID specAppID
 		if err != nil {
 			return nil, fmt.Errorf("apps: issue the identity of %s: %w", app.ID, err)
 		}
-		cmd, err := deployCommand(app, compose, env, relay)
+		cmd, err := deployCommand(app, compose, env, relay, penv)
 		if err != nil {
 			return nil, err
 		}
@@ -1117,6 +1146,13 @@ func pushStep(store *Store, inv *inventory.Store, nc *nats.Conn, appID specAppID
 				detail = "agent reported deploy failed"
 			}
 			return nil, errors.New(detail)
+		}
+
+		// The CA the node now runs with, for the reconcile's platform_ca
+		// step: "" when no values went. A failed write costs one redeploy at
+		// the next reconcile, so it is logged and the deploy still counts.
+		if err := store.RecordPlatformCA(sc.Ctx, app.ID, proto.TrustFingerprint([]byte(penv[tileschema.PlatformCAPEMKey]))); err != nil {
+			sc.Log("warn", fmt.Sprintf("%s: record the cluster CA it was deployed with: %v", app.Name, err))
 		}
 
 		sc.Log("info", fmt.Sprintf("status=%s", ack.Status))

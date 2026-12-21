@@ -133,11 +133,21 @@ type AppDeployCmd struct {
 	// every app that is not granted, and omitempty keeps that command
 	// byte-identical to the one sent before the field existed.
 	Relay bool `json:"relay,omitempty"`
+
+	// PlatformEnv carries the platform values of an app that signs people in
+	// with the cluster's account (geekdojo/geekdojo-brain#1026): exactly the
+	// keys tileschema.PlatformEnvKeys names, checked by Validate on both
+	// sides. Sent only on AppDeployPlatformSubject. An app without sign-in
+	// sends no map, and omitempty keeps its command byte-identical to the
+	// one sent before the field existed.
+	PlatformEnv AppPlatformEnv `json:"platformEnv,omitempty"`
 }
 
-// LogValue renders the command for log/slog without its compose or its
-// secret values: the JSON handler would otherwise marshal SecretEnv, whose
-// JSON encoding is the wire and so carries the values.
+// LogValue renders the command for log/slog without its compose, its secret
+// values or its platform values: the JSON handler would otherwise marshal
+// SecretEnv, whose JSON encoding is the wire and so carries the values.
+// Platform values are public, but the CA and the addresses are noise in a
+// log line, so only whether the command carries them is shown.
 func (c AppDeployCmd) LogValue() slog.Value {
 	return slog.GroupValue(
 		slog.String("appId", c.AppID),
@@ -145,6 +155,7 @@ func (c AppDeployCmd) LogValue() slog.Value {
 		slog.Int("workBudgetSeconds", c.WorkBudgetSeconds),
 		slog.Any("secretEnv", c.SecretEnv),
 		slog.Bool("relay", c.Relay),
+		slog.Bool("platform", len(c.PlatformEnv) > 0),
 	)
 }
 
@@ -437,6 +448,19 @@ const AppDeploySecretsVerb = "docker.deploy_secrets"
 // app to nodeID.
 func AppDeploySecretsSubject(nodeID string) string {
 	return NodeCmdSubject(nodeID, AppDeploySecretsVerb)
+}
+
+// AppDeployPlatformVerb is the verb a deploy carrying platform values goes
+// out on, with AppDeployCmd.PlatformEnv set (geekdojo/geekdojo-brain#1026).
+// An agent that predates it has no subscription, so it can never receive a
+// compose whose platform references it would leave blank; the api also
+// refuses to send it below the verb's floor (VerbMinAgentVersion).
+const AppDeployPlatformVerb = "docker.deploy_platform"
+
+// AppDeployPlatformSubject is the cmd subject for deploying an app that signs
+// people in with the cluster's account to nodeID.
+func AppDeployPlatformSubject(nodeID string) string {
+	return NodeCmdSubject(nodeID, AppDeployPlatformVerb)
 }
 
 // AppStopSubject is the cmd subject for stopping an app on nodeID.

@@ -114,10 +114,25 @@ func (c *ComposeBackend) StopApp(ctx context.Context, appID string, graceSeconds
 
 // StartApp starts the app's stopped containers — the other half of StopApp,
 // and what the watchdog calls.
+//
+// An app deployed with platform values starts with them as its process
+// environment, read from the record its deploy wrote: `start` re-copies the
+// CA config from that environment, and fails without it
+// (geekdojo/geekdojo-brain#1026). A record that cannot be read fails the
+// start, which could not succeed without the values anyway.
 func (c *ComposeBackend) StartApp(ctx context.Context, appID string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	out, err := c.run(ctx, appID, "start")
+	values, err := c.readPlatformRecord(appID)
+	if err != nil {
+		return fmt.Errorf("docker compose start: read the app's platform values: %w", err)
+	}
+	var out []byte
+	if values != nil {
+		out, err = c.runEnv(ctx, appID, values, "start")
+	} else {
+		out, err = c.run(ctx, appID, "start")
+	}
 	if err != nil {
 		return errors.New(formatCmdErr("docker compose start", out, err))
 	}

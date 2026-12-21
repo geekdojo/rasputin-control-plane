@@ -33,7 +33,10 @@ CREATE TABLE IF NOT EXISTS apps (
     privilege_ack_by        TEXT NOT NULL DEFAULT '',  -- the consenting user's name (never a token)
     privilege_ack_what      TEXT NOT NULL DEFAULT '',  -- JSON PrivilegeConsent: what was accepted
     operator_secrets        TEXT NOT NULL DEFAULT '',  -- JSON []tileschema.OperatorSecret the compose's tile declares ('' = none) (#780)
-    previous_operator_secrets TEXT NOT NULL DEFAULT '' -- operator_secrets as it was beside previous_compose_yaml
+    previous_operator_secrets TEXT NOT NULL DEFAULT '', -- operator_secrets as it was beside previous_compose_yaml
+    sso                     TEXT NOT NULL DEFAULT '',  -- JSON tileschema.SSO the compose's tile declares ('' = none) (#1026)
+    previous_sso            TEXT NOT NULL DEFAULT '',  -- sso as it was beside previous_compose_yaml
+    platform_ca_sha256      TEXT NOT NULL DEFAULT ''   -- fingerprint of the cluster CA the last successful deploy carried ('' = none)
 );
 CREATE INDEX IF NOT EXISTS idx_apps_target_node ON apps(target_node);
 CREATE INDEX IF NOT EXISTS idx_apps_status      ON apps(last_status);
@@ -168,4 +171,13 @@ var migrations = []string{
 	// a reverted compose is gated by the declarations that went with it.
 	`ALTER TABLE apps ADD COLUMN operator_secrets TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE apps ADD COLUMN previous_operator_secrets TEXT NOT NULL DEFAULT ''`,
+	// sso / previous_sso / platform_ca_sha256: the tile's app sign-in block
+	// and the CA fingerprint its last deploy carried
+	// (geekdojo/geekdojo-brain#1026). '' reads as no block and no CA, which is
+	// true of every existing row: every build before this one refused a tile
+	// with an sso block. previous_sso is swapped on a re-apply like
+	// previous_operator_secrets.
+	`ALTER TABLE apps ADD COLUMN sso TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE apps ADD COLUMN previous_sso TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE apps ADD COLUMN platform_ca_sha256 TEXT NOT NULL DEFAULT ''`,
 }

@@ -25,7 +25,7 @@ func RegisterHandlers(nc *nats.Conn, nodeID string, b Backend, relays RelayMount
 
 	deploySubj := proto.AppDeploySubject(nodeID)
 	sub, err := nc.Subscribe(deploySubj, func(m *nats.Msg) {
-		handleDeploy(b, relays, m)
+		handleDeploy(b, relays, m, false)
 	})
 	if err != nil {
 		return nil, err
@@ -39,13 +39,27 @@ func RegisterHandlers(nc *nats.Conn, nodeID string, b Backend, relays RelayMount
 	// handler: the command carries its values in SecretEnv.
 	deploySecretsSubj := proto.AppDeploySecretsSubject(nodeID)
 	sub, err = nc.Subscribe(deploySecretsSubj, func(m *nats.Msg) {
-		handleDeploy(b, relays, m)
+		handleDeploy(b, relays, m, false)
 	})
 	if err != nil {
 		return subs, err
 	}
 	subs = append(subs, sub)
 	log.Printf("rasputin-agent: subscribed to %s", deploySecretsSubj)
+
+	// A deploy carrying platform values arrives on its own verb too
+	// (geekdojo/geekdojo-brain#1026), so an older agent never receives a
+	// compose whose platform references it would leave blank. Same handler,
+	// told the verb requires the values.
+	deployPlatformSubj := proto.AppDeployPlatformSubject(nodeID)
+	sub, err = nc.Subscribe(deployPlatformSubj, func(m *nats.Msg) {
+		handleDeploy(b, relays, m, true)
+	})
+	if err != nil {
+		return subs, err
+	}
+	subs = append(subs, sub)
+	log.Printf("rasputin-agent: subscribed to %s", deployPlatformSubj)
 
 	pullSubj := proto.AppPullSubject(nodeID)
 	sub, err = nc.Subscribe(pullSubj, func(m *nats.Msg) {
@@ -222,7 +236,9 @@ type RelayMounts interface {
 // issued a relay socket and this node has none open for it.
 const errNoRelaySocket = "This app's relay socket is not open on this node."
 
-func handleDeploy(b Backend, relays RelayMounts, m *nats.Msg) {
+// handleDeploy answers one deploy command. platform says it arrived on
+// docker.deploy_platform, which requires platform values.
+func handleDeploy(b Backend, relays RelayMounts, m *nats.Msg, platform bool) {
 	var cmd proto.AppDeployCmd
 	if err := json.Unmarshal(m.Data, &cmd); err != nil {
 		bus.Respond(m, proto.AppDeployAck{OK: false, Status: proto.AppStatusFailed, Detail: "bad cmd"})
@@ -241,6 +257,26 @@ func handleDeploy(b Backend, relays RelayMounts, m *nats.Msg) {
 	if err := cmd.SecretEnv.Validate(); err != nil {
 		bus.Respond(m, proto.AppDeployAck{OK: false, Status: proto.AppStatusFailed, Detail: err.Error()})
 		return
+	}
+	// Platform values are checked against their closed set and each key's
+	// rule before anything runs (geekdojo/geekdojo-brain#1026); the platform
+	// verb with none is refused by the same check. The detail is the
+	// validator's sentence, which names the key and never a value.
+	env := cmd.SecretEnv
+	if platform || cmd.PlatformEnv != nil {
+		if err := cmd.PlatformEnv.Validate(); err != nil {
+			bus.Respond(m, proto.AppDeployAck{OK: false, Status: proto.AppStatusFailed, Detail: err.Error()})
+			return
+		}
+		// The two key sets are disjoint by prefix, and both were checked,
+		// so the union holds only RASPUTIN_SECRET_ and platform keys.
+		env = make(proto.AppSecretEnv, len(cmd.SecretEnv)+len(cmd.PlatformEnv))
+		for k, v := range cmd.SecretEnv {
+			env[k] = v
+		}
+		for k, v := range cmd.PlatformEnv {
+			env[k] = v
+		}
 	}
 	//
 	// A deploy that carries Relay mounts the app's relay directory, and is
@@ -262,7 +298,7 @@ func handleDeploy(b Backend, relays RelayMounts, m *nats.Msg) {
 	budget := proto.AppDeployWorkFor(cmd.WorkBudgetSeconds)
 	ctx, cancel := context.WithTimeout(context.Background(), budget)
 	defer cancel()
-	status, detail, err := b.Deploy(ctx, cmd.AppID, cmd.Name, cmd.ComposeYAML, cmd.SecretEnv, relayDir)
+	status, detail, err := b.Deploy(ctx, cmd.AppID, cmd.Name, cmd.ComposeYAML, env, relayDir)
 	if err != nil {
 		bus.Respond(m, proto.AppDeployAck{OK: false, Status: status, Detail: detail})
 		log.Printf("rasputin-agent: docker.deploy %s: %v", cmd.AppID, err)

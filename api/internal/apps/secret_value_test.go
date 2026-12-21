@@ -146,20 +146,20 @@ func deployFamilyCases(id string) []deployFamilyCase {
 	return []deployFamilyCase{
 		{"app.deploy", func(t *testing.T, nc *nats.Conn, src SecretSource) (*Store, jobs.Workflow, any, func(string) error, string) {
 			store, inv := seedComposeApp(t, id, secretComposeV1)
-			return store, wf(t)(DeployWorkflow(store, inv, nc, nil, src, AppIdentity{})), DeploySpec{AppID: id}, nil, secretComposeV1
+			return store, wf(t)(DeployWorkflow(store, inv, nc, nil, src, AppIdentity{}, testPlatform(t))), DeploySpec{AppID: id}, nil, secretComposeV1
 		}},
 		{"app.upgrade", func(t *testing.T, nc *nats.Conn, src SecretSource) (*Store, jobs.Workflow, any, func(string) error, string) {
 			store, inv := seedUpgradeApp(t, id)
 			fakePullAgent(t, nc, proto.AppPullAck{OK: true}, nil)
 			tile := strings.Replace(composeV2, "    volumes:", "    environment:\n      DB_PASSWORD: ${secret:db-password}\n    volumes:", 1)
-			return store, wf(t)(UpgradeWorkflow(store, inv, nc, nil, lookupOf(upgradeTile(tile), 2), src, testSecretDeps(), AppIdentity{})), ComposeChangeSpec{AppID: id}, nil, tile
+			return store, wf(t)(UpgradeWorkflow(store, inv, nc, nil, lookupOf(upgradeTile(tile), 2), src, testSecretDeps(), AppIdentity{}, testPlatform(t))), ComposeChangeSpec{AppID: id}, nil, tile
 		}},
 		{"app.edit", func(t *testing.T, nc *nats.Conn, src SecretSource) (*Store, jobs.Workflow, any, func(string) error, string) {
 			store, inv := seedComposeApp(t, id, customV1)
 			fakePullAgent(t, nc, proto.AppPullAck{OK: true}, nil)
 			stash := NewComposeStash()
 			put := func(jobID string) error { return stash.Put(jobID, HeldEdit{ComposeYAML: secretComposeV2}) }
-			return store, wf(t)(EditWorkflow(store, inv, nc, nil, stash, src, testSecretDeps(), AppIdentity{})), ComposeChangeSpec{AppID: id}, put, secretComposeV2
+			return store, wf(t)(EditWorkflow(store, inv, nc, nil, stash, src, testSecretDeps(), AppIdentity{}, testPlatform(t))), ComposeChangeSpec{AppID: id}, put, secretComposeV2
 		}},
 		{"app.revert", func(t *testing.T, nc *nats.Conn, src SecretSource) (*Store, jobs.Workflow, any, func(string) error, string) {
 			store, inv := seedComposeApp(t, id, secretComposeV1)
@@ -167,7 +167,7 @@ func deployFamilyCases(id string) []deployFamilyCase {
 				t.Fatal(err)
 			}
 			fakePullAgent(t, nc, proto.AppPullAck{OK: true}, nil)
-			return store, wf(t)(RevertWorkflow(store, inv, nc, nil, src, AppIdentity{})), RevertSpec{AppID: id, ComposeSHA256: ComposeHash(secretComposeV1)}, nil, secretComposeV1
+			return store, wf(t)(RevertWorkflow(store, inv, nc, nil, src, AppIdentity{}, testPlatform(t))), RevertSpec{AppID: id, ComposeSHA256: ComposeHash(secretComposeV1)}, nil, secretComposeV1
 		}},
 	}
 }
@@ -276,7 +276,7 @@ func TestPushStep_RefusedResolvePublishesNothing(t *testing.T) {
 	}
 
 	sentinel := errors.New("test source: refused")
-	_, err = deployPush(store, inv, nc, failingSource{err: sentinel}, AppIdentity{})(newStepCtxNATS(`{"appId":"`+testAppID+`"}`, nc))
+	_, err = deployPush(store, inv, nc, failingSource{err: sentinel}, AppIdentity{}, testPlatform(t))(newStepCtxNATS(`{"appId":"`+testAppID+`"}`, nc))
 	if !errors.Is(err, sentinel) {
 		t.Fatalf("push step error = %v, want one wrapping the source's %v", err, sentinel)
 	}
@@ -443,7 +443,7 @@ func TestLeafSweeps_RotatedKeyReachesTheBusAndTheDiskOnly(t *testing.T) {
 		{"apps.reconcile", func(t *testing.T, nc *nats.Conn, rotate LeafRotator) jobs.Workflow {
 			store, inv := seedRoutableFailedApp(t, "n", "a")
 			agentReports(t, nc, "n", "a", proto.AppStatusRunning)
-			return ReconcileWorkflow(store, inv, nc, rotate)
+			return wf(t)(ReconcileWorkflow(store, inv, nc, rotate, testPlatform(t), &fakeSubmitter{}))
 		}},
 		{"apps.leaf_rotate", func(t *testing.T, nc *nats.Conn, rotate LeafRotator) jobs.Workflow {
 			store, inv := seedAppWithPort(t, "n", "a", "jellyfin", 8096, true)

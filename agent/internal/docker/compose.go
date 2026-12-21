@@ -120,6 +120,11 @@ func projectName(appID string) string {
 // it read-only into every service of the compose's normalized model, and
 // every later compose call reads the override beside the compose
 // (relayoverride.go). With relayDir empty, a leftover override is removed.
+//
+// With env holding platform values (geekdojo/geekdojo-brain#1026), the
+// platform override labels each service that mounts the CA config with the
+// CA's fingerprint, and the platform record keeps the values for StartApp
+// (platformoverride.go). Without them, both files are removed.
 func (c *ComposeBackend) Deploy(ctx context.Context, appID, name, composeYAML string, env proto.AppSecretEnv, relayDir string) (proto.AppStatus, string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -168,6 +173,9 @@ func (c *ComposeBackend) Deploy(ctx context.Context, appID, name, composeYAML st
 	// compose without it.
 	if err := c.writeRelayOverride(appID, override); err != nil {
 		return proto.AppStatusFailed, "relay override: " + err.Error(), err
+	}
+	if err := c.writePlatformFiles(appID, model, env); err != nil {
+		return proto.AppStatusFailed, err.Error(), err
 	}
 	if err := c.writeCompose(appID, composeYAML); err != nil {
 		return proto.AppStatusFailed, "write compose: " + err.Error(), err

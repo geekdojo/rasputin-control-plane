@@ -32,11 +32,15 @@ func (c *ComposeBackend) relayOverridePath(appID string) string {
 }
 
 // liveFiles is the compose files every call on appID's live compose reads:
-// the compose, and the relay override when one exists.
+// the compose, and the relay override and the platform override
+// (platformoverride.go) when each exists.
 func (c *ComposeBackend) liveFiles(appID string) []string {
 	files := []string{c.composePath(appID)}
 	if _, err := os.Stat(c.relayOverridePath(appID)); err == nil {
 		files = append(files, c.relayOverridePath(appID))
+	}
+	if _, err := os.Stat(c.platformOverridePath(appID)); err == nil {
+		files = append(files, c.platformOverridePath(appID))
 	}
 	return files
 }

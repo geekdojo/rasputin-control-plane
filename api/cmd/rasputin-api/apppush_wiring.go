@@ -7,8 +7,10 @@ import (
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/apprelay"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/apps"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/doors"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/inventory"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/jobs"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/mesh"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/tlsca"
 )
 
@@ -32,6 +34,9 @@ type appPushDeps struct {
 	// Identity is the app-identity switch newAppIdentity builds; the same
 	// value goes to the delete saga and the relay service.
 	Identity apps.AppIdentity
+	// Platform builds a sign-in app's platform values (newPlatformValues);
+	// the same value goes to the reconcile.
+	Platform *apps.PlatformValues
 }
 
 // registerAppPushWorkflows registers the four push-family app sagas through
@@ -39,14 +44,35 @@ type appPushDeps struct {
 // app-identity switch main built (newAppIdentity).
 func registerAppPushWorkflows(register func(jobs.Workflow), must func(jobs.Workflow, error) jobs.Workflow, d appPushDeps) {
 	identity := d.Identity
-	register(must(apps.DeployWorkflow(d.Apps, d.Inventory, d.Conn, d.Rotate, d.Secrets, identity)))
+	register(must(apps.DeployWorkflow(d.Apps, d.Inventory, d.Conn, d.Rotate, d.Secrets, identity, d.Platform)))
 	// app.revert (#411): re-apply an app's previous compose, named by hash.
 	// Its compose comes from the row, so it needs nothing from the catalog.
-	register(must(apps.RevertWorkflow(d.Apps, d.Inventory, d.Conn, d.Rotate, d.Secrets, identity)))
+	register(must(apps.RevertWorkflow(d.Apps, d.Inventory, d.Conn, d.Rotate, d.Secrets, identity, d.Platform)))
 	// app.edit (#410): replace a custom app's compose with one its owner sent.
-	register(must(apps.EditWorkflow(d.Apps, d.Inventory, d.Conn, d.Rotate, d.Stash, d.Secrets, d.SecretDeps, identity)))
+	register(must(apps.EditWorkflow(d.Apps, d.Inventory, d.Conn, d.Rotate, d.Stash, d.Secrets, d.SecretDeps, identity, d.Platform)))
 	// app.upgrade (#409): its new compose comes from the catalog store.
-	register(must(apps.UpgradeWorkflow(d.Apps, d.Inventory, d.Conn, d.Rotate, d.Tiles, d.Secrets, d.SecretDeps, identity)))
+	register(must(apps.UpgradeWorkflow(d.Apps, d.Inventory, d.Conn, d.Rotate, d.Tiles, d.Secrets, d.SecretDeps, identity, d.Platform)))
+}
+
+// newPlatformValues builds the platform values a sign-in app is deployed with
+// (geekdojo/geekdojo-brain#1026): the app door's issuer while the doors are
+// on and "" while they are off, each app's tailnet name in clusterID, and the
+// controlplane CA. ensureCAs exits without that CA, so a nil one here is a
+// wiring fault NewPlatformValues refuses.
+func newPlatformValues(doorsOn bool, table doors.Table, clusterID string, cpCA *tlsca.CA) (*apps.PlatformValues, error) {
+	d := apps.PlatformDeps{
+		AppHost: func(appName string) string {
+			tailnet, _ := mesh.AppRouteHosts(clusterID, appName, false)
+			return tailnet
+		},
+	}
+	if doorsOn {
+		d.Issuer = table.App.Issuer
+	}
+	if cpCA != nil {
+		d.CAPEM = cpCA.CertPEM
+	}
+	return apps.NewPlatformValues(d)
 }
 
 // appIdentityGrants are the catalog tiles granted a runtime identity

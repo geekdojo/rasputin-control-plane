@@ -20,6 +20,7 @@ import {
 import type { App, AppVolumesResponse, CatalogTile, OrphanVolume, OrphanVolumesResponse } from '../../../lib/types';
 import { customAppVolumesNote, formatBytes, timeAgo } from '../../../lib/volumes';
 import { appAccess, preferredAppUrl, type AppAccess } from '../../../lib/appurl';
+import { ssoLanNote } from '../../../lib/app-sso';
 import { backupBadge, backupSummary, sortAppsOverdueFirst } from '../../../lib/backup-state';
 import { backupAckLine, noBackupBadge } from '../../../lib/backup-gate';
 import { composeActions, isCustomApp, noopNote, orphanVolumeLabel, startedNote, type ComposeChangeKind } from '../../../lib/compose-change';
@@ -699,6 +700,9 @@ function AppDetail({
                   : 'Devices on your local network can resolve its .lan name and connect to it there on its own port. Turn this off to withdraw the name — the app and its data stay put.'
                 : 'Reachable only over your tailnet. Turning this on adds the .lan name' + (access ? ' and a LAN bind.' : '.'))}
           </Hint>
+          {ssoLanNote({ sso: app.sso, exposeLan }) && (
+            <Hint style={{ marginTop: 6 }}>{ssoLanNote({ sso: app.sso, exposeLan })}</Hint>
+          )}
         </div>
 
         {/* Every app, every state: the drawer is where "is this backed up?"

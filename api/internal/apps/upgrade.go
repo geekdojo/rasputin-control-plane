@@ -46,6 +46,7 @@ func (t UpgradeTarget) ComposeUpgrade() ComposeUpgrade {
 		DeployBudgetSeconds: t.Tile.DeployBudgetSeconds,
 		PrivilegeTier:       t.Tile.DeclaredPrivilege().EffectiveTier(),
 		OperatorSecrets:     t.Tile.OperatorSecrets,
+		SSO:                 t.Tile.SSO,
 	}
 }
 
@@ -165,9 +166,12 @@ func ResolveUpgrade(app *App, lookup TileLookup) (UpgradeTarget, error) {
 //
 // It refuses a nil secrets source or a DeleteSecretsDeps with a nil field,
 // returning the zero Workflow.
-func UpgradeWorkflow(store *Store, inv *inventory.Store, nc *nats.Conn, rotate LeafRotator, lookup TileLookup, secrets SecretSource, d DeleteSecretsDeps, identity AppIdentity) (jobs.Workflow, error) {
+func UpgradeWorkflow(store *Store, inv *inventory.Store, nc *nats.Conn, rotate LeafRotator, lookup TileLookup, secrets SecretSource, d DeleteSecretsDeps, identity AppIdentity, platform platformSource) (jobs.Workflow, error) {
 	const kind = UpgradeKind
 	if err := requireSecretSource(kind, secrets); err != nil {
+		return jobs.Workflow{}, err
+	}
+	if err := requirePlatform(kind, platform); err != nil {
 		return jobs.Workflow{}, err
 	}
 	if err := d.check("UpgradeWorkflow"); err != nil {
@@ -179,12 +183,12 @@ func UpgradeWorkflow(store *Store, inv *inventory.Store, nc *nats.Conn, rotate L
 			{Name: "load", Timeout: 2 * time.Second, Do: upgradeLoad(store, inv, lookup)},
 			// A backstop, like push's: the real deadline is the tile's budget,
 			// applied inside the step once the tile is resolved.
-			{Name: "pull", Timeout: proto.AppDeployRPCFor(int(proto.AppDeployWorkMax.Seconds())), Do: pullStep(store, inv, nc, "upgrade", composeChangeSpecAppID, composeChangeSpecDeleteVolumes, upgradePullSource(lookup))},
+			{Name: "pull", Timeout: proto.AppDeployRPCFor(int(proto.AppDeployWorkMax.Seconds())), Do: pullStep(store, inv, nc, "upgrade", composeChangeSpecAppID, composeChangeSpecDeleteVolumes, upgradePullSource(lookup), platform)},
 			{Name: "persist", Timeout: 2 * time.Second, Do: upgradePersist(store, inv, nc, lookup)},
 			// Same backstop as DeployWorkflow's push, for the same reason: the
 			// real deadline is the app's own budget, applied inside the push,
 			// and here that is the budget persist just re-copied from the tile.
-			{Name: "push", Timeout: proto.AppDeployRPCFor(int(proto.AppDeployWorkMax.Seconds())), Do: pushStep(store, inv, nc, composeChangeSpecAppID, secrets, identity)},
+			{Name: "push", Timeout: proto.AppDeployRPCFor(int(proto.AppDeployWorkMax.Seconds())), Do: pushStep(store, inv, nc, composeChangeSpecAppID, secrets, identity, platform)},
 			{Name: "leaf", Timeout: 15 * time.Second, Do: leafStep(store, inv, nc, rotate, composeChangeSpecAppID)},
 			{Name: "drop_volumes", Timeout: 90 * time.Second, Do: dropVolumesStep(store, inv, nc, composeChangeSpecAppID)},
 			// Last, so it runs only once the new compose is up. One store call
@@ -250,7 +254,7 @@ func upgradePullSource(lookup TileLookup) pullSource {
 		if err := CheckUpgradeConsent(app, target); err != nil {
 			return pullTarget{}, err
 		}
-		return pullTarget{ComposeYAML: target.Tile.ComposeYAML, DeployBudgetSeconds: target.Tile.DeployBudgetSeconds}, nil
+		return pullTarget{ComposeYAML: target.Tile.ComposeYAML, DeployBudgetSeconds: target.Tile.DeployBudgetSeconds, SSO: target.Tile.SSO}, nil
 	}
 }
 

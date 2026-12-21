@@ -365,8 +365,8 @@ func TestOpenStore_UpgradesAPreviousReleaseDatabase(t *testing.T) {
 // The deploy command carries Relay exactly when the app was issued.
 func TestDeployCommand_Relay(t *testing.T) {
 	var cmd proto.AppDeployCmd
-	b, err := deployCommand(&App{ID: testAppID, Name: "x"}, secret.New([]byte("services: {}\n")), nil, true)
+	b, err := deployCommand(&App{ID: testAppID, Name: "x"}, secret.New([]byte("services: {}\n")), nil, true, nil)
 	if err != nil || json.Unmarshal(b, &cmd) != nil || !cmd.Relay {
-		t.Fatalf("deployCommand(relay) = %s, %v", b, err)
+		t.Fatalf("deployCommand(relay, nil) = %s, %v", b, err)
 	}
 }

@@ -59,6 +59,10 @@ import (
 type pullTarget struct {
 	ComposeYAML         string
 	DeployBudgetSeconds int
+	// SSO is the sign-in block that goes with ComposeYAML (#1026): the
+	// tile's on an upgrade, the one beside the compose a re-apply installs,
+	// nil for a custom edit.
+	SSO *tileschema.SSO
 }
 
 // pullSource says what compose a saga is about to write onto app's row. It
@@ -103,7 +107,7 @@ type pullResult struct {
 // the one PUT /api/apps/{id}/compose makes first is advisory. It runs before
 // the pull, not after, so a refused change does not spend the app's budget
 // fetching images it will not use.
-func pullStep(store *Store, inv *inventory.Store, nc *nats.Conn, change string, appID specAppID, deleteVolumes specDeleteVolumes, source pullSource) jobs.DoFn {
+func pullStep(store *Store, inv *inventory.Store, nc *nats.Conn, change string, appID specAppID, deleteVolumes specDeleteVolumes, source pullSource, platform platformSource) jobs.DoFn {
 	return func(sc *jobs.StepCtx) (json.RawMessage, error) {
 		app, err := loadAppFor(sc, store, inv, appID)
 		if err != nil {
@@ -124,6 +128,15 @@ func pullStep(store *Store, inv *inventory.Store, nc *nats.Conn, change string, 
 		// status. The same prefix test Escape makes.
 		if strings.Contains(target.ComposeYAML, tileschema.SecretTokenPrefix) {
 			if err := refuseAgentWithoutSecrets(sc.Ctx, inv, app); err != nil {
+				return nil, fmt.Errorf("%s not applied, and nothing was changed: %w", change, err)
+			}
+		}
+		// A compose that signs people in can only be deployed with its
+		// platform values, by an agent that answers docker.deploy_platform
+		// (#1026). The push step's check, made here first for the same
+		// reason as the secrets check above.
+		if target.SSO != nil {
+			if _, err := checkPlatform(sc.Ctx, inv, platform, app, target.SSO); err != nil {
 				return nil, fmt.Errorf("%s not applied, and nothing was changed: %w", change, err)
 			}
 		}

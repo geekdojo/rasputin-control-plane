@@ -369,6 +369,10 @@ export interface App {
   name: string;
   composeYaml: string;
   targetNode: string;
+  // The installed compose's tile sign-in block (geekdojo/geekdojo-brain#1026):
+  // absent for an app that does not sign people in with the cluster's
+  // account. Only the field the drawer reads is typed here.
+  sso?: { urls: string };
   // Host port the reverse proxy fronts (0/absent = none — a page-less app).
   // Seeded from the catalog tile's web port at install. See app-access.md.
   publishedPort?: number;
