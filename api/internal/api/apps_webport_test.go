@@ -66,9 +66,9 @@ func newWebPortFixture(t *testing.T) *webPortFixture {
 		}
 		return w
 	}
-	f.runner.Register(must(apps.DeployWorkflow(f.appsStore, f.inv, f.nc, rotate, src, apps.AppIdentity{})))
-	f.runner.Register(must(apps.RevertWorkflow(f.appsStore, f.inv, f.nc, rotate, src, apps.AppIdentity{})))
-	f.runner.Register(must(apps.EditWorkflow(f.appsStore, f.inv, f.nc, rotate, f.srv.composeStash, src, testAppSecretDeps(), apps.AppIdentity{})))
+	f.runner.Register(must(apps.DeployWorkflow(f.appsStore, f.inv, f.nc, rotate, src, apps.AppIdentity{}, testPlatformValues(t))))
+	f.runner.Register(must(apps.RevertWorkflow(f.appsStore, f.inv, f.nc, rotate, src, apps.AppIdentity{}, testPlatformValues(t))))
+	f.runner.Register(must(apps.EditWorkflow(f.appsStore, f.inv, f.nc, rotate, f.srv.composeStash, src, testAppSecretDeps(), apps.AppIdentity{}, testPlatformValues(t))))
 
 	leaves := make(chan proto.AppLeafCmd, 8)
 	sub, err := f.nc.Subscribe(proto.AppLeafSubject("n1"), func(m *nats.Msg) {
