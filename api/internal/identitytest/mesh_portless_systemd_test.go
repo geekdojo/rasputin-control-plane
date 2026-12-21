@@ -62,6 +62,15 @@ const (
 	c31Policy = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
 	// tsSocket is tailscaled's socket inside each client container.
 	tsSocket = "/tmp/tailscaled.sock"
+	// hostsFile is where the runner's resolver reads host names first.
+	hostsFile = "/etc/hosts"
+	// portlessAwaitBound bounds each of SO-8d's waits on a fact. Every fact
+	// here comes in seconds once its cause holds (a container re-created, a
+	// grant drained, a key minted, a peer listed, an AuthURL printed), so a
+	// wait still unmet after this fails the test in minutes instead of
+	// running out the step's shared -test.timeout and starving every later
+	// test of it. It ends a test, never a product state.
+	portlessAwaitBound = 5 * time.Minute
 )
 
 // portless is the test's own docker state.
@@ -111,6 +120,7 @@ func TestIdentitySystemd_MeshPortlessJoin(t *testing.T) {
 	p.hs = p.prefix + "-hs"
 	p.made = []string{p.hs}
 	t.Cleanup(p.cleanup)
+	p.mapConsoleHost()
 
 	env := strings.Join([]string{os.Getenv(ConsoleAPIEnvEnv),
 		"RASPUTIN_MESH_BACKEND=headscale",
@@ -153,7 +163,9 @@ func TestIdentitySystemd_MeshPortlessJoin(t *testing.T) {
 			t.Errorf("delete the fixture %s: %v", adminID, err)
 		}
 	})
-	s.awaitGrantDrained(ctx, admin, adminID)
+	gctx, gcancel := context.WithTimeout(ctx, portlessAwaitBound)
+	s.awaitGrantDrained(gctx, admin, adminID)
+	gcancel()
 	cc := s.consoleClient(s.signInGoAs(ctx, netip.MustParseAddr("127.0.0.6"), portlessAdmin, adminPw))
 	var key []byte
 	p.await(ctx, s, "POST /api/mesh/keys answers 201 with a key", func() (bool, string) {
@@ -558,9 +570,78 @@ func checkUIOutsideRelay(t *testing.T, uiDir string) {
 	}
 }
 
-// await waits on check's fact, and on the api staying up.
+// mapConsoleHost maps ci.local to 127.0.0.1 in the runner's /etc/hosts for
+// the test's lifetime. The api's own Headscale admin calls dial
+// https://<cid>.local:18080 (NodeURL), as they dialled ServerURL's
+// https://<cid>.local:18080 before this change. On an appliance that name
+// resolves on the controlplane itself: its hostname is the cluster id and
+// systemd-resolved answers <cid>.local over mDNS (rasputin-os
+// rasputin-hostname.sh, resolved.conf.d/10-rasputin-mdns.conf). The runner
+// answers no ci.local, so without this line every admin call fails at the
+// lookup. An existing ci.local line is kept if it names 127.0.0.1 and
+// refused otherwise; the test adds one marked line and removes only that.
+func (p *portless) mapConsoleHost() {
+	t := p.t
+	t.Helper()
+	host := consoleCID + ".local"
+	b, err := os.ReadFile(hostsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		line, _, _ = strings.Cut(line, "#")
+		f := strings.Fields(line)
+		if len(f) < 2 || !slices.Contains(f[1:], host) {
+			continue
+		}
+		if f[0] != "127.0.0.1" {
+			t.Fatalf("refusing to run: %s maps %s to %s, not 127.0.0.1", hostsFile, host, f[0])
+		}
+		return
+	}
+	entry := "127.0.0.1 " + host + " # " + p.prefix
+	if len(b) > 0 && !bytes.HasSuffix(b, []byte("\n")) {
+		entry = "\n" + entry
+	}
+	f, err := os.OpenFile(hostsFile, os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.WriteString(entry + "\n")
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		t.Fatalf("map %s in %s: %v", host, hostsFile, err)
+	}
+	t.Cleanup(func() { p.unmapConsoleHost(strings.TrimPrefix(entry, "\n")) })
+}
+
+// unmapConsoleHost removes the line mapConsoleHost added, in place (the
+// file may be a bind mount, which a rename would not replace).
+func (p *portless) unmapConsoleHost(entry string) {
+	b, err := os.ReadFile(hostsFile)
+	if err != nil {
+		p.t.Errorf("unmap %s: %v", entry, err)
+		return
+	}
+	var keep []string
+	for _, line := range strings.SplitAfter(string(b), "\n") {
+		if strings.TrimSuffix(line, "\n") != entry {
+			keep = append(keep, line)
+		}
+	}
+	if err := os.WriteFile(hostsFile, []byte(strings.Join(keep, "")), 0); err != nil {
+		p.t.Errorf("unmap %s: %v", entry, err)
+	}
+}
+
+// await waits on check's fact, and on the api staying up, for at most
+// portlessAwaitBound.
 func (p *portless) await(ctx context.Context, s *consoleStack, fact string, check func() (bool, string)) {
 	p.t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, portlessAwaitBound)
+	defer cancel()
 	err := proctest.Await(ctx, nil, func(context.Context) (bool, string, error) {
 		if err := s.apiAlive(); err != nil {
 			return false, "", &proctest.Final{Err: err}
