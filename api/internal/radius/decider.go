@@ -243,14 +243,12 @@ func refuse(reason, accountID string) Decision {
 
 // unavailable logs a failed dependency at ERROR. Its values can come from a
 // device on the network (a device id, an error quoting a request field), so
-// each string is one line (CodeQL go/log-injection).
-func (dc *Decider) unavailable(ctx context.Context, c Caller, msg string, err error, attrs ...any) Decision {
+// each string is one line (CodeQL go/log-injection). attrs are key, value
+// pairs.
+func (dc *Decider) unavailable(ctx context.Context, c Caller, msg string, err error, attrs ...string) Decision {
 	args := []any{"correlation_id", audit.OneLine(c.CorrelationID), "err", audit.OneLine(err.Error())}
 	for _, a := range attrs {
-		if v, ok := a.(string); ok {
-			a = audit.OneLine(v)
-		}
-		args = append(args, a)
+		args = append(args, audit.OneLine(a))
 	}
 	dc.d.Log.ErrorContext(ctx, msg, args...)
 	return Decision{Answer: Answer{Outcome: OutcomeUnavailable}}
