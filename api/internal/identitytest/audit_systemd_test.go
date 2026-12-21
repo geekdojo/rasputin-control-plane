@@ -29,9 +29,12 @@ import (
 const (
 	auditAdmin    = "audit-admin"
 	auditRoleless = "audit-roleless"
-	// auditWrite is the administrator's gated write: a firewall intent,
-	// whatever it answers, is a recorded control route.
-	auditWrite = "POST /api/firewall/intents"
+	// auditWrite is the administrator's gated write: removing a node,
+	// whatever it answers (no such node here), is a control route the gate
+	// records per request.
+	auditWrite = "DELETE /api/nodes/{id}"
+	// auditWritePath is auditWrite's request: a node that does not exist.
+	auditWritePath = "api/nodes/audit-no-such-node"
 )
 
 // auditEntryView is the part of a read route's entry this test reads.
@@ -83,12 +86,12 @@ func TestIdentitySystemd_AuditRecord_TC322_42(t *testing.T) {
 	rolelessC := s.consoleClient(s.signInGoAs(ctx, rolelessSrc, auditRoleless, rolelessPw))
 
 	// The role-less person is refused on a control route.
-	if status, b := rolelessC.call(t, http.MethodPost, "api/firewall/intents", `{}`); status != http.StatusForbidden {
-		t.Fatalf("the role-less person's firewall intent: %d %s, want 403", status, b)
+	if status, b := rolelessC.call(t, http.MethodDelete, auditWritePath, ""); status != http.StatusForbidden {
+		t.Fatalf("the role-less person's node removal: %d %s, want 403", status, b)
 	}
 	// The administrator's gated write, whatever it answers, and Job.
-	status, b := adminC.call(t, http.MethodPost, "api/firewall/intents", `{}`)
-	t.Logf("the administrator's firewall intent: %d %s", status, b)
+	status, b := adminC.call(t, http.MethodDelete, auditWritePath, "")
+	t.Logf("the administrator's node removal: %d %s", status, b)
 	body := fmt.Sprintf(`{"changes":[{"kind":%q,"spec":{"accountId":%q,"role":"viewer"}}]}`, accounts.KindSetRoles, rolelessID)
 	status, b = adminC.call(t, http.MethodPost, "api/accounts/jobs", body)
 	var submitted struct {
