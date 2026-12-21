@@ -29,14 +29,13 @@ the log holds "Ready to process requests".
   - for the host, the network's gateway, which is the address docker's port proxy uses.
 
   So a "no reply" verdict is the server refusing, not a broken test path.
-- **CI-R1 to CI-R12 each fail today for their written reason.** These are the cases in
-  `projects/rasputin/design/identity/radius.md` §14. `TestRadius_CIR` runs each as a pending
-  case. A pending case passes only when it fails with its recorded reason:
+- **Each pending CI-R case fails today for its written reason.** CI-R1 to CI-R12 are the cases
+  in `projects/rasputin/design/identity/radius.md` §14. `TestRadius_CIR` runs those still
+  unwritten (CI-R10 and CI-R12) as pending cases. A pending case passes only when it fails with
+  its recorded reason:
   - `ErrNoReply`;
-  - `ErrEapolTimedOut`;
   - `ErrRadSecFailed`, when the RadSec connection to the published 2083 is closed or refused
-    before the server sends any TLS record;
-  - `errNoRadiusPurpose`.
+    before the server sends any TLS record.
 
   A pending case that passes fails the job with "remove the mark", and so does one that fails for
   any other reason. The item that owns a case rewrites it and removes the mark when its code
@@ -50,7 +49,7 @@ the log holds "Ready to process requests".
   synthetic secret. One lock serialises the two cases, because CI-R9 recreates and disables the
   server.
   - **CI-R2:** a Status-Server from `docker run --network host` is answered. An Access-Request with
-    Message-Authenticator gets no reply and leaves `FreeRADIUS-Total-Auth-Malformed-Requests`
+    Message-Authenticator is decided (since Identity 9.2, an unknown user's Access-Reject) and leaves `FreeRADIUS-Total-Auth-Malformed-Requests`
     unchanged. One sent without it (`Message-Authenticator !* ANY`; the attribute is absent from
     the bytes `radclient -x -x -x` prints) gets no reply and raises that counter by one. A container
     on the server's bridge, at an address no device holds, gets no reply, raises
@@ -70,11 +69,23 @@ the log holds "Ready to process requests".
   Since Identity 9.2 ([geekdojo-brain#1043](https://github.com/geekdojo/geekdojo-brain/issues/1043))
   the rendered server asks the api for every decision, through `rlm_rest` to the api's node
   listener under the control plane's own `radius` key (`mods/rest`; the api's routes are
-  `/radius/v1/password`, `/certificate` and `/accounting`). In the rig the bridge points at
-  `identitytest.local`, where nothing listens, so every request the api would decide gets no
-  reply: silence, never a reject. CI-R2 and CI-R9 send none. The decisions themselves (every
-  refusal the same, the growing waits, the clear after 100 failures, the bridge's 401, 400, 403
-  and 503) are unit tests in `api/internal/radius` and `api/internal/api`. It is proven
+  `/radius/v1/password`, `/certificate` and `/accounting`). Three devices are registered: the
+  runner's address is gear and an access point with the Standard profile, `10.255.18.6` is an
+  access point only, and `10.255.18.3` is gear with a Custom profile.
+- **CI-R1, CI-R3 to CI-R8 and CI-R11 run on the bridge rig** (`radius_bridge_test.go`, cases in
+  `radius_decider_cases_test.go`), one subtest per TC-1043 case. The rendered server reaches the
+  production bridge handlers (`api.NewRadiusBridgeServer`) on a real TLS 1.3 listener through
+  `host-gateway`, behind a relay the rig can close (the api down). Behind them are a real
+  `inventory.Store` holding the self node's radius key, and the real `radius.Decider` over the
+  rendered server's own store and the package's Keycloak, with the baseline realm and the
+  product's user profile, reached through a second relay the rig can close (the identity service
+  down). The decider's clock is the rig's, stepped past each wait, so CI-R8's 100 failures run in
+  seconds. They cover PAP's Standard and Custom accepts and its one identical reject, EAP-TLS with
+  device certificates from the rendered server's network-access CA, EAP-TTLS with password Wi-Fi
+  off and on, silence with the api or the identity service down or with a foreign-CA listener
+  leaf, accounting, the growing waits and the clear after 100 failures, the node listener's key
+  checks, and a leak census of the bridge's bodies, the api's log, the server's log and the
+  SQLite files. It is proven
   on amd64, which is the CI runner. arm64 is not run, and there is no architecture-specific code.
   The remote-LAN-host path is not CI's: a host on the runner reaches its own LAN address.
 

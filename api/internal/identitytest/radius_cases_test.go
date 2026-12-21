@@ -1,12 +1,15 @@
 package identitytest
 
 // This file is test-only, so the table and its check are compiled only into
-// the package's tests. CI-R1 to CI-R12 (radius.md §14, geekdojo/geekdojo-brain#1041): network
-// sign-in's CI cases, written before the server is configured. Each is
-// pending: it must fail today for its written reason, want, and
-// checkPending enforces that. A pending case that passes fails ("remove the
-// mark"), and so does one that fails for any other reason. The item that
-// owns a case rewrites its body and removes its mark when its code lands.
+// the package's tests. CI-R1 to CI-R12 (radius.md §14, geekdojo/geekdojo-brain#1041): RADIUS's
+// CI cases, written before the server was configured. A pending case must
+// fail today for its written reason, want, and checkPending enforces that.
+// A pending case that passes fails ("remove the mark"), and so does one
+// that fails for any other reason. The item that owns a case rewrites it
+// and removes its mark when its code lands: Identity 9.1
+// (geekdojo/geekdojo-brain#1042) wrote CI-R2 and CI-R9, and Identity 9.2
+// (geekdojo/geekdojo-brain#1043) wrote CI-R1, CI-R3 to CI-R8 and CI-R11 as
+// the test cases in radius_decider_cases_test.go.
 // CI-R13 lands with Identity 9.3 (geekdojo/geekdojo-brain#1044) and CI-R14
 // with Identity 9.7 (geekdojo/geekdojo-brain#1048).
 
@@ -21,19 +24,38 @@ import (
 	"testing"
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/radius"
-	"github.com/geekdojo/rasputin-control-plane/proto"
 )
 
-// RunCIRCases runs ciRCases against rig as parallel subtests, each through
-// checkPending. The functional test (radius_functional_test.go, in the
-// external test package so it shares the package's TestMain) calls it after
-// rig.ProveDelivery.
-func RunCIRCases(t *testing.T, rig *RadiusRig) {
+// RunCIRCases runs ciRCases against rig as parallel subtests: a row with
+// test cases runs each as a subtest named by its TC ID, and a row with a
+// body runs it through checkPending. The functional test
+// (radius_functional_test.go, in the external test package so it shares the
+// package's TestMain) calls it after rig.ProveDelivery, with the package's
+// identity environment: Identity 9.2's cases need the real Keycloak behind
+// the bridge rig (radius_bridge_test.go), which is built first, before the
+// rendered server is.
+func RunCIRCases(t *testing.T, rig *RadiusRig, env *Env) {
 	t.Helper()
+	b := newBridgeRig(t, rig, env)
 	for _, c := range ciRCases {
 		t.Run(c.id, func(t *testing.T) {
 			t.Parallel()
-			checkPending(t, t.Context(), c, rig)
+			if len(c.tcs) == 0 {
+				checkPending(t, t.Context(), c, rig)
+				return
+			}
+			for _, tc := range c.tcs {
+				t.Run(tc.id, func(t *testing.T) {
+					s, release, err := rig.Rendered(t.Context(), nasSecret)
+					defer release()
+					if err == nil {
+						err = tc.body(t.Context(), b, s)
+					}
+					if err != nil {
+						t.Errorf("%s %s: %v", c.id, tc.id, err)
+					}
+				})
+			}
 		})
 	}
 }
@@ -50,14 +72,8 @@ const (
 	ownerIdentity95 = "geekdojo/geekdojo-brain#1046" // Identity 9.5
 )
 
-// errNoRadiusPurpose is CI-R11's reason while the node listener knows no
-// radius key purpose (proto/nodekeys.go; Identity 9.2 adds it).
-var errNoRadiusPurpose = errors.New("there is no radius node key purpose yet (proto.ValidNodeKeyPurpose)")
-
-// radiusPurpose is the purpose Identity 9.2 adds.
-const radiusPurpose = proto.NodeKeyPurpose("radius")
-
-// ciRCase is one CI-R case.
+// ciRCase is one CI-R case: a body, judged by checkPending, or, once its
+// owner wrote it, the test cases that prove it.
 type ciRCase struct {
 	id      string
 	proves  string // radius.md §14
@@ -65,6 +81,7 @@ type ciRCase struct {
 	pending bool
 	want    error // the reason a pending case fails today
 	body    func(ctx context.Context, r *RadiusRig) error
+	tcs     []tcCase
 }
 
 // pendingTB is the slice of testing.TB checkPending uses.
@@ -104,15 +121,6 @@ const (
 	identity="identitytest-device"
 }
 `
-	ttlsConf = `network={
-	key_mgmt=WPA-EAP
-	eap=TTLS
-	identity="identitytest-user"
-	anonymous_identity="anonymous"
-	password="identitytest-network-password"
-	phase2="auth=PAP"
-}
-`
 )
 
 func papRequest(user, password string, extra ...string) RadiusRequest {
@@ -145,28 +153,14 @@ func eapolBody(what string, run EapolRun) func(context.Context, *RadiusRig) erro
 	}
 }
 
-// ciR11Body is CI-R11 while the purpose is missing: once
-// proto.ValidNodeKeyPurpose knows radius, it returns another error, so the
-// row fails until Identity 9.2 writes the case and removes its mark.
-func ciR11Body(_ context.Context, r *RadiusRig) error {
-	valid := r.validPurpose
-	if valid == nil {
-		valid = proto.ValidNodeKeyPurpose
-	}
-	if !valid(radiusPurpose) {
-		return errNoRadiusPurpose
-	}
-	return errors.New("the radius node key purpose exists, so the node listener's refusals can be tested: write CI-R11 and remove its mark")
-}
-
-// ciRCases is CI-R1 to CI-R12. Every probe but the loopback one comes from
-// a source the stock server does not know, so today the server ignores it.
+// ciRCases is CI-R1 to CI-R12. The pending rows probe the stock server from
+// a source it does not know, so today it ignores them.
 var ciRCases = []ciRCase{
 	{
 		id:     "CI-R1",
 		proves: "PAP: the Standard attributes per level; one identical Reject for a wrong password, a disabled account, no grant, an unknown user and PAP from an access-only device",
-		owner:  ownerIdentity92, pending: true, want: ErrNoReply,
-		body: radclientBody("a registered device's PAP request", papRequest("identitytest-user", "identitytest-network-password")),
+		owner:  ownerIdentity92,
+		tcs:    []tcCase{{"TC-1043-03", tc1043_03}, {"TC-1043-04", tc1043_04}, {"TC-1043-29", tc1043_29}},
 	},
 	{
 		id:     "CI-R2",
@@ -177,43 +171,38 @@ var ciRCases = []ciRCase{
 	{
 		id:     "CI-R3",
 		proves: "the api or Keycloak stopped → no reply, never Accept or Reject",
-		owner:  ownerIdentity92, pending: true, want: ErrNoReply,
-		body: radclientBody("the positive twin, a registered device's request is answered", papRequest("identitytest-user", "identitytest-network-password")),
+		owner:  ownerIdentity92,
+		tcs:    []tcCase{{"TC-1043-08", tc1043_08}, {"TC-1043-09", tc1043_09}, {"TC-1043-10", tc1043_10}, {"TC-1043-33", tc1043_33}},
 	},
 	{
 		id:     "CI-R4",
 		proves: "EAP-TLS accepts; rejects after revocation, after a disable, on a serial mismatch and for a gear certificate",
-		owner:  ownerIdentity92, pending: true, want: ErrEapolTimedOut,
-		body: eapolBody("EAP-TLS with a device certificate", EapolRun{Conf: tlsConf, Secret: nasSecret}),
+		owner:  ownerIdentity92,
+		tcs:    []tcCase{{"TC-1043-19", tc1043_19}},
 	},
 	{
 		id:     "CI-R5",
 		proves: "EAP-TTLS refused while password Wi-Fi is off, accepted when on",
-		owner:  ownerIdentity92, pending: true, want: ErrEapolTimedOut,
-		body: func(ctx context.Context, r *RadiusRig) error {
-			if err := eapolBody("the TLS twin, EAP-TLS is answered", EapolRun{Conf: tlsConf, Secret: nasSecret})(ctx, r); err != nil {
-				return err
-			}
-			return eapolBody("EAP-TTLS with password Wi-Fi on", EapolRun{Conf: ttlsConf, Secret: nasSecret})(ctx, r)
-		},
+		owner:  ownerIdentity92,
+		tcs:    []tcCase{{"TC-1043-20", tc1043_20}},
 	},
 	{
 		id:     "CI-R6",
 		proves: "a mapped %{User-Password} arrives literally",
-		owner:  ownerIdentity92, pending: true, want: ErrNoReply,
-		body: radclientBody("a PAP request whose password holds %{…}", papRequest("identitytest-user", "identitytest-%{User-Name}-literal")),
+		owner:  ownerIdentity92,
+		tcs:    []tcCase{{"TC-1043-07", tc1043_07}},
 	},
 	{
 		id:     "CI-R7",
 		proves: "no captured body or container log holds the test password",
-		owner:  ownerIdentity92, pending: true, want: ErrNoReply,
-		body: radclientBody("a PAP request carrying the needle password", papRequest("identitytest-user", "identitytest-needle-password")),
+		owner:  ownerIdentity92,
+		tcs:    []tcCase{{"TC-1043-21", tc1043_21}},
 	},
 	{
 		id:     "CI-R8",
 		proves: "100 failures clear the verifier and raise the warning",
-		owner:  ownerIdentity92, pending: true, want: ErrNoReply,
-		body: radclientBody("a wrong-password PAP request", papRequest("identitytest-user", "identitytest-wrong-password")),
+		owner:  ownerIdentity92,
+		tcs:    []tcCase{{"TC-1043-17", tc1043_17}},
 	},
 	{
 		id:     "CI-R9",
@@ -231,8 +220,8 @@ var ciRCases = []ciRCase{
 	{
 		id:     "CI-R11",
 		proves: "the node listener refuses another purpose or another node's radius key",
-		owner:  ownerIdentity92, pending: true, want: errNoRadiusPurpose,
-		body: ciR11Body,
+		owner:  ownerIdentity92,
+		tcs:    []tcCase{{"TC-1043-23", tc1043_23}},
 	},
 	{
 		id:     "CI-R12",
@@ -256,7 +245,8 @@ func statusProbe(extra ...string) RadiusRequest {
 //   - a Status-Server from the registered host is answered, so the path
 //     and the secret are right;
 //   - an Access-Request with Message-Authenticator (seen in the sent bytes)
-//     gets no reply, and the malformed counter does not move;
+//     is decided (an unknown user's Access-Reject, since Identity 9.2), and
+//     the malformed counter does not move;
 //   - one without it (absent from the sent bytes) gets no reply, and the
 //     counter rises by one;
 //   - a container on the server's bridge, at an address no device holds,
@@ -277,9 +267,10 @@ func ciR2Body(ctx context.Context, r *RadiusRig) error {
 		return err
 	}
 	req := papRequest("identitytest-user", "identitytest-network-password")
-	_, out, err := s.RadclientHost(ctx, req, "-x", "-x")
-	if !errors.Is(err, ErrNoReply) {
-		return fmt.Errorf("CI-R2: an Access-Request with Message-Authenticator = %v, want no reply", err)
+	// Since Identity 9.2 the api decides it: an unknown user, refused.
+	reply, out, err := s.RadclientHost(ctx, req, "-x", "-x")
+	if err != nil || reply != AccessReject {
+		return fmt.Errorf("CI-R2: an Access-Request with Message-Authenticator = %v, %v; want Access-Reject (an unknown user)", reply, err)
 	}
 	if types := SentAttributeTypes(out); !containsInt(types, msgAuthType) {
 		return fmt.Errorf("CI-R2: the control request's dump shows no Message-Authenticator (types %v): %s", types, out)

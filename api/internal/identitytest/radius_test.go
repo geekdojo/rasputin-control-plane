@@ -18,7 +18,6 @@ import (
 	"github.com/geekdojo/rasputin-control-plane/api/internal/functest"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/mesh"
 	"github.com/geekdojo/rasputin-control-plane/logkit/logkittest"
-	"github.com/geekdojo/rasputin-control-plane/proto"
 )
 
 // These tests need no docker, FreeRADIUS or eapol_test: the runner is a
@@ -658,7 +657,8 @@ func TestRadius_CheckPending(t *testing.T) {
 }
 
 // TC-1041-09: the case table holds CI-R1 to CI-R12 once each, nothing
-// else, and every pending row has its reason and an owner.
+// else, every pending row has its reason and an owner, and every row is
+// implemented once: a body, or the test cases its owner wrote.
 func TestRadius_CaseTable(t *testing.T) {
 	seen := map[string]int{}
 	owners := []string{"geekdojo/geekdojo-brain#1042", "geekdojo/geekdojo-brain#1043", "geekdojo/geekdojo-brain#1045", "geekdojo/geekdojo-brain#1046"}
@@ -667,8 +667,13 @@ func TestRadius_CaseTable(t *testing.T) {
 		// A pending row carries its reason; a row whose mark its owner
 		// removed carries none, since checkPending never reads it
 		// (geekdojo/geekdojo-brain#1042 removed CI-R2's and CI-R9's).
-		if c.proves == "" || c.pending != (c.want != nil) || c.body == nil {
-			t.Errorf("%s: proves %q, pending %v with want %v, body nil %v", c.id, c.proves, c.pending, c.want, c.body == nil)
+		if c.proves == "" || c.pending != (c.want != nil) || (c.body == nil) == (len(c.tcs) == 0) || (c.pending && len(c.tcs) > 0) {
+			t.Errorf("%s: proves %q, pending %v with want %v, body nil %v, %d test cases", c.id, c.proves, c.pending, c.want, c.body == nil, len(c.tcs))
+		}
+		for _, tc := range c.tcs {
+			if !strings.HasPrefix(tc.id, "TC-") || tc.body == nil {
+				t.Errorf("%s: test case %q has body nil %v", c.id, tc.id, tc.body == nil)
+			}
 		}
 		if c.pending && !containsString(owners, c.owner) {
 			t.Errorf("%s: owner %q is not one of %v", c.id, c.owner, owners)
@@ -681,39 +686,6 @@ func TestRadius_CaseTable(t *testing.T) {
 	}
 	if len(seen) != 12 || len(ciRCases) != 12 {
 		t.Errorf("table has %d rows, ids %v; want exactly CI-R1 to CI-R12 (no CI-R13, CI-R14)", len(ciRCases), seen)
-	}
-}
-
-// TC-1041-10: CI-R11's reason follows the purpose check through its seam;
-// with no seam it is proto.ValidNodeKeyPurpose.
-func TestRadius_CIR11TracksThePurpose(t *testing.T) {
-	var r11 ciRCase
-	for _, c := range ciRCases {
-		if c.id == "CI-R11" {
-			r11 = c
-		}
-	}
-	unknown := &RadiusRig{validPurpose: func(proto.NodeKeyPurpose) bool { return false }}
-	if err := r11.body(t.Context(), unknown); !errors.Is(err, errNoRadiusPurpose) {
-		t.Errorf("with radius unknown, body = %v, want errNoRadiusPurpose", err)
-	}
-	known := &RadiusRig{validPurpose: func(p proto.NodeKeyPurpose) bool { return p == "radius" }}
-	err := r11.body(t.Context(), known)
-	if err == nil || errors.Is(err, errNoRadiusPurpose) {
-		t.Errorf("with radius known, body = %v, want another error", err)
-	}
-	rec := &pendRec{}
-	checkPending(rec, t.Context(), r11, known)
-	if len(rec.errs) != 1 {
-		t.Errorf("checkPending with radius known: errors %q, want the row failed", rec.errs)
-	}
-	err = r11.body(t.Context(), &RadiusRig{})
-	if want := !proto.ValidNodeKeyPurpose("radius"); errors.Is(err, errNoRadiusPurpose) != want {
-		t.Errorf("with no seam, body = %v; want errNoRadiusPurpose exactly when proto.ValidNodeKeyPurpose(radius) is false", err)
-	}
-	cfg, _ := radiusInstalled(t)
-	if r, err := newRadiusRig(cfg); err != nil || r.validPurpose == nil || r.validPurpose("agent") != proto.ValidNodeKeyPurpose("agent") {
-		t.Errorf("newRadiusRig's seam is not proto.ValidNodeKeyPurpose: %v", err)
 	}
 }
 

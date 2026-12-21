@@ -72,9 +72,7 @@ func (s *Server) obsIngestRoutes() *routeMux {
 	mux.HandleFunc("GET "+backupxfer.EgressPathPrefix, s.handleNodeRestoreEgress)
 	// RADIUS, authenticated by the control plane's own radius key: the
 	// FreeRADIUS sidecar asks the api for each decision (radius_bridge.go).
-	mux.HandleFunc(radiusPasswordPattern, s.handleRadiusPassword)
-	mux.HandleFunc(radiusCertificatePattern, s.handleRadiusCertificate)
-	mux.HandleFunc(radiusAccountingPattern, s.handleRadiusAccounting)
+	s.radiusRoutes(mux)
 	return mux
 }
 
