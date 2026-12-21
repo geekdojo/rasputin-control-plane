@@ -19,13 +19,12 @@ server default {
 	}
 
 	authorize {
+		# One chain: return inside an if block leaves only that block, so
+		# an EAP request must not reach the else below.
 		if (&EAP-Message) {
-			eap {
-				ok = return
-				updated = return
-			}
+			eap
 		}
-		if (&User-Password) {
+		elsif (&User-Password) {
 			update control {
 				&Auth-Type := rasputin-pap
 			}

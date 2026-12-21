@@ -254,9 +254,13 @@ type bridgeRig struct {
 	bridge   *tcpRelay // FreeRADIUS's path to the api
 	cpRoots  *x509.CertPool
 	tlsErrs  *lineLog
-
+	// good and foreign are the two listeners' leaves.
 	good, foreign tls.Certificate
-	useForeign    atomic.Bool
+
+	// goodAddr is the api's listener; foreignAddr serves the same handler
+	// under a foreign CA's leaf for the same name, with session ticket keys
+	// of its own, as another server would (TC-1043-10).
+	goodAddr, foreignAddr string
 	// unregistered makes the converger's registration of the bridge key a
 	// no-op (TC-1043-23).
 	unregistered atomic.Bool
@@ -341,8 +345,7 @@ func newBridgeRig(t *testing.T, rig *RadiusRig, env *Env) *bridgeRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b.good = bridgeServerLeaf(t, cp)
-	b.foreign = bridgeServerLeaf(t, foreignCA)
+	b.good, b.foreign = bridgeServerLeaf(t, cp), bridgeServerLeaf(t, foreignCA)
 
 	// FreeRADIUS reaches the bridge through host-gateway, so its relay
 	// listens on every address; the api's listener itself is on loopback.
@@ -382,28 +385,31 @@ func newBridgeRig(t *testing.T, rig *RadiusRig, env *Env) *bridgeRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	hs := &http.Server{
-		Handler: b.capture(api.RadiusBridgeHandler()),
-		TLSConfig: &tls.Config{MinVersion: tls.VersionTLS13, ClientAuth: tls.RequireAnyClientCert,
-			GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
-				if b.useForeign.Load() {
-					return &b.foreign, nil
-				}
-				return &b.good, nil
-			}},
-		ErrorLog:          log.New(b.tlsErrs, "", 0),
-		ReadHeaderTimeout: radiusCallBound,
+	handler := b.capture(api.RadiusBridgeHandler())
+	newListener := func(leaf tls.Certificate) (*http.Server, net.Listener) {
+		hs := &http.Server{
+			Handler: handler,
+			TLSConfig: &tls.Config{MinVersion: tls.VersionTLS13, ClientAuth: tls.RequireAnyClientCert,
+				Certificates: []tls.Certificate{leaf}},
+			ErrorLog:          log.New(b.tlsErrs, "", 0),
+			ReadHeaderTimeout: radiusCallBound,
+		}
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = hs.Close() })
+		return hs, ln
 	}
+	hs, ln := newListener(b.good)
 	if err := api.WireObsIngest(hs, b.inv.Registry()); err != nil {
 		t.Fatal(err)
 	}
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
 	go func() { _ = hs.ServeTLS(ln, "", "") }()
-	t.Cleanup(func() { _ = hs.Close() })
-	b.bridge.setTarget(ln.Addr().String())
+	foreignHS, foreignLn := newListener(b.foreign)
+	go func() { _ = foreignHS.ServeTLS(foreignLn, "", "") }()
+	b.goodAddr, b.foreignAddr = ln.Addr().String(), foreignLn.Addr().String()
+	b.bridge.setTarget(b.goodAddr)
 	return b
 }
 

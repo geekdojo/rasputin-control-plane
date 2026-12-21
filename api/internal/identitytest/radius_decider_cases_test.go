@@ -374,7 +374,8 @@ func tc1043_09(ctx context.Context, b *bridgeRig, s *RenderedServer) error {
 }
 
 // TC-1043-10 (CI-R3, FR-REST-CAINFO): a listener leaf for the same name
-// from another CA gets no reply.
+// from another CA gets no reply. The evidence is the listener's own
+// handshake error: FreeRADIUS logs rlm_rest's failure only under -X.
 func tc1043_10(ctx context.Context, b *bridgeRig, s *RenderedServer) error {
 	const pw = "identitytest-r3-ca-password"
 	f, err := b.account(ctx, "r3ca", fixtureSpec{grants: []radius.Level{radius.LevelGearRead}, password: pw})
@@ -383,9 +384,8 @@ func tc1043_10(ctx context.Context, b *bridgeRig, s *RenderedServer) error {
 	}
 	from := b.exchangeCount()
 	errsBefore := len(b.tlsErrs.String())
-	b.useForeign.Store(true)
-	b.bridge.dropConns()
-	defer func() { b.useForeign.Store(false); b.bridge.dropConns() }()
+	b.bridge.setTarget(b.foreignAddr)
+	defer b.bridge.setTarget(b.goodAddr)
 	before, err := s.Stats(ctx)
 	if err != nil {
 		return err
@@ -405,8 +405,7 @@ func tc1043_10(ctx context.Context, b *bridgeRig, s *RenderedServer) error {
 		return fmt.Errorf("the listener logged no handshake refused for its certificate: %q; the server's log: %s", errs, tail(logs, 20))
 	}
 	b.rig.log.Info("TC-1043-10 the server refused the foreign-CA leaf", "listener", strings.TrimSpace(errs))
-	b.useForeign.Store(false)
-	b.bridge.dropConns()
+	b.bridge.setTarget(b.goodAddr)
 	_, err = want(ctx, s, AccessAccept, "the twin with the controlplane CA's leaf", "", f.name, pw)
 	return err
 }
