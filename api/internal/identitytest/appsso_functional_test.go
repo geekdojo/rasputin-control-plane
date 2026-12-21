@@ -27,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/geekdojo/rasputin-control-plane/api/internal/accounts"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/atrest"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/converge"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/flows"
@@ -136,6 +137,18 @@ func TestAppSSO_AgainstPinnedKeycloak(t *testing.T) {
 	t.Run("TC-1027-05 the scopes are accepted and email is confirmed-only", func(t *testing.T) {
 		confirmed := r.account(t, "sso-confirmed", map[string][]string{"rasputin_app_role": {"user"}, "rasputin_email": {"confirmed@sso.invalid"}})
 		profileOnly := r.account(t, "sso-profile", map[string][]string{"rasputin_app_role": {"user"}})
+		// App access is rasputin_app_role and the offline_access realm role,
+		// as accounts.grant_access writes them; without the role the
+		// identity service refuses the offline_access the tile asks for.
+		users, err := accounts.NewUsers(accounts.UsersDeps{Admin: r.session, Realm: baselineRealm, ConsoleClient: baselineConsole})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, a := range []account{confirmed, profileOnly} {
+			if _, err := users.AddOfflineAccess(t.Context(), a.id); err != nil {
+				t.Fatalf("give %s offline_access: %v", a.name, err)
+			}
+		}
 		for _, c := range []struct {
 			a    account
 			want any
@@ -257,8 +270,13 @@ func (r *rulesRig) ssoClaims(t *testing.T, a account, sec secret.Value) (map[str
 		AccessToken string `json:"access_token"`
 		Scope       string `json:"scope"`
 	}
-	if ans.status != http.StatusOK || json.Unmarshal(ans.body, &tok) != nil || tok.IDToken == "" {
-		t.Fatalf("the exchange answered %d", ans.status)
+	if ans.status != http.StatusOK {
+		// An error answer is the identity service's OAuth error, which
+		// carries no token or secret.
+		t.Fatalf("the exchange answered %d %.300s", ans.status, ans.body)
+	}
+	if json.Unmarshal(ans.body, &tok) != nil || tok.IDToken == "" {
+		t.Fatal("the exchange answered 200 with no ID token")
 	}
 	if !strings.Contains(tok.Scope, "offline_access") {
 		t.Errorf("granted scope %q lacks offline_access", tok.Scope)

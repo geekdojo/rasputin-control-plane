@@ -103,14 +103,6 @@ func TestAppSSO_TS33_StoreStopped(t *testing.T) {
 	importBaseline(t, env)
 	r := newRulesRig(t, env)
 	clientID := flows.AppClientID(ts33AppID)
-	// The app client is bound to the gated app-client flow, as main's
-	// AppBindings binds every app whose record is a hash. A copy: the rig's
-	// map is the package's.
-	r.setInputs(func(in *converge.Inputs) {
-		b := maps.Clone(in.AppBindings)
-		b[clientID] = flows.AppClients
-		in.AppBindings = b
-	})
 	r.setUpRules(t)
 	m, err := migrations.New(migrations.Deps{Admin: r.session, Realm: baselineRealm, Lock: r.lock, All: migrations.All,
 		Rand: env.h.cfg.Rand, Now: time.Now, Log: env.log})
@@ -159,6 +151,16 @@ func TestAppSSO_TS33_StoreStopped(t *testing.T) {
 	if err != nil || string(ran) != `{"failed":0,"ok":1}` {
 		t.Fatalf("the sweep: %s, %v", ran, err)
 	}
+	// Once the sweep has written the client and its record holds the hash,
+	// the client is bound to the gated app-client flow, as main's
+	// AppBindings binds only an app whose record is a hash: a binding for a
+	// client the identity service does not hold is drift no write repairs.
+	// A copy: the rig's map is the package's.
+	r.setInputs(func(in *converge.Inputs) {
+		b := maps.Clone(in.AppBindings)
+		b[clientID] = flows.AppClients
+		in.AppBindings = b
+	})
 	if _, err := r.conv.Run(t.Context()); err != nil || r.conv.State() != converge.Intact {
 		t.Fatalf("converge with the app client bound: %v, %s", err, r.conv.State())
 	}
