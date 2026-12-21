@@ -457,7 +457,7 @@ func (h *lc4) flows(t *testing.T) []fixture {
 	f = add("signout", audit.ClassSignOut)
 	g := r.fresh(t)
 	g.signIn(r.homeConsole(), f.name, f.pw).code(t)
-	h.signOut(t, g)
+	h.signOut(t, g, f.id)
 	fs = append(fs, f)
 
 	// A sign-up, with first and last names.
@@ -519,9 +519,17 @@ var (
 	sessionCodeRE = regexp.MustCompile(`name="session_code" value="([^"]*)"`)
 )
 
-// signOut opens the logout page at the home door and confirms it.
-func (h *lc4) signOut(t *testing.T, g *goClient) {
+// signOut opens the logout page at the home door and confirms it. The
+// account's sessions are read before and after, so a confirmation that ends
+// nothing fails here, naming what the identity service answered, rather
+// than as a missing signout record later.
+func (h *lc4) signOut(t *testing.T, g *goClient, id string) {
 	t.Helper()
+	home := h.r.sites.Table.Home.Host
+	if n := h.r.sessionCount(t, id); n != 1 || identityOf(g.jar, home) == "" {
+		t.Fatalf("before the sign-out the account holds %d sessions, and the client holds an identity cookie for the home door: %v",
+			n, identityOf(g.jar, home) != "")
+	}
 	page := g.follow(h.r.homeURL("/realms/rasputin/protocol/openid-connect/logout?client_id=" + baselineConsole))
 	if page.pageID() != "login-logout-confirm" {
 		t.Fatalf("the logout page is %q (%d)", page.pageID(), page.status)
@@ -536,8 +544,12 @@ func (h *lc4) signOut(t *testing.T, g *goClient) {
 	}
 	h.r.settle(t)
 	got := g.send(http.MethodPost, action.String(), url.Values{"session_code": {html.UnescapeString(string(code[1]))}, "confirmLogout": {"Sign out"}}, nil)
-	if got.status >= 400 {
-		t.Fatalf("the logout confirmation answered %d", got.status)
+	if got.status >= 300 && got.status < 400 && got.loc != nil {
+		got = g.follow(got.at.ResolveReference(got.loc).String())
+	}
+	if n := h.r.sessionCount(t, id); got.status >= 400 || n != 0 {
+		t.Fatalf("the logout confirmation answered %d, page %q %q, and the account still holds %d sessions",
+			got.status, got.pageID(), got.sentence(), n)
 	}
 }
 
@@ -639,9 +651,6 @@ func (h *lc4) lockout(t *testing.T) fixture {
 	if bf := r.awaitFailures(t, a.id, realm.FailureFactor); !bf.Disabled {
 		t.Fatalf("attack detection does not hold the account after %d failures: %+v", realm.FailureFactor, bf)
 	}
-	t.Cleanup(func() {
-		h.r.admin(t).do(http.MethodDelete, "/attack-detection/brute-force/users/"+a.id, nil)
-	})
 	return fixture{account: a, email: a.name + "@rules.invalid", class: audit.ClassAccountLocked}
 }
 
