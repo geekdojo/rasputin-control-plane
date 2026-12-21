@@ -479,7 +479,7 @@ func TestRecordedRunner_TC322_25_JobEventIntake(t *testing.T) {
 	g := newAuditRig(t, allowAll{})
 	wf := Workflow{Kind: "accounts.set_groups", RecordedEvents: []proto.JobEventType{audit.EventRoleEffective},
 		Steps: []WorkflowStep{{Name: "a", Timeout: time.Second, Do: func(sc *StepCtx) (json.RawMessage, error) {
-			sc.Event(audit.EventRoleEffective, audit.RoleEffective{Account: "acct-b", Before: "viewer", After: "admin", Cause: "group", GroupID: "g1"})
+			sc.Event(audit.EventRoleEffective, audit.RoleEffective{Account: "acct-b", Before: []string{"viewer"}, After: []string{"admin"}, Cause: "group", GroupID: "g1"})
 			sc.Event("accounts.other", map[string]string{"x": "y"})
 			return nil, nil
 		}}}}

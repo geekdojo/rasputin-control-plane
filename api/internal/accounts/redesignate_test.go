@@ -38,7 +38,7 @@ func newRedesignateHarness(t *testing.T) *redesignateHarness {
 func newFaultyRedesignateHarness(t *testing.T, fail string) *redesignateHarness {
 	t.Helper()
 	h := &redesignateHarness{changeHarness: newChangeHarness(t)}
-	redes, err := NewRedesignator(RedesignatorDeps{Facts: h.factsC,
+	redes, err := NewRedesignator(RedesignatorDeps{Facts: h.factsC, Sources: h.ra,
 		Designations: faultyDes{inner: recDes{inner: h.designations, log: h.log}, fail: fail},
 		Users:        faultyDemote{inner: h.users, fail: fail}, Lock: h.lock})
 	if err != nil {

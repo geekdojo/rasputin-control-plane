@@ -251,6 +251,8 @@ func (codesAdmin) Admin(_ context.Context, method, path string, _, out any) (idc
 			"attributes": map[string]any{flows.AttrRequireMFA: []any{"true"}}}}},
 		{realm + "/clients?clientId=", []map[string]any{{"id": "console-uuid"}}},
 		{realm + "/clients/console-uuid/roles/admin/users", []map[string]any{{"id": "adm-1", "username": "adm", "enabled": true}}},
+		// No group carries a role (geekdojo/geekdojo-brain#1195).
+		{realm + "/groups?", []map[string]any{}},
 		{realm + "/users/adm-1/credentials", []map[string]any{{"id": "c1", "type": "recovery-authn-codes",
 			"credentialData": `{"remainingCodes":2,"totalCodes":12}`}}},
 	}
@@ -331,7 +333,7 @@ func TestWireAccounts_TC994_AccountChanges(t *testing.T) {
 		accounts.KindDisable, accounts.KindEnable, accounts.KindDelete, accounts.KindDecline, accounts.KindUnlock,
 		accounts.KindSignOut, accounts.KindSetEmail, accounts.KindConfirmEmail, accounts.KindSetDisplayName,
 		accounts.KindRemoveSecondSteps, accounts.KindRemoveCredential, accounts.KindRenameCredential,
-		accounts.KindDefineGroup, accounts.KindDeleteGroup, accounts.KindSetGroups,
+		accounts.KindDefineGroup, accounts.KindDeleteGroup, accounts.KindSetGroups, accounts.KindSetGroupRole,
 		accounts.KindDefineClaim, accounts.KindDeleteClaim, accounts.KindSetClaims} {
 		wf, ok := r.kinds[k]
 		if !ok || wf.System || wf.OnTerminal == nil || !authz.Known(k) {
@@ -349,10 +351,17 @@ func TestWireAccounts_TC994_AccountChanges(t *testing.T) {
 		t.Errorf("SetAccountRequests called %d times", got.n)
 	}
 	// geekdojo/geekdojo-brain#1020: the notifier joins the drain's user and
-	// admin sinks beside the observer.
-	if s := w.drainSinks(convergeSinks{}); len(s.user) != 2 || s.user[0] != w.observer || s.user[1] != w.notifier ||
-		len(s.admin) != 1 || s.admin[0] != w.notifier {
-		t.Errorf("user sinks %v, admin sinks %v, want the observer and the notifier", s.user, s.admin)
+	// admin sinks beside the observer; TC-1195-17: the group sink and the
+	// group-role integrity check join the admin and pass sinks, exactly.
+	s := w.drainSinks(convergeSinks{})
+	if len(s.user) != 2 || s.user[0] != w.observer || s.user[1] != w.notifier ||
+		len(s.admin) != 3 || s.admin[0] != w.notifier || s.admin[1] != w.groupSink || s.admin[2] != w.integrity ||
+		len(s.pass) != 2 || s.pass[0] != w.groupSink || s.pass[1] != w.integrity || w.groupSink == nil || w.integrity == nil {
+		t.Errorf("user sinks %v, admin sinks %v, pass sinks %v, want [observer notifier], [notifier groupSink integrity], [groupSink integrity]",
+			s.user, s.admin, s.pass)
+	}
+	if off.groupRoleGate() != nil || len(off.drainSinks(convergeSinks{}).pass) != 0 || w.groupRoleGate() == nil {
+		t.Error("TC-1195-17: the group-role gate is wired outside keycloak, or not under it")
 	}
 }
 
@@ -395,7 +404,9 @@ func TestWireAccounts_TC1020_AccountsPage(t *testing.T) {
 	}
 	var got pageSink
 	w.installAccountsPage(&got)
-	if got.acks != w.acks || got.directory != w.directory || got.groups != w.users || got.notifier != w.notifier || w.notifier == nil {
+	// TC-1195-17: the groups read is the directory, which carries each
+	// group's roles (geekdojo/geekdojo-brain#1195).
+	if got.acks != w.acks || got.directory != w.directory || got.groups != apipkg.AccountGroups(w.directory) || got.notifier != w.notifier || w.notifier == nil {
 		t.Errorf("installed %+v", got)
 	}
 	// TC-1021-19: the definitions' reads are the claims reader and the
@@ -442,7 +453,7 @@ func TestWireAccounts_TC1021_19_Definitions(t *testing.T) {
 	for _, wf := range w.definitions {
 		names = append(names, wf.Kind)
 	}
-	if len(names) != 6 {
+	if len(names) != 7 {
 		t.Errorf("the definitions' workflows: %v", names)
 	}
 }

@@ -799,7 +799,7 @@ func TestRecorder_TC322_17_ConstructorsAndUpgrade(t *testing.T) {
 // FromJobEvent knows role_effective only, and JobOutcome follows the one
 // started id (F-322-15).
 func TestFromJobEventAndJobOutcome(t *testing.T) {
-	r, err := FromJobEvent("J1", 7, EventRoleEffective, "acct", json.RawMessage(`{"account":"B","before":"viewer","after":"admin","cause":"group","groupId":"g1"}`))
+	r, err := FromJobEvent("J1", 7, EventRoleEffective, "acct", json.RawMessage(`{"account":"B","before":["viewer"],"after":["admin"],"cause":"group","groupId":"g1"}`))
 	if err != nil || r.ID != "job:J1:event:7" || r.Subject != "B" || r.Ref != "J1" || r.Class != ClassRoleEffective {
 		t.Errorf("FromJobEvent = %+v, %v", r, err)
 	}

@@ -3,6 +3,7 @@ package authz
 import (
 	"context"
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -42,6 +43,12 @@ func (f *fakeAccounts) group(id, role string, members ...string) *fakeAccounts {
 		g.Roles = []string{role}
 	}
 	f.groups[id] = g
+	return f
+}
+
+// groupRoles adds group id carrying roles (any number) and members.
+func (f *fakeAccounts) groupRoles(id string, roles []string, members ...string) *fakeAccounts {
+	f.groups[id] = &GroupFacts{ID: id, Roles: slices.Clone(roles), Members: members}
 	return f
 }
 
@@ -111,7 +118,7 @@ func (f *fakeAccounts) EnabledAdmins(context.Context) ([]string, error) {
 	}
 	var out []string
 	for sub, a := range f.facts {
-		if a.Enabled && EffectiveRole(a.Roles, f.groupsOf(sub)) == "admin" {
+		if a.Enabled && slices.Contains(HeldRoles(a.Roles, f.groupsOf(sub)), "admin") {
 			out = append(out, sub)
 		}
 	}
@@ -132,10 +139,7 @@ func (f *fakeAccounts) write(ch RoleChange, d Decision) {
 		}
 		return
 	case OpSetGroupRole:
-		f.groups[ch.Group].Roles = nil
-		if ch.Role != "" {
-			f.groups[ch.Group].Roles = []string{ch.Role}
-		}
+		f.groups[ch.Group].Roles = slices.Clone(ch.Roles)
 		return
 	case OpDeleteGroup:
 		delete(f.groups, ch.Group)
@@ -267,7 +271,7 @@ func TestTC1000_12_GuardRefusals(t *testing.T) {
 		var rec recorder
 		d, err := g.Change(t.Context(), c.actor, c.ch, rec.apply)
 		wantRefusal(t, "TC-1000-12 "+c.name, err, c.code, c.sentence)
-		if rec.calls != 0 || d != (Decision{}) {
+		if rec.calls != 0 || !zeroDecision(d) {
 			t.Errorf("TC-1000-12 %s: apply called %d times, decision %+v", c.name, rec.calls, d)
 		}
 	}
@@ -299,7 +303,7 @@ func TestTC1000_13_LastAdmin(t *testing.T) {
 				}
 				continue
 			}
-			if err != nil || d.Kind != Apply || rec.calls != 1 || rec.got != d {
+			if err != nil || d.Kind != Apply || rec.calls != 1 || !sameDecision(rec.got, d) {
 				t.Errorf("TC-1000-13 %+v with two admins: %+v, %v, apply %d, want Apply", ch, d, err, rec.calls)
 			}
 		}
@@ -332,10 +336,10 @@ func TestTC1000_04_DesignationSentence(t *testing.T) {
 	want := Decision{Kind: Designate, Role: "operator", Raises: true,
 		Sentence: "This role starts after Maya finishes setting up their account at the next sign-in.",
 		Unnamed:  "This role starts after this person finishes setting up their account at the next sign-in."}
-	if err != nil || d != want {
+	if err != nil || !sameDecision(d, want) {
 		t.Fatalf("TC-1000-04: %+v, %v, want %+v", d, err, want)
 	}
-	if rec.calls != 1 || rec.got != want {
+	if rec.calls != 1 || !sameDecision(rec.got, want) {
 		t.Errorf("TC-1000-04: apply got %+v (%d calls), want the Designate decision", rec.got, rec.calls)
 	}
 	// The guard writes nothing: the role stays as it was until apply does.
@@ -380,7 +384,7 @@ func TestTC1000_15_DesignationVariants(t *testing.T) {
 		raises := c.kind == Designate || strings.HasPrefix(c.name, "nothing pending") || strings.HasPrefix(c.name, "operator to admin")
 		want := Decision{Kind: c.kind, Role: c.role, Sentence: c.sentence, Raises: raises,
 			Unnamed: strings.Replace(c.sentence, "maya", "this person", 1)}
-		if err != nil || d != want || rec.got != want {
+		if err != nil || !sameDecision(d, want) || !sameDecision(rec.got, want) {
 			t.Errorf("TC-1000-15 %s: %+v, %v (apply got %+v), want %+v", c.name, d, err, rec.got, want)
 		}
 	}
@@ -440,13 +444,13 @@ func TestTC1000_16_FailurePaths(t *testing.T) {
 			t.Errorf("TC-1000-16 %s: err = %v, want it wrapped", name, err)
 		}
 		var r *Refusal
-		if errors.As(err, &r) || d != (Decision{}) || rec.calls != 0 {
+		if errors.As(err, &r) || !zeroDecision(d) || rec.calls != 0 {
 			t.Errorf("TC-1000-16 %s: refusal %v, decision %+v, apply %d", name, r, d, rec.calls)
 		}
 	}
 	rec := recorder{err: boom}
 	d, err := guard(t, newFake(complete("a", "admin"), complete("t", "viewer"))).Change(t.Context(), "a", ch, rec.apply)
-	if !errors.Is(err, boom) || !strings.HasPrefix(err.Error(), "authz: role change: apply:") || d != (Decision{}) || rec.calls != 1 {
+	if !errors.Is(err, boom) || !strings.HasPrefix(err.Error(), "authz: role change: apply:") || !zeroDecision(d) || rec.calls != 1 {
 		t.Errorf("TC-1000-16 apply error: %+v, %v, apply %d", d, err, rec.calls)
 	}
 	if _, err := guard(t, newFake()).Change(t.Context(), "a", ch, nil); err == nil {
@@ -546,4 +550,14 @@ func TestTC1000_14_GuardsUnderConcurrency(t *testing.T) {
 			}
 		}
 	}
+}
+
+// zeroDecision reports whether d is the zero Decision, Effects included.
+func zeroDecision(d Decision) bool { return reflect.DeepEqual(d, Decision{}) }
+
+// sameDecision reports whether a and b decide the same, their Effects
+// aside: TC-1195-01 asserts the Effects.
+func sameDecision(a, b Decision) bool {
+	a.Effects, b.Effects = nil, nil
+	return reflect.DeepEqual(a, b)
 }

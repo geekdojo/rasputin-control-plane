@@ -47,14 +47,18 @@ func PrivilegedLevels(f AccountFacts) Levels {
 func HoldsPrivilege(f AccountFacts) bool { return !PrivilegedLevels(f).Empty() }
 
 // RaisesPrivilege reports whether ch, applied to the account f describes,
-// adds a privileged level f lacks or raises its console role to a
-// privileged rank above the one it holds.
+// adds a privileged level f lacks, or gives a privileged console role that
+// gains a capability f's roles lack (raisesRoles, over f's roles with
+// ch.Role added: the guard's own judgement on the same facts).
 func RaisesPrivilege(f AccountFacts, ch RoleChange) bool {
 	have := PrivilegedLevels(f)
 	switch ch.Op {
 	case OpSetRole:
-		top, _ := TopRole(f.Roles)
-		return raisesRole(string(top), ch.Role)
+		after := slices.Clone(f.Roles)
+		if ch.Role != "" {
+			after = append(after, ch.Role)
+		}
+		return raisesRoles(RoleSet(f.Roles), RoleSet(after))
 	case OpSetAppAccess:
 		return ch.AppRole == AppRoleAdmin && !have.App
 	case OpSetNetwork:

@@ -54,7 +54,8 @@ func (u *Users) directConsoleRoles(ctx context.Context, sub string) ([]map[strin
 
 // SetConsoleRole makes role the account's one console role, "" for none:
 // every other console role it holds directly is removed, then role is
-// given when it is not held. It reads the direct roles back.
+// given when it is not held. It reads the direct roles back
+// (setConsoleRoles).
 func (u *Users) SetConsoleRole(ctx context.Context, sub, role string) error {
 	if sub == "" {
 		return errors.New("accounts: no account id")
@@ -62,37 +63,81 @@ func (u *Users) SetConsoleRole(ctx context.Context, sub, role string) error {
 	if role != "" && !slices.Contains(authz.RoleNames(), role) {
 		return fmt.Errorf("accounts: %q is not a console role", role)
 	}
-	held, id, err := u.directConsoleRoles(ctx, sub)
+	id, err := u.consoleClientID(ctx)
+	if err != nil {
+		return err
+	}
+	var want []string
+	if role != "" {
+		want = []string{role}
+	}
+	return u.setConsoleRoles(ctx, id, u.userPath(sub)+"/role-mappings/clients/"+url.PathEscape(id), want)
+}
+
+// setConsoleRoles makes want the console roles mapped at mappingPath, an
+// account's or a group's console client-role mappings
+// (geekdojo/geekdojo-brain#1195): it removes, in one DELETE, every role
+// held there that is not wanted, then gives, in one POST, every wanted role
+// not held, and reads the mappings back. A read-back holding another set is
+// ErrNotKept; a mapping path that doesn't exist is an error wrapping
+// idclient.ErrNotFound.
+func (u *Users) setConsoleRoles(ctx context.Context, clientID, mappingPath string, want []string) error {
+	held, err := u.mapped(ctx, mappingPath)
 	if err != nil {
 		return err
 	}
 	var drop []any
-	has := false
+	var have []string
 	for _, r := range held {
-		if r["name"] == role {
-			has = true
+		if name, _ := r["name"].(string); slices.Contains(want, name) {
+			have = append(have, name)
 			continue
 		}
 		drop = append(drop, r)
 	}
 	if len(drop) > 0 {
-		if _, err := u.d.Admin.Admin(ctx, http.MethodDelete, u.userPath(sub)+"/role-mappings/clients/"+url.PathEscape(id), drop, nil); err != nil {
-			return fmt.Errorf("accounts: remove the account's console roles: %w", err)
+		if _, err := u.d.Admin.Admin(ctx, http.MethodDelete, mappingPath, drop, nil); err != nil {
+			return fmt.Errorf("accounts: remove console roles: %w", err)
 		}
 	}
-	if role != "" && !has {
-		if err := u.AddConsoleRole(ctx, sub, role); err != nil {
+	var add []any
+	for _, name := range authz.RoleSet(want) {
+		if slices.Contains(have, name) {
+			continue
+		}
+		rep, err := u.consoleRole(ctx, clientID, name)
+		if err != nil {
 			return err
 		}
+		add = append(add, rep)
 	}
-	after, _, err := u.directConsoleRoles(ctx, sub)
+	if len(add) > 0 {
+		if _, err := u.d.Admin.Admin(ctx, http.MethodPost, mappingPath, add, nil); err != nil {
+			return fmt.Errorf("accounts: give console roles: %w", err)
+		}
+	}
+	after, err := u.mapped(ctx, mappingPath)
 	if err != nil {
 		return fmt.Errorf("accounts: read the change back: %w", err)
 	}
-	if role == "" && len(after) != 0 || role != "" && (len(after) != 1 || after[0]["name"] != role) {
+	names := make([]string, 0, len(after))
+	for _, r := range after {
+		name, _ := r["name"].(string)
+		names = append(names, name)
+	}
+	if !sameSet(names, want) {
 		return ErrNotKept
 	}
 	return nil
+}
+
+// mapped is the console role representations mapped at mappingPath.
+func (u *Users) mapped(ctx context.Context, mappingPath string) ([]map[string]any, error) {
+	var roles []map[string]any
+	if _, err := u.d.Admin.Admin(ctx, http.MethodGet, mappingPath, nil, &roles); err != nil {
+		return nil, fmt.Errorf("accounts: read the console roles: %w", err)
+	}
+	return roles, nil
 }
 
 // SetNetwork sets the account's network grants to grants, and reads them

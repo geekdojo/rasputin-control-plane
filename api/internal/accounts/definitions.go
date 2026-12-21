@@ -22,9 +22,12 @@ const (
 	KindDefineGroup = "accounts.define_group"
 	KindDeleteGroup = "accounts.delete_group"
 	KindSetGroups   = "accounts.set_groups"
-	KindDefineClaim = "accounts.define_claim"
-	KindDeleteClaim = "accounts.delete_claim"
-	KindSetClaims   = "accounts.set_claims"
+	// KindSetGroupRole sets a group's whole set of console roles
+	// (geekdojo/geekdojo-brain#1195).
+	KindSetGroupRole = "accounts.set_group_role"
+	KindDefineClaim  = "accounts.define_claim"
+	KindDeleteClaim  = "accounts.delete_claim"
+	KindSetClaims    = "accounts.set_claims"
 )
 
 // The definition specs. Each carries ids, a definition's own name, its kind
@@ -43,6 +46,12 @@ type (
 	GroupsSpec struct {
 		AccountID string   `json:"accountId"`
 		GroupIDs  []string `json:"groupIds"`
+	}
+	// GroupRoleSpec is set_group_role's: the group's whole set of console
+	// roles, empty to clear them.
+	GroupRoleSpec struct {
+		GroupID string   `json:"groupId"`
+		Roles   []string `json:"roles"`
 	}
 	// ClaimSpec is define_claim's. Clients are the apps chosen to
 	// receive the claim, each one of the listed ClaimApps (claimDef).
@@ -76,6 +85,7 @@ type DefinitionUsers interface {
 	DefineGroup(ctx context.Context, name string) (string, bool, error)
 	DeleteGroup(ctx context.Context, id string) error
 	SetGroups(ctx context.Context, sub string, want []string) (int, int, error)
+	SetGroupRoles(ctx context.Context, id string, roles []string) error
 	Claims(ctx context.Context) ([]string, error)
 	DefineClaim(ctx context.Context, d ClaimDef) error
 	SetClaimClients(ctx context.Context, name string, chosen, known []string) error
@@ -92,6 +102,9 @@ type defSpec struct {
 	Clients   []string `json:"clients"`
 	GroupID   string   `json:"groupId"`
 	GroupIDs  []string `json:"groupIds"`
+	// Roles is set_group_role's; nil when the spec has none, which is
+	// refused, never read as a clear (ERR-CLOSED).
+	Roles *[]string `json:"roles"`
 }
 
 // defDo is one definition step's work.
@@ -110,15 +123,20 @@ func (c *Changes) DefinitionWorkflows(users DefinitionUsers, apps ClaimApps) ([]
 	one := func(kind string, do defDo) []jobs.WorkflowStep {
 		return []jobs.WorkflowStep{c.defStep(kind, users, c.lockedDef(do))}
 	}
-	// delete_group and set_groups go through the guard, which takes the
-	// one accounts lock itself (geekdojo/geekdojo-brain#1194).
+	// delete_group, set_groups and set_group_role go through the guard,
+	// which takes the one accounts lock itself (geekdojo/geekdojo-brain#1194);
+	// each records the role events it causes and then brings the affected
+	// accounts' open consoles up to date (geekdojo/geekdojo-brain#1195).
+	// One literal per kind keeps the kind table's scan able to read each
+	// Kind (jobs' TC-1001-16).
 	guarded := func(kind string, do defDo) []jobs.WorkflowStep {
-		return []jobs.WorkflowStep{c.defStep(kind, users, do)}
+		return []jobs.WorkflowStep{c.defStep(kind, users, do), c.consoleStep(kind)}
 	}
 	return []jobs.Workflow{
 		{Kind: KindDefineGroup, OnTerminal: c.terminal, Steps: one(KindDefineGroup, c.defineGroup)},
-		{Kind: KindDeleteGroup, OnTerminal: c.terminal, Steps: guarded(KindDeleteGroup, c.deleteGroup)},
-		{Kind: KindSetGroups, OnTerminal: c.terminal, Steps: guarded(KindSetGroups, c.setGroups)},
+		{Kind: KindDeleteGroup, OnTerminal: c.terminal, RecordedEvents: roleEvents, Steps: guarded(KindDeleteGroup, c.deleteGroup)},
+		{Kind: KindSetGroups, OnTerminal: c.terminal, RecordedEvents: roleEvents, Steps: guarded(KindSetGroups, c.setGroups)},
+		{Kind: KindSetGroupRole, OnTerminal: c.terminal, RecordedEvents: roleEvents, Steps: guarded(KindSetGroupRole, c.setGroupRole)},
 		{Kind: KindDefineClaim, OnTerminal: c.terminal, Steps: one(KindDefineClaim, defineClaim)},
 		{Kind: KindDeleteClaim, OnTerminal: c.terminal, Steps: one(KindDeleteClaim, c.deleteClaim)},
 		{Kind: KindSetClaims, OnTerminal: c.terminal, Steps: one(KindSetClaims, c.setClaims)},

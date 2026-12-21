@@ -706,6 +706,8 @@ type harness struct {
 	lock  *countingLock
 	guard *authz.RoleGuard
 	ra    RoleAccounts
+	// dbPath is the harness's rasputin.db.
+	dbPath string
 }
 
 func newHarness(t *testing.T) *harness {
@@ -713,6 +715,7 @@ func newHarness(t *testing.T) *harness {
 	h := &harness{log: &callLog{}}
 	h.kc = &fakeKC{users: map[string]*kcUser{}, log: h.log}
 	dir := t.TempDir()
+	h.dbPath = filepath.Join(dir, "rasputin.db")
 	var err error
 	if h.jobs, err = jobs.OpenStore(t.Context(), filepath.Join(dir, "rasputin.db")); err != nil {
 		t.Fatal(err)

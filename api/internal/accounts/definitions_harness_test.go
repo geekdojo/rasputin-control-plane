@@ -41,6 +41,8 @@ type fakeDefs struct {
 	// roles are each group's console roles, by group id
 	// (geekdojo/geekdojo-brain#1194).
 	roles map[string][]string
+	// dropRoleWrite answers a group's console role write and keeps nothing.
+	dropRoleWrite bool
 }
 
 // groupRolesOf is the console roles sub holds through its groups. The
@@ -132,6 +134,32 @@ func (k *fakeKC) definitions(method, path string, parts []string, body []byte, o
 			list = append(list, map[string]string{"name": r})
 		}
 		answer(out, list)
+	case parts[0] == "groups" && len(parts) == 5 && parts[2] == "role-mappings" && parts[4] == consoleUUID &&
+		(method == http.MethodPost || method == http.MethodDelete):
+		// A group's console role writes (geekdojo/geekdojo-brain#1195),
+		// logged as group-add:<group>:<role> and group-remove:<group>:<role>.
+		if !slices.ContainsFunc(d.groups, func(x Group) bool { return x.ID == parts[1] }) {
+			return idclient.Response{}, notFound(path)
+		}
+		if d.roles == nil {
+			d.roles = map[string][]string{}
+		}
+		var reps []map[string]any
+		_ = json.Unmarshal(body, &reps)
+		for _, r := range reps {
+			name, _ := r["name"].(string)
+			if method == http.MethodPost {
+				k.log.add("group-add:" + parts[1] + ":" + name)
+				if !d.dropRoleWrite && !slices.Contains(d.roles[parts[1]], name) {
+					d.roles[parts[1]] = append(d.roles[parts[1]], name)
+				}
+				continue
+			}
+			k.log.add("group-remove:" + parts[1] + ":" + name)
+			if !d.dropRoleWrite {
+				d.roles[parts[1]] = slices.DeleteFunc(d.roles[parts[1]], func(x string) bool { return x == name })
+			}
+		}
 	case parts[0] == "groups" && len(parts) == 2 && method == http.MethodDelete:
 		i := slices.IndexFunc(d.groups, func(x Group) bool { return x.ID == parts[1] })
 		if i < 0 {

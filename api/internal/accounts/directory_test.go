@@ -18,10 +18,12 @@ type dirUsers struct {
 	people []Listed
 	roles  map[string]string
 	groups map[string][]string
-	locked map[string]bool
-	creds  map[string][]Credential
-	last   map[string]int64
-	fail   string
+	// rgroups are the groups with their roles (RoleGroups).
+	rgroups []Group
+	locked  map[string]bool
+	creds   map[string][]Credential
+	last    map[string]int64
+	fail    string
 	// credCalls counts CredentialList calls by account.
 	credCalls map[string]int
 }
@@ -36,6 +38,9 @@ func (u *dirUsers) err(cause string) error {
 func (u *dirUsers) Directory(context.Context) ([]Listed, error) { return u.people, u.err("list") }
 func (u *dirUsers) RolesByAccount(context.Context) (map[string]string, error) {
 	return u.roles, u.err("roles")
+}
+func (u *dirUsers) RoleGroups(context.Context) ([]Group, error) {
+	return u.rgroups, u.err("group_roles")
 }
 func (u *dirUsers) GroupIDs(_ context.Context, sub string) ([]string, error) {
 	return u.groups[sub], u.err("groups")

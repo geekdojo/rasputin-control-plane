@@ -59,6 +59,12 @@ func (r *accountsRig) adminGroup(t *testing.T, name string) string {
 	// TC-1194-28 deletes its group itself: gone is done.
 	t.Cleanup(func() { r.undo(t, true, http.StatusNoContent, http.MethodDelete, "/groups/"+gid, nil) })
 	cid, rep := r.consoleRole(t, "admin")
+	// The record first, as a set_group_role Job would leave it, so the
+	// drain's group-role integrity check (geekdojo/geekdojo-brain#1195)
+	// keeps the mapping posted next.
+	if err := r.groupRoles.Set(t.Context(), gid, []string{"admin"}); err != nil {
+		t.Fatal(err)
+	}
 	api.must(http.StatusNoContent, http.MethodPost, "/groups/"+gid+"/role-mappings/clients/"+cid, []any{rep})
 	return gid
 }

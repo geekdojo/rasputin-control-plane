@@ -121,11 +121,11 @@ type BreakGlassDetail struct {
 // RoleEffective is an accounts.role_effective job event's data
 // (identity-authz §3.5.6): ids and role names only.
 type RoleEffective struct {
-	Account string `json:"account"`
-	Before  string `json:"before"`
-	After   string `json:"after"`
-	Cause   string `json:"cause"`
-	GroupID string `json:"groupId,omitempty"`
+	Account string   `json:"account"`
+	Before  []string `json:"before"`
+	After   []string `json:"after"`
+	Cause   string   `json:"cause"`
+	GroupID string   `json:"groupId,omitempty"`
 }
 
 // TrimDetail is an audit-trimmed record's detail: the budget, how many were

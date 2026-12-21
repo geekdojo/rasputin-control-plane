@@ -102,15 +102,36 @@ type controlGated interface {
 	SetControlGate(g auth.ControlGate, log *slog.Logger)
 }
 
-// wireControlGate installs the converger's control gate on the auth
-// service under keycloak; in every other mode there is no converger and
-// nothing is installed, so control is never locked
+// wireControlGate installs one control gate on the auth service under
+// keycloak: the converger's, then each extra gate's, the first error
+// locking control, a nil extra skipped (the group-role integrity check's,
+// geekdojo/geekdojo-brain#1195). In every other mode there is no converger
+// and nothing is installed, so control is never locked
 // (geekdojo/geekdojo-brain#987, F-987-10).
-func wireControlGate(svc controlGated, w identityConverge) {
+func wireControlGate(svc controlGated, w identityConverge, extra ...auth.ControlGate) {
 	if w.converger == nil {
 		return
 	}
-	svc.SetControlGate(w.converger.ControlGate, w.log)
+	gates := []auth.ControlGate{w.converger.ControlGate}
+	for _, g := range extra {
+		if g != nil {
+			gates = append(gates, g)
+		}
+	}
+	svc.SetControlGate(firstGateError(gates), w.log)
+}
+
+// firstGateError is one gate answering each gate's error in order, the
+// first that refuses.
+func firstGateError(gates []auth.ControlGate) auth.ControlGate {
+	return func(ctx context.Context) error {
+		for _, g := range gates {
+			if err := g(ctx); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 }
 
 // doorBindings is the converger as the door policy's client pause, or nil
