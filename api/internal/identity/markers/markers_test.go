@@ -169,6 +169,11 @@ func TestUserEvent_Markers(t *testing.T) {
 		{"recovery codes", "UPDATE_CREDENTIAL", "recovery-authn-codes", "rasputin-console", []string{"admin"}, nil, nil},
 		{"a password", "UPDATE_PASSWORD", "password", "rasputin-console", nil, nil, nil},
 		{"a sign-in", "LOGIN", "", "rasputin-console", nil, nil, nil},
+		// TC-1191-06: a failed credential change stores nothing, so it
+		// sets no marker, whatever the credential and door.
+		{"a failed home passkey", "UPDATE_CREDENTIAL_ERROR", "webauthn-passwordless", "rasputin-console", nil, nil, nil},
+		{"a failed app security key", "UPDATE_CREDENTIAL_ERROR", "webauthn", "rasputin-account", nil, nil, nil},
+		{"a failed authenticator app", "UPDATE_CREDENTIAL_ERROR", "otp", "rasputin-console", nil, nil, nil},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

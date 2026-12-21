@@ -28,11 +28,15 @@ import (
 const storedEventsExpiry = 30 * 24 * time.Hour
 
 // AuditEventTypes are the user events the realm stores: lifecycle.md §5.4's
-// sign-in, failure, sign-out, registration, credential changes, lockout and
-// session ended, as Keycloak's EventType names them.
+// sign-in, failure, sign-out, registration, credential changes and their
+// failures, lockout and session ended, as Keycloak's EventType names them.
+// UPDATE_CREDENTIAL_ERROR is the one type a failed password change or
+// passkey registration stores (geekdojo/geekdojo-brain#1191); the deprecated
+// UPDATE_PASSWORD_ERROR and CUSTOM_REQUIRED_ACTION_ERROR copies of the same
+// failure are left out, so each is stored once.
 var AuditEventTypes = []string{
 	"LOGIN", "LOGIN_ERROR", "LOGOUT", "REGISTER",
-	"UPDATE_PASSWORD", "RESET_PASSWORD", "UPDATE_TOTP", "REMOVE_TOTP", "UPDATE_CREDENTIAL", "REMOVE_CREDENTIAL",
+	"UPDATE_PASSWORD", "RESET_PASSWORD", "UPDATE_TOTP", "REMOVE_TOTP", "UPDATE_CREDENTIAL", "UPDATE_CREDENTIAL_ERROR", "REMOVE_CREDENTIAL",
 	"USER_DISABLED_BY_TEMPORARY_LOCKOUT", "USER_DISABLED_BY_PERMANENT_LOCKOUT", "USER_SESSION_DELETED",
 }
 
