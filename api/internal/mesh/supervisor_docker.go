@@ -853,8 +853,10 @@ func (s *DockerSupervisor) imageIDOf(ctx context.Context, ref string) (string, e
 func (s *DockerSupervisor) run(ctx context.Context, args []string, spec string) error {
 	n := len(args) - 2 // the image and "serve"
 	full := append(append(append([]string(nil), args[:n]...), "--label", specLabel+"="+spec), args[n:]...)
-	log.Printf("mesh supervisor: creating container %q (image=%s listen=%s tls=%v)",
-		s.cfg.ContainerName, s.runImage, s.cfg.ListenAddr, s.cfg.MeshCA != nil)
+	s.cfg.Log.LogAttrs(ctx, slog.LevelInfo, "creating the private network coordinator's container",
+		slog.String("component", "mesh"), slog.String("event", "mesh.container_create"),
+		slog.String("container", s.cfg.ContainerName), slog.String("image", s.runImage),
+		slog.String("listen", s.cfg.ListenAddr), slog.Bool("tls", s.cfg.MeshCA != nil))
 	if _, err := s.runner(ctx, s.cfg.DockerBin, full...); err != nil {
 		return fmt.Errorf("docker run %s: %w", s.cfg.ContainerName, err)
 	}

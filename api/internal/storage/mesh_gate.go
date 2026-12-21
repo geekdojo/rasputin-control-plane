@@ -13,8 +13,10 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/geekdojo/rasputin-control-plane/api/internal/atrest"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/mesh"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/releases"
+	"github.com/geekdojo/rasputin-control-plane/backupxfer/fsat"
 )
 
 // The private network coordinator's data version check
@@ -315,9 +317,10 @@ const meshVersionLimit = 64
 // checkMeshCopy reads the whole copy at p without extracting it: every
 // member must be a regular file under mesh/data/ with a path a restore
 // accepts, or the version member, which must be X.Y.Z. It returns the
-// version and the data file count.
+// version and the data file count. The copy is opened as openStaged opens a
+// staged copy: no-follow, a regular file only.
 func checkMeshCopy(p string) (version string, files int, err error) {
-	f, err := os.Open(p)
+	f, err := openStaged(p)
 	if errors.Is(err, fs.ErrNotExist) {
 		return "", 0, err
 	}
@@ -354,7 +357,10 @@ func checkMeshCopy(p string) (version string, files int, err error) {
 			if err := validateRestorePath(hdr.Name); err != nil {
 				return "", 0, fmt.Errorf("%w: %v", errMeshCopyNotTar, err)
 			}
-			if _, err := io.Copy(io.Discard, tr); err != nil {
+			// The copy is an uncompressed tar on this disk, so a member is
+			// at most its declared size, which the tar reader enforces;
+			// CopyN states that bound.
+			if _, err := io.CopyN(io.Discard, tr, hdr.Size); err != nil {
 				return "", 0, fmt.Errorf("%w: %v", errMeshCopyUnreadable, err)
 			}
 			files++
@@ -370,17 +376,36 @@ func checkMeshCopy(p string) (version string, files int, err error) {
 
 // extractMeshCopy writes the copy's data members into dst, a new directory:
 // files 0600 and directories 0700, each file synced, then each directory.
-// checkMeshCopy has passed on the same file.
+// checkMeshCopy has passed on the same file. Nothing is opened by a joined
+// path: dst's parent is the one path-based open, and every directory and
+// file under it is made one component at a time, fd-relative and no-follow
+// (fsat), so a member name cannot reach outside dst whatever it holds.
 func extractMeshCopy(p, dst string) error {
-	f, err := os.Open(p)
+	f, err := openStaged(p)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = f.Close() }()
-	if err := os.Mkdir(dst, 0o700); err != nil {
+	parent, err := fsat.OpenRoot(filepath.Dir(dst))
+	if err != nil {
 		return err
 	}
-	dirs := map[string]bool{dst: true}
+	defer func() { _ = parent.Close() }()
+	if ok, err := fsat.Exists(parent, filepath.Base(dst)); err != nil {
+		return err
+	} else if ok {
+		return fmt.Errorf("%s already exists", dst)
+	}
+	top, err := fsat.MkdirOpen(parent, filepath.Base(dst))
+	if err != nil {
+		return err
+	}
+	dirs := map[string]*os.File{"": top}
+	defer func() {
+		for _, d := range dirs {
+			_ = d.Close()
+		}
+	}()
 	tr := tar.NewReader(f)
 	for {
 		hdr, err := tr.Next()
@@ -396,34 +421,39 @@ func extractMeshCopy(p, dst string) error {
 		if err := validateRestorePath(hdr.Name); err != nil {
 			return err
 		}
-		rel := strings.TrimPrefix(hdr.Name, meshDataArchivePrefix+"/")
-		out := filepath.Join(dst, filepath.FromSlash(rel))
-		dir := filepath.Dir(out)
-		for d := dir; !dirs[d]; d = filepath.Dir(d) {
-			dirs[d] = true
+		parts := strings.Split(strings.TrimPrefix(hdr.Name, meshDataArchivePrefix+"/"), "/")
+		at, rel := top, ""
+		for _, seg := range parts[:len(parts)-1] {
+			rel += "/" + seg
+			d, ok := dirs[rel]
+			if !ok {
+				if d, err = fsat.MkdirOpen(at, seg); err != nil {
+					return err
+				}
+				dirs[rel] = d
+			}
+			at = d
 		}
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return err
-		}
-		if err := writeSynced(out, tr); err != nil {
+		if err := writeSyncedAt(at, parts[len(parts)-1], tr, hdr.Size); err != nil {
 			return err
 		}
 	}
-	for d := range dirs {
-		if err := syncDir(d); err != nil {
+	for _, d := range dirs {
+		if err := d.Sync(); err != nil {
 			return err
 		}
 	}
-	return nil
+	return parent.Sync()
 }
 
-// writeSynced creates path exclusively, 0600, with r's bytes, and syncs it.
-func writeSynced(p string, r io.Reader) error {
-	f, err := os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600)
+// writeSyncedAt creates name under dir exclusively, no-follow, 0600, with
+// the size bytes r holds, and syncs it.
+func writeSyncedAt(dir *os.File, name string, r io.Reader, size int64) error {
+	f, err := fsat.CreateExclusive(dir, name)
 	if err != nil {
 		return err
 	}
-	_, werr := io.Copy(f, r)
+	_, werr := io.CopyN(f, r, size)
 	if werr == nil {
 		werr = f.Sync()
 	}
@@ -431,6 +461,23 @@ func writeSynced(p string, r io.Reader) error {
 		werr = cerr
 	}
 	return werr
+}
+
+// readSmall reads at most limit+1 bytes of the regular file at p, opened
+// no-follow under its directory (fsat), so a caller can tell an oversized
+// file from one that fits.
+func readSmall(p string, limit int64) ([]byte, error) {
+	dir, err := fsat.OpenRoot(filepath.Dir(p))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = dir.Close() }()
+	f, err := fsat.OpenFile(dir, filepath.Base(p))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	return io.ReadAll(io.LimitReader(f, limit+1))
 }
 
 // dirEmpty reports whether dir is absent or holds nothing.
@@ -448,7 +495,7 @@ func dirEmpty(dir string) (bool, error) {
 // readMeshMarker reads the data's version marker, trimmed; "" when there is
 // none. An error is a marker that exists and could not be read.
 func readMeshMarker(p string) (string, error) {
-	b, err := os.ReadFile(p)
+	b, err := readSmall(p, meshVersionLimit)
 	if errors.Is(err, fs.ErrNotExist) {
 		return "", nil
 	}
@@ -461,20 +508,9 @@ func readMeshMarker(p string) (string, error) {
 	return strings.TrimSpace(string(b)), nil
 }
 
-// writeMeshMarker writes v to the marker by temp file, sync and rename, 0600.
-func writeMeshMarker(p, v string) error {
-	tmp := p + ".tmp"
-	_ = os.Remove(tmp)
-	if err := writeSynced(tmp, strings.NewReader(v+"\n")); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	if err := os.Rename(tmp, p); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return syncDir(filepath.Dir(p))
-}
+// writeMeshMarker writes v to the marker, atomically and 0600, through the
+// api's one at-rest writer.
+func writeMeshMarker(p, v string) error { return atrest.WriteSecretFile(p, []byte(v+"\n")) }
 
 // log writes the outcome's record: current INFO, restored WARN, refused and
 // failed ERROR with the cause.
@@ -518,19 +554,9 @@ func (g *MeshDataGate) record(ctx context.Context, v meshVerdict) {
 		}
 	}
 	body := "outcome=" + v.outcome + "\nboot_id=" + boot + "\nreason=" + oneLine(v.reason) + "\n"
-	if err := os.MkdirAll(filepath.Dir(g.d.RecordPath), 0o755); err != nil {
-		fail(err)
-		return
-	}
-	tmp := g.d.RecordPath + ".tmp"
-	_ = os.Remove(tmp)
-	if err := writeSynced(tmp, strings.NewReader(body)); err != nil {
-		_ = os.Remove(tmp)
-		fail(err)
-		return
-	}
-	if err := os.Rename(tmp, g.d.RecordPath); err != nil {
-		_ = os.Remove(tmp)
+	// atrest makes a missing directory 0700 and writes the record 0600,
+	// atomically; it is read only by this root process.
+	if err := atrest.WriteSecretFile(g.d.RecordPath, []byte(body)); err != nil {
 		fail(err)
 		return
 	}
@@ -542,7 +568,7 @@ func (g *MeshDataGate) record(ctx context.Context, v meshVerdict) {
 // readMeshRecord reads a previous record's outcome and boot id; both "" when
 // there is none or it cannot be read.
 func readMeshRecord(p string) (outcome, boot string) {
-	b, err := os.ReadFile(p)
+	b, err := readSmall(p, 4096)
 	if err != nil || len(b) > 4096 {
 		return "", ""
 	}

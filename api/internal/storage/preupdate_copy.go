@@ -351,8 +351,8 @@ var meshRefusals = preUpdateRefusals{
 	prepare:          sentenceError(MeshUpdateCopyRefused + " The copy's file could not be prepared; the api log names the cause."),
 	stop:             sentenceError(MeshUpdateCopyRefused + " The private network coordinator could not be stopped for its copy; it was started again, and the job feed names the cause."),
 	copy:             sentenceError(MeshUpdateCopyRefused + " The private network data could not be copied; the coordinator was started again, and the job feed names the cause."),
-	start:            sentenceError(MeshUpdateCopyRefused + " The private network coordinator did not start again after its copy; the api keeps retrying it, and the private network alert says why it is held."),
-	ready:            sentenceError(MeshUpdateCopyRefused + " The private network coordinator did not answer healthy after its copy; the api keeps retrying it."),
+	start:            sentenceError(MeshUpdateCopyRefused + " The private network coordinator did not start again after its copy and stays stopped until the api restarts; the job feed names the cause."),
+	ready:            sentenceError(MeshUpdateCopyRefused + " The private network coordinator did not answer healthy after its copy; if it is down, nothing starts it again until the api restarts. The job feed names the cause."),
 	publish:          sentenceError(MeshUpdateCopyRefused + " The copy could not be saved; the job feed names the cause."),
 	notReady: func(clause string) error {
 		return sentenceError(MeshUpdateCopyRefused + " " + clause + " Run the update again once the private network is ready.")
