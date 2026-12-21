@@ -27,13 +27,15 @@ const (
 
 	mib = 1 << 20
 	// radiusMemoryLimit is the container's memory limit: 4 × the
-	// memory.peak CI-R9 measured, rounded up to a whole MiB.
-	// TODO(geekdojo/geekdojo-brain#1042): set from the first CI-R9 run.
-	radiusMemoryLimit = 256 * mib
+	// memory.peak CI-R9 measured, rounded up to a whole MiB. CI run
+	// 50710038856 (geekdojo/rasputin-control-plane#680) measured
+	// memory.peak = 47321088 bytes (45.13 MiB); 4 × that is 180.51 MiB.
+	radiusMemoryLimit = 181 * mib
 	// radiusPIDsLimit is 2 × (radiusMaxServers + the non-pool tasks CI-R9
-	// measured).
-	// TODO(geekdojo/geekdojo-brain#1042): set from the first CI-R9 run.
-	radiusPIDsLimit = 128
+	// measured). The same run measured pids.peak = 11, the pool's
+	// start_servers 5 threads among them, so at most 6 tasks are outside
+	// the pool: 2 × (32 + 6).
+	radiusPIDsLimit = 2 * (radiusMaxServers + 6)
 )
 
 // MemoryLimit and PIDsLimit are the container's limits as docker inspect
