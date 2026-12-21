@@ -253,7 +253,7 @@ type bridgeRig struct {
 	idp      *tcpRelay // the decider's path to Keycloak
 	bridge   *tcpRelay // FreeRADIUS's path to the api
 	cpRoots  *x509.CertPool
-	tlsErrs  *lineLog
+	tlsErrs  *lineLog // the listeners' error log, kept off stderr
 	// good and foreign are the two listeners' leaves.
 	good, foreign tls.Certificate
 
@@ -261,6 +261,8 @@ type bridgeRig struct {
 	// under a foreign CA's leaf for the same name, with session ticket keys
 	// of its own, as another server would (TC-1043-10).
 	goodAddr, foreignAddr string
+	// foreignHandshakes counts the foreign listener's completed handshakes.
+	foreignHandshakes atomic.Int64
 	// unregistered makes the converger's registration of the bridge key a
 	// no-op (TC-1043-23).
 	unregistered atomic.Bool
@@ -407,6 +409,14 @@ func newBridgeRig(t *testing.T, rig *RadiusRig, env *Env) *bridgeRig {
 	}
 	go func() { _ = hs.ServeTLS(ln, "", "") }()
 	foreignHS, foreignLn := newListener(b.foreign)
+	// curl verifies the server's certificate after the handshake
+	// (SSL_VERIFY_NONE, then SSL_get_verify_result) and closes without a
+	// request, so a refused leaf is a completed handshake that serves
+	// nothing, not a handshake error.
+	foreignHS.TLSConfig.VerifyConnection = func(tls.ConnectionState) error {
+		b.foreignHandshakes.Add(1)
+		return nil
+	}
 	go func() { _ = foreignHS.ServeTLS(foreignLn, "", "") }()
 	b.goodAddr, b.foreignAddr = ln.Addr().String(), foreignLn.Addr().String()
 	b.bridge.setTarget(b.goodAddr)

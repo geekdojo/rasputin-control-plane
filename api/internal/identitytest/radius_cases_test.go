@@ -49,7 +49,7 @@ func RunCIRCases(t *testing.T, rig *RadiusRig, env *Env) {
 					s, release, err := rig.Rendered(t.Context(), nasSecret)
 					defer release()
 					if err == nil {
-						err = tc.body(t.Context(), b, s)
+						err = errors.Join(tc.body(t.Context(), b, s), restorePasswordWiFi(t.Context(), s))
 					}
 					if err != nil {
 						t.Errorf("%s %s: %v", c.id, tc.id, err)
@@ -58,6 +58,19 @@ func RunCIRCases(t *testing.T, rig *RadiusRig, env *Env) {
 			}
 		})
 	}
+}
+
+// restorePasswordWiFi turns password Wi-Fi back off after a case that
+// turned it on: the rendered server is shared, and CI-R9 starts from off.
+func restorePasswordWiFi(ctx context.Context, s *RenderedServer) error {
+	st, err := s.Store().Get(ctx)
+	if err != nil || !st.PasswordWiFi {
+		return err
+	}
+	if err := s.SetPasswordWiFi(ctx, false); err != nil {
+		return fmt.Errorf("restore password Wi-Fi off: %w", err)
+	}
+	return nil
 }
 
 // CI-R2 and CI-R9 run against the rendered server (radius_rendered.go): the
