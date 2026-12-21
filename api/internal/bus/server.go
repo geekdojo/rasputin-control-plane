@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/geekdojo/rasputin-control-plane/proto"
 	"github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -144,13 +145,22 @@ func (s *Server) options() *server.Options {
 		StoreDir:   cfg.StoreDir,
 		NoSigs:     true,
 		DontListen: cfg.NoListen,
+		// No early ping before a login has finished. By default nats-server
+		// starts a ~2 s first-ping timer when CONNECT arrives, before the
+		// login is checked (server/client.go processConnect). A login that
+		// takes longer — a Pi 4 at boot, or a callout queued behind other
+		// nodes reconnecting — then reads that PING where nats.go expects its
+		// PONG, and the connect fails ("expected 'PONG', got 'PING'") though
+		// the server would have admitted it. The login itself stays bounded
+		// by the auth timer (proto.BusAuthTimeout); this only moves the first
+		// ping to the normal PingInterval.
+		DisableShortFirstPing: true,
 	}
 	if cfg.TLS != nil {
 		opts.TLSConfig = cfg.TLS
-		// A few seconds, not the 0.5s default: a Pi 4 has no AES or SHA
-		// extensions and a boot-time handshake competes with everything
-		// else coming up.
-		opts.TLSTimeout = 5
+		// See proto.BusTLSTimeout. AuthTimeout stays unset: nats-server
+		// derives it from this, which is proto.BusAuthTimeout.
+		opts.TLSTimeout = proto.BusTLSTimeout.Seconds()
 	}
 	if cfg.AuthEnforce {
 		// The api's own connection authenticates as this AuthUser and bypasses

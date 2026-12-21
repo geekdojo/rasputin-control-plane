@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/geekdojo/rasputin-control-plane/proto"
 	natsserver "github.com/nats-io/nats-server/v2/server"
 )
 
@@ -186,7 +187,7 @@ func startBusOnKey(t *testing.T, port int, cert tls.Certificate) *natsserver.Ser
 	return runServer(t, &natsserver.Options{
 		Host: "127.0.0.1", Port: port, Username: testNode, Password: "tok-A",
 		TLSConfig:  &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{cert}},
-		TLSTimeout: 5,
+		TLSTimeout: proto.BusTLSTimeout.Seconds(),
 	})
 }
 

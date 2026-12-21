@@ -284,6 +284,12 @@ func (c *Client) dial() (*nats.Conn, error) {
 		// short-circuited the lookup), and a non-.local hostname still
 		// resolves — the dialer passes the name to net.DialTimeout.
 		nats.SkipHostLookup(),
+		// One deadline over the INFO read, the TLS handshake and the
+		// CONNECT/PONG exchange, once TCP is up (the dialer above bounds TCP).
+		// nats.go's 2 s default gives up on a login the bus would still
+		// admit: a Pi 4 at boot, or a node queued behind others reconnecting.
+		// See proto.BusConnectTimeout.
+		nats.Timeout(proto.BusConnectTimeout),
 		nats.MaxReconnects(-1),
 		nats.ReconnectWait(c.reconnectWait),
 		nats.PingInterval(20 * time.Second),

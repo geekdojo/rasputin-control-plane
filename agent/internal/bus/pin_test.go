@@ -346,7 +346,7 @@ func dialWithPin(t *testing.T, cert tls.Certificate, pin string) (*Client, *nats
 	s := runServer(t, &natsserver.Options{
 		Host: "127.0.0.1", Port: -1, Username: testNode, Password: "tok-A",
 		TLSConfig:  &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{cert}},
-		TLSTimeout: 5,
+		TLSTimeout: proto.BusTLSTimeout.Seconds(),
 	})
 	c := mustNew(t, Config{URL: natsURL(t, s), NodeID: testNode, Pin: StaticPin(pin), Token: StaticToken("tok-A")})
 	t.Cleanup(c.Close)

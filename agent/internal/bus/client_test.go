@@ -355,7 +355,7 @@ func startBusWith(t *testing.T, o *natsserver.Options) *natsserver.Server {
 	}
 	o.Host = "127.0.0.1"
 	o.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{alwaysValid(t, testKey())}}
-	o.TLSTimeout = 5
+	o.TLSTimeout = proto.BusTLSTimeout.Seconds()
 	return runServer(t, o)
 }
 
@@ -1017,7 +1017,7 @@ func TestClient_LogsAReconnectPinMismatchOnce(t *testing.T) {
 	s2 := runServer(t, &natsserver.Options{
 		Host: "127.0.0.1", Port: port, Username: testNode, Password: "tok-A",
 		TLSConfig:  &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{alwaysValid(t, newKey(t))}},
-		TLSTimeout: 5,
+		TLSTimeout: proto.BusTLSTimeout.Seconds(),
 	})
 	waitFor(t, "three refused reconnect attempts", 20*time.Second, func() bool { return connAttempts(t, s2) >= 3 })
 	waitFor(t, "the refusal in the log", 10*time.Second, func() bool {
@@ -1036,4 +1036,39 @@ func TestClient_LogsAReconnectPinMismatchOnce(t *testing.T) {
 	if first.IsConnected() || tc.Redials() != 0 {
 		t.Fatalf("connected=%v redials=%d: a client joined a bus serving another key", first.IsConnected(), tc.Redials())
 	}
+}
+
+// slowLogin admits every login after a fixed delay.
+type slowLogin struct{ delay time.Duration }
+
+func (a slowLogin) Check(natsserver.ClientAuthentication) bool {
+	time.Sleep(a.delay)
+	return true
+}
+
+// TC-1189-43: an agent's connect waits out a login slower than nats.go's 2 s
+// default timeout, as long as the bus would still admit it. The bus here is
+// the api's shape: TLS, the short first ping off, and a login that takes
+// 5.5 s, under the bus's 6 s limit (proto.BusAuthTimeout). The Client uses
+// its production dial() options: no extra option sets a timeout or a dialer.
+func TestDial_WaitsOutASlowLogin(t *testing.T) {
+	const login = 5500 * time.Millisecond
+	s := startBusWith(t, &natsserver.Options{
+		DisableShortFirstPing:      true,
+		CustomClientAuthentication: slowLogin{delay: login},
+	})
+	tc := newTestClient(t, natsURL(t, s), "tok-A")
+	start := time.Now()
+	err := tc.Dial()
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("Dial with a %v login: %v after %v", login, err, elapsed)
+	}
+	if elapsed < login {
+		t.Fatalf("Dial returned after %v, before the %v login finished", elapsed, login)
+	}
+	if n := tc.conns.Load(); n != 1 {
+		t.Fatalf("onConn ran %d times, want 1", n)
+	}
+	t.Logf("connected after %v", elapsed)
 }
