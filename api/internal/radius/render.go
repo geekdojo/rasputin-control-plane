@@ -60,7 +60,8 @@ const (
 // RenderInput is what one generation is rendered from.
 type RenderInput struct {
 	Facts Facts
-	// ServerCert and ServerKey are the server leaf's PEM files.
+	// ServerCert and ServerKey are the server leaf's PEM files. The
+	// generation Render returns holds ServerKey itself, and destroys it.
 	ServerCert []byte
 	ServerKey  secret.Value
 	// NetworkCA is the network-access CA's certificate: EAP-TLS's only
@@ -176,7 +177,9 @@ func Render(in RenderInput, rand io.Reader) (Generation, error) {
 	}
 	g.Files[fileServerCert] = append([]byte(nil), in.ServerCert...)
 	g.Files[fileNetworkCA] = append([]byte(nil), in.NetworkCAPEM()...)
-	g.Secrets[fileServerKey] = secret.New(in.ServerKey.Reveal())
+	// The generation holds the caller's key itself, not a copy: its
+	// Destroy zeroes it, and so may the caller's own (Destroy is idempotent).
+	g.Secrets[fileServerKey] = in.ServerKey
 	ok = true
 	return g, nil
 }
