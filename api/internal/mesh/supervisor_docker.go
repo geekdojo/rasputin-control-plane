@@ -774,78 +774,16 @@ func (s *DockerSupervisor) inspect(ctx context.Context) (containerState, error) 
 
 // ensureImage settles WHICH image this node will run, and makes it present.
 //
-// It returns nothing; the answer is s.runImage, read by createAndStart.
-//
-// TWO PATHS REACH THE SAME IMAGE, VERIFIED DIFFERENTLY.
-//
-//   - PULLED. The reference is digest-pinned, so the daemon verifies the
-//     manifest digest itself and nothing further is needed. This is the dev
-//     box, and any node whose baked tarball did not load.
-//
-//   - LOADED FROM THE OS-BAKED TARBALL. This is a Rasputin appliance forming
-//     its mesh on a first boot with no internet. Here the digest cannot be
-//     checked and the REFERENCE CANNOT EVEN BE RESOLVED: `docker save` of a
-//     digest-pinned reference writes a tarball whose RepoTags is null, and
-//     `docker load` records no RepoDigest in the classic image store because
-//     there was no registry pull to record one from. So the loaded image has
-//     no name at all -- `docker image inspect headscale/...@sha256:...` fails
-//     on a node that is holding exactly the right bytes.
-//
-//     What survives `docker save`/`docker load` is the image ID, the digest of
-//     the image config, and the OS build writes it beside the tarball at pull
-//     time, when the digest pin still held. So on such a node the image is
-//     both FOUND and PINNED by that ID: running it by ID is a stronger pin
-//     than any name, because a name is a local label anyone with the daemon
-//     can move and an ID is the content.
+// It returns nothing; the answer is s.runImage, read by createAndStart. The
+// two paths, pulled and OS-baked, are ResolveImage's.
 func (s *DockerSupervisor) ensureImage(ctx context.Context) error {
-	path := bakedImageIDsPath()
-	if id, ok := readBakedImageID(path, s.cfg.Image); ok {
-		if got, err := s.imageIDOf(ctx, id); err == nil {
-			log.Printf("mesh supervisor: running the OS-baked image %s (%s, recorded in %s)",
-				id, s.cfg.Image, path)
-			s.runImage, s.imageID = id, got
-			return nil
-		}
-		// A record with no image behind it is the normal state on a node whose
-		// tarball did not load -- rasputin-mesh-images.service is ordering-only
-		// and a failed load does not block the api. Fall through to the pull,
-		// which is still digest-verified; say so, because "it silently went to
-		// the network" is exactly the failure the baked image exists to avoid
-		// and it should be visible in a boot log.
-		log.Printf("mesh supervisor: %s records image %s for %s, but no such image is loaded; falling back to a pull",
-			path, id, s.cfg.Image)
-	}
-
 	s.runImage, s.imageID = "", ""
-	if got, err := s.imageIDOf(ctx, s.cfg.Image); err == nil {
-		s.runImage, s.imageID = s.cfg.Image, got
-		return nil
-	}
-	log.Printf("mesh supervisor: pulling image %s", s.cfg.Image)
-	pullCtx, cancel := context.WithTimeout(ctx, s.cfg.PullTimeout)
-	defer cancel()
-	if _, err := s.runner(pullCtx, s.cfg.DockerBin, "pull", s.cfg.Image); err != nil {
-		return fmt.Errorf("docker pull %s: %w", s.cfg.Image, err)
-	}
-	got, err := s.imageIDOf(ctx, s.cfg.Image)
+	ref, id, err := ResolveImage(ctx, s.runner, s.cfg.DockerBin, s.cfg.Image, s.cfg.PullTimeout, slog.Default())
 	if err != nil {
-		return fmt.Errorf("docker image inspect %s after its pull: %w", s.cfg.Image, err)
+		return err
 	}
-	s.runImage, s.imageID = s.cfg.Image, got
+	s.runImage, s.imageID = ref, id
 	return nil
-}
-
-// imageIDOf resolves ref to the content ID of the local image it names.
-func (s *DockerSupervisor) imageIDOf(ctx context.Context, ref string) (string, error) {
-	out, err := s.runner(ctx, s.cfg.DockerBin, "image", "inspect", "--format", "{{.Id}}", ref)
-	if err != nil {
-		return "", err
-	}
-	id := strings.TrimSpace(string(out))
-	if !strings.HasPrefix(id, "sha256:") {
-		return "", fmt.Errorf("docker image inspect %s gave no image ID", ref)
-	}
-	return id, nil
 }
 
 // run issues `docker run` with args and the specification label spec, which

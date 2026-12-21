@@ -179,6 +179,10 @@ func identityApplyRules() []applyRule {
 		// move it.
 		{archive: storeCAKeyArchivePath, kind: applyReplace, live: func(d restoreDirs) string { return filepath.Join(d.trust, tlsca.StoreKeyFile) }},
 		{archive: storeCACertArchivePath, kind: applyReplace, live: func(d restoreDirs) string { return filepath.Join(d.trust, tlsca.StoreCertFile) }},
+		// The network-access CA, both or neither (caPairs), replaced like the
+		// controlplane CA (geekdojo/geekdojo-brain#1042).
+		{archive: networkCAKeyArchivePath, kind: applyReplace, live: func(d restoreDirs) string { return filepath.Join(d.trust, tlsca.NetworkAccessKeyFile) }},
+		{archive: networkCACertArchivePath, kind: applyReplace, live: func(d restoreDirs) string { return filepath.Join(d.trust, tlsca.NetworkAccessCertFile) }},
 		// The store's data, seal key, seal fragment and version member:
 		// staged, and applied by the store unit's own start step, never
 		// moved by the api.
@@ -195,6 +199,7 @@ func identityApplyRules() []applyRule {
 var caPairs = []struct{ key, cert, name string }{
 	{key: "trust/mesh-ca.key", cert: "trust/mesh-ca.pem", name: "controlplane CA"},
 	{key: storeCAKeyArchivePath, cert: storeCACertArchivePath, name: "store CA"},
+	{key: networkCAKeyArchivePath, cert: networkCACertArchivePath, name: "network-access CA"},
 }
 
 // errStoreNotApplied is the start-time refusal when a staged store restore

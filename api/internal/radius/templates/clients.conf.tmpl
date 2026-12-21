@@ -1,0 +1,9 @@
+# The registered devices, one entry each. Each secret is in its own file
+# under secrets/, never in this one.
+{{- range .Clients}}
+client {{.Name}} {
+	ipaddr = {{.IP}}
+	proto = udp
+	$INCLUDE ${confdir}/secrets/{{.Name}}
+}
+{{- end}}

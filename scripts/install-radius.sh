@@ -6,8 +6,11 @@
 #
 # Usage: scripts/install-radius.sh <identity-home> [<download-dir>]
 #
-# It reads FreeRADIUSImage, WPASupplicantRelease and WPASupplicantSHA256 from
-# api/internal/identitytest/pin.go, never repeating them here. It pulls the
+# It reads the FreeRADIUS image from the freeradius entry of
+# api/internal/mesh/mesh-images.json, the one pin the product runs and the OS
+# bakes (geekdojo/geekdojo-brain#1042), with jq, and WPASupplicantRelease and
+# WPASupplicantSHA256 from api/internal/identitytest/pin.go, never repeating
+# them here. It pulls the
 # image by digest, so docker verifies its content; radclient ships in that
 # image. It fetches the wpa_supplicant tarball, checks it against the pinned
 # sha256, builds eapol_test with OpenSSL and RADIUS over TLS into
@@ -32,6 +35,7 @@ keep="${2:-}"
 
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
 pin="$repo_root/api/internal/identitytest/pin.go"
+images="$repo_root/api/internal/mesh/mesh-images.json"
 
 # shellcheck source=SCRIPTDIR/lib/release-lib.sh
 . "$repo_root/scripts/lib/release-lib.sh"   # pin_const, fetch_pinned
@@ -46,7 +50,11 @@ need() {
   printf '%s' "$v"
 }
 
-fr_image="$(need FreeRADIUSImage)"
+fr_image="$(jq -r '.images.freeradius.ref // empty' "$images" 2>/dev/null || true)"
+if [ -z "$fr_image" ]; then
+  echo "install-radius: cannot read the freeradius image from $images" >&2
+  exit 1
+fi
 wpa_release="$(need WPASupplicantRelease)"
 wpa_sha256="$(need WPASupplicantSHA256)"
 

@@ -1,0 +1,41 @@
+eap {
+	default_eap_type = tls
+	timer_expire = {{.TimerExpire}}
+	ignore_unknown_eap_types = no
+	cisco_accounting_username_bug = no
+	max_sessions = ${max_requests}
+
+	tls-config tls-common {
+		private_key_file = ${confdir}/tls/server.key
+		certificate_file = ${confdir}/tls/server.pem
+		ca_file = ${confdir}/tls/network-ca.pem
+		check_cert_issuer = "{{.CheckCertIssuer}}"
+		cipher_list = "DEFAULT"
+		cipher_server_preference = yes
+		tls_min_version = "1.2"
+		tls_max_version = "1.2"
+		check_crl = no
+
+		cache {
+			enable = no
+		}
+
+		ocsp {
+			enable = no
+		}
+	}
+
+	tls {
+		tls = tls-common
+		virtual_server = check-eap-tls
+	}
+{{- if .PasswordWiFi}}
+
+	ttls {
+		tls = tls-common
+		virtual_server = inner-tunnel
+		copy_request_to_tunnel = no
+		use_tunneled_reply = no
+	}
+{{- end}}
+}

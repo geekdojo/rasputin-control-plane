@@ -1,0 +1,42 @@
+# Status-Server is answered. Every Access-Request and Accounting-Request
+# ends in do_not_respond until Identity 9.2 (geekdojo/geekdojo-brain#1043)
+# adds the decisions.
+server default {
+	listen {
+		type = auth
+		ipaddr = {{.BindIP}}
+		port = 1812
+		proto = udp
+	}
+
+	listen {
+		type = acct
+		ipaddr = {{.BindIP}}
+		port = 1813
+		proto = udp
+	}
+
+	authorize {
+		do_not_respond
+
+		Autz-Type Status-Server {
+			ok
+		}
+	}
+
+	# rlm_eap refuses to instantiate unless some server names an
+	# Auth-Type EAP section. authorize above ends every request first, so
+	# this one is never entered.
+	authenticate {
+		Auth-Type EAP {
+			eap
+		}
+	}
+
+	preacct {
+		do_not_respond
+	}
+
+	accounting {
+	}
+}

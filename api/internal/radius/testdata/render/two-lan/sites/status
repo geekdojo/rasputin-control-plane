@@ -1,0 +1,21 @@
+# The statistics listener, on the container's own loopback only.
+server status {
+	listen {
+		type = status
+		ipaddr = 127.0.0.1
+		port = 18121
+	}
+
+	client status {
+		ipaddr = 127.0.0.1
+		$INCLUDE ${confdir}/secrets/status
+	}
+
+	authorize {
+		ok
+
+		Autz-Type Status-Server {
+			ok
+		}
+	}
+}

@@ -62,7 +62,9 @@ type LeafConsumer struct {
 	Dir string
 	// Spec is re-derived on every sweep rather than captured once, so a
 	// service whose names moved (a new hostname, a new LAN address) is
-	// re-minted by the same check that catches near-expiry.
+	// re-minted by the same check that catches near-expiry. A consumer that
+	// holds no leaf right now (RADIUS while it is disabled) returns
+	// ErrLeafNotWanted, and the sweep passes it by without a word.
 	Spec func() (LeafSpec, error)
 	// Reload makes the consumer serve the leaf that is now on disk. Called
 	// ONLY after a fresh leaf was minted — never on a sweep that found the
@@ -71,6 +73,11 @@ type LeafConsumer struct {
 	// consumer that reads its leaf per use needs none.
 	Reload func(ctx context.Context, paths LeafPaths) error
 }
+
+// ErrLeafNotWanted is a consumer's Spec answer while the service it belongs
+// to is off: there is no leaf to keep, so the sweep neither mints nor counts
+// it as failed, and logs nothing for it.
+var ErrLeafNotWanted = errors.New("tlsca: the consumer wants no leaf now")
 
 // LeafSweeper renews the leaves one CA signs that the controlplane holds.
 type LeafSweeper struct {
@@ -177,6 +184,9 @@ func (s *LeafSweeper) Sweep(ctx context.Context, logf func(level, msg string)) L
 		}
 		report.Checked++
 		spec, err := c.Spec()
+		if errors.Is(err, ErrLeafNotWanted) {
+			continue
+		}
 		if err != nil {
 			report.Failed = append(report.Failed, c.Name)
 			logf("warn", fmt.Sprintf("leaf sweep: %s: spec: %v", c.Name, err))

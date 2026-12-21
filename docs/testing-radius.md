@@ -4,8 +4,9 @@
 ([geekdojo-brain#1041](https://github.com/geekdojo/geekdojo-brain/issues/1041)). The rig has three
 parts:
 
-- **FreeRADIUS 3.2.10**, from the image `FreeRADIUSImage` in `api/internal/identitytest/pin.go`.
-  The image is pinned by digest and runs in its stock state, on a docker network of its own.
+- **FreeRADIUS 3.2.10**, from the `freeradius` entry of `api/internal/mesh/mesh-images.json`, the
+  one pin the product runs and the OS image bakes (`FreeRADIUSImage` in the rig reads it). The image
+  is pinned by digest. The stock server runs in its stock state, on a docker network of its own.
 - **`radclient`**, from that same image. It runs in a sibling container on the rig's network, or
   inside the server's own container, from 127.0.0.1.
 - **`eapol_test`**, built from wpa_supplicant 2.12.2, which is pinned by hash and was
@@ -41,9 +42,34 @@ the log holds "Ready to process requests".
   any other reason. The item that owns a case rewrites it and removes the mark when its code
   lands. The owner is named in the case table, `radius_cases_test.go`.
 
-It does not prove any RADIUS behaviour of the product. That starts with Identity 9.1
-([geekdojo-brain#1042](https://github.com/geekdojo/geekdojo-brain/issues/1042)). It is proven on
-amd64, which is the CI runner. arm64 is not run, and there is no architecture-specific code.
+- **CI-R2 and CI-R9 run against the product's own server** (Identity 9.1,
+  [geekdojo-brain#1042](https://github.com/geekdojo/geekdojo-brain/issues/1042)), not the stock one.
+  `RadiusRig.Rendered` (`radius_rendered.go`) runs the real `radius.Converger` on real docker: it
+  renders the product's configuration, runs the `rasputin-radius` container, and publishes 1812 and
+  1813 on the runner's LAN IPv4. One device is registered, the runner's own LAN address, with a
+  synthetic secret. One lock serialises the two cases, because CI-R9 recreates and disables the
+  server.
+  - **CI-R2:** a Status-Server from `docker run --network host` is answered. An Access-Request with
+    Message-Authenticator gets no reply and leaves `FreeRADIUS-Total-Auth-Malformed-Requests`
+    unchanged. One sent without it (`Message-Authenticator !* ANY`; the attribute is absent from
+    the bytes `radclient -x -x -x` prints) gets no reply and raises that counter by one. A container
+    on the server's bridge, at an address no device holds, gets no reply, raises
+    `FreeRADIUS-Total-Access-Requests`, and the server logs the unknown-client line naming it. The
+    counters come from the server's statistics listener on its own loopback.
+  - **CI-R9:** a Status-Server from source port 41812 is answered. Turning password Wi-Fi on
+    recreates the container (a new ID and label, `Loaded virtual server inner-tunnel` in its log),
+    and the probe is answered again; a converge with no change keeps the ID. `docker inspect` shows
+    the container as built: a non-root user, a read-only root, every capability dropped,
+    no-new-privileges, the memory and PID limits, ports bound on the LAN IP only, one read-only
+    bind mount, `/opt/sbin/radiusd` without `-X`, and one `rasputin.generation` label. The case
+    logs the container's `memory.peak` and `pids.peak` and fails if either reaches its limit.
+    With the generation deleted, `docker restart` leaves it stopped with an error naming the
+    path, and a converge brings it back. Disable leaves no container and no 1812/udp listener on
+    the LAN IP.
+
+  Every request still ends in no reply: the server decides nothing until Identity 9.2. It is proven
+  on amd64, which is the CI runner. arm64 is not run, and there is no architecture-specific code.
+  The remote-LAN-host path is not CI's: a host on the runner reaches its own LAN address.
 
 ## How to run it
 
@@ -61,15 +87,17 @@ RASPUTIN_IDENTITY_HOME="$HOME/.cache/rasputin-identity" RASPUTIN_IDENTITY_FUNCTI
   go test -v -run 'TestRadius_' ./api/internal/identitytest/
 ```
 
-`install-radius.sh` exits 1 with an `install-radius:` line when it cannot read a pin or the pull
-fails. Its own test is `scripts/test-install-radius.sh`.
+`install-radius.sh` reads the image with `jq` from `mesh-images.json`, and exits 1 with an
+`install-radius:` line when it cannot read a pin or the pull fails. Its own test is `scripts/test-install-radius.sh`.
 
-Teardown removes every container and network labelled with the run's
-`rasputin-identitytest-radius` label, and proves that none is left. A failed proof prints
+Teardown disables the rendered server, removes the `rasputin-radius` network, and removes every
+container and network labelled with the run's `rasputin-identitytest-radius` label, and proves that
+none is left. A failed proof prints
 `identitytest: teardown proof failed` and fails the package.
 
 ## Bumping a pin
 
 Change the release and its hash in `pin.go` together. For wpa_supplicant, take the hash only from
 a tarball whose `.asc` verified under the release key, and record that in `pin.go`'s comment.
-For FreeRADIUS, take the index digest of the tag from Docker Hub.
+For FreeRADIUS, change the `freeradius` entry of `mesh-images.json`: the index digest of the tag
+from Docker Hub and the per-architecture digests beside it.

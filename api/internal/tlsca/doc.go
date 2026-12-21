@@ -3,7 +3,7 @@
 // instance. An instance is a Config value and nothing else, so two CAs cannot
 // drift apart in how they are created, loaded, refused or renewed.
 //
-// There are three instances, all kept in the trust dir:
+// There are four instances, all kept in the trust dir:
 //
 //   - The controlplane CA (ControlplaneConfig, "TLS-A" in
 //     design/control-plane/certificates.md) signs every HTTPS leaf the
@@ -20,8 +20,13 @@
 //     a clientAuth leaf with CN rasputin-api, the subject the identity service
 //     admits as its administrator; a listener trusting the identity CA alone
 //     refuses that leaf.
+//   - The network-access CA (NetworkAccessConfig, geekdojo/geekdojo-brain#1042)
+//     is the RADIUS server's EAP-TLS trust anchor for device certificates. It
+//     issues client leaves only, is created when an administrator first
+//     enables RADIUS, and is loaded (Load), never created, on every converge.
+//     Backup archives carry it as a pair.
 //
-// All three are separate from the bundle-signing CA: that root belongs to
+// All four are separate from the bundle-signing CA: that root belongs to
 // Rasputin-Inc and never leaves Geekdojo's offline custody. Mixing it with a
 // TLS CA would either leak the cross-fleet intermediate onto every customer's
 // box, or make operators trust Rasputin-Inc keys to verify their own Rasputin.
