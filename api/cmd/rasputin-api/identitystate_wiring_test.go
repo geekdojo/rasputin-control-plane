@@ -124,6 +124,7 @@ func identityDeps(t *testing.T, mode string, c *identityCounts) identityStateDep
 		session:     testSession(t, &countedIdentity{}),
 		firstAdmins: testFirstAdmins(t, filepath.Join(t.TempDir(), "rasputin.db")),
 		blankMarker: testBlankMarker(t, openSetupStore(t), func() (string, error) { return "boot-1", nil }),
+		appsPaused:  identityFactAbsent,
 		now:         time.Now,
 		log:         log,
 	}

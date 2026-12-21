@@ -164,10 +164,15 @@ func (c *Converger) ControlGate(ctx context.Context) error {
 
 // ClientPaused reports whether the door pauses client: the state is not
 // intact and the client's desired variant is stricter than the realm
-// default (row B90).
+// default (row B90). Before the bindings are seeded or read, which start
+// makes unreachable, every client outside flows.OwnClients is paused
+// (F-987-28).
 func (c *Converger) ClientPaused(client string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if !c.seeded {
+		return !slices.ContainsFunc(flows.OwnClients(), func(o flows.OwnClient) bool { return o.ClientID == client })
+	}
 	if c.state == Intact {
 		return false
 	}
@@ -179,6 +184,7 @@ func (c *Converger) ClientPaused(client string) bool {
 func (c *Converger) setBindings(app map[string]flows.Variant) {
 	c.mu.Lock()
 	c.bindings = flows.Bindings(app)
+	c.seeded = true
 	c.mu.Unlock()
 }
 

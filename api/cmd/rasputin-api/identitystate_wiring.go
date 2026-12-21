@@ -82,8 +82,10 @@ type identityStateDeps struct {
 	session     *idclient.Session
 	firstAdmins *auth.FirstAdmins
 	blankMarker *blankmarker.Marker
-	now         func() time.Time
-	log         *slog.Logger
+	// appsPaused is the apps-paused fact (SSOClients.PausedFact, #1027).
+	appsPaused identitystate.Fact
+	now        func() time.Time
+	log        *slog.Logger
 }
 
 // identityState is what identityStateWiring built. Every field is nil
@@ -155,7 +157,7 @@ func identityStateWiring(d identityStateDeps) (identityState, error) {
 	}
 	if d.client == nil || d.ledger == nil || d.settings == nil || d.outcomes == nil || d.jobRunning == nil ||
 		d.run == nil || d.fsys == nil || d.remove == nil || d.free == nil || d.restores == nil || d.features == nil ||
-		d.session == nil || d.firstAdmins == nil || d.blankMarker == nil || d.now == nil || d.log == nil {
+		d.session == nil || d.firstAdmins == nil || d.blankMarker == nil || d.appsPaused == nil || d.now == nil || d.log == nil {
 		return identityState{}, errors.New("identity state: a collaborator is nil under keycloak")
 	}
 	units := identitystate.SystemctlUnits(identitystate.RunFunc(d.run), identityUnit, identityDBUnit)
@@ -186,8 +188,9 @@ func identityStateWiring(d identityStateDeps) (identityState, error) {
 		// Identity 5.7 (#1010) produces blank and the realm check.
 		Blank:         guard.Blank,
 		RealmReplaced: guard.RealmReplaced,
-		// Identity 7.3 (#1027) produces apps-paused.
-		AppsPaused: identityFactAbsent,
+		// Identity 7.3 (#1027) produces apps-paused: a vault-backed app
+		// client this process has not materialized.
+		AppsPaused: d.appsPaused,
 		// The sign-in history drain produces history-behind; the service
 		// becoming ready marks it dirty and has the doors read the resource
 		// version again (#985, events_wiring.go).

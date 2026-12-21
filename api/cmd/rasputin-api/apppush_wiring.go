@@ -37,6 +37,9 @@ type appPushDeps struct {
 	// Platform builds a sign-in app's platform values (newPlatformValues);
 	// the same value goes to the reconcile.
 	Platform *apps.PlatformValues
+	// SSO is the sign-in client service (#1027); the same value goes to the
+	// delete saga, the door and the converger.
+	SSO *apps.SSOClients
 }
 
 // registerAppPushWorkflows registers the four push-family app sagas through
@@ -44,14 +47,14 @@ type appPushDeps struct {
 // app-identity switch main built (newAppIdentity).
 func registerAppPushWorkflows(register func(jobs.Workflow), must func(jobs.Workflow, error) jobs.Workflow, d appPushDeps) {
 	identity := d.Identity
-	register(must(apps.DeployWorkflow(d.Apps, d.Inventory, d.Conn, d.Rotate, d.Secrets, identity, d.Platform)))
+	register(must(apps.DeployWorkflow(d.Apps, d.Inventory, d.Conn, d.Rotate, d.Secrets, identity, d.Platform, d.SSO)))
 	// app.revert (#411): re-apply an app's previous compose, named by hash.
 	// Its compose comes from the row, so it needs nothing from the catalog.
-	register(must(apps.RevertWorkflow(d.Apps, d.Inventory, d.Conn, d.Rotate, d.Secrets, identity, d.Platform)))
+	register(must(apps.RevertWorkflow(d.Apps, d.Inventory, d.Conn, d.Rotate, d.Secrets, identity, d.Platform, d.SSO)))
 	// app.edit (#410): replace a custom app's compose with one its owner sent.
-	register(must(apps.EditWorkflow(d.Apps, d.Inventory, d.Conn, d.Rotate, d.Stash, d.Secrets, d.SecretDeps, identity, d.Platform)))
+	register(must(apps.EditWorkflow(d.Apps, d.Inventory, d.Conn, d.Rotate, d.Stash, d.Secrets, d.SecretDeps, identity, d.Platform, d.SSO)))
 	// app.upgrade (#409): its new compose comes from the catalog store.
-	register(must(apps.UpgradeWorkflow(d.Apps, d.Inventory, d.Conn, d.Rotate, d.Tiles, d.Secrets, d.SecretDeps, identity, d.Platform)))
+	register(must(apps.UpgradeWorkflow(d.Apps, d.Inventory, d.Conn, d.Rotate, d.Tiles, d.Secrets, d.SecretDeps, identity, d.Platform, d.SSO)))
 }
 
 // newPlatformValues builds the platform values a sign-in app is deployed with

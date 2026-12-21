@@ -604,11 +604,12 @@ func TestWorkflowShapes(t *testing.T) {
 	}
 	// Direct calls — checking Kind + step names. Even with nil deps the
 	// closures are constructed lazily and never invoked here.
-	d := wf(t)(DeployWorkflow(nil, nil, nil, nil, testSource(t), AppIdentity{}, testPlatform(t)))
+	d := wf(t)(DeployWorkflow(nil, nil, nil, nil, testSource(t), AppIdentity{}, testPlatform(t), ssoFor(nil)))
 	if d.Kind != "app.deploy" {
 		t.Errorf("DeployWorkflow Kind: %q", d.Kind)
 	}
-	if len(d.Steps) != 3 || d.Steps[0].Name != "load" || d.Steps[1].Name != "push" || d.Steps[2].Name != "leaf" {
+	// sso_client before push (geekdojo/geekdojo-brain#1027).
+	if len(d.Steps) != 4 || d.Steps[0].Name != "load" || d.Steps[1].Name != "sso_client" || d.Steps[2].Name != "push" || d.Steps[3].Name != "leaf" {
 		t.Errorf("DeployWorkflow steps: %+v", d.Steps)
 	}
 

@@ -188,7 +188,7 @@ func TestStoreSource_AgainstTheRealStore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w, err := apps.DeployWorkflow(appStore, inv, nc, nil, gate, apps.AppIdentity{}, apps.TestPlatform(t))
+	w, err := apps.DeployWorkflow(appStore, inv, nc, nil, gate, apps.AppIdentity{}, apps.TestPlatform(t), ssoFor(appStore))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -385,7 +385,7 @@ func TestStoreSource_AgainstTheRealStore(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		ops, err := apps.NewOperatorSecrets(apps.OperatorSecretsDeps{Apps: appStore, Secrets: svc, Refs: appStore, Log: log})
+		ops, err := apps.NewOperatorSecrets(apps.OperatorSecretsDeps{Apps: appStore, Secrets: svc, Refs: appStore, Rematerialize: func(context.Context, string) error { return nil }, Log: log})
 		if err != nil {
 			t.Fatal(err)
 		}

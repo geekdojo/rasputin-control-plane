@@ -370,7 +370,7 @@ func (h *Handler) route(rt Route) http.HandlerFunc {
 func (h *Handler) refuse(w http.ResponseWriter, r *http.Request, st *reqState, d policy.Decision) {
 	st.refused, st.level = d.Reason, slog.LevelInfo
 	if d.Reason == policy.ReasonAdminAccount || d.Reason == policy.ReasonUnreadable || d.Reason == policy.ReasonRegistrationPaused ||
-		d.Reason == policy.ReasonRegistrationUnknown {
+		d.Reason == policy.ReasonRegistrationUnknown || d.Reason == policy.ReasonVaultPlaceholder {
 		st.level = slog.LevelWarn
 	}
 	if d.NotReady {

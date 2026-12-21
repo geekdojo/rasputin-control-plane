@@ -9,3 +9,4 @@
 # never edited: restore it and add a new migration. A new migration adds its
 # file, its All entry and its line here in the same change.
 1 m0001_rs256_signer.go sha256=2f68f9007f7dc9745e45087f6b050db24ae87a0257cf769087ae5d4a0189300b
+2 m0002_confirmed_email.go sha256=551ac3ec1650aa1b1243450fa45b021af95fa33a04e9174bacbcb3daa0755c24

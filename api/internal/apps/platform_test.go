@@ -449,7 +449,7 @@ func TestStore_SSOLifeCycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	old := schema
-	for _, col := range []string{"sso", "previous_sso", "platform_ca_sha256"} {
+	for _, col := range []string{"sso", "previous_sso", "platform_ca_sha256", "sso_off", "sso_client_hash"} {
 		i := strings.Index(old, "    "+col+" ")
 		j := strings.Index(old[i:], "\n")
 		old = old[:i] + old[i+j+1:]
@@ -476,6 +476,11 @@ func TestStore_SSOLifeCycle(t *testing.T) {
 	}
 	if got.SSO != nil || got.PreviousSSO != nil || got.PlatformCAFingerprint != "" {
 		t.Errorf("(e) migrated row reads sso %+v previous %+v fingerprint %q", got.SSO, got.PreviousSSO, got.PlatformCAFingerprint)
+	}
+	// TC-1027-26: the previous release's rows gain sso_off 0 and an empty
+	// client record, so they never depend on the identity service.
+	if got.SSOOff || got.SSOClient != "" {
+		t.Errorf("(e) migrated row reads sso_off %t record %q", got.SSOOff, got.SSOClient)
 	}
 }
 
@@ -519,7 +524,7 @@ func TestPullStep_SignInTargetRefused(t *testing.T) {
 		store, inv, before, _ := upgradedToV2(t)
 		setAgentVersion(t, inv, "2026.12.0")
 		w := func(nc *nats.Conn) jobs.Workflow {
-			return wf(t)(UpgradeWorkflow(store, inv, nc, nil, lookupOf(ssoTile(), 3), testSource(t), testSecretDeps(), AppIdentity{}, testPlatform(t)))
+			return wf(t)(UpgradeWorkflow(store, inv, nc, nil, lookupOf(ssoTile(), 3), testSource(t), testSecretDeps(), AppIdentity{}, testPlatform(t), ssoFor(store)))
 		}
 		check(t, store, before, w, `{"appId":"`+testAppID+`"}`, "upgrade not applied, and nothing was changed: "+refusal)
 	})
@@ -543,7 +548,7 @@ func TestPullStep_SignInTargetRefused(t *testing.T) {
 			t.Fatalf("fixture: sso %+v previous %+v", before.SSO, before.PreviousSSO)
 		}
 		w := func(nc *nats.Conn) jobs.Workflow {
-			return wf(t)(RevertWorkflow(store, inv, nc, nil, testSource(t), AppIdentity{}, testPlatform(t)))
+			return wf(t)(RevertWorkflow(store, inv, nc, nil, testSource(t), AppIdentity{}, testPlatform(t), ssoFor(store)))
 		}
 		check(t, store, before, w, revertSpec(testAppID, composeV1), "re-apply of the previous compose not applied, and nothing was changed: "+refusal)
 	})
@@ -553,7 +558,7 @@ func TestPullStep_SignInTargetRefused(t *testing.T) {
 		setAgentVersion(t, inv, floor)
 		off, _ := testPlatformWith(t, "")
 		w := func(nc *nats.Conn) jobs.Workflow {
-			return wf(t)(UpgradeWorkflow(store, inv, nc, nil, lookupOf(ssoTile(), 3), testSource(t), testSecretDeps(), AppIdentity{}, off))
+			return wf(t)(UpgradeWorkflow(store, inv, nc, nil, lookupOf(ssoTile(), 3), testSource(t), testSecretDeps(), AppIdentity{}, off, ssoFor(store)))
 		}
 		check(t, store, before, w, `{"appId":"`+testAppID+`"}`, "upgrade not applied, and nothing was changed: "+string(errNoSignInAddress))
 	})

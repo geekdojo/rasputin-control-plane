@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/inventory"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/jobs"
@@ -67,8 +68,9 @@ const errNoSignInAddress platformRefusal = "This app signs people in with their 
 // For is app's platform values: nil, nil for an app without an sso block, and
 // otherwise the seven values, checked. The app's address is its
 // private-network name even when it is exposed on the LAN: sign-in uses that
-// address. SSO_ENABLED is always true, as no ruling names a state where it is
-// false.
+// address. SSO_ENABLED is true and LOCAL_LOGIN false, except for an app
+// whose sign-in is switched off (SSOOff, geekdojo/geekdojo-brain#1027): an
+// older install keeps its own login.
 func (p *PlatformValues) For(app *App) (proto.AppPlatformEnv, error) {
 	if app.SSO == nil {
 		return nil, nil
@@ -81,8 +83,8 @@ func (p *PlatformValues) For(app *App) (proto.AppPlatformEnv, error) {
 		tileschema.PlatformDiscoveryURLKey: p.d.Issuer + "/.well-known/openid-configuration",
 		tileschema.PlatformClientIDKey:     "app-" + app.ID,
 		tileschema.PlatformAppURLKey:       "https://" + p.d.AppHost(app.Name),
-		tileschema.PlatformSSOEnabledKey:   "true",
-		tileschema.PlatformLocalLoginKey:   "false",
+		tileschema.PlatformSSOEnabledKey:   strconv.FormatBool(!app.SSOOff),
+		tileschema.PlatformLocalLoginKey:   strconv.FormatBool(app.SSOOff),
 		tileschema.PlatformCAPEMKey:        string(p.d.CAPEM),
 	}
 	if err := env.Validate(); err != nil {
