@@ -270,9 +270,17 @@ func (r *Recorder) trim(ctx context.Context, budget string) {
 // ref, class, action and outcome, never the actor, subject or source.
 func (r *Recorder) logFailure(ctx context.Context, rec Record, err error) {
 	r.d.Log.LogAttrs(ctx, slog.LevelError, "audit: record not written",
-		slog.String("ref", cut(rec.Ref, maxRef)), slog.String("class", cut(string(rec.Class), maxAction)),
-		slog.String("action", cut(rec.Action, maxAction)), slog.String("outcome", cut(string(rec.Outcome), maxAction)),
-		slog.String("err", err.Error()))
+		slog.String("ref", OneLine(cut(rec.Ref, maxRef))), slog.String("class", OneLine(cut(string(rec.Class), maxAction))),
+		slog.String("action", OneLine(cut(rec.Action, maxAction))), slog.String("outcome", OneLine(cut(string(rec.Outcome), maxAction))),
+		slog.String("err", OneLine(err.Error())))
+}
+
+// OneLine is v with its line breaks removed, so a logged value cannot forge a
+// log line, whatever handler writes it. Log sites whose values a requester can
+// shape pass them through it (CodeQL go/log-injection), as busauth's oneLine
+// does.
+func OneLine(v string) string {
+	return strings.ReplaceAll(strings.ReplaceAll(v, "\n", ""), "\r", "")
 }
 
 // ClassCount is how many records of Class this process has inserted.

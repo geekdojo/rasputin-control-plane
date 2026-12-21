@@ -224,11 +224,13 @@ func (s *Server) writeSubmitError(w http.ResponseWriter, r *http.Request, kind s
 // (audit.ErrUnavailable) is 503 audit_unavailable, under one ERROR record:
 // nothing was started (geekdojo/geekdojo-brain#322).
 //
-// CodeQL reports go/log-injection at that ERROR record, since kind can be the
-// requester's own text; the register (.github/codeql-register.tsv) records it
-// as a false positive. s.log is logkit.New's, whose slog.TextHandler quotes
-// and escapes every value, so no kind can forge a record. The verdict holds
-// while the logger injected into NewServer is logkit.New's.
+// CodeQL reports go/log-injection at the job check ERROR record, since kind
+// can be the requester's own text; the register (.github/codeql-register.tsv)
+// records it as a false positive. s.log is logkit.New's, whose
+// slog.TextHandler quotes and escapes every value, so no kind can forge a
+// record. The verdict holds while the logger injected into NewServer is
+// logkit.New's. The audit-unavailable ERROR record strips line breaks from
+// its values (audit.OneLine) instead.
 func (s *Server) refusedSubmit(w http.ResponseWriter, r *http.Request, kind string, err error) bool {
 	var kr *authz.KindRefusal
 	switch {
@@ -238,8 +240,8 @@ func (s *Server) refusedSubmit(w http.ResponseWriter, r *http.Request, kind stri
 	case errors.Is(err, audit.ErrUnavailable):
 		id := s.correlationID(r)
 		s.log.LogAttrs(r.Context(), slog.LevelError, "api: action refused: the audit record is unavailable",
-			slog.String("correlation_id", id), slog.String("action", r.Pattern),
-			slog.String("kind", kind), slog.String("err", err.Error()))
+			slog.String("correlation_id", id), slog.String("action", audit.OneLine(r.Pattern)),
+			slog.String("kind", audit.OneLine(kind)), slog.String("err", audit.OneLine(err.Error())))
 		writeCodedBody(w, http.StatusServiceUnavailable, codeAuditUnavailable, msgAuditWriteUnavailable, id)
 		return true
 	case errors.Is(err, authz.ErrCheckFailed), errors.Is(err, jobs.ErrNotSystem):

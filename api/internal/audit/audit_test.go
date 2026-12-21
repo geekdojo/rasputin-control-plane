@@ -571,6 +571,14 @@ func TestRecorder_TC322_12_StoreDown(t *testing.T) {
 	}
 }
 
+// F-322-17: the values a requester can shape reach the ERROR records on one
+// line: OneLine removes every line break and keeps the rest.
+func TestOneLine(t *testing.T) {
+	if got := OneLine("POST /api/x\r\nlevel=INFO msg=forged\n"); got != "POST /api/xlevel=INFO msg=forged" {
+		t.Errorf("OneLine = %q", got)
+	}
+}
+
 func caps(sub string, roles ...string) authz.Set {
 	return authz.For(authz.Subject{Sub: sub, Roles: roles})
 }
