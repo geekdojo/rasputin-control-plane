@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"html"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -453,10 +454,13 @@ func (h *lc4) flows(t *testing.T) []fixture {
 	}
 	fs = append(fs, f)
 
-	// A sign-out: a sign-in, then the logout page's confirmation.
-	f = add("signout", audit.ClassSignOut)
+	// A sign-out: an app sign-in, then the app door's logout confirmation.
+	// It is at the app door because the home door drops the sign-in cookies
+	// on the way in (door.ssoCookies), so no home-door session can be ended.
+	sa := r.account(t, "lc4-signout", map[string][]string{"rasputin_app_role": {"user"}})
+	f = fixture{account: sa, email: sa.name + "@rules.invalid", class: audit.ClassSignOut}
 	g := r.fresh(t)
-	g.signIn(r.homeConsole(), f.name, f.pw).code(t)
+	g.signIn(r.appClient(rulesAppClients), f.name, f.pw).code(t)
 	h.signOut(t, g, f.id)
 	fs = append(fs, f)
 
@@ -519,18 +523,18 @@ var (
 	sessionCodeRE = regexp.MustCompile(`name="session_code" value="([^"]*)"`)
 )
 
-// signOut opens the logout page at the home door and confirms it. The
+// signOut opens an app's logout page at the app door and confirms it. The
 // account's sessions are read before and after, so a confirmation that ends
 // nothing fails here, naming what the identity service answered, rather
 // than as a missing signout record later.
 func (h *lc4) signOut(t *testing.T, g *goClient, id string) {
 	t.Helper()
-	home := h.r.sites.Table.Home.Host
-	if n := h.r.sessionCount(t, id); n != 1 || identityOf(g.jar, home) == "" {
-		t.Fatalf("before the sign-out the account holds %d sessions, and the client holds an identity cookie for the home door: %v",
-			n, identityOf(g.jar, home) != "")
+	app := h.r.sites.Table.App.Host
+	if n := h.r.sessionCount(t, id); n != 1 || identityOf(g.jar, app) == "" {
+		t.Fatalf("before the sign-out the account holds %d sessions, and the client holds an identity cookie for the app door: %v",
+			n, identityOf(g.jar, app) != "")
 	}
-	page := g.follow(h.r.homeURL("/realms/rasputin/protocol/openid-connect/logout?client_id=" + baselineConsole))
+	page := g.follow(h.r.appURL("/realms/rasputin/protocol/openid-connect/logout?client_id=" + rulesAppClients))
 	if page.pageID() != "login-logout-confirm" {
 		t.Fatalf("the logout page is %q (%d)", page.pageID(), page.status)
 	}
@@ -771,7 +775,10 @@ func (h *lc4) tc57(t *testing.T, job string, imported []string) {
 // holds a fixture's username, email or names.
 func (h *lc4) tc34(t *testing.T, fs []fixture) {
 	allowed := map[string]bool{"username": true}
-	register := map[string]bool{"username": true, "email": true, "first_name": true, "last_name": true}
+	// The realm's user profile has no last name (flows.ApplyProfile drops
+	// lastName): the form renders no last-name field, and REGISTER stores
+	// none even though signUp posts lastName.
+	register := map[string]bool{"username": true, "email": true, "first_name": true}
 	var needles []string
 	for _, f := range fs {
 		needles = append(needles, f.name, f.email)
@@ -790,10 +797,16 @@ func (h *lc4) tc34(t *testing.T, fs []fixture) {
 			want := allowed
 			if typ == "REGISTER" {
 				want = register
+				// The event's shape for the reviewer: its detail keys, never
+				// their values.
+				t.Logf("the stored REGISTER event's detail keys: %v", slices.Sorted(maps.Keys(details)))
 				for k := range register {
 					if _, ok := details[k]; !ok {
 						t.Errorf("REGISTER has no %s detail", k)
 					}
+				}
+				if _, ok := details["last_name"]; ok {
+					t.Error("REGISTER holds a last_name detail, which the realm's profile does not have")
 				}
 			}
 			for k, v := range details {
