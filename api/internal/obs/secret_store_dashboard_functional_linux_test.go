@@ -11,8 +11,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -23,8 +21,8 @@ import (
 
 // seedSecretStoreMetrics writes five minutes of the four store-health series,
 // rendered by encodePromText exactly as VMSink sends them, one sample every
-// 10s ending 30s back, then waits for the fact that VictoriaMetrics serves
-// them over a range.
+// 10s ending 30s back, then waits until VictoriaMetrics serves every sample
+// of every one (seedVM).
 func seedSecretStoreMetrics(t *testing.T, sup *DockerComposeSupervisor) {
 	t.Helper()
 	now := time.Now()
@@ -42,38 +40,7 @@ func seedSecretStoreMetrics(t *testing.T, sup *DockerComposeSupervisor) {
 			},
 		}))
 	}
-	c := &http.Client{Timeout: 10 * time.Second}
-	resp, err := c.Post(sup.VMBaseURL()+"/api/v1/import/prometheus", "text/plain", &b)
-	if err != nil {
-		t.Fatalf("seed VM: %v", err)
-	}
-	_ = resp.Body.Close()
-	if resp.StatusCode/100 != 2 {
-		t.Fatalf("seed VM: HTTP %d", resp.StatusCode)
-	}
-	// Bounds only how long VM may take to make an accepted import
-	// searchable; the outcome is decided by the query answer.
-	deadline := time.Now().Add(90 * time.Second)
-	var last string
-	for {
-		end := time.Now().Unix()
-		r, err := c.Get(fmt.Sprintf("%s/api/v1/query_range?query=count(rasputin_%s)&start=%d&end=%d&step=15",
-			sup.VMBaseURL(), MetricSecretStoreStorageBytes, end-900, end))
-		if err == nil {
-			body, _ := io.ReadAll(r.Body)
-			_ = r.Body.Close()
-			last = string(body)
-			if rangeLastValueIs(last, "1") {
-				return
-			}
-		} else {
-			last = err.Error()
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("VictoriaMetrics never served the seeded store series within 90s (last: %.300s)", last)
-		}
-		time.Sleep(500 * time.Millisecond)
-	}
+	seedVM(t, sup.VMBaseURL(), b.Bytes())
 }
 
 // TC-939-17: the "Secret store" dashboard, loaded through the real Grafana by
