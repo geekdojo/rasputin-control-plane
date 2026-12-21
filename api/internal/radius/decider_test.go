@@ -3,6 +3,8 @@ package radius
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"math"
 	"math/big"
 	"reflect"
@@ -570,5 +572,33 @@ func TestNewDecider_RefusesAMissingCollaborator(t *testing.T) {
 	}
 	if _, err := NewDecider(base); err != nil {
 		t.Errorf("every collaborator present: %v", err)
+	}
+}
+
+// The failure records' values are each one line: a device id, or an error
+// quoting a request field, holding CR/LF cannot forge a second record
+// (CodeQL go/log-injection).
+func TestDecide_FailureRecordsAreOneLine(t *testing.T) {
+	const forged = "x\r\nlevel=ERROR msg=forged"
+	r := newDrig(t)
+	r.devices.err = errors.New("boom" + forged)
+	r.build()
+	if d := r.dec.DecideCertificate(context.Background(), self, CertificateRequest{Device: "ap-1" + forged}); d.Outcome != OutcomeUnavailable {
+		t.Fatalf("decision = %+v, want unavailable", d.Answer)
+	}
+	r2 := newDrig(t)
+	r2.accounts.err = fmt.Errorf("%w: %s", errIdentityUnavailable, forged)
+	r2.build()
+	if d := r2.pap("alice", rightPassword); d.Outcome != OutcomeUnavailable {
+		t.Fatalf("decision = %+v, want unavailable", d.Answer)
+	}
+	for _, log := range []string{r.log.String(), r2.log.String()} {
+		lines := strings.Split(strings.TrimSuffix(log, "\n"), "\n")
+		if len(lines) != 1 || strings.Contains(log, "\r") || strings.Contains(log, `\r`) || strings.Contains(log, `\n`) {
+			t.Errorf("want one record with no line break, raw or escaped:\n%q", log)
+		}
+		if !strings.Contains(log, "xlevel=ERROR msg=forged") {
+			t.Errorf("the value is not kept on its one line:\n%q", log)
+		}
 	}
 }

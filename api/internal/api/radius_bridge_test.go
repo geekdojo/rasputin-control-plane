@@ -404,6 +404,29 @@ func TestRadiusBridge_LogRecord_TC1043_22(t *testing.T) {
 	}
 }
 
+// The bridge record's values are each one line: an account id or reason
+// holding CR/LF cannot forge a second record (CodeQL go/log-injection).
+func TestRadiusBridge_LogRecordIsOneLine(t *testing.T) {
+	const forged = "x\r\nlevel=ERROR msg=forged"
+	fb := &fakeBridge{d: radius.Decision{Answer: radius.Answer{Outcome: radius.OutcomeRefuse}, Reason: "wrong_password" + forged, AccountID: radiusAliceID + forged}}
+	r := newRadiusRig(t, fb)
+	before := len(r.log.String())
+	r.post(t, "/radius/v1/password", "device=gear-1", &[2]string{"alice", "s3cret-pw"})
+	log := r.log.String()[before:]
+	var recs []string
+	for _, l := range strings.Split(log, "\n") {
+		if strings.Contains(l, "forged") {
+			recs = append(recs, l)
+		}
+	}
+	if len(recs) != 1 || strings.Contains(recs[0], "\r") || strings.Contains(recs[0], `\r`) || strings.Contains(recs[0], `\n`) {
+		t.Fatalf("want one bridge record with no line break, raw or escaped:\n%q", log)
+	}
+	if !strings.Contains(recs[0], `msg="radius bridge"`) || !strings.Contains(recs[0], "account_id="+`"`+radiusAliceID+"xlevel=ERROR msg=forged") {
+		t.Errorf("the record does not keep the value on its one line: %q", recs[0])
+	}
+}
+
 // TC-1043-24 (inventory half): the self agent's report of its agent and
 // collector keys leaves the self node's radius key in place.
 func TestRadiusKey_SurvivesTheAgentsReport_TC1043_24(t *testing.T) {

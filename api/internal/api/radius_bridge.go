@@ -212,9 +212,9 @@ func (s *Server) handleRadiusAccounting(w http.ResponseWriter, r *http.Request) 
 // password, the common name or the body.
 func (s *Server) writeRadiusDecision(w http.ResponseWriter, r *http.Request, caller radius.Caller, device string, d radius.Decision) {
 	s.log.LogAttrs(r.Context(), slog.LevelInfo, "radius bridge",
-		slog.String("correlation_id", caller.CorrelationID), slog.String("route", r.Pattern),
-		slog.String("outcome", d.Outcome.String()), slog.String("reason", d.Reason),
-		slog.String("device_id", device), slog.String("account_id", d.AccountID))
+		slog.String("correlation_id", audit.OneLine(caller.CorrelationID)), slog.String("route", r.Pattern),
+		slog.String("outcome", d.Outcome.String()), slog.String("reason", audit.OneLine(d.Reason)),
+		slog.String("device_id", audit.OneLine(device)), slog.String("account_id", audit.OneLine(d.AccountID)))
 	switch d.Outcome {
 	case radius.OutcomeAccept:
 		if r.Pattern == radiusAccountingPattern {

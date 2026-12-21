@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/geekdojo/rasputin-control-plane/api/internal/audit"
 	"github.com/geekdojo/rasputin-control-plane/proto"
 	"github.com/geekdojo/rasputin-control-plane/secret"
 )
@@ -240,15 +241,25 @@ func refuse(reason, accountID string) Decision {
 	return Decision{Answer: Answer{Outcome: OutcomeRefuse}, Reason: reason, AccountID: accountID}
 }
 
+// unavailable logs a failed dependency at ERROR. Its values can come from a
+// device on the network (a device id, an error quoting a request field), so
+// each string is one line (CodeQL go/log-injection).
 func (dc *Decider) unavailable(ctx context.Context, c Caller, msg string, err error, attrs ...any) Decision {
-	dc.d.Log.ErrorContext(ctx, msg, append([]any{"correlation_id", c.CorrelationID, "err", err.Error()}, attrs...)...)
+	args := []any{"correlation_id", audit.OneLine(c.CorrelationID), "err", audit.OneLine(err.Error())}
+	for _, a := range attrs {
+		if v, ok := a.(string); ok {
+			a = audit.OneLine(v)
+		}
+		args = append(args, a)
+	}
+	dc.d.Log.ErrorContext(ctx, msg, args...)
 	return Decision{Answer: Answer{Outcome: OutcomeUnavailable}}
 }
 
 // identityUnavailable is a failed account read: the identity service is the
 // one dependency whose outage is expected and handled, so WARN.
 func (dc *Decider) identityUnavailable(ctx context.Context, c Caller, err error) Decision {
-	dc.d.Log.WarnContext(ctx, "radius: identity unavailable", "correlation_id", c.CorrelationID, "err", err.Error())
+	dc.d.Log.WarnContext(ctx, "radius: identity unavailable", "correlation_id", audit.OneLine(c.CorrelationID), "err", audit.OneLine(err.Error()))
 	return Decision{Answer: Answer{Outcome: OutcomeUnavailable}}
 }
 

@@ -56,15 +56,22 @@ func EnsureBridgeKey(dir string, rand io.Reader) (BridgeKey, error) {
 	if err := atrest.EnsureSecretDir(dir); err != nil {
 		return BridgeKey{}, fmt.Errorf("radius: the bridge key directory: %w", err)
 	}
+	// The reads go through a root on dir, so neither can leave the bridge
+	// key's own directory, whatever a link in it points at (gosec G304).
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return BridgeKey{}, fmt.Errorf("radius: open the bridge key directory: %w", err)
+	}
+	defer func() { _ = root.Close() }()
 	keyPath := filepath.Join(dir, bridgeKeyFile)
-	key, signer, err := readBridgeKey(keyPath)
+	key, signer, err := readBridgeKey(root, keyPath)
 	if errors.Is(err, fs.ErrNotExist) {
 		key, signer, err = newBridgeKey(keyPath, rand)
 	}
 	if err != nil {
 		return BridgeKey{}, err
 	}
-	certPEM, spkiDER, err := ensureBridgeCert(filepath.Join(dir, bridgeCertFile), signer, rand)
+	certPEM, spkiDER, err := ensureBridgeCert(root, filepath.Join(dir, bridgeCertFile), signer, rand)
 	if err != nil {
 		key.Destroy()
 		return BridgeKey{}, err
@@ -72,8 +79,9 @@ func EnsureBridgeKey(dir string, rand io.Reader) (BridgeKey, error) {
 	return BridgeKey{CertPEM: certPEM, Key: key, SPKI: proto.NodeKeySPKIHashForDER(spkiDER)}, nil
 }
 
-func readBridgeKey(path string) (secret.Value, *ecdsa.PrivateKey, error) {
-	b, err := os.ReadFile(path)
+// readBridgeKey reads bridgeKeyFile in root; path names it in errors.
+func readBridgeKey(root *os.Root, path string) (secret.Value, *ecdsa.PrivateKey, error) {
+	b, err := root.ReadFile(bridgeKeyFile)
 	if err != nil {
 		return secret.Value{}, nil, err
 	}
@@ -124,14 +132,14 @@ func newBridgeKey(path string, rand io.Reader) (secret.Value, *ecdsa.PrivateKey,
 	return secret.New(b), signer, nil
 }
 
-// ensureBridgeCert returns the wrapper at path when it wraps signer's key,
-// and otherwise writes a new one.
-func ensureBridgeCert(path string, signer *ecdsa.PrivateKey, rand io.Reader) ([]byte, []byte, error) {
+// ensureBridgeCert returns the wrapper, bridgeCertFile in root, when it wraps
+// signer's key, and otherwise writes a new one at path.
+func ensureBridgeCert(root *os.Root, path string, signer *ecdsa.PrivateKey, rand io.Reader) ([]byte, []byte, error) {
 	want, err := x509.MarshalPKIXPublicKey(signer.Public())
 	if err != nil {
 		return nil, nil, fmt.Errorf("radius: the bridge key's public half: %w", err)
 	}
-	if b, err := os.ReadFile(path); err == nil {
+	if b, err := root.ReadFile(bridgeCertFile); err == nil {
 		if block, _ := pem.Decode(b); block != nil && block.Type == "CERTIFICATE" {
 			if cert, err := x509.ParseCertificate(block.Bytes); err == nil && bytes.Equal(cert.RawSubjectPublicKeyInfo, want) {
 				return b, want, nil
