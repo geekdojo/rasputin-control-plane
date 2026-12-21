@@ -38,6 +38,7 @@ import (
 	"github.com/geekdojo/rasputin-control-plane/api/internal/busauth"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/bustls"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/bustls/bustlstest"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/proctest"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/setup"
 	"github.com/geekdojo/rasputin-control-plane/proto"
 )
@@ -84,58 +85,41 @@ func buildAPI(t *testing.T) string {
 	return apiBin
 }
 
-// freePorts returns n distinct free loopback ports, none of them in taken.
-// Every listener stays open until all n are chosen, so the kernel cannot hand
-// the same port out twice: on Linux, two back-to-back listen-and-close calls
-// on 127.0.0.1:0 return the same port about once in 7,000 pairs. When the bus
-// port and the obs ingest port came out equal, the api's node listener
-// answered on the "bus" port and TestFunctional_RealAPIProcess_BusCertDown
-// reported a bus listener that did not exist. A port in taken (one a stopped
-// api used and the next one reuses) is held and skipped, never returned.
+// freePorts returns n loopback ports from proctest.FreePort, each reserved
+// by this test process until it exits. That reservation is why they are
+// distinct, from each other and from every earlier call, and why a port a
+// stopped api used is never handed to anything else while the test runs.
 //
 // Only the floor release's api (apiOpts.bin) is given ports chosen this way:
 // it cannot report a port it picked itself. The api built from this workspace
 // binds every listener on a port the OS picks and the test reads it back from
 // the api's log, so no port is released for it to bind again.
-func freePorts(t *testing.T, n int, taken ...int) []int {
+func freePorts(t *testing.T, n int) []int {
 	t.Helper()
-	skip := make(map[int]bool, len(taken))
-	for _, p := range taken {
-		skip[p] = true
-	}
-	var held []net.Listener
-	defer func() {
-		for _, l := range held {
-			_ = l.Close()
-		}
-	}()
 	ports := make([]int, 0, n)
-	for len(ports) < n {
-		l, err := net.Listen("tcp", "127.0.0.1:0")
+	for range n {
+		p, err := proctest.FreePort()
 		if err != nil {
 			t.Fatal(err)
 		}
-		held = append(held, l)
-		if p := l.Addr().(*net.TCPAddr).Port; !skip[p] {
-			skip[p] = true
-			ports = append(ports, p)
-		}
+		ports = append(ports, p)
 	}
 	return ports
 }
 
 // TestFreePortsDistinct pins the guarantee runAPI relies on for the floor
-// api: every port freePorts returns is distinct and none is a port it was told is taken.
+// api: every port freePorts returns, across calls, is distinct and in
+// FreePort's band (TC-1033-44).
 func TestFreePortsDistinct(t *testing.T) {
-	taken := freePorts(t, 2)
-	got := freePorts(t, 200, taken...)
-	if len(got) != 200 {
-		t.Fatalf("freePorts returned %d ports, want 200", len(got))
+	first := freePorts(t, 2)
+	got := append(first, freePorts(t, 200)...)
+	if len(got) != 202 {
+		t.Fatalf("freePorts returned %d ports, want 202", len(got))
 	}
-	seen := map[int]bool{taken[0]: true, taken[1]: true}
+	seen := map[int]bool{}
 	for _, p := range got {
-		if p <= 0 || seen[p] {
-			t.Fatalf("freePorts returned %d, a repeat, a taken port or not a port (taken %v, got %v)", p, taken, got)
+		if p < proctest.FreePortLow || p >= proctest.FreePortHigh || seen[p] {
+			t.Fatalf("freePorts returned %d, a repeat or outside [%d,%d) (got %v)", p, proctest.FreePortLow, proctest.FreePortHigh, got)
 		}
 		seen[p] = true
 	}
@@ -481,7 +465,7 @@ func runAPI(t *testing.T, o apiOpts, dataDir, sessToken, consoleToken string) *a
 	natsPort := o.natsPort
 	httpAddr, ingestAddr := "127.0.0.1:0", "127.0.0.1:0"
 	if o.bin != "" {
-		fresh := freePorts(t, 3, natsPort)
+		fresh := freePorts(t, 3)
 		if natsPort == 0 {
 			natsPort = fresh[2]
 		}
