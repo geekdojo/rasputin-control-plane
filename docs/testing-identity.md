@@ -231,15 +231,17 @@ not prove that #973's hooks write them.
 docker, and root. They skip without them, and fail instead under
 `RASPUTIN_IDENTITY_SYSTEMD_FUNCTIONAL=required`, which only CI's root step sets. Build the test
 binary as yourself and run it under sudo, from the package directory so `testdata/` resolves.
-A test binary run directly has no default timeout, so pass go test's own; each wait ends before
-it with an error naming the fact it waited for, and the cleanup still runs.
+A test binary run directly has no default timeout, so pass go test's own. The pattern below runs
+every `TestIdentitySystemd_` test, so use the bound CI's root step uses (45m in
+`.github/workflows/ci.yml`); each wait ends before it with an error naming the fact it waited
+for, and the cleanup still runs.
 
 ```sh
 go test -c -race -o /tmp/identitytest.test ./api/internal/identitytest
 cd api/internal/identitytest
 sudo env PATH="$PATH" RASPUTIN_IDENTITY_HOME="$HOME/.cache/rasputin-identity" \
   RASPUTIN_IDENTITY_FUNCTIONAL=required RASPUTIN_IDENTITY_SYSTEMD_FUNCTIONAL=required \
-  /tmp/identitytest.test -test.v -test.count=1 -test.timeout=10m -test.run '^TestIdentitySystemd_'
+  /tmp/identitytest.test -test.v -test.count=1 -test.timeout=45m -test.run '^TestIdentitySystemd_'
 ```
 
 **Does not prove:** arm64; the `oom-kill` path (systemd's own OOM kill), which has unit tests
