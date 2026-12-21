@@ -209,7 +209,7 @@ func TestAPILeaf_FollowsLANAddress(t *testing.T) {
 	mints := 0
 	leaf := &apiLeaf{mint: func(ip net.IP) (tlsca.LeafPaths, error) {
 		mints++
-		return ensureAPILeaf(ca, dir, ip)
+		return ensureAPILeaf(ca, dir, "", ip)
 	}}
 	if _, err := leaf.getCertificate(&tls.ClientHelloInfo{}); err == nil {
 		t.Fatal("getCertificate before load should fail, not serve nothing")

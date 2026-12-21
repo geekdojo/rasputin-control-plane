@@ -1988,7 +1988,7 @@ func main() {
 		ingressServerName := nodeListenerServerName
 		// Every collector presents its node's registered collector key and
 		// trusts the api by chain to the controlplane CA under the cluster name — the name the api's HTTPS leaf
-		// carries by construction (apiLeafSpec). No certificate is pinned, so
+		// carries by construction (fittedAPILeafSpec). No certificate is pinned, so
 		// a renewed leaf needs no redeploy.
 		collectorDeploy := obs.CollectorDeployDeps{
 			Inv:            invStore,
@@ -2477,8 +2477,13 @@ func main() {
 		// Served from memory through GetCertificate rather than from files at
 		// ListenAndServeTLS, so a LAN address change re-mints the leaf's IP SAN
 		// without a restart (#431).
+		// The cluster's own name, from RASPUTIN_CLUSTER_ID rather than the
+		// machine hostname, so the leaf carries <cid>.local whatever the
+		// hostname is (geekdojo/geekdojo-brain#1039). Read once: firstboot
+		// writes it and nothing rewrites it.
+		apiClusterName := clusterHostname()
 		leaf = &apiLeaf{mint: func(lanIP net.IP) (tlsca.LeafPaths, error) {
-			return ensureAPILeaf(cpCA, dataDir, lanIP)
+			return ensureAPILeaf(cpCA, dataDir, apiClusterName, lanIP)
 		}}
 		// The api's own HTTPS leaf joins the sweep. Until now nothing renewed
 		// it: it was minted at start and re-minted only when the primary LAN
@@ -2492,7 +2497,7 @@ func main() {
 			Dir:  filepath.Join(dataDir, "tls", "api"),
 			Spec: func() (tlsca.LeafSpec, error) {
 				hostname, _ := os.Hostname()
-				return fittedAPILeafSpec(cpCA, hostname, lanWatch.PrimaryIP()), nil
+				return fittedAPILeafSpec(cpCA, apiClusterName, hostname, lanWatch.PrimaryIP()), nil
 			},
 			Reload: func(context.Context, tlsca.LeafPaths) error {
 				return leaf.refresh(lanWatch.PrimaryIP())
@@ -2792,10 +2797,11 @@ func waitForTrustworthyClock(ctx context.Context, timeout time.Duration) bool {
 // ensureAPILeaf mints (or reuses — MintLeafToDisk is idempotent with
 // SAN-drift and <60d re-mint logic) the api's own HTTPS server leaf under
 // the controlplane CA. Lives at <dataDir>/tls/api/leaf.{pem,key}, parallel to the
-// Headscale leaf at <dataDir>/mesh/headscale/certs/.
-func ensureAPILeaf(cpCA *tlsca.CA, dataDir string, lanIP net.IP) (tlsca.LeafPaths, error) {
+// Headscale leaf at <dataDir>/mesh/headscale/certs/. clusterName is the
+// cluster's <cid>.local (clusterHostname), "" on a dev box.
+func ensureAPILeaf(cpCA *tlsca.CA, dataDir, clusterName string, lanIP net.IP) (tlsca.LeafPaths, error) {
 	hostname, _ := os.Hostname()
-	spec := fittedAPILeafSpec(cpCA, hostname, lanIP)
+	spec := fittedAPILeafSpec(cpCA, clusterName, hostname, lanIP)
 	return cpCA.MintLeafToDisk(filepath.Join(dataDir, "tls", "api"), spec)
 }
 
@@ -2837,13 +2843,27 @@ func apiLeafSpec(hostname string, lanIP net.IP) tlsca.LeafSpec {
 	}
 }
 
-// fittedAPILeafSpec is apiLeafSpec keeping only the names ca may sign for
-// (tlsca.CA.Fit): on a cluster whose CA is limited to its own names it drops
-// localhost, the bare hostname, a public LAN address and another cluster's
-// rasputin.local; under an unconstrained CA it is apiLeafSpec unchanged, so
-// an existing cluster's leaf is not re-minted.
-func fittedAPILeafSpec(ca *tlsca.CA, hostname string, lanIP net.IP) tlsca.LeafSpec {
-	return ca.Fit(apiLeafSpec(hostname, lanIP))
+// fittedAPILeafSpec is apiLeafSpec plus the cluster's own name, keeping only
+// the names ca may sign for (tlsca.CA.Fit).
+//
+// clusterName is <cid>.local from RASPUTIN_CLUSTER_ID (clusterHostname), ""
+// on a dev box. It is added whatever the machine hostname is: whether the
+// hostname always equals the cluster id is not proven (DHCP, a failed
+// hostname unit, the script's "rasputin" fallbacks), and a device joining at
+// https://<cid>.local needs that name on the leaf (geekdojo/geekdojo-brain#1039).
+// The cluster CA permits it by construction. Where the hostname is the cid
+// the name is already there, so such a cluster's leaf is not re-minted;
+// a leaf minted earlier without it is re-minted by the SAN-drift check.
+//
+// On a cluster whose CA is limited to its own names Fit drops localhost, the
+// bare hostname, a public LAN address and another cluster's rasputin.local;
+// under an unconstrained CA nothing is dropped.
+func fittedAPILeafSpec(ca *tlsca.CA, clusterName, hostname string, lanIP net.IP) tlsca.LeafSpec {
+	spec := apiLeafSpec(hostname, lanIP)
+	if name := strings.ToLower(strings.TrimSpace(clusterName)); name != "" && !slices.Contains(spec.DNSNames, name) {
+		spec.DNSNames = append(spec.DNSNames, name)
+	}
+	return ca.Fit(spec)
 }
 
 // reconcileEntries is the fixed part of the api's schedule: the drift
