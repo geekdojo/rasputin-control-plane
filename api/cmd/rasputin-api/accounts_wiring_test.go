@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -406,9 +407,11 @@ func TestWireAccounts_TC1020_AccountsPage(t *testing.T) {
 	}
 	var got pageSink
 	w.installAccountsPage(&got)
-	// TC-1195-17: the groups read is the directory, which carries each
-	// group's roles (geekdojo/geekdojo-brain#1195).
-	if got.acks != w.acks || got.directory != w.directory || got.groups != apipkg.AccountGroups(w.directory) || got.notifier != w.notifier || w.notifier == nil {
+	// TC-1197-29 (rewrites TC-1195-17's identity check on purpose,
+	// geekdojo/geekdojo-brain#1197): the groups read is the wiring's
+	// GroupsView; its page is tested below on a role-carrying fixture.
+	if got.acks != w.acks || got.directory != w.directory || w.groups == nil || got.groups != apipkg.AccountGroups(w.groups) ||
+		got.notifier != w.notifier || w.notifier == nil {
 		t.Errorf("installed %+v", got)
 	}
 	// TC-1021-19: the definitions' reads are the claims reader and the
@@ -422,6 +425,46 @@ func TestWireAccounts_TC1020_AccountsPage(t *testing.T) {
 	m := &doorMetrics{}
 	if accountsDoors(m) != apipkg.DoorReader(m) {
 		t.Error("the built door metrics are not the reader")
+	}
+}
+
+// TC-1197-29: under keycloak the installed groups read is the GroupsView
+// over the directory, whose groups carry their roles (only RoleGroups fills
+// them), and over the one groupAppSource, so g1 reads operator and the only
+// app is Rasputin's console, role-shaped.
+func TestWireAccounts_TC1197_29_GroupsView(t *testing.T) {
+	d, _ := accountsFixture(t, filepath.Join(t.TempDir(), "rasputin.db"))
+	d.admin = roleGroupsAdmin{}
+	w, err := wireAccounts(t.Context(), d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got pageSink
+	w.installAccountsPage(&got)
+	view, ok := got.groups.(*accounts.GroupsView)
+	if !ok || view != w.groups || got.directory != apipkg.AccountsDirectory(w.directory) {
+		t.Fatalf("TC-1197-29: installed groups %T %v, directory %v", got.groups, got.groups, got.directory)
+	}
+	page, err := view.Page(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := accounts.GroupsPage{
+		Groups: []accounts.GroupRow{{ID: "g1", Name: "Family", Roles: []string{"operator"}}},
+		Apps:   []accounts.GroupAppRow{{ClientID: flows.ConsoleClient, Name: "Rasputin", Shape: accounts.ShapeRole}},
+	}
+	if !reflect.DeepEqual(page, want) {
+		t.Errorf("TC-1197-29: the page %+v, want %+v", page, want)
+	}
+	d.mode = identityModeOff
+	off, err := wireAccounts(t.Context(), d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var none pageSink
+	off.installAccountsPage(&none)
+	if none.groups != nil {
+		t.Error("TC-1197-29: outside keycloak the groups read was installed")
 	}
 }
 

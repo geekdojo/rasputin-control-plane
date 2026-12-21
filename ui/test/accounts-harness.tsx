@@ -8,15 +8,17 @@ import { act, type ReactNode } from 'react';
 // Non-public Next paths, as in test/authed-layout.test.tsx (F-1005-32).
 import { AppRouterContext, type AppRouterInstance } from 'next/dist/shared/lib/app-router-context.shared-runtime';
 import { PathnameContext, SearchParamsContext } from 'next/dist/shared/lib/hooks-client-context.shared-runtime';
-import type { AccountsStatus, PersonRow } from '../lib/accounts';
+import type { AccountsStatus, GroupsRead, PersonRow } from '../lib/accounts';
 
+/** A person; effectiveRoles defaults to their own role alone (no group gives one). */
 export function person(over: Partial<PersonRow> & { id: string; username: string }): PersonRow {
   return {
+    effectiveRoles: over.ownRole ? [over.ownRole] : [],
     displayName: '',
     email: '',
     emailConfirmed: true,
     enabled: true,
-    role: '',
+    ownRole: '',
     appAccess: 'user',
     groupIds: [],
     waiting: false,
@@ -36,7 +38,7 @@ export const ME = person({
   username: 'zelda',
   displayName: 'Zelda Quinn',
   email: 'zelda@example.com',
-  role: 'admin',
+  ownRole: 'admin',
   appAccess: 'admin',
   signIn: ['password', 'passkey'],
 });
@@ -55,7 +57,7 @@ export const LOW = person({
   username: 'lowell',
   displayName: 'Lowell Park',
   email: 'lowell@example.com',
-  role: 'operator',
+  ownRole: 'operator',
   signIn: ['password', 'passkey', 'recovery_codes'],
   codes: { remaining: 2, total: 10 },
   codesLow: true,
@@ -96,6 +98,8 @@ export interface ApiState {
   waiting: number;
   /** Answers POST /api/accounts/jobs and the reset route; undefined → 202 {jobs:['j1']}. */
   post?: (call: Call, body: Record<string, unknown>) => Response | undefined;
+  /** GET /api/accounts/groups' answer; undefined → one group, family, and no apps. */
+  groups?: GroupsRead;
   /** Answers each GET of the reads instead of the state, when set. */
   refuse?: (call: Call) => Response | undefined;
 }
@@ -119,7 +123,7 @@ export function accountsRoute(s: ApiState): Route {
       if (u.endsWith('/api/accounts')) return json(200, { people: s.people });
       if (u.endsWith('/api/accounts/status')) return json(200, s.status);
       if (u.endsWith('/api/accounts/waiting')) return json(200, { waiting: s.waiting });
-      if (u.endsWith('/api/accounts/groups')) return json(200, { groups: [{ id: 'g-1', name: 'family' }] });
+      if (u.endsWith('/api/accounts/groups')) return json(200, s.groups ?? { groups: [{ id: 'g-1', name: 'family' }], apps: [] });
       return undefined;
     }
     if (c.method === 'POST' && (u.endsWith('/api/accounts/jobs') || u.endsWith('/reset-password'))) {

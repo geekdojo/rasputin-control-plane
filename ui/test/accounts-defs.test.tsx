@@ -201,7 +201,7 @@ describe('GROUPS', () => {
   const CY = person({ id: '7f3e0103', username: 'cyrus', displayName: 'Cyrus Dane', groupIds: ['g2'] });
 
   async function mountGroups(s: ApiState, location = '/settings/accounts/groups') {
-    const m = await mountWith(location, defsRoute(s, { groups: [G1, G2] }), <GroupsTab deps={{ listGroups: async () => [G1, G2], go: () => {} }} />);
+    const m = await mountWith(location, defsRoute(s, { groups: [G1, G2] }), <GroupsTab deps={{ readGroups: async () => ({ groups: [G1, G2], apps: [] }), go: () => {} }} />);
     cleanups.push(m.unmount);
     return m;
   }
@@ -225,9 +225,9 @@ describe('GROUPS', () => {
       route,
       <GroupsTab
         deps={{
-          listGroups: async () => {
+          readGroups: async () => {
             groupReads++;
-            return [G1, G2];
+            return { groups: [G1, G2], apps: [] };
           },
           go: () => {},
         }}
@@ -238,8 +238,11 @@ describe('GROUPS', () => {
     assert.equal(m.container.querySelector('tr[data-group="g2"] [data-members]')?.textContent, '1');
     // The GROUPS line (plan D, F-1021-18), directly under the header.
     assert.equal(underHeader(m.container)?.textContent, GROUPS_LINE);
-    assert.match(GROUPS_LINE, /^No app receives groups in this release\./);
-    assert.match(GROUPS_LINE, /no Rasputin role and no access to catalog apps/);
+    // The line's words are TC-1197-07's (rewritten on purpose for geekdojo/geekdojo-brain#1197).
+    assert.equal(
+      GROUPS_LINE,
+      'A group with roles and no apps works only in Rasputin. A group with apps and no roles is sent only to those apps. A group with both does both. A new group has neither.',
+    );
     assert.ok(!/\byet\b/i.test(m.container.textContent ?? ''), 'the tab says "yet"');
     await type(field<HTMLInputElement>(m.container, 'New group name'), 'family');
     await click(button(m.container, 'ADD GROUP'));
@@ -259,7 +262,7 @@ describe('GROUPS', () => {
     const m = await mountWith(
       '/settings/accounts/groups',
       defsRoute(s, {}),
-      <GroupsTab deps={{ listGroups: () => Promise.reject(new ApiError('x → 503', 503)), go: () => {} }} />,
+      <GroupsTab deps={{ readGroups: () => Promise.reject(new ApiError('x → 503', 503)), go: () => {} }} />,
     );
     cleanups.push(m.unmount);
     assert.ok(m.text().includes(READ_FAILED), 'the failed read is not shown');
@@ -278,7 +281,7 @@ describe('GROUPS', () => {
       const m = await mountWith(
         '/settings/accounts/groups?id=g1',
         defsRoute(s, { groups: [G1, G2] }),
-        <GroupsTab deps={{ listGroups: async () => [G1, G2], go: (n) => went.push(n) }} />,
+        <GroupsTab deps={{ readGroups: async () => ({ groups: [G1, G2], apps: [] }), go: (n) => went.push(n) }} />,
       );
       cleanups.push(m.unmount);
       const own = button(dialog('Staff'), c.label);

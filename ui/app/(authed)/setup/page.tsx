@@ -231,7 +231,8 @@ export const ADMIN_UNCHECKED = "Rasputin can't check the administrator account r
 
 /**
  * The administrators and how each signs in (geekdojo/geekdojo-brain#1023):
- * one line per account with the admin role. A read the api refuses (403)
+ * one line per account holding the admin role, its own or a group's
+ * (geekdojo/geekdojo-brain#1197). A read the api refuses (403)
  * adds nothing; any other failure says it can't check, never "none".
  */
 function AdminAccountStep() {
@@ -239,7 +240,7 @@ function AdminAccountStep() {
   const [unchecked, setUnchecked] = useState(false);
   useEffect(() => {
     listPeople()
-      .then((people) => setRows(people.filter((p) => p.role === 'admin').map((p) => `${p.username}: ${signInWords(p.signIn)}`)))
+      .then((people) => setRows(people.filter((p) => (p.effectiveRoles ?? []).includes('admin')).map((p) => `${p.username}: ${signInWords(p.signIn)}`)))
       .catch((e: unknown) => setUnchecked(!(e instanceof ApiError && e.status === 403)));
   }, []);
   if (unchecked) return <Hint warn>{ADMIN_UNCHECKED}</Hint>;

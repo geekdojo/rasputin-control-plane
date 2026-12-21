@@ -2,17 +2,19 @@
 
 // GIVE ACCESS (ui.md §2.2, D14, C12): the person's sign-in name and email,
 // "This email address is theirs.", apps and devices (default User), the
-// Rasputin role (default None) and groups. Every grant is its own Job, sent as
+// Rasputin role (default None) and groups, each with the roles it gives
+// (geekdojo/geekdojo-brain#1197). Every grant is its own Job, sent as
 // one batch so one fresh sign-in covers every privileged grant (plan,
 // "Separate requests for each grant" rejected).
 
 import { useEffect, useState } from 'react';
-import { Btn, Drawer, FG, Hint } from '../kit';
+import { Btn, DIM, Drawer, FG, Hint } from '../kit';
 import { MONO } from '../ui-theme';
 import { errorSentence } from '../../lib/api';
 import { listGroups, requestChanges, type Change, type Group, type PersonRow } from '../../lib/accounts';
 import { AccessChoices, rowLabel } from './AccessChoices';
 import { ChangeOutcome } from './ChangeOutcome';
+import { rolesWords } from './roleSets';
 import { emailAppsSentence } from './state';
 import { useAccountChange, type ChangeDeps } from './useAccountChange';
 
@@ -96,6 +98,7 @@ export function GiveAccessDialog({
                   onChange={(e) => setChosen((c) => (e.target.checked ? [...c, g.id] : c.filter((x) => x !== g.id)))}
                 />
                 {g.name}
+                {(g.roles ?? []).length > 0 && <span style={{ color: DIM }}>{rolesWords(g.roles ?? [])}</span>}
               </label>
             ))}
           </fieldset>

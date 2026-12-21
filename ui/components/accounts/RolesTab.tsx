@@ -26,7 +26,8 @@ export function roleWords(r: RoleRow): { label: string; note: string } {
   return c ? { label: c.label, note: c.note } : { label: r.label, note: '' };
 }
 
-export const ROLES_LINE = 'Apps and devices access is separate from these roles, and household members hold no Rasputin role.';
+export const ROLES_LINE =
+  "A person can do what any of their roles allows: their own role and the roles of every group they're in. Apps and devices access is separate from these roles, and household members hold no Rasputin role.";
 
 export function RolesTab({ deps = DEFAULT_DEPS }: { deps?: RolesDeps }) {
   const { data, error } = useRead(deps.getRoles, null, READ_FAILED);

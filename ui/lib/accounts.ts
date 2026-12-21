@@ -31,8 +31,12 @@ export interface PersonRow {
   email: string;
   emailConfirmed: boolean;
   enabled: boolean;
-  /** The one console role, or "". */
-  role: string;
+  /** The person's own console role, one choice, or "". */
+  ownRole: string;
+  /** Every role they hold, own and through their groups (D30 union), [] for none. */
+  effectiveRoles: string[];
+  /** For each role any of their groups carries, those groups' names; absent when none. */
+  roleFrom?: Record<string, string[]>;
   /** "user", "admin" or "". */
   appAccess: string;
   groupIds: string[] | null;
@@ -68,10 +72,25 @@ export interface AccountsStatus {
   emailApps: string[];
 }
 
-/** A group, as GIVE ACCESS offers it. */
+/** A group, with the console roles it carries and the apps that receive it (client ids). */
 export interface Group {
   id: string;
   name: string;
+  roles?: string[];
+  clients?: string[];
+}
+
+/** An app a group can be asked to list: groups-shaped takes group names, role-shaped a role. */
+export interface GroupApp {
+  clientId: string;
+  name: string;
+  shape: 'groups' | 'role' | string;
+}
+
+/** GET /api/accounts/groups: the groups and the apps a group can list. */
+export interface GroupsRead {
+  groups: Group[];
+  apps: GroupApp[];
 }
 
 export async function listPeople(): Promise<PersonRow[]> {
@@ -86,8 +105,15 @@ export async function getWaitingCount(): Promise<number> {
   return (await jsonFetch<{ waiting: number }>('/api/accounts/waiting')).waiting;
 }
 
-export async function listGroups(): Promise<Group[]> {
-  return (await jsonFetch<{ groups: Group[] | null }>('/api/accounts/groups')).groups ?? [];
+export async function readGroups(): Promise<GroupsRead> {
+  const r = await jsonFetch<{ groups: Group[] | null; apps: GroupApp[] | null }>('/api/accounts/groups');
+  // A missing list reads as none: the api leaves roles and clients out when empty.
+  const groups = (r.groups ?? []).map((g) => ({ ...g, roles: g.roles ?? [], clients: g.clients ?? [] }));
+  return { groups, apps: r.apps ?? [] };
+}
+
+export function listGroups(): Promise<Group[]> {
+  return readGroups().then((r) => r.groups);
 }
 
 /**
