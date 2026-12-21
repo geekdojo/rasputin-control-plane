@@ -35,7 +35,7 @@ const (
 
 // Classes is every class the Recorder accepts, in the order ClassCounts
 // reports them.
-var Classes = []Class{ClassJob, ClassRoleEffective, ClassRoute, ClassBreakGlass, ClassTrimmed, ClassRestored}
+var Classes = []Class{ClassJob, ClassRoleEffective, ClassRoute, ClassBreakGlass, ClassTrimmed, ClassRestored, ClassFirewallIntent}
 
 // Outcome is one of AR §3's six outcomes.
 type Outcome string

@@ -68,40 +68,13 @@ func (s *Server) handleCreateIntent(w http.ResponseWriter, r *http.Request) {
 		CreatedAt: now,
 		UpdatedAt: now,
 	}
-	if err := s.fw.CreateIntent(r.Context(), intent); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	if err := enforceWANConfigInvariant(r.Context(), s.fw, intent); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+	// The service records the change and enforces the one-enabled-wan_config
+	// rule (firewall-integration.md §13), recording each sibling it disables.
+	if err := s.fwIntents.CreateIntent(r.Context(), firewall.Change{Actor: subOf(r)}, intent); err != nil {
+		s.refuseIntentWrite(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, intent)
-}
-
-// enforceWANConfigInvariant disables any sibling wan_config rows when the
-// just-written intent is an enabled wan_config. No-op for other kinds, for
-// disabled wan_configs, and for the always-OK case where this is the only
-// enabled wan_config in the table.
-//
-// Per firewall-integration.md §13, at most one wan_config can be enabled.
-// Toggling ON one config implicitly toggles OFF the others — the "switch
-// between ISP profiles" gesture. The api enforces this rather than asking
-// users to manually disable the previous active config first.
-func enforceWANConfigInvariant(ctx context.Context, fw wanInvariantStore, intent *firewall.Intent) error {
-	if intent.Kind != string(proto.IntentWANConfig) || !intent.Enabled {
-		return nil
-	}
-	if _, err := fw.DisableOtherWANConfigs(ctx, intent.ID); err != nil {
-		return errors.New("disable other wan_configs: " + err.Error())
-	}
-	return nil
-}
-
-// wanInvariantStore is the slice of *firewall.Store the helper needs — kept
-// narrow so tests can substitute a fake without depending on the full store.
-type wanInvariantStore interface {
-	DisableOtherWANConfigs(ctx context.Context, keepID string) (int64, error)
 }
 
 // PATCH /api/firewall/intents/{id}
@@ -110,11 +83,11 @@ func (s *Server) handleUpdateIntent(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	existing, err := s.fw.GetIntent(r.Context(), id)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		s.refuseIntentWrite(w, r, err)
 		return
 	}
 	if existing == nil {
-		writeError(w, http.StatusNotFound, "intent not found")
+		s.refuseIntentWrite(w, r, firewall.ErrIntentNotFound)
 		return
 	}
 	var req struct {
@@ -140,12 +113,8 @@ func (s *Server) handleUpdateIntent(w http.ResponseWriter, r *http.Request) {
 		existing.Spec = *req.Spec
 	}
 	existing.UpdatedAt = time.Now().UTC()
-	if err := s.fw.UpdateIntent(r.Context(), existing); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	if err := enforceWANConfigInvariant(r.Context(), s.fw, existing); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+	if err := s.fwIntents.UpdateIntent(r.Context(), firewall.Change{Actor: subOf(r)}, existing); err != nil {
+		s.refuseIntentWrite(w, r, err)
 		return
 	}
 	if proto.FirewallIntentKind(existing.Kind) == proto.IntentDNSForward {
@@ -158,22 +127,57 @@ func (s *Server) handleUpdateIntent(w http.ResponseWriter, r *http.Request) {
 
 // DELETE /api/firewall/intents/{id}
 func (s *Server) handleDeleteIntent(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	// Read the kind first: deleting the CP-owned forward re-runs the saga that
-	// recreates it (#431). A lookup error here is not the delete's business.
-	prior, _ := s.fw.GetIntent(r.Context(), id)
-	if err := s.fw.DeleteIntent(r.Context(), id); err != nil {
-		if errors.Is(err, errNoRowsSentinel) || err.Error() == "sql: no rows in result set" {
-			writeError(w, http.StatusNotFound, "intent not found")
-			return
-		}
-		writeError(w, http.StatusInternalServerError, err.Error())
+	prior, err := s.fwIntents.DeleteIntent(r.Context(), firewall.Change{Actor: subOf(r)}, r.PathValue("id"))
+	if err != nil {
+		s.refuseIntentWrite(w, r, err)
 		return
 	}
-	if prior != nil && proto.FirewallIntentKind(prior.Kind) == proto.IntentDNSForward {
+	// Deleting the CP-owned forward re-runs the saga that recreates it (#431).
+	if proto.FirewallIntentKind(prior.Kind) == proto.IntentDNSForward {
 		s.submitDNSForward(r.Context(), "dns-forward-deleted")
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// The intent write refusals (geekdojo/geekdojo-brain#324).
+const (
+	// codeFirewallIntentNotFound: the intent a change names does not exist.
+	codeFirewallIntentNotFound = "firewall_intent_not_found"
+	msgFirewallIntentNotFound  = "That firewall rule no longer exists."
+	// codeFirewallIntentUnavailable: the intent store failed the change.
+	codeFirewallIntentUnavailable = "firewall_intent_unavailable"
+	msgFirewallIntentUnavailable  = "Rasputin couldn't save this firewall change. Try again."
+)
+
+// refuseIntentWrite answers an intent change that failed: 503 when its history
+// could not be recorded, so it was not made (AR §4.4); 404 when the intent is
+// gone; 500 otherwise. The error goes to the log under the correlation id,
+// never to the client.
+func (s *Server) refuseIntentWrite(w http.ResponseWriter, r *http.Request, err error) {
+	cause := slog.String("err", err.Error())
+	switch {
+	case errors.Is(err, firewall.ErrUnrecorded):
+		s.writeCodedError(w, r, http.StatusServiceUnavailable, codeAuditUnavailable, msgAuditWriteUnavailable, cause)
+	case errors.Is(err, firewall.ErrIntentNotFound):
+		s.writeCodedError(w, r, http.StatusNotFound, codeFirewallIntentNotFound, msgFirewallIntentNotFound, cause)
+	default:
+		s.writeCodedError(w, r, http.StatusInternalServerError, codeFirewallIntentUnavailable, msgFirewallIntentUnavailable, cause)
+	}
+}
+
+// intentWriter is the firewall service's intent writes, each recorded
+// (*firewall.Service).
+type intentWriter interface {
+	CreateIntent(ctx context.Context, ch firewall.Change, i *firewall.Intent) error
+	UpdateIntent(ctx context.Context, ch firewall.Change, i *firewall.Intent) error
+	DeleteIntent(ctx context.Context, ch firewall.Change, id string) (*firewall.Intent, error)
+}
+
+// firewallService is what the firewall routes need from the firewall's
+// business service (*firewall.Service).
+type firewallService interface {
+	firewallState
+	intentWriter
 }
 
 // firewallState is what the state route needs from the firewall's business

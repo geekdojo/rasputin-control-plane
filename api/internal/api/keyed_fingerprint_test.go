@@ -187,7 +187,7 @@ func TestHandleGetFirewallState_CodedErrorOnAFailedRead(t *testing.T) {
 			f := newAPIFixture(t)
 			insertFirewallNode(t, f)
 			store.Store = f.fw
-			svc, err := firewall.NewService(store, credmactest.Key(t))
+			svc, err := firewall.NewService(store, credmactest.Key(t), f.audit)
 			if err != nil {
 				t.Fatal(err)
 			}

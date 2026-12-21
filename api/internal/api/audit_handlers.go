@@ -29,7 +29,7 @@ const defaultAuditLimit = 50
 // the read routes do not take.
 const (
 	codeAuditQueryInvalid = "audit_query_invalid"
-	msgAuditQueryInvalid  = "The history can be asked for only with a limit from 1 to 200 and a positive before."
+	msgAuditQueryInvalid  = "The history can be asked for only with a limit from 1 to 200, a positive before, and a targetKind together with its targetId."
 )
 
 // auditEntry is one record as the read routes answer it: the record, and the
@@ -48,12 +48,12 @@ type auditPage struct {
 	Next    int64        `json:"next,omitempty"`
 }
 
-// GET /api/audit-records?limit=&before=
+// GET /api/audit-records?limit=&before=&targetKind=&targetId=
 func (s *Server) handleAuditRecords(w http.ResponseWriter, r *http.Request) {
 	s.serveAudit(w, r, false)
 }
 
-// GET /api/me/audit-records?limit=&before=
+// GET /api/me/audit-records?limit=&before=&targetKind=&targetId=
 func (s *Server) handleMyAuditRecords(w http.ResponseWriter, r *http.Request) {
 	s.serveAudit(w, r, true)
 }
@@ -91,29 +91,45 @@ func (s *Server) serveAudit(w http.ResponseWriter, r *http.Request, own bool) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-// parseAuditQuery is the query's limit (default 50, 1 to 200) and before (a
-// positive seq), or false for anything else.
+// parseAuditQuery is the query's limit (default 50, 1 to 200), before (a
+// positive seq), and target (targetKind with targetId, each non-empty and
+// within the record's bounds), or false for anything else.
 func parseAuditQuery(r *http.Request) (audit.Query, bool) {
 	q := audit.Query{Limit: defaultAuditLimit}
 	for k, vs := range r.URL.Query() {
 		if len(vs) != 1 {
 			return q, false
 		}
-		n, err := strconv.ParseInt(vs[0], 10, 64)
-		if err != nil || n <= 0 {
-			return q, false
-		}
+		v := vs[0]
 		switch k {
-		case "limit":
-			if n > audit.MaxLimit {
+		case "limit", "before":
+			n, err := strconv.ParseInt(v, 10, 64)
+			if err != nil || n <= 0 {
 				return q, false
 			}
-			q.Limit = int(n)
-		case "before":
-			q.Before = n
+			if k == "before" {
+				q.Before = n
+			} else if n > audit.MaxLimit {
+				return q, false
+			} else {
+				q.Limit = int(n)
+			}
+		case "targetKind":
+			if v == "" || len(v) > audit.MaxTargetKind {
+				return q, false
+			}
+			q.TargetKind = v
+		case "targetId":
+			if v == "" || len(v) > audit.MaxTargetID {
+				return q, false
+			}
+			q.TargetID = v
 		default:
 			return q, false
 		}
+	}
+	if (q.TargetKind == "") != (q.TargetID == "") {
+		return q, false
 	}
 	return q, true
 }

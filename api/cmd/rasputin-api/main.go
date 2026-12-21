@@ -567,7 +567,7 @@ func main() {
 		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: fingerprint key", "err", err.Error())
 		os.Exit(1)
 	}
-	fwSvc, err := firewall.NewService(fwStore, mac)
+	fwSvc, err := firewall.NewService(fwStore, mac, auditRec)
 	if err != nil {
 		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: firewall service", "err", err.Error())
 		os.Exit(1)
@@ -1116,7 +1116,7 @@ func main() {
 	// facts only — a LAN address change, the firewall agent registering, a mode
 	// change, an edit to the forward — never on a timer (#431); see
 	// submitDNSForward below and the api's setup/intent handlers.
-	runner.Register(firewall.DNSForwardWorkflow(fwStore, runner, firewall.DNSForwardConfig{
+	runner.Register(firewall.DNSForwardWorkflow(fwStore, fwSvc, runner, firewall.DNSForwardConfig{
 		Zone: func() string {
 			if id := strings.TrimSpace(os.Getenv("RASPUTIN_CLUSTER_ID")); id != "" {
 				return id + ".internal"
@@ -1692,7 +1692,7 @@ func main() {
 	invSvc.SetOnNodeAdded(func(hookCtx context.Context, n *proto.Node) {
 		// Firewall-only: seed the stock-equivalent baseline rules.
 		if n.Role == proto.RoleFirewall {
-			if _, err := firewall.SeedBaselineRules(hookCtx, fwStore, n.ID); err != nil {
+			if _, err := firewall.SeedBaselineRules(hookCtx, fwStore, fwSvc, invStore, logger, n.ID); err != nil {
 				log.Printf("rasputin-api: seed baseline firewall rules for %s: %v", n.ID, err)
 			}
 		}
@@ -1721,6 +1721,11 @@ func main() {
 			logger.InfoContext(hookCtx, "mesh enrolment left to the mesh reconcile: mesh not ready", "node_id", n.ID, "role", n.Role)
 		}
 	})
+	// Finish a baseline seed that a failed first registration left open, and
+	// only such a seed: a cluster whose firewall registered before the seed
+	// existed gets no writes. Off the start path, bounded; a failure logs a
+	// warning and the next start or registration retries.
+	go firewall.ResumeBaselineSeed(ctx, fwStore, fwSvc, invStore, logger, 30*time.Second)
 	// This node's own row takes its LAN address from lanWatch, not from the
 	// co-located agent's default-route guess, and moves when the address does
 	// (see SetSelfLANIP). The RASPUTIN_SELF_NODE_ID guard keeps a dev api, which

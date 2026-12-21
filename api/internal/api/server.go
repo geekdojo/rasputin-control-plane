@@ -52,6 +52,7 @@ type Server struct {
 	invSvc          *inventory.Service
 	fw              *firewall.Store
 	fwState         firewallState
+	fwIntents       intentWriter
 	apps            *apps.Store
 	catalog         *catalog.Catalog
 	catalogStore    *catalogsync.Store
@@ -269,7 +270,7 @@ func NewServer(
 	inv *inventory.Store,
 	invSvc *inventory.Service,
 	fw *firewall.Store,
-	fwState firewallState,
+	fwState firewallService,
 	appsStore *apps.Store,
 	mtr *metrics.Store,
 	updaterStore *updater.Store,
@@ -319,7 +320,7 @@ func NewServer(
 		obsStatus = obs.NewStatus(nil, nil, nil)
 	}
 	return &Server{
-		store: store, runner: runner, inv: inv, invSvc: invSvc, fw: fw, fwState: fwState, apps: appsStore,
+		store: store, runner: runner, inv: inv, invSvc: invSvc, fw: fw, fwState: fwState, fwIntents: fwState, apps: appsStore,
 		// The catalog is embedded, read-only content — MustLoad panics on an
 		// invalid tile (a build defect in our own content), the same contract
 		// as template.Must. catalog_test.go gates this in CI.
@@ -477,9 +478,9 @@ func (s *Server) routes() *routeMux {
 	gate("GET /api/metrics/{id}", needs(authz.NeedView()), s.handleGetMetrics)
 
 	gate("GET /api/firewall/intents", needs(authz.NeedView()), s.handleListIntents)
-	gate("POST /api/firewall/intents", needs(authz.NeedControl(authz.Firewall)), s.handleCreateIntent)
-	gate("PATCH /api/firewall/intents/{id}", needs(authz.NeedControl(authz.Firewall)), s.handleUpdateIntent)
-	gate("DELETE /api/firewall/intents/{id}", needs(authz.NeedControl(authz.Firewall)), s.handleDeleteIntent)
+	gate("POST /api/firewall/intents", needs(authz.NeedControl(authz.Firewall)).selfRecorded(), s.handleCreateIntent)
+	gate("PATCH /api/firewall/intents/{id}", needs(authz.NeedControl(authz.Firewall)).selfRecorded(), s.handleUpdateIntent)
+	gate("DELETE /api/firewall/intents/{id}", needs(authz.NeedControl(authz.Firewall)).selfRecorded(), s.handleDeleteIntent)
 	gate("GET /api/firewall/state", needs(authz.NeedView()), s.handleGetFirewallState)
 	gate("POST /api/firewall/apply", job("firewall.apply"), s.handleApplyFirewall)
 	gate("POST /api/firewall/reconcile", job("firewall.reconcile"), s.handleReconcileFirewall)

@@ -70,6 +70,44 @@ func (s *Store) CreateIntent(ctx context.Context, i *Intent) error {
 	return nil
 }
 
+// CreateIntentMarked is CreateIntent that also sets the baseline marker
+// markerKey (as MarkBaselineSeeded does) in the same transaction, so neither
+// the intent nor its marker is stored without the other.
+func (s *Store) CreateIntentMarked(ctx context.Context, i *Intent, markerKey string) error {
+	spec, secret, err := splitSecret(i.Kind, i.Spec)
+	if err != nil {
+		return err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `
+        INSERT INTO firewall_intents (id, kind, name, enabled, spec, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		i.ID, i.Kind, i.Name, boolToInt(i.Enabled), string(spec),
+		ms(i.CreatedAt), ms(i.UpdatedAt)); err != nil {
+		return err
+	}
+	if err := putSecret(ctx, tx, i.ID, secret); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `
+        INSERT INTO firewall_baseline_seeded (node_id, seeded_at)
+        VALUES (?, ?)
+        ON CONFLICT(node_id) DO NOTHING`,
+		markerKey, ms(time.Now().UTC())); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	i.Spec = spec
+	i.SecretSet = secret != ""
+	return nil
+}
+
 // UpdateIntent overwrites i. As in CreateIntent the secret is split out of the
 // spec; an update whose spec carries no secret keeps the stored one. i is
 // updated in place to the reader's form.
@@ -336,15 +374,28 @@ func (s *Store) MarkBaselineSeeded(ctx context.Context, nodeID string) (bool, er
 	return n == 1, nil
 }
 
-// HasLegacyBaselineMarkers reports whether any baseline-seeded marker exists
-// under a node-id OTHER than excludeKey — i.e. the cluster was seeded under the
-// pre-2026-07 per-node scheme. SeedBaselineRules uses this to ADOPT such a
-// cluster (set the global marker, skip seeding) so an upgrade never re-seeds and
-// duplicates the baseline.
-func (s *Store) HasLegacyBaselineMarkers(ctx context.Context, excludeKey string) (bool, error) {
+// BaselineSeeded reports whether the marker key is set. It writes nothing, so
+// an already seeded cluster costs SeedBaselineRules one read.
+func (s *Store) BaselineSeeded(ctx context.Context, key string) (bool, error) {
 	var exists int
 	err := s.db.QueryRowContext(ctx,
-		`SELECT EXISTS(SELECT 1 FROM firewall_baseline_seeded WHERE node_id != ?)`, excludeKey).Scan(&exists)
+		`SELECT EXISTS(SELECT 1 FROM firewall_baseline_seeded WHERE node_id = ?)`, key).Scan(&exists)
+	if err != nil {
+		return false, err
+	}
+	return exists == 1, nil
+}
+
+// HasLegacyBaselineMarkers reports whether any baseline-seeded marker exists
+// under a key that does not begin with clusterPrefix — i.e. the cluster was
+// seeded under the pre-2026-07 per-node scheme. The cluster marker and the
+// seed's progress markers all begin with clusterPrefix, so none of them counts.
+// SeedBaselineRules uses this to ADOPT such a cluster (set the global marker,
+// skip seeding) so an upgrade never re-seeds and duplicates the baseline.
+func (s *Store) HasLegacyBaselineMarkers(ctx context.Context, clusterPrefix string) (bool, error) {
+	var exists int
+	err := s.db.QueryRowContext(ctx,
+		`SELECT EXISTS(SELECT 1 FROM firewall_baseline_seeded WHERE substr(node_id, 1, length(?1)) != ?1)`, clusterPrefix).Scan(&exists)
 	if err != nil {
 		return false, err
 	}

@@ -309,10 +309,13 @@ type Reader struct {
 }
 
 // Query is one page's bounds: rows with seq below Before (0 is the newest),
-// at most Limit of them.
+// at most Limit of them, and with TargetKind set, only the rows whose target
+// is TargetKind and TargetID.
 type Query struct {
-	Before int64
-	Limit  int
+	Before     int64
+	Limit      int
+	TargetKind string
+	TargetID   string
 }
 
 // MaxLimit is the most records one page holds.
@@ -363,6 +366,7 @@ func (r *Recorder) List(ctx context.Context, rd Reader, q Query) (Page, error) {
 	default:
 		return Page{Records: []Entry{}}, nil
 	}
+	f.TargetKind, f.TargetID = q.TargetKind, q.TargetID
 	limit := q.Limit
 	if limit <= 0 || limit > MaxLimit {
 		limit = MaxLimit
