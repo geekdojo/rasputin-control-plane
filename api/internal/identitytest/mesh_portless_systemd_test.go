@@ -1,0 +1,619 @@
+package identitytest
+
+// CI SO-8d (geekdojo/geekdojo-brain#1039, TC-1039-21 to -27): the private
+// network's port-less address on the console stack. The real api from this
+// tree runs the pinned Headscale through its own supervisor, relays the
+// coordinator's sign-in and control paths at https://ci.local, and keeps
+// Headscale's own listener at :18080 for nodes. Clients are the digest-pinned
+// tailscale/tailscale image, run with docker on the host network.
+//
+// It needs root, the runner's systemd, the pinned identity service and the
+// docker CLI and daemon. It refuses to run where /run/rasputin-mesh-version
+// exists, since the api's coordinator data gate writes its record there, and
+// it removes only the containers, files and run record it made.
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/hex"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log/slog"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/chromedp/chromedp"
+
+	"github.com/geekdojo/rasputin-control-plane/api/internal/api"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/functest"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/mesh"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/mesh/meshstable"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/proctest"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/tlsca"
+)
+
+const (
+	// portlessListen is Headscale's own listener, the api's on an appliance.
+	portlessListen = "127.0.0.1:18080"
+	// portlessRunRecord is where the api's coordinator data gate records.
+	portlessRunRecord = "/run/rasputin-mesh-version"
+	// portlessAdmin is the account that mints client A's key.
+	portlessAdmin = "mesh-portless-admin"
+	// portlessUser is the coordinator user client B and D enrol under.
+	portlessUser = "so8d"
+	// c31Policy is C31, the policy the relay sets on every relayed answer
+	// (signin-origin.md; api/internal/api/mesh_relay.go).
+	c31Policy = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+	// tsSocket is tailscaled's socket inside each client container.
+	tsSocket = "/tmp/tailscaled.sock"
+)
+
+// portless is the test's own docker state.
+type portless struct {
+	t      *testing.T
+	ctx    context.Context
+	prefix string
+	hs     string // Headscale's container name, the api's too
+	trust  string // the api's trust directory
+	keys   string // the directory the clients read their keys from
+	made   []string
+	b      tsSelf
+}
+
+// tsSelf is one client's own node, from tailscale status --json.
+type tsSelf struct {
+	ID           string
+	HostName     string
+	TailscaleIPs []string
+}
+
+// tsStatus is tailscale status --json, in part.
+type tsStatus struct {
+	BackendState string
+	AuthURL      string
+	Self         tsSelf
+	Peer         map[string]tsSelf
+}
+
+func TestIdentitySystemd_MeshPortlessJoin(t *testing.T) {
+	if uid := os.Geteuid(); uid != 0 {
+		functest.SkipOrFail(t, systemdSwitchEnv, "the port-less join test needs root, and this is uid %d", uid)
+		return
+	}
+	if out, err := exec.Command("docker", "info", "--format", "{{.ServerVersion}}").CombinedOutput(); err != nil {
+		functest.SkipOrFail(t, systemdSwitchEnv, "the port-less join test needs the docker CLI and daemon: %v: %s", err, bytes.TrimSpace(out))
+		return
+	}
+	if _, err := os.Lstat(portlessRunRecord); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("refusing to run: %s exists, so a coordinator data gate already records on this machine", portlessRunRecord)
+	}
+	var tag [5]byte
+	if _, err := rand.Read(tag[:]); err != nil {
+		t.Fatal(err)
+	}
+	p := &portless{t: t, prefix: "rasputin-1039-" + hex.EncodeToString(tag[:])}
+	p.hs = p.prefix + "-hs"
+	p.made = []string{p.hs}
+	t.Cleanup(p.cleanup)
+
+	env := strings.Join([]string{os.Getenv(ConsoleAPIEnvEnv),
+		"RASPUTIN_MESH_BACKEND=headscale",
+		"RASPUTIN_HTTP_ADDR=127.0.0.1:80",
+		"RASPUTIN_HEADSCALE_LISTEN_ADDR=" + portlessListen,
+		"RASPUTIN_HEADSCALE_CONTAINER=" + p.hs}, "\n")
+	t.Setenv(ConsoleAPIEnvEnv, env)
+
+	s, ctx, admin := startConsoleStack(t, consoleStackOpts{beforeAPI: p.layOutStable})
+	if s == nil {
+		return
+	}
+	p.ctx = ctx
+	pin, ok := mesh.BakedImageRef("headscale")
+	if !ok || mesh.ImageVersion(pin) != "0.29.7" {
+		t.Fatalf("the Headscale pin is %q, want 0.29.7", pin)
+	}
+	cfgPath := filepath.Join(s.dataDir, "mesh", "headscale", "config", "config.yaml")
+	p.await(ctx, s, "the api re-created Headscale on the 0.29.7 pin with the port-less address and the relay file", func() (bool, string) {
+		img, err := p.docker("inspect", "--type", "container", "--format", "{{.Config.Image}}|{{.State.Running}}", p.hs)
+		if err != nil || img != pin+"|true" {
+			return false, "container " + img
+		}
+		b, err := os.ReadFile(cfgPath)
+		if err != nil || !strings.Contains(string(b), "server_url: https://ci.local\n") {
+			return false, "config.yaml has no port-less server_url"
+		}
+		if _, err := os.Stat(filepath.Join(s.dataDir, "mesh", "headscale", "config", "derp.yaml")); err != nil {
+			return false, "no derp.yaml"
+		}
+		return true, ""
+	})
+
+	// TC-1039-21: client A joins at the port-less address with a key the
+	// console minted.
+	adminID, adminPw := s.account(t, admin, portlessAdmin, "admin")
+	defer adminPw.Destroy()
+	t.Cleanup(func() {
+		if _, err := admin.Admin(context.Background(), http.MethodDelete, "/admin/realms/"+baselineRealm+"/users/"+adminID, nil, nil); err != nil {
+			t.Errorf("delete the fixture %s: %v", adminID, err)
+		}
+	})
+	s.awaitGrantDrained(ctx, admin, adminID)
+	cc := s.consoleClient(s.signInGoAs(ctx, netip.MustParseAddr("127.0.0.6"), portlessAdmin, adminPw))
+	var key []byte
+	p.await(ctx, s, "POST /api/mesh/keys answers 201 with a key", func() (bool, string) {
+		status, body := cc.call(t, http.MethodPost, "api/mesh/keys", `{"name":"so8d client a","expiresIn":"1h"}`)
+		if status != http.StatusCreated {
+			return false, fmt.Sprintf("HTTP %d %.200s", status, body)
+		}
+		var created struct {
+			HSValue string `json:"hsValue"`
+		}
+		if err := json.Unmarshal(body, &created); err != nil || created.HSValue == "" {
+			t.Fatalf("POST /api/mesh/keys: 201 with no key (%v)", err)
+		}
+		key = []byte(created.HSValue)
+		return true, ""
+	})
+	p.writeKey("a", key)
+	clear(key)
+	a := p.client("a")
+	p.cli(a, "up", "--login-server=https://ci.local", "--auth-key=file:/keys/a", "--hostname=a", "--timeout=3m")
+	aSt := p.status(a)
+	if aSt.BackendState != "Running" {
+		t.Fatalf("client A is %s, want Running", aSt.BackendState)
+	}
+	if got := p.controlURL(a); got != "https://ci.local" {
+		t.Errorf("client A's ControlURL is %q, want https://ci.local", got)
+	}
+	logs := p.mustDocker("logs", a)
+	port80 := regexp.MustCompile(`noise dial \(http://ci\.local:80/ts2021[^)]*\) = \(<nil>, unexpected HTTP response: 302 Found\)`)
+	port443 := regexp.MustCompile(`noise dial \(https://ci\.local:443/ts2021[^)]*\) = \(&\{.*, <nil>\)`)
+	if !port80.MatchString(logs) || !port443.MatchString(logs) {
+		t.Errorf("client A's log lacks the port-80 302 and the port-443 connection:\n%s", grepLines(logs, "noise dial"))
+	}
+	ports := strings.Split(p.mustDocker("port", p.hs), "\n")
+	slices.Sort(ports)
+	if want := []string{"3478/udp -> 127.0.0.1:3478", "8080/tcp -> 127.0.0.1:18080"}; !slices.Equal(ports, want) {
+		t.Errorf("Headscale publishes %q, want %q", ports, want)
+	}
+	if out, err := exec.Command("ss", "-Hltnp", "sport = :443").CombinedOutput(); err != nil ||
+		!strings.Contains(string(out), "127.0.0.1:443") || !strings.Contains(string(out), "pid="+strconv.Itoa(s.api.Process.Pid)+",") {
+		t.Errorf("the api (pid %d) does not hold 127.0.0.1:443: %v\n%s", s.api.Process.Pid, err, out)
+	}
+	if n := p.nodesNamed("a"); n != 1 {
+		t.Errorf("Headscale holds %d nodes named a, want 1", n)
+	}
+
+	// TC-1039-22: the relay map stays on Headscale's own listener.
+	var dm struct {
+		Regions map[string]struct {
+			RegionCode string
+			Nodes      []struct {
+				HostName string
+				DERPPort int
+				STUNPort int
+			}
+		}
+	}
+	if err := json.Unmarshal([]byte(p.cli(a, "debug", "derp-map")), &dm); err != nil {
+		t.Fatalf("tailscale debug derp-map: %v", err)
+	}
+	r999, ok := dm.Regions["999"]
+	if !ok || r999.RegionCode != "rasputin" || len(r999.Nodes) != 1 ||
+		r999.Nodes[0].HostName != "ci.local" || r999.Nodes[0].DERPPort != 18080 || r999.Nodes[0].STUNPort != 3478 {
+		t.Errorf("region 999 is %+v, want one node ci.local DERP 18080 STUN 3478", r999)
+	}
+	for id, r := range dm.Regions {
+		for _, n := range r.Nodes {
+			if n.DERPPort == 0 || n.DERPPort == 443 {
+				t.Errorf("region %s node %s announces DERP on 443", id, n.HostName)
+			}
+		}
+	}
+
+	// TC-1039-23: B, enrolled under the stable, keeps its node and address.
+	bc := p.prefix + "-b"
+	bSt := p.status(bc)
+	if bSt.BackendState != "Running" || bSt.Self.ID != p.b.ID || !slices.Equal(bSt.Self.TailscaleIPs, p.b.TailscaleIPs) {
+		t.Errorf("client B is %s as %s %v, want Running as %s %v", bSt.BackendState, bSt.Self.ID, bSt.Self.TailscaleIPs, p.b.ID, p.b.TailscaleIPs)
+	}
+	if n := p.nodesNamed("b"); n != 1 {
+		t.Errorf("Headscale holds %d nodes named b, want 1", n)
+	}
+	aIP := aSt.Self.TailscaleIPs[0]
+	p.awaitPeer(ctx, s, bc, aIP)
+	if out := p.cli(bc, "ping", "--until-direct=false", "-c", "5", "--timeout=10s", aIP); !strings.Contains(out, "pong from a") {
+		t.Errorf("tailscale ping from B to A: %s", out)
+	}
+
+	// TC-1039-24: D enrols at Headscale's own listener, beside server_url.
+	d := p.client("d")
+	p.writeKey("d", p.stableKey())
+	p.cli(d, "up", "--login-server=https://ci.local:18080", "--auth-key=file:/keys/d", "--hostname=d", "--timeout=3m")
+	if st := p.status(d); st.BackendState != "Running" {
+		t.Errorf("client D is %s, want Running", st.BackendState)
+	}
+	if got := p.controlURL(d); got != "https://ci.local:18080" {
+		t.Errorf("client D's ControlURL is %q, want https://ci.local:18080", got)
+	}
+	p.awaitPeer(ctx, s, d, aIP)
+
+	// TC-1039-25: the registration page, port-less, under C31.
+	c := p.client("c")
+	p.mustDocker("exec", "-d", c, "tailscale", "--socket="+tsSocket, "up", "--login-server=https://ci.local", "--hostname=c")
+	var authURL string
+	p.await(ctx, s, "client C prints its AuthURL", func() (bool, string) {
+		authURL = p.status(c).AuthURL
+		return authURL != "", "no AuthURL yet"
+	})
+	if !regexp.MustCompile(`^https://ci\.local/register/[^/:?]+$`).MatchString(authURL) {
+		t.Errorf("client C's AuthURL is %q, want https://ci.local/register/<id>", authURL)
+	}
+	p.checkRegisterPage(s, authURL)
+	bctx := s.browser(ctx)
+	tb := newTab(t, bctx, "https://"+consoleCID+".local")
+	m := tb.mark()
+	tb.step(chromedp.Navigate(authURL), "open "+authURL)
+	reqs, _ := tb.since(m)
+	var doc *request
+	for i, r := range reqs {
+		if r.document && r.url == authURL {
+			doc = &reqs[i]
+		}
+		if !r.document && !strings.HasSuffix(r.url, "/favicon.ico") {
+			t.Errorf("the registration page requested %s %s", r.method, r.url)
+		}
+	}
+	if doc == nil || doc.status != http.StatusOK {
+		t.Errorf("Chromium's load of %s: %+v, want 200", authURL, doc)
+	}
+
+	// TC-1039-26: no other Headscale path on :443, and :80 never upgrades.
+	https := s.client(nil)
+	for _, pr := range [][2]string{
+		{"GET", "/api/v1/apikey"}, {"GET", "/swagger"}, {"GET", "/swagger/v1/openapiv2.json"}, {"GET", "/apple"},
+		{"GET", "/apple/ios"}, {"GET", "/windows"}, {"POST", "/verify"}, {"GET", "/health"}, {"GET", "/version"},
+		{"GET", "/robots.txt"}, {"GET", "/derp"}, {"GET", "/derp/probe"}, {"GET", "/bootstrap-dns"},
+		{"GET", "/machine/ping-response"}, {"POST", "/machine/ping-response"}, {"GET", "/ts2021"}, {"POST", "/key"},
+		{"PUT", "/register/x"}, {"HEAD", "/key"}, {"HEAD", "/register/x"},
+	} {
+		req, _ := http.NewRequestWithContext(ctx, pr[0], "https://"+consoleCID+".local"+pr[1], nil)
+		resp, err := https.Do(req)
+		if err != nil {
+			t.Errorf("%s %s: %v", pr[0], pr[1], err)
+			continue
+		}
+		_ = resp.Body.Close()
+		if csp := resp.Header.Get("Content-Security-Policy"); csp == "" || csp == c31Policy {
+			t.Errorf("%s %s on :443 answered %d with policy %q: relayed, or no policy", pr[0], pr[1], resp.StatusCode, csp)
+		}
+	}
+	plain := &http.Client{Transport: &http.Transport{Proxy: nil}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, "http://127.0.0.1:80/ts2021", nil)
+	req.Host = consoleCID + ".local"
+	req.Header.Set("Upgrade", "tailscale-control-protocol")
+	req.Header.Set("Connection", "upgrade")
+	if resp, err := plain.Do(req); err != nil {
+		t.Errorf("POST /ts2021 on :80: %v", err)
+	} else {
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusFound {
+			t.Errorf("POST /ts2021 with the upgrade on :80 answered %d, want 302", resp.StatusCode)
+		}
+	}
+
+	// TC-1039-27: no exported UI file falls under a relayed pattern.
+	checkUIOutsideRelay(t, os.Getenv(UIDirEnv))
+}
+
+// layOutStable lays out Headscale as v2026.12.0 left it, in the api's own
+// Headscale state directory, and enrols client B at Headscale's own listener
+// (TC-1039-23).
+func (p *portless) layOutStable(t *testing.T, dataDir string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute) // bounds the lay-out's docker calls only
+	defer cancel()
+	p.ctx = ctx
+	p.trust = filepath.Join(dataDir, "trust")
+	ca, err := tlsca.Ensure(tlsca.ControlplaneConfig().ForCluster(consoleCID), p.trust, "rasputin",
+		tlsca.Deps{Now: time.Now, Rand: rand.Reader, Log: slog.New(slog.DiscardHandler)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := filepath.Join(dataDir, "mesh", "headscale")
+	conf, data, certs := filepath.Join(state, "config"), filepath.Join(state, "data"), filepath.Join(state, "certs")
+	for _, d := range []string{conf, data, certs} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sup, err := mesh.NewDockerSupervisor(mesh.DockerSupervisorConfig{StateDir: state, ContainerName: p.hs, ListenAddr: portlessListen,
+		ServerURL: "https://" + consoleCID + ".local", ClusterID: consoleCID, MeshCA: ca, DataGate: noGate{}, Log: slog.New(slog.DiscardHandler)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec, err := sup.LeafConsumer().Spec()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ca.MintLeafToDisk(certs, spec); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(conf, "config.yaml"), meshstable.Config("https://ci.local:18080", true), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(conf, "extra_records.json"), []byte("[]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p.mustDocker("pull", meshstable.Ref028)
+	p.mustDocker(meshstable.RunArgs(p.hs, portlessListen, conf, data, certs, meshstable.Ref028, true)...)
+	pool := x509.NewCertPool()
+	pool.AddCert(ca.Cert)
+	hc := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{Proxy: nil, TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: pool}}}
+	err = proctest.Await(ctx, nil, func(context.Context) (bool, string, error) {
+		resp, err := hc.Get("https://" + portlessListen + "/health")
+		if err != nil {
+			return false, err.Error(), nil
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode == http.StatusOK, "HTTP " + resp.Status, nil
+	}, nil)
+	if err != nil {
+		t.Fatal(errNamed("the stable's Headscale answers /health", err))
+	}
+	p.mustDocker("exec", p.hs, "headscale", "users", "create", portlessUser)
+	p.keys = filepath.Join(dataDir, "..", "mesh-portless-keys")
+	if err := os.MkdirAll(p.keys, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	p.writeKey("b", p.stableKey())
+	b := p.client("b")
+	p.cli(b, "up", "--login-server=https://ci.local:18080", "--auth-key=file:/keys/b", "--hostname=b", "--timeout=3m")
+	st := p.status(b)
+	if st.BackendState != "Running" || st.Self.ID == "" || len(st.Self.TailscaleIPs) == 0 {
+		t.Fatalf("client B under the stable is %s as %q %v", st.BackendState, st.Self.ID, st.Self.TailscaleIPs)
+	}
+	p.b = st.Self
+}
+
+// noGate is the lay-out's data gate: its supervisor is never started, only
+// asked for the leaf's specification.
+type noGate struct{}
+
+func (noGate) BeforeStart(context.Context, string) error { return nil }
+
+// stableKey is a pre-auth key for portlessUser, made by headscale in the
+// container.
+func (p *portless) stableKey() []byte {
+	p.t.Helper()
+	var users []map[string]any
+	if err := json.Unmarshal([]byte(p.mustDocker("exec", p.hs, "headscale", "users", "list", "-o", "json")), &users); err != nil {
+		p.t.Fatalf("users list: %v", err)
+	}
+	var id string
+	for _, u := range users {
+		if u["name"] == portlessUser {
+			id = fmt.Sprint(u["id"])
+		}
+	}
+	var k struct {
+		Key string `json:"key"`
+	}
+	out := p.mustDocker("exec", p.hs, "headscale", "preauthkeys", "create", "-u", id, "-e", "1h", "-o", "json")
+	if err := json.Unmarshal([]byte(out), &k); err != nil || k.Key == "" {
+		p.t.Fatalf("preauthkeys create gave no key (%v)", err)
+	}
+	return []byte(k.Key)
+}
+
+// writeKey writes a client's key where its container reads it, owner-only.
+func (p *portless) writeKey(name string, key []byte) {
+	p.t.Helper()
+	if err := os.WriteFile(filepath.Join(p.keys, name), key, 0o600); err != nil {
+		p.t.Fatal(err)
+	}
+}
+
+// client starts tailscaled for name on the host network, with ci.local at
+// 127.0.0.1 and only the controlplane CA trusted, and returns its container.
+func (p *portless) client(name string) string {
+	p.t.Helper()
+	c := p.prefix + "-" + name
+	p.made = append(p.made, c)
+	p.mustDocker("run", "-d", "--name", c, "--network", "host", "--add-host", "ci.local:127.0.0.1",
+		"-e", "SSL_CERT_FILE=/certs/ca.pem", "-e", "TS_DEBUG_NOISE_DIAL=1",
+		"-v", filepath.Join(p.trust, "mesh-ca.pem")+":/certs/ca.pem:ro", "-v", p.keys+":/keys:ro",
+		"--entrypoint", "tailscaled", TailscaleImage,
+		"--tun=userspace-networking", "--statedir=/var/lib/tailscale", "--socket="+tsSocket, "--port=0", "--no-logs-no-support")
+	return c
+}
+
+// cli runs the tailscale CLI in container c.
+func (p *portless) cli(c string, args ...string) string {
+	p.t.Helper()
+	return p.mustDocker(append([]string{"exec", c, "tailscale", "--socket=" + tsSocket}, args...)...)
+}
+
+func (p *portless) status(c string) tsStatus {
+	p.t.Helper()
+	var st tsStatus
+	if err := json.Unmarshal([]byte(p.cli(c, "status", "--json")), &st); err != nil {
+		p.t.Fatalf("%s status: %v", c, err)
+	}
+	return st
+}
+
+func (p *portless) controlURL(c string) string {
+	p.t.Helper()
+	var prefs struct{ ControlURL string }
+	if err := json.Unmarshal([]byte(p.cli(c, "debug", "prefs")), &prefs); err != nil {
+		p.t.Fatalf("%s prefs: %v", c, err)
+	}
+	return prefs.ControlURL
+}
+
+// awaitPeer waits on the fact that c lists the peer at ip.
+func (p *portless) awaitPeer(ctx context.Context, s *consoleStack, c, ip string) {
+	p.t.Helper()
+	p.await(ctx, s, c+" lists the peer at "+ip, func() (bool, string) {
+		for _, peer := range p.status(c).Peer {
+			if slices.Contains(peer.TailscaleIPs, ip) {
+				return true, ""
+			}
+		}
+		return false, "not yet a peer"
+	})
+}
+
+// nodesNamed counts Headscale's nodes whose name is name.
+func (p *portless) nodesNamed(name string) int {
+	p.t.Helper()
+	var nodes []map[string]any
+	if err := json.Unmarshal([]byte(p.mustDocker("exec", p.hs, "headscale", "nodes", "list", "-o", "json")), &nodes); err != nil {
+		p.t.Fatalf("nodes list: %v", err)
+	}
+	n := 0
+	for _, node := range nodes {
+		if node["name"] == name || node["given_name"] == name {
+			n++
+		}
+	}
+	return n
+}
+
+// checkRegisterPage fetches the registration page through :443 and checks
+// the api's leaf answered and the answer carries exactly C31.
+func (p *portless) checkRegisterPage(s *consoleStack, authURL string) {
+	t := p.t
+	t.Helper()
+	resp, err := s.client(nil).Get(authURL)
+	if err != nil {
+		t.Fatalf("GET %s: %v", authURL, err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("GET %s answered %d, want 200", authURL, resp.StatusCode)
+	}
+	if v := resp.Header.Values("Content-Security-Policy"); len(v) != 1 || v[0] != c31Policy {
+		t.Errorf("GET %s carries policy %q, want exactly C31", authURL, v)
+	}
+	b, err := os.ReadFile(filepath.Join(s.dataDir, "tls", "api", "leaf.pem"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	blk, _ := pem.Decode(b)
+	if blk == nil || resp.TLS == nil || len(resp.TLS.PeerCertificates) == 0 || !bytes.Equal(resp.TLS.PeerCertificates[0].Raw, blk.Bytes) {
+		t.Errorf("GET %s was not answered with the api's leaf", authURL)
+	}
+}
+
+// checkUIOutsideRelay walks the UI export and fails on any file the relay
+// would take, by GET or HEAD, at its own path or the path it is served at.
+func checkUIOutsideRelay(t *testing.T, uiDir string) {
+	t.Helper()
+	relay, err := api.NewMeshRelay(api.MeshRelayConfig{Upstream: &url.URL{Scheme: "https", Host: portlessListen}, Transport: http.DefaultTransport,
+		Log: slog.New(slog.DiscardHandler), IDs: func() string { return "so8d" }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	err = filepath.WalkDir(uiDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		rel, _ := filepath.Rel(uiDir, path)
+		paths := []string{"/" + filepath.ToSlash(rel)}
+		if strings.HasSuffix(rel, ".html") {
+			paths = append(paths, strings.TrimSuffix(paths[0], ".html"), strings.TrimSuffix(paths[0], "index.html"))
+		}
+		for _, up := range paths {
+			for _, method := range []string{http.MethodGet, http.MethodHead} {
+				n++
+				req := &http.Request{Method: method, URL: &url.URL{Path: up}, Host: consoleCID + ".local", Header: http.Header{}}
+				if relay.Match(req) {
+					t.Errorf("the UI's %s %s falls under a relayed pattern", method, up)
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil || n == 0 {
+		t.Fatalf("walk %s: %d paths checked, %v", uiDir, n, err)
+	}
+}
+
+// await waits on check's fact, and on the api staying up.
+func (p *portless) await(ctx context.Context, s *consoleStack, fact string, check func() (bool, string)) {
+	p.t.Helper()
+	err := proctest.Await(ctx, nil, func(context.Context) (bool, string, error) {
+		if err := s.apiAlive(); err != nil {
+			return false, "", &proctest.Final{Err: err}
+		}
+		ok, last := check()
+		return ok, last, nil
+	}, func(last string) { s.cfg.Logger.Info("mesh portless: waiting", "fact", fact, "last", last) })
+	if err != nil {
+		p.t.Fatal(errNamed(fact, err))
+	}
+}
+
+func (p *portless) docker(args ...string) (string, error) {
+	out, err := exec.CommandContext(p.ctx, "docker", args...).CombinedOutput()
+	return strings.TrimSpace(string(out)), err
+}
+
+func (p *portless) mustDocker(args ...string) string {
+	p.t.Helper()
+	out, err := p.docker(args...)
+	if err != nil {
+		p.t.Fatalf("docker %s: %v: %s", strings.Join(args, " "), err, out)
+	}
+	return out
+}
+
+// cleanup removes the containers and the run record this test made, and logs
+// their tails on a failure.
+func (p *portless) cleanup() {
+	for _, c := range p.made {
+		if p.t.Failed() {
+			out, _ := exec.Command("docker", "logs", "--tail", "60", c).CombinedOutput()
+			p.t.Logf("--- %s log (tail) ---\n%s", c, out)
+		}
+		_ = exec.Command("docker", "rm", "-f", c).Run()
+	}
+	if p.keys != "" {
+		if err := os.RemoveAll(p.keys); err != nil {
+			p.t.Errorf("remove %s: %v", p.keys, err)
+		}
+	}
+	if err := os.RemoveAll(portlessRunRecord); err != nil {
+		p.t.Errorf("remove %s: %v", portlessRunRecord, err)
+	}
+}
+
+// grepLines is the lines of s holding sub.
+func grepLines(s, sub string) string {
+	var out []string
+	for _, l := range strings.Split(s, "\n") {
+		if strings.Contains(l, sub) {
+			out = append(out, l)
+		}
+	}
+	return strings.Join(out, "\n")
+}

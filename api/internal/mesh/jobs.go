@@ -1,6 +1,7 @@
 package mesh
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -720,10 +721,16 @@ func enrollDispatch(svc *Service, inv *inventory.Store) jobs.DoFn {
 		// duplicate Headscale entry that nothing prunes automatically. Not
 		// worth forcing on existing clusters for a transient, self-healing,
 		// LAN-invisible delay — they pick this up when next re-provisioned.
-		loginServer := svc.cfg.LoginServer
+		//
+		// Nodes dial Headscale's own listener, never the port-less public
+		// address the api's :443 relays (geekdojo/geekdojo-brain#1039): with
+		// the new fields empty (mock, external, dev) both fall back to
+		// LoginServer, exactly as before.
+		node := cmp.Or(svc.cfg.NodeLoginServer, svc.cfg.LoginServer)
+		loginServer := node
 		if role == proto.RoleControlPlane {
-			loginServer = loopbackLoginServer(svc.cfg.LoginServer)
-			if loginServer != svc.cfg.LoginServer {
+			loginServer = cmp.Or(svc.cfg.SelfLoginServer, loopbackLoginServer(node))
+			if loginServer != node {
 				sc.Log("info", fmt.Sprintf("%s is the control plane — enrolling against %s so its own tailscaled needs no name resolution", s.NodeID, loginServer))
 			}
 		}

@@ -166,6 +166,14 @@ const (
 	// started (a failed ledger write, a cancelled request), so no job was
 	// created; trying again may work.
 	codeJobStartFailed = "job_start_failed"
+	// codeNotAnUpgrade: the private network's control path was asked for
+	// without the control protocol's upgrade, so the coordinator was not
+	// contacted (geekdojo/geekdojo-brain#1039).
+	codeNotAnUpgrade = "not_an_upgrade"
+	// codeMeshCoordinatorUnavailable: the private network's coordinator did
+	// not answer a relayed request, or not over trusted TLS
+	// (geekdojo/geekdojo-brain#1039).
+	codeMeshCoordinatorUnavailable = "mesh_coordinator_unavailable"
 )
 
 // codedError is the body of a coded error. "error" stays a plain string, as

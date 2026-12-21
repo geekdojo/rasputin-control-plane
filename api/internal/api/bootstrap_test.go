@@ -262,3 +262,26 @@ func mustWrite(t *testing.T, p, body string) {
 		t.Fatal(err)
 	}
 }
+
+// TC-1039-14: nothing on :80 reaches the private network coordinator. The
+// control connection's upgrade and the key read on the bootstrap surface
+// answer the redirect to the console's https address with the path kept,
+// never 101, so a device's port-80 attempt moves on to 443
+// (geekdojo/geekdojo-brain#1039).
+func TestBootstrap_TC1039_14_MeshPathsRedirect(t *testing.T) {
+	f := newAPIFixture(t)
+	h := f.srv.BootstrapHandler()
+	for _, c := range []struct{ method, target, want string }{
+		{http.MethodPost, "/ts2021", "https://ci.local/ts2021"},
+		{http.MethodGet, "/key?v=130", "https://ci.local/key?v=130"},
+	} {
+		req := httptest.NewRequest(c.method, "http://ci.local:80"+c.target, nil)
+		req.Header.Set("Upgrade", "tailscale-control-protocol")
+		req.Header.Set("Connection", "upgrade")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if w.Code != http.StatusFound || w.Header().Get("Location") != c.want {
+			t.Errorf("%s %s on :80: %d to %q, want 302 to %s", c.method, c.target, w.Code, w.Header().Get("Location"), c.want)
+		}
+	}
+}

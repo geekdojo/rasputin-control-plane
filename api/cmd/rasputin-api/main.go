@@ -832,6 +832,8 @@ func main() {
 	deviceRenamed := &atomic.Pointer[deviceRenamedFunc]{}
 	meshSvc := mesh.NewService(mesh.Config{
 		LoginServer:       mw.login,
+		NodeLoginServer:   mw.nodeLogin,
+		SelfLoginServer:   mw.selfLogin,
 		DefaultUser:       envOr("RASPUTIN_MESH_DEFAULT_USER", "rasputin-operator"),
 		HeadplaneURL:      os.Getenv("RASPUTIN_HEADPLANE_URL"),
 		ReconcileInterval: meshReconcileEvery,
@@ -2520,7 +2522,14 @@ func main() {
 		if doorM != nil {
 			doorM.setDoors(homeDoor, appDoorH, identityState.events.doorThrottle())
 		}
-		httpsHandler, err := doorSites(handler, doorTable, doorsOn, homeDoor, appDoorH, logger)
+		// The coordinator's sign-in and control paths at the console's own
+		// address (geekdojo/geekdojo-brain#1039); nil off the appliance path.
+		relay, err := meshRelay(mw, consoleHost(), logger)
+		if err != nil {
+			logger.Log(ctx, logkit.LevelFatal, "rasputin-api: https sites", "err", err.Error())
+			os.Exit(1)
+		}
+		httpsHandler, err := doorSites(handler, doorTable, doorsOn, homeDoor, appDoorH, consoleHost(), relay, logger)
 		if err != nil {
 			logger.Log(ctx, logkit.LevelFatal, "rasputin-api: https sites", "err", err.Error())
 			os.Exit(1)
@@ -3378,6 +3387,14 @@ type meshWiring struct {
 	// coordinator data's pre-update copy stops and starts it
 	// (geekdojo/geekdojo-brain#1037).
 	docker *mesh.DockerSupervisor
+	// nodeLogin and selfLogin are where nodes and the control plane enrol
+	// (mesh.Config.NodeLoginServer and SelfLoginServer), and relayUpstream
+	// and relayTLS are Headscale on loopback for the api's :443 relay
+	// (geekdojo/geekdojo-brain#1039). Set on the self-hosted path only; ""
+	// and nil on every other, which mounts no relay.
+	nodeLogin, selfLogin string
+	relayUpstream        string
+	relayTLS             *tls.Config
 }
 
 func wireMesh(stateDir string, cpCA *tlsca.CA, defaultLogin string, md meshDockerDeps) (meshWiring, error) {
@@ -3541,20 +3558,19 @@ func wireSelfHostedMesh(stateDir string, cpCA *tlsca.CA, defaultLogin string, md
 		if err != nil {
 			return nil, fmt.Errorf("bootstrap headscale api key: %w", err)
 		}
-		return mesh.NewRealClient(mesh.RealClientConfig{
-			BaseURL:       url,
-			APIKey:        key,
-			RefreshAPIKey: sup.MintSessionAPIKey,
-			TLSConfig:     tlsCfg,
-		})
+		return mesh.NewRealClient(selfHostedAdminClientConfig(sup, key, sup.MintSessionAPIKey, tlsCfg))
 	}
 	log.Printf("rasputin-api: mesh backend = headscale (self-hosted, url=%s, tls=mesh-ca; bringing up in background)", url)
 	return meshWiring{
-		client:    mesh.NewNotReadyClient("headscale"),
-		sup:       sup,
-		login:     url,
-		bootstrap: bootstrap,
-		docker:    sup,
+		client:        mesh.NewNotReadyClient("headscale"),
+		sup:           sup,
+		login:         url,
+		bootstrap:     bootstrap,
+		docker:        sup,
+		nodeLogin:     sup.NodeURL(),
+		selfLogin:     sup.LoopbackURL(),
+		relayUpstream: sup.LoopbackURL(),
+		relayTLS:      tlsCfg,
 	}, nil
 }
 
@@ -3577,7 +3593,10 @@ func newDockerSupervisor(stateDir string, cpCA *tlsca.CA, md meshDockerDeps) (*m
 		// Its other read (wireMesh) uses the variable's presence to select an
 		// EXTERNAL Headscale, so defaulting it there would make every
 		// self-hosted appliance believe it had external creds.
-		ServerURL:     envOr("RASPUTIN_HEADSCALE_URL", applianceOr(func(h string) string { return "https://" + h + ":18080" }, "")),
+		// Port-less on an appliance (geekdojo/geekdojo-brain#1039, C30):
+		// people add a device at the console's address, which the api's :443
+		// relays to Headscale; nodes keep Headscale's own listener (NodeURL).
+		ServerURL:     envOr("RASPUTIN_HEADSCALE_URL", applianceOr(func(h string) string { return "https://" + h }, "")),
 		ContainerName: os.Getenv("RASPUTIN_HEADSCALE_CONTAINER"),
 		// Bare cluster id → the MagicDNS base domain "<cluster-id>.internal".
 		ClusterID: strings.TrimSpace(os.Getenv("RASPUTIN_CLUSTER_ID")),
