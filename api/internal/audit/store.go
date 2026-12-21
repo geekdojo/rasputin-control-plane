@@ -48,10 +48,13 @@ type Trimmed struct {
 }
 
 // Filter narrows Query: every row with All, else the rows whose actor or
-// subject is Account.
+// subject is Account; with TargetKind set, further to the rows whose target is
+// TargetKind and TargetID.
 type Filter struct {
-	Account string
-	All     bool
+	Account    string
+	All        bool
+	TargetKind string
+	TargetID   string
 }
 
 // Store is the model layer over audit_records (AR §4.1). Each write is one
@@ -201,6 +204,10 @@ func (s *Store) Query(ctx context.Context, f Filter, before int64, limit int) ([
 	if !f.All {
 		q += ` AND (actor = ? OR subject = ?)`
 		args = append(args, f.Account, f.Account)
+	}
+	if f.TargetKind != "" {
+		q += ` AND target_kind = ? AND target_id = ?`
+		args = append(args, f.TargetKind, f.TargetID)
 	}
 	q += ` ORDER BY seq DESC LIMIT ?`
 	args = append(args, limit)

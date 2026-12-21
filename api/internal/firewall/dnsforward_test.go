@@ -71,7 +71,7 @@ func TestUpsertDNSForward_CreateUpdateNoopRemove(t *testing.T) {
 	s := newStore(t)
 
 	// Create.
-	if changed, err := UpsertDNSForward(ctx, s, "home1.internal", "192.168.1.5", true); err != nil || !changed {
+	if changed, err := UpsertDNSForward(ctx, s, newService(t, s), Change{Actor: "system"}, "home1.internal", "192.168.1.5", true); err != nil || !changed {
 		t.Fatalf("create: changed=%v err=%v", changed, err)
 	}
 	if onlyDNSForward(t, s) == nil {
@@ -79,12 +79,12 @@ func TestUpsertDNSForward_CreateUpdateNoopRemove(t *testing.T) {
 	}
 
 	// No-op when unchanged.
-	if changed, err := UpsertDNSForward(ctx, s, "home1.internal", "192.168.1.5", true); err != nil || changed {
+	if changed, err := UpsertDNSForward(ctx, s, newService(t, s), Change{Actor: "system"}, "home1.internal", "192.168.1.5", true); err != nil || changed {
 		t.Fatalf("unchanged upsert should be a no-op: changed=%v err=%v", changed, err)
 	}
 
 	// Update on a new CP IP.
-	if changed, err := UpsertDNSForward(ctx, s, "home1.internal", "192.168.1.9", true); err != nil || !changed {
+	if changed, err := UpsertDNSForward(ctx, s, newService(t, s), Change{Actor: "system"}, "home1.internal", "192.168.1.9", true); err != nil || !changed {
 		t.Fatalf("update: changed=%v err=%v", changed, err)
 	}
 	var spec proto.DNSForwardSpec
@@ -94,7 +94,7 @@ func TestUpsertDNSForward_CreateUpdateNoopRemove(t *testing.T) {
 	}
 
 	// Remove when not wanted (mode left a firewall mode).
-	if changed, err := UpsertDNSForward(ctx, s, "home1.internal", "192.168.1.9", false); err != nil || !changed {
+	if changed, err := UpsertDNSForward(ctx, s, newService(t, s), Change{Actor: "system"}, "home1.internal", "192.168.1.9", false); err != nil || !changed {
 		t.Fatalf("remove: changed=%v err=%v", changed, err)
 	}
 	if onlyDNSForward(t, s) != nil {
@@ -102,7 +102,7 @@ func TestUpsertDNSForward_CreateUpdateNoopRemove(t *testing.T) {
 	}
 
 	// Idempotent remove.
-	if changed, _ := UpsertDNSForward(ctx, s, "home1.internal", "192.168.1.9", false); changed {
+	if changed, _ := UpsertDNSForward(ctx, s, newService(t, s), Change{Actor: "system"}, "home1.internal", "192.168.1.9", false); changed {
 		t.Error("removing an absent forward must be a no-op")
 	}
 }
@@ -202,7 +202,7 @@ func TestDNSForwardReconcile_AppliesWhatNeverLanded(t *testing.T) {
 	}
 	run := func() map[string]any {
 		t.Helper()
-		out, err := dnsForwardReconcile(store, runner, cfg)(newStepCtxNATS(`{}`, nil))
+		out, err := dnsForwardReconcile(store, newService(t, store), runner, cfg)(newStepCtxNATS(`{}`, nil))
 		if err != nil {
 			t.Fatalf("reconcile: %v", err)
 		}
@@ -315,7 +315,7 @@ func TestDNSForwardWorkflow_BoundedRetries(t *testing.T) {
 			runner.SetBackoff(func(int) time.Duration { return 0 })
 
 			var calls atomic.Int32
-			wf := DNSForwardWorkflow(store, runner, DNSForwardConfig{
+			wf := DNSForwardWorkflow(store, newService(t, store), runner, DNSForwardConfig{
 				Zone:   func() string { return "e12bench.internal" },
 				Target: func() string { return "192.168.1.226" },
 				// The step's first input; failing it fails the attempt before

@@ -7,6 +7,7 @@ import (
 	"log"
 	"time"
 
+	"github.com/geekdojo/rasputin-control-plane/api/internal/audit"
 	"github.com/geekdojo/rasputin-control-plane/proto"
 	"github.com/oklog/ulid/v2"
 )
@@ -91,7 +92,7 @@ const baselineSeedKey = "_cluster_baseline_"
 // Returns the number of intents created (0 when already seeded). Errors are
 // returned to the caller, which logs-and-swallows them — a seeding failure must
 // never break node registration.
-func SeedBaselineRules(ctx context.Context, store *Store, nodeID string) (int, error) {
+func SeedBaselineRules(ctx context.Context, store *Store, w IntentWriter, nodeID string) (int, error) {
 	first, err := store.MarkBaselineSeeded(ctx, baselineSeedKey)
 	if err != nil {
 		return 0, fmt.Errorf("baseline marker: %w", err)
@@ -126,7 +127,7 @@ func SeedBaselineRules(ctx context.Context, store *Store, nodeID string) (int, e
 			CreatedAt: now,
 			UpdatedAt: now,
 		}
-		if err := store.CreateIntent(ctx, in); err != nil {
+		if err := w.CreateIntent(ctx, Change{Actor: audit.ActorSystem}, in); err != nil {
 			return created, fmt.Errorf("create %s: %w", br.name, err)
 		}
 		created++

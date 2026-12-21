@@ -310,11 +310,6 @@ func newAPIFixtureMe(t *testing.T, meEvents *auth.MeEvents) *apiFixture {
 	if err != nil {
 		t.Fatalf("bmc NewService: %v", err)
 	}
-	fwSvc, err := firewall.NewService(fwStore, mac)
-	if err != nil {
-		t.Fatalf("firewall NewService: %v", err)
-	}
-	f.fwSvc = fwSvc
 
 	bundleDir := filepath.Join(dir, "bundles")
 	// No root-ca.pem in dir, so this verifier is UNAVAILABLE and refuses every
@@ -351,6 +346,11 @@ func newAPIFixtureMe(t *testing.T, meEvents *auth.MeEvents) *apiFixture {
 	if err != nil {
 		t.Fatalf("audit NewRecorder: %v", err)
 	}
+	fwSvc, err := firewall.NewService(fwStore, mac, f.audit)
+	if err != nil {
+		t.Fatalf("firewall NewService: %v", err)
+	}
+	f.fwSvc = fwSvc
 	f.auditFail = &failSwitch{}
 	rec := switchRecorder{rec: f.audit, fail: f.auditFail}
 	runner, err := jobs.NewRecordedRunner(jobStore, nc, policy, rec, slog.New(f.auditLogs))

@@ -724,7 +724,7 @@ func TestRecorder_TC322_15_SourcePrivacy(t *testing.T) {
 func TestRecorder_TC322_16_ClassCounts(t *testing.T) {
 	h := newHarness(t, bigCaps)
 	got := h.rec.ClassCounts()
-	want := []Class{"job", "role-effective", "route", "break-glass", "audit-trimmed", "restored"}
+	want := []Class{"job", "role-effective", "route", "break-glass", "audit-trimmed", "restored", "firewall-intent"}
 	if len(got) != len(want) {
 		t.Fatalf("%d classes, want %d", len(got), len(want))
 	}

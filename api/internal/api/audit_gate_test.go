@@ -98,7 +98,9 @@ func TestAuditGate_TC322_28_RouteMarkers(t *testing.T) {
 		markerRecordedRead: {"GET /api/mesh/keys", "GET /ws/bmc/{nodeId}/sol"},
 		markerSelfRecorded: {"DELETE /api/me/credentials/{id}", "PATCH /api/me", "PATCH /api/me/credentials/{id}",
 			"POST /api/accounts/{id}/reset-password", "POST /api/me/sessions/end-others", "POST /api/repair/end",
-			"PUT /api/me/require-mfa"},
+			"PUT /api/me/require-mfa",
+			// TC-324-19: the intent routes are recorded by the firewall service.
+			"POST /api/firewall/intents", "PATCH /api/firewall/intents/{id}", "DELETE /api/firewall/intents/{id}"},
 	}
 	for mk, ps := range want {
 		sort.Strings(got[mk])
@@ -110,8 +112,7 @@ func TestAuditGate_TC322_28_RouteMarkers(t *testing.T) {
 	if len(got) != len(want) {
 		t.Errorf("markers %v", got)
 	}
-	for _, p := range []string{"POST /api/firewall/intents", "PATCH /api/firewall/intents/{id}", "DELETE /api/firewall/intents/{id}",
-		"PUT /api/console/root-password", "POST /api/bmc/config", "POST /api/me/sign-in-methods"} {
+	for _, p := range []string{"PUT /api/console/root-password", "POST /api/bmc/config", "POST /api/me/sign-in-methods"} {
 		if r, ok := m.Rule(p); !ok || r.marker != markerNone {
 			t.Errorf("%s: marker %d (%v), want none", p, r.marker, ok)
 		}

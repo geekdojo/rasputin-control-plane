@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/geekdojo/rasputin-control-plane/api/internal/audit"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/inventory"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/jobs"
 	"github.com/geekdojo/rasputin-control-plane/proto"
@@ -24,8 +25,9 @@ const dnsForwardName = "DNS-Forward-Internal"
 // whether the intent set changed — a new CP IP, first creation, an enable, or a
 // removal — so the caller can decide whether to auto-apply. It never creates a
 // second dns_forward row: it adopts the first one it finds (there is at most one
-// firewall per cluster, and intents are cluster-global).
-func UpsertDNSForward(ctx context.Context, store *Store, zone, target string, want bool) (changed bool, err error) {
+// firewall per cluster, and intents are cluster-global). store is read; every
+// write goes through w as ch, so it is recorded.
+func UpsertDNSForward(ctx context.Context, store *Store, w IntentWriter, ch Change, zone, target string, want bool) (changed bool, err error) {
 	intents, err := store.ListIntents(ctx)
 	if err != nil {
 		return false, fmt.Errorf("list intents: %w", err)
@@ -42,7 +44,7 @@ func UpsertDNSForward(ctx context.Context, store *Store, zone, target string, wa
 		if existing == nil {
 			return false, nil
 		}
-		if err := store.DeleteIntent(ctx, existing.ID); err != nil {
+		if _, err := w.DeleteIntent(ctx, ch, existing.ID); err != nil {
 			return false, fmt.Errorf("delete dns_forward: %w", err)
 		}
 		return true, nil
@@ -63,7 +65,7 @@ func UpsertDNSForward(ctx context.Context, store *Store, zone, target string, wa
 			CreatedAt: now,
 			UpdatedAt: now,
 		}
-		if err := store.CreateIntent(ctx, in); err != nil {
+		if err := w.CreateIntent(ctx, ch, in); err != nil {
 			return false, fmt.Errorf("create dns_forward: %w", err)
 		}
 		return true, nil
@@ -79,7 +81,7 @@ func UpsertDNSForward(ctx context.Context, store *Store, zone, target string, wa
 	existing.Spec = raw
 	existing.Enabled = true
 	existing.UpdatedAt = now
-	if err := store.UpdateIntent(ctx, existing); err != nil {
+	if err := w.UpdateIntent(ctx, ch, existing); err != nil {
 		return false, fmt.Errorf("update dns_forward: %w", err)
 	}
 	return true, nil
@@ -152,7 +154,7 @@ func forwardUnapplied(ctx context.Context, store *Store, inv *inventory.Store) (
 // sufficient: an address change made while the firewall was away updates the
 // intent, its apply fails, and the run on the firewall's return finds the intent
 // unchanged but unapplied, and pushes it.
-func DNSForwardWorkflow(store *Store, runner *jobs.Runner, cfg DNSForwardConfig) jobs.Workflow {
+func DNSForwardWorkflow(store *Store, w IntentWriter, runner *jobs.Runner, cfg DNSForwardConfig) jobs.Workflow {
 	return jobs.Workflow{
 		Kind: "firewall.dns_forward",
 		Steps: []jobs.WorkflowStep{
@@ -160,7 +162,7 @@ func DNSForwardWorkflow(store *Store, runner *jobs.Runner, cfg DNSForwardConfig)
 				Name:    "reconcile_forward",
 				Timeout: 5 * time.Second,
 				Retries: dnsForwardAttempts - 1,
-				Do:      dnsForwardReconcile(store, runner, cfg),
+				Do:      dnsForwardReconcile(store, w, runner, cfg),
 			},
 		},
 	}
@@ -183,7 +185,7 @@ func DNSForwardWorkflow(store *Store, runner *jobs.Runner, cfg DNSForwardConfig)
 // firewall.apply's push, a separate job this does not retry.
 const dnsForwardAttempts = 3
 
-func dnsForwardReconcile(store *Store, runner *jobs.Runner, cfg DNSForwardConfig) jobs.DoFn {
+func dnsForwardReconcile(store *Store, w IntentWriter, runner *jobs.Runner, cfg DNSForwardConfig) jobs.DoFn {
 	return func(sc *jobs.StepCtx) (json.RawMessage, error) {
 		managed := true
 		if cfg.Managed != nil {
@@ -204,7 +206,7 @@ func dnsForwardReconcile(store *Store, runner *jobs.Runner, cfg DNSForwardConfig
 		// zone and a LAN IP to point at.
 		want := managed && zone != "" && target != ""
 
-		changed, err := UpsertDNSForward(sc.Ctx, store, zone, target, want)
+		changed, err := UpsertDNSForward(sc.Ctx, store, w, Change{Actor: audit.ActorSystem, Ref: sc.JobID}, zone, target, want)
 		if err != nil {
 			return nil, err
 		}

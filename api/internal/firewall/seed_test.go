@@ -23,7 +23,7 @@ func TestSeedBaselineRules_CreatesExactlyThree(t *testing.T) {
 	s := newStore(t)
 	ctx := context.Background()
 
-	n, err := SeedBaselineRules(ctx, s, "node-fw")
+	n, err := SeedBaselineRules(ctx, s, newService(t, s), "node-fw")
 	if err != nil {
 		t.Fatalf("SeedBaselineRules: %v", err)
 	}
@@ -82,11 +82,11 @@ func TestSeedBaselineRules_IdempotentSecondCallNoOps(t *testing.T) {
 	s := newStore(t)
 	ctx := context.Background()
 
-	if n, err := SeedBaselineRules(ctx, s, "node-fw"); err != nil || n != 3 {
+	if n, err := SeedBaselineRules(ctx, s, newService(t, s), "node-fw"); err != nil || n != 3 {
 		t.Fatalf("first seed: n=%d err=%v", n, err)
 	}
 	// Second call must create nothing.
-	n, err := SeedBaselineRules(ctx, s, "node-fw")
+	n, err := SeedBaselineRules(ctx, s, newService(t, s), "node-fw")
 	if err != nil {
 		t.Fatalf("second seed: %v", err)
 	}
@@ -108,7 +108,7 @@ func TestSeedBaselineRules_DeletedRuleStaysDeleted(t *testing.T) {
 	s := newStore(t)
 	ctx := context.Background()
 
-	if _, err := SeedBaselineRules(ctx, s, "node-fw"); err != nil {
+	if _, err := SeedBaselineRules(ctx, s, newService(t, s), "node-fw"); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 	intents, _ := s.ListIntents(ctx)
@@ -121,7 +121,7 @@ func TestSeedBaselineRules_DeletedRuleStaysDeleted(t *testing.T) {
 	}
 
 	// Hook fires again (e.g. inventory row was wiped + node re-registered).
-	if n, err := SeedBaselineRules(ctx, s, "node-fw"); err != nil || n != 0 {
+	if n, err := SeedBaselineRules(ctx, s, newService(t, s), "node-fw"); err != nil || n != 0 {
 		t.Fatalf("reseed after delete: n=%d err=%v", n, err)
 	}
 	intents, _ = s.ListIntents(ctx)
@@ -142,11 +142,11 @@ func TestSeedBaselineRules_ClusterGlobalNoDuplicateOnNodeIDChange(t *testing.T) 
 	s := newStore(t)
 	ctx := context.Background()
 
-	if n, err := SeedBaselineRules(ctx, s, "node-a"); err != nil || n != 3 {
+	if n, err := SeedBaselineRules(ctx, s, newService(t, s), "node-a"); err != nil || n != 3 {
 		t.Fatalf("seed node-a: n=%d err=%v", n, err)
 	}
 	// Firewall re-enrolls under a NEW node-id — must be a no-op, not a re-seed.
-	if n, err := SeedBaselineRules(ctx, s, "node-b"); err != nil || n != 0 {
+	if n, err := SeedBaselineRules(ctx, s, newService(t, s), "node-b"); err != nil || n != 0 {
 		t.Fatalf("re-enroll under node-b should not reseed: n=%d err=%v", n, err)
 	}
 	intents, _ := s.ListIntents(ctx)
@@ -168,14 +168,14 @@ func TestSeedBaselineRules_AdoptsLegacyPerNodeMarker(t *testing.T) {
 		t.Fatalf("seed legacy marker: %v", err)
 	}
 	// Next firewall registration must adopt (no re-seed), not duplicate.
-	if n, err := SeedBaselineRules(ctx, s, "new-fw"); err != nil || n != 0 {
+	if n, err := SeedBaselineRules(ctx, s, newService(t, s), "new-fw"); err != nil || n != 0 {
 		t.Fatalf("adopt legacy: n=%d err=%v", n, err)
 	}
 	if intents, _ := s.ListIntents(ctx); len(intents) != 0 {
 		t.Fatalf("adoption must not seed: len(intents)=%d", len(intents))
 	}
 	// Sticky: subsequent calls stay no-ops.
-	if n, _ := SeedBaselineRules(ctx, s, "another"); n != 0 {
+	if n, _ := SeedBaselineRules(ctx, s, newService(t, s), "another"); n != 0 {
 		t.Fatal("should remain a no-op after adoption")
 	}
 }

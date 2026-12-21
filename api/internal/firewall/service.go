@@ -25,6 +25,12 @@ type stateStore interface {
 	UpdateAfterReconcile(ctx context.Context, nodeID, observedHash string, ts time.Time) error
 	AdoptIntentHash(ctx context.Context, nodeID, legacy, keyed string) (bool, error)
 	ForgetIntentHash(ctx context.Context, nodeID, legacy string) (bool, error)
+	GetIntent(ctx context.Context, id string) (*Intent, error)
+	ListIntents(ctx context.Context) ([]*Intent, error)
+	CreateIntent(ctx context.Context, i *Intent) error
+	UpdateIntent(ctx context.Context, i *Intent) error
+	DeleteIntent(ctx context.Context, id string) error
+	DisableOtherWANConfigs(ctx context.Context, keepID string) (int64, error)
 }
 
 // statePurpose is the credmac purpose of a firewall state fingerprint.
@@ -44,6 +50,7 @@ const statePurpose = "firewall.state"
 type Service struct {
 	store     stateStore
 	mac       Fingerprinter
+	history   IntentHistory
 	emptyHash string
 
 	// onSealed, when set, is handed the observed WAN password as it is
@@ -51,9 +58,9 @@ type Service struct {
 	onSealed func(secret.Value)
 }
 
-// NewService builds a Service over store, fingerprinting under mac. It refuses
-// either one nil.
-func NewService(store stateStore, mac Fingerprinter) (*Service, error) {
+// NewService builds a Service over store, fingerprinting under mac and
+// recording every intent change in history. It refuses any of them nil.
+func NewService(store stateStore, mac Fingerprinter, history IntentHistory) (*Service, error) {
 	if store == nil {
 		return nil, errors.New("firewall: NewService needs a store; nil was passed")
 	}
@@ -63,7 +70,10 @@ func NewService(store stateStore, mac Fingerprinter) (*Service, error) {
 	if mac == nil {
 		return nil, errors.New("firewall: NewService needs a Fingerprinter; nil was passed")
 	}
-	svc := &Service{store: store, mac: mac}
+	if history == nil {
+		return nil, errors.New("firewall: NewService needs an intent history; nil was passed")
+	}
+	svc := &Service{store: store, mac: mac, history: history}
 	empty, err := Compile(nil, nil)
 	if err != nil {
 		return nil, fmt.Errorf("firewall: compile the empty state: %w", err)

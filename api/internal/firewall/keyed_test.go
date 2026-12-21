@@ -45,7 +45,7 @@ const (
 // newService is NewService over st under the fixed test key.
 func newService(t *testing.T, st stateStore) *Service {
 	t.Helper()
-	svc, err := NewService(st, credmactest.Key(t))
+	svc, err := NewService(st, credmactest.Key(t), &captureHistory{})
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}
@@ -348,9 +348,11 @@ func assertKeyed(t *testing.T, where string, m map[string]any, keys ...string) {
 func TestNewService_RefusesNilCollaborators(t *testing.T) {
 	key := credmactest.Key(t)
 	for name, build := range map[string]func() (*Service, error){
-		"a nil store":         func() (*Service, error) { return NewService(nil, key) },
-		"a typed nil *Store":  func() (*Service, error) { return NewService((*Store)(nil), key) },
-		"a nil Fingerprinter": func() (*Service, error) { return NewService(newStore(t), nil) },
+		"a nil store":         func() (*Service, error) { return NewService(nil, key, &captureHistory{}) },
+		"a typed nil *Store":  func() (*Service, error) { return NewService((*Store)(nil), key, &captureHistory{}) },
+		"a nil Fingerprinter": func() (*Service, error) { return NewService(newStore(t), nil, &captureHistory{}) },
+		// TC-324-16: a nil intent history is refused too.
+		"a nil history": func() (*Service, error) { return NewService(newStore(t), key, nil) },
 	} {
 		if svc, err := build(); err == nil || svc != nil {
 			t.Errorf("%s: svc %v, err %v; want nil and an error", name, svc, err)
