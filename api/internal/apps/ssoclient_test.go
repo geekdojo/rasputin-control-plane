@@ -15,6 +15,7 @@ import (
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/converge"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/flows"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/jobs"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/secretstore/storestate"
 	"github.com/geekdojo/rasputin-control-plane/logkit/logkittest"
 	"github.com/geekdojo/rasputin-control-plane/secret"
 	"github.com/geekdojo/rasputin-control-plane/tileschema"
@@ -40,6 +41,8 @@ type ssoRig struct {
 	clients  *logClients
 	ready    *logReady
 	migrated *logMigrated
+	// storeState is the secret store's state SweepKey reads.
+	storeState *fakeStoreState
 	// failRecord fails the record write of this value.
 	failRecord string
 }
@@ -163,7 +166,8 @@ func newSSORig(t *testing.T, identityOff bool) *ssoRig {
 	r.clients = &logClients{r: r}
 	r.ready = &logReady{r: r}
 	r.migrated = &logMigrated{r: r, applied: 2, want: 2}
-	d := SSODeps{Store: rigStore{r}, Vault: r.vault, Secrets: r.secrets, Log: log,
+	r.storeState = &fakeStoreState{}
+	d := SSODeps{Store: rigStore{r}, Vault: r.vault, Secrets: r.secrets, StoreState: r.storeState, Log: log,
 		RouteHosts: func(name string, lan bool) []string {
 			if lan {
 				return []string{name + ".c1.ts.net", name + ".lan"}
@@ -561,8 +565,9 @@ func TestTeardown_TC1027_01_Order(t *testing.T) {
 }
 
 // TC-1027-14: SweepKey changes on a LAN toggle, an sso change, a record
-// change, a materialization change and a Generation change, and not
-// otherwise.
+// change, a materialization change, a Generation change and a change of the
+// secret store's state (F-1027-20: the store going down and coming back),
+// and not otherwise; a store read that fails is returned.
 func TestSweepKey_TC1027_14(t *testing.T) {
 	r := newSSORig(t, false)
 	r.add(appA, confidential(), nil)
@@ -598,6 +603,18 @@ func TestSweepKey_TC1027_14(t *testing.T) {
 		} else {
 			last = k
 		}
+	}
+	for _, st := range []storestate.State{storestate.Unreachable, storestate.Ready} {
+		r.storeState.state = st
+		if k := key(); k == last {
+			t.Errorf("the store's state becoming %s did not change SweepKey", st)
+		} else {
+			last = k
+		}
+	}
+	r.storeState.err = context.Canceled
+	if _, err := r.svc.SweepKey(t.Context()); !errors.Is(err, context.Canceled) {
+		t.Errorf("SweepKey with the store read failing = %v, want the error", err)
 	}
 }
 

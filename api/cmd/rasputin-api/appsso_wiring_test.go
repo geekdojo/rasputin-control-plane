@@ -24,7 +24,7 @@ func mainSSO(t *testing.T, mode string, store *apps.Store) appSSO {
 	if store == nil {
 		store = openAppsStore(t)
 	}
-	w, err := appSSOWiring(appSSODeps{mode: mode, dir: t.TempDir(), store: store, secrets: fixedSecret{"s3cret"},
+	w, err := appSSOWiring(appSSODeps{mode: mode, dir: t.TempDir(), store: store, secrets: fixedSecret{"s3cret"}, storeState: appStoreState{},
 		clusterID: "c1", write: writeAsMe, remove: os.Remove, log: slog.New(slog.DiscardHandler)})
 	if err != nil {
 		t.Fatal(err)
@@ -158,7 +158,7 @@ func TestMaterializeOnStoreReady_TC1027_19(t *testing.T) {
 	hash := flows.RenderAppClient(flows.AppClient{ClientID: "x"}).Hash()
 	recordedApp(t, store, ssoAppID, "confidential", hash)
 	dir := t.TempDir()
-	w, err := appSSOWiring(appSSODeps{mode: identityModeKeycloak, dir: dir, store: store, secrets: fixedSecret{"s3cret"},
+	w, err := appSSOWiring(appSSODeps{mode: identityModeKeycloak, dir: dir, store: store, secrets: fixedSecret{"s3cret"}, storeState: appStoreState{},
 		clusterID: "c1", write: writeAsMe, remove: os.Remove, log: slog.New(slog.DiscardHandler)})
 	if err != nil {
 		t.Fatal(err)
@@ -182,7 +182,7 @@ func TestMaterializeOnStoreReady_TC1027_19(t *testing.T) {
 	}
 
 	// No store: once, now.
-	w2, err := appSSOWiring(appSSODeps{mode: identityModeKeycloak, dir: t.TempDir(), store: store, secrets: fixedSecret{"s3cret"},
+	w2, err := appSSOWiring(appSSODeps{mode: identityModeKeycloak, dir: t.TempDir(), store: store, secrets: fixedSecret{"s3cret"}, storeState: appStoreState{},
 		clusterID: "c1", write: writeAsMe, remove: os.Remove, log: slog.New(slog.DiscardHandler)})
 	if err != nil {
 		t.Fatal(err)

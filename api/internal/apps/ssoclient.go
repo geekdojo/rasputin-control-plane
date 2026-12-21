@@ -90,6 +90,10 @@ type SSODeps struct {
 	// Secrets is the deploy family's secret source: the chain push resolves
 	// ${secret:} through.
 	Secrets SecretSource
+	// StoreState is the secret store's state (the readiness monitor), which
+	// SweepKey folds in so the store coming back re-arms the sweep
+	// (F-1027-20).
+	StoreState SecretStoreState
 	// RouteHosts are an app's route hosts (mesh.AppRouteHosts): the tailnet
 	// name, and the LAN name while the app is exposed there.
 	RouteHosts func(appName string, exposeLAN bool) []string
@@ -113,7 +117,7 @@ type SSOClients struct {
 // NewSSOClients checks d and returns the service. It does no I/O.
 func NewSSOClients(d SSODeps) (*SSOClients, error) {
 	switch {
-	case d.Store == nil || d.Vault == nil || d.Secrets == nil || d.RouteHosts == nil || d.Log == nil:
+	case d.Store == nil || d.Vault == nil || d.Secrets == nil || d.StoreState == nil || d.RouteHosts == nil || d.Log == nil:
 		return nil, errors.New("apps: NewSSOClients: a collaborator is nil")
 	case d.Clients != nil && (d.Ready == nil || d.Migrated == nil):
 		return nil, errors.New("apps: NewSSOClients: Clients needs Ready and Migrated")
@@ -484,14 +488,24 @@ func (s *SSOClients) SweepCond(ctx context.Context) (due bool, reason, rearm str
 
 // SweepKey changes whenever a sweep could change something: an app's
 // desired client (its sso block, name, exposure, switch) or record, which
-// clients this process has materialized (the store's state), and the
-// converger's generation.
+// clients this process has materialized, the secret store's state, and the
+// converger's generation. A store read that fails is returned, which the
+// trigger logs; it fails only when ctx ended.
 func (s *SSOClients) SweepKey(ctx context.Context) (string, error) {
 	all, err := s.d.Store.List(ctx)
 	if err != nil {
 		return "", err
 	}
+	store := "none"
+	if s.d.StoreState.Configured() {
+		st, err := s.d.StoreState.State(ctx)
+		if err != nil {
+			return "", err
+		}
+		store = string(st)
+	}
 	h := sha256.New()
+	fmt.Fprintf(h, "store|%s\n", store)
 	for _, app := range all {
 		if !sweepWanted(app) {
 			continue

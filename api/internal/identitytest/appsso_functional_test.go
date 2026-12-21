@@ -205,7 +205,41 @@ func TestAppSSO_AgainstPinnedKeycloak(t *testing.T) {
 		}
 	})
 
-	// Last: the rig's converge binds this client, and would find it gone.
+	// F-1027-19: the rig's converge binds this client, as Bindings does for
+	// an app whose record is a hash. Deleted out of band, the realm reads
+	// intact and administrator tools stay open; the sweep's Ensure writes it
+	// back.
+	t.Run("F-1027-19 a bound app client deleted out of band does not lock", func(t *testing.T) {
+		api := r.admin(t)
+		id, _ := api.clientRep(rulesOtherApp)
+		api.must(http.StatusNoContent, http.MethodDelete, "/clients/"+id, nil)
+		gen := r.conv.Generation()
+		r.conv.Recheck(t.Context())
+		if s := r.conv.State(); s != converge.Intact {
+			t.Errorf("Recheck with the client gone: integrity %s, want intact", s)
+		}
+		if err := r.conv.ControlGate(t.Context()); err != nil {
+			t.Errorf("Recheck with the client gone: control gate %v, want open", err)
+		}
+		if r.conv.Generation() == gen {
+			t.Error("Recheck with the client gone did not bump the generation the sweep's key folds in")
+		}
+		if _, err := r.conv.Run(t.Context()); err != nil {
+			t.Fatalf("converge with the client gone: %v", err)
+		}
+		if s := r.conv.State(); s != converge.Intact {
+			t.Errorf("converge with the client gone: integrity %s, want intact", s)
+		}
+		out, err := r.conv.EnsureAppClient(t.Context(), ac)
+		if err != nil || !out.Created {
+			t.Fatalf("the sweep's Ensure: created=%t err=%v, want the client written back", out.Created, err)
+		}
+		if _, err := r.conv.Run(t.Context()); err != nil || r.conv.State() != converge.Intact {
+			t.Errorf("converge after the client is back: %v, integrity %s", err, r.conv.State())
+		}
+	})
+
+	// Last: the client and its file go.
 	t.Run("TC-1027-01 TC-1027-21 teardown removes the client and the file", func(t *testing.T) {
 		if err := r.conv.RemoveAppClient(t.Context(), rulesOtherApp); err != nil {
 			t.Fatal(err)

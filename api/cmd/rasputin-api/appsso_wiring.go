@@ -100,10 +100,13 @@ func (l *ssoIdentityLate) Lagging(ctx context.Context) (applied, want int, err e
 type appSSODeps struct {
 	mode string
 	// dir is the vault directory (identityVaultDir).
-	dir       string
-	store     *apps.Store
-	secrets   apps.SecretSource
-	clusterID string
+	dir     string
+	store   *apps.Store
+	secrets apps.SecretSource
+	// storeState is the secret store's state (appStoreState over the
+	// readiness monitor), which the sweep's key folds in.
+	storeState apps.SecretStoreState
+	clusterID  string
 	// write and remove are the vault entry's file operations
 	// (atrest.WriteOwnedSecretFile, os.Remove).
 	write  func(path string, data []byte, mode os.FileMode, uid, gid int) error
@@ -130,7 +133,7 @@ func appSSOWiring(d appSSODeps) (appSSO, error) {
 		return appSSO{}, fmt.Errorf("app sign-in: %w", err)
 	}
 	clusterID := d.clusterID
-	sd := apps.SSODeps{Store: d.store, Vault: v, Secrets: d.secrets, Log: d.log,
+	sd := apps.SSODeps{Store: d.store, Vault: v, Secrets: d.secrets, StoreState: d.storeState, Log: d.log,
 		RouteHosts: func(name string, exposeLAN bool) []string {
 			tailnet, lan := mesh.AppRouteHosts(clusterID, name, exposeLAN)
 			return []string{tailnet, lan}

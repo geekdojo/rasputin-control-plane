@@ -751,7 +751,8 @@ func main() {
 	// converger's bindings and the identity state's apps-paused fact. Its
 	// identity side is bound once the converger is built, below.
 	appSSOW, err := appSSOWiring(appSSODeps{mode: identityW.mode, dir: identityVaultDir, store: appsStore, secrets: deploySource,
-		clusterID: strings.TrimSpace(os.Getenv("RASPUTIN_CLUSTER_ID")), write: atrest.WriteOwnedSecretFile, remove: os.Remove, log: logger})
+		clusterID: strings.TrimSpace(os.Getenv("RASPUTIN_CLUSTER_ID")), write: atrest.WriteOwnedSecretFile, remove: os.Remove, log: logger,
+		storeState: appStoreState{monitor: readiness.monitor}})
 	if err != nil {
 		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: app sign-in", "err", err.Error())
 		os.Exit(1)

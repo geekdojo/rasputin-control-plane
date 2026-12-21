@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -331,5 +332,61 @@ func TestSeedBindings_TC1027_22(t *testing.T) {
 		if c.ClientPaused(own) {
 			t.Errorf("seeded: %s paused", own)
 		}
+	}
+}
+
+// F-1027-19: an app whose record is a hash while its client is gone from the
+// realm (deleted out of band, or an identity database restored apart from
+// rasputin.db) is not integrity drift: Recheck and converge end intact, raise
+// no alert and leave administrator tools open. Recheck logs WARN
+// identity.app_client_absent and bumps the generation the app sweep's key
+// folds in, so the sweep writes the client back. Once the client exists
+// again without its binding, the binding is integrity drift as before.
+func TestAbsentAppClient_F1027_19_DoesNotLock(t *testing.T) {
+	r := newRig(t)
+	id := flows.AppClientID(testApp)
+	r.inputs.AppBindings = map[string]flows.Variant{id: flows.AppClients}
+	r.storeHash() // the api's own records: nothing Rasputin is applying
+	gen := r.c.Generation()
+	r.c.Recheck(t.Context())
+	if s := r.c.State(); s != Intact {
+		t.Fatalf("Recheck with the app client gone: state %s, want intact", s)
+	}
+	if err := r.c.ControlGate(t.Context()); err != nil {
+		t.Errorf("Recheck with the app client gone: control gate = %v, want open", err)
+	}
+	if a := r.rulesAlert(); a != nil {
+		t.Errorf("Recheck with the app client gone raised %+v", a)
+	}
+	if r.c.Generation() == gen {
+		t.Error("Recheck with the app client gone did not bump the generation, so the app sweep is not re-armed")
+	}
+	recs := r.rec.Matching(slog.LevelWarn, "An app's sign-in client is missing from the sign-in service; the apps' sweep writes it again.")
+	if len(recs) != 1 {
+		t.Fatalf("%d absent-client WARNs, want 1:\n%s", len(recs), r.rec.Text())
+	}
+	if ev, _ := logkittest.Attr(recs[0], "event"); ev != "identity.app_client_absent" {
+		t.Errorf("event %q", ev)
+	}
+	if _, err := r.c.Run(t.Context()); err != nil {
+		t.Fatalf("converge with the app client gone: %v", err)
+	}
+	if s := r.c.State(); s != Intact || r.c.ControlGate(t.Context()) != nil {
+		t.Errorf("after converge: state %s, gate %v; want intact and open", s, r.c.ControlGate(t.Context()))
+	}
+	if len(r.rec.Matching(slog.LevelError, "")) != 0 {
+		t.Errorf("ERROR records:\n%s", r.rec.Text())
+	}
+
+	// The client back without its binding override: integrity drift.
+	r.kc.mu.Lock()
+	r.kc.clients = append(r.kc.clients, map[string]any{"id": "c-app", "clientId": id})
+	r.kc.mu.Unlock()
+	r.c.Recheck(t.Context())
+	if s := r.c.State(); s != Drifted {
+		t.Fatalf("an app client present without its binding: state %s, want drifted", s)
+	}
+	if !errors.Is(r.c.ControlGate(t.Context()), ErrSignInRulesDiffer) {
+		t.Error("an app client present without its binding does not lock control")
 	}
 }

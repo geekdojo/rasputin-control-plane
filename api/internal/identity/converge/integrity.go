@@ -216,8 +216,10 @@ func (c *Converger) PassEnded(ctx context.Context, _ uint64) {
 // Recheck reads the realm under the realm lock, writes nothing, and sets
 // the state by the same rule RunJob does. A difference bumps the generation
 // ConvergeCond folds into its rearm key, so identity.converge is due to
-// repair it. A read that fails leaves the state as it was, with one WARN per
-// outage.
+// repair it; so does a bound app client that is gone, as the app sweep's
+// key folds the generation in and the sweep writes the client back
+// (F-1027-19). A read that fails leaves the state as it was, with one WARN
+// per outage.
 func (c *Converger) Recheck(ctx context.Context) {
 	c.d.Lock.Lock()
 	defer c.d.Lock.Unlock()
@@ -245,7 +247,11 @@ func (c *Converger) Recheck(ctx context.Context) {
 	c.setBindings(in.AppBindings)
 	w := diff(desired, o)
 	c.decide(ctx, integrityFields(w.fields), stored == desired.Hash())
-	if len(w.fields) > 0 || len(w.missingKeys) > 0 {
+	if len(w.absentApps) > 0 {
+		c.log.LogAttrs(ctx, slog.LevelWarn, "An app's sign-in client is missing from the sign-in service; the apps' sweep writes it again.",
+			slog.String("event", "identity.app_client_absent"), slog.Any("client_ids", w.absentApps))
+	}
+	if len(w.fields) > 0 || len(w.missingKeys) > 0 || len(w.absentApps) > 0 {
 		c.mu.Lock()
 		c.generation++
 		c.mu.Unlock()

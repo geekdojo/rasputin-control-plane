@@ -218,6 +218,9 @@ type writes struct {
 	blankEntity bool
 	// rules are the sign-in rules' own writes.
 	rules ruleWrites
+	// absentApps are the bound app clients the realm does not hold: not a
+	// field, as converge cannot write a client back (F-1027-19).
+	absentApps []string
 }
 
 // addClient adds field=value to cl's partial PUT body and names the field.

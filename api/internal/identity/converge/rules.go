@@ -300,6 +300,14 @@ func diffRules(d Desired, o observed, w *writes) {
 	for _, id := range slices.Sorted(maps.Keys(r.Bindings)) {
 		v := r.Bindings[id]
 		cl, ok := o.clients[id]
+		if _, own := flows.OwnBindings[id]; !ok && !own {
+			// F-1027-19: an app client that is gone has no binding to
+			// differ, and only the app sweep's EnsureAppClient can write
+			// it back, so it is not drift converge reports; Recheck
+			// counts it so the sweep is re-armed.
+			w.absentApps = append(w.absentApps, id)
+			continue
+		}
 		if !ok {
 			w.fields = append(w.fields, "client."+id+".binding")
 			continue

@@ -70,7 +70,7 @@ func ssoFor(store *Store) *SSOClients {
 	if store != nil {
 		st = store
 	}
-	s, err := NewSSOClients(SSODeps{Store: st, Vault: newFakeVault(), Secrets: refusingSecrets{},
+	s, err := NewSSOClients(SSODeps{Store: st, Vault: newFakeVault(), Secrets: refusingSecrets{}, StoreState: &fakeStoreState{},
 		RouteHosts: func(string, bool) []string { return nil }, Log: slog.New(slog.DiscardHandler)})
 	if err != nil {
 		panic(err)

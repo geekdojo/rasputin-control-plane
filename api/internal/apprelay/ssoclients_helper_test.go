@@ -28,7 +28,7 @@ func (noSSOSecrets) ResolveCompose(context.Context, string, string) (secret.Valu
 // tests that do not exercise sign-in: store's apps, no identity service.
 func testSSOClients(t *testing.T, store *apps.Store) *apps.SSOClients {
 	t.Helper()
-	s, err := apps.NewSSOClients(apps.SSODeps{Store: store, Vault: noSSOVault{}, Secrets: noSSOSecrets{},
+	s, err := apps.NewSSOClients(apps.SSODeps{Store: store, Vault: noSSOVault{}, Secrets: noSSOSecrets{}, StoreState: readyStore{},
 		RouteHosts: func(string, bool) []string { return nil }, Log: slog.New(slog.DiscardHandler)})
 	if err != nil {
 		t.Fatalf("NewSSOClients: %v", err)

@@ -135,7 +135,7 @@ func TestAppSSO_TS33_StoreStopped(t *testing.T) {
 		return v
 	}
 	newSSO := func(v *vault.Vault) *apps.SSOClients {
-		s, err := apps.NewSSOClients(apps.SSODeps{Store: appStore, Vault: v, Secrets: src,
+		s, err := apps.NewSSOClients(apps.SSODeps{Store: appStore, Vault: v, Secrets: src, StoreState: ts33StoreState{},
 			RouteHosts: func(string, bool) []string { return []string{AppSiteHost} },
 			Clients:    r.conv, Ready: doorReady{}, Migrated: m, Log: env.log})
 		if err != nil {
@@ -432,4 +432,13 @@ func (r *rulesRig) ts33Client(t *testing.T, sites *DoorSites) *goClient {
 	g := &goClient{t: t, jar: jar}
 	g.c = sites.Client(netip.AddrFrom4([4]byte{127, 0, byte(1 + n/250), byte(1 + n%250)}), jar)
 	return g
+}
+
+// ts33StoreState is the store's state as SweepKey reads it. TS-33 runs the
+// sweep's step directly, so the key, and this state, decide nothing here.
+type ts33StoreState struct{}
+
+func (ts33StoreState) Configured() bool { return true }
+func (ts33StoreState) State(context.Context) (storestate.State, error) {
+	return storestate.Ready, nil
 }
