@@ -24,7 +24,13 @@ server default {
 		}
 	}
 
+	# rlm_eap refuses to instantiate unless some server names an
+	# Auth-Type EAP section. authorize above ends every request first, so
+	# this one is never entered.
 	authenticate {
+		Auth-Type EAP {
+			eap
+		}
 	}
 
 	preacct {
