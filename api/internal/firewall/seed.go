@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"sync"
 	"time"
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/audit"
@@ -73,13 +74,27 @@ var baselineRules = []baselineRule{
 // contain a leading underscore + parens shape below).
 const baselineSeedKey = "_cluster_baseline_"
 
+// seedMu serializes SeedBaselineRules within the process. The seed is a
+// read-check-create-mark sequence over two tables, so the marker's own
+// INSERT ... ON CONFLICT no longer makes it atomic: without the lock, two
+// firewall registrations (or a registration and the start-time retry) could
+// both find the rules missing and both create them. The lock holds because
+// every seed runs in the one rasputin-api process, the only writer of its
+// SQLite database, and every seed goes through this function.
+var seedMu sync.Mutex
+
 // SeedBaselineRules creates the stock-equivalent baseline firewall_rule intents
 // exactly ONCE per cluster, ever. Safe to call on every firewall
-// first-registration hook fire (and tolerant of double-fire / DB-reattach /
-// node-id-change): the check-and-set on the cluster-global marker is
-// transactional, so the rules are seeded at most once and — critically — a
-// baseline rule the operator later DELETES does not resurrect, because the
-// marker is never cleared.
+// first-registration hook fire and on every api start (tolerant of double-fire,
+// DB-reattach and node-id change).
+//
+// The cluster-global marker is set only AFTER every baseline rule and its
+// history are written. A failed write returns the error and leaves the marker
+// unset, so the next call (the next firewall registration, or the start-time
+// retry) finishes the seed. A rule already present by kind and name is skipped,
+// so a retry after a partial seed creates no duplicates. Once the marker is set
+// the call is a read-only no-op, so a baseline rule the operator later DELETES
+// does not resurrect: the marker is never cleared.
 //
 // nodeID is used only for logging (the guard is cluster-global, not per-node).
 //
@@ -90,30 +105,49 @@ const baselineSeedKey = "_cluster_baseline_"
 // apply model is the honest UX).
 //
 // Returns the number of intents created (0 when already seeded). Errors are
-// returned to the caller, which logs-and-swallows them — a seeding failure must
-// never break node registration.
+// returned to the caller, which logs them — a seeding failure must never break
+// node registration or api start.
 func SeedBaselineRules(ctx context.Context, store *Store, w IntentWriter, nodeID string) (int, error) {
-	first, err := store.MarkBaselineSeeded(ctx, baselineSeedKey)
+	seedMu.Lock()
+	defer seedMu.Unlock()
+
+	done, err := store.BaselineSeeded(ctx, baselineSeedKey)
 	if err != nil {
 		return 0, fmt.Errorf("baseline marker: %w", err)
 	}
-	if !first {
+	if done {
 		return 0, nil // cluster already seeded — never reseed.
 	}
-	// The global marker was just set for the first time — but a cluster seeded
-	// under the OLD per-node scheme already HAS the baseline (possibly edited).
-	// Detect that and adopt it: keep the global marker, seed nothing, so
+	// A cluster seeded under the OLD per-node scheme already HAS the baseline
+	// (possibly edited). Adopt it: set the global marker, seed nothing, so
 	// upgrading never duplicates the baseline.
 	if legacy, err := store.HasLegacyBaselineMarkers(ctx, baselineSeedKey); err != nil {
 		return 0, fmt.Errorf("baseline legacy check: %w", err)
 	} else if legacy {
+		if _, err := store.MarkBaselineSeeded(ctx, baselineSeedKey); err != nil {
+			return 0, fmt.Errorf("baseline marker: %w", err)
+		}
 		log.Printf("firewall: baseline already seeded under the legacy per-node scheme; adopting, not reseeding (trigger node %s)", nodeID)
 		return 0, nil
+	}
+
+	existing, err := store.ListIntents(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("baseline list intents: %w", err)
+	}
+	present := make(map[string]bool, len(existing))
+	for _, in := range existing {
+		if in.Kind == string(proto.IntentFirewallRule) {
+			present[in.Name] = true
+		}
 	}
 
 	now := time.Now().UTC()
 	created := 0
 	for _, br := range baselineRules {
+		if present[br.name] {
+			continue // written by an earlier, partial seed.
+		}
 		raw, err := json.Marshal(br.spec)
 		if err != nil {
 			return created, fmt.Errorf("marshal %s: %w", br.name, err)
@@ -131,6 +165,9 @@ func SeedBaselineRules(ctx context.Context, store *Store, w IntentWriter, nodeID
 			return created, fmt.Errorf("create %s: %w", br.name, err)
 		}
 		created++
+	}
+	if _, err := store.MarkBaselineSeeded(ctx, baselineSeedKey); err != nil {
+		return created, fmt.Errorf("baseline marker: %w", err)
 	}
 	log.Printf("firewall: seeded %d baseline rule(s) for firewall node %s", created, nodeID)
 	return created, nil

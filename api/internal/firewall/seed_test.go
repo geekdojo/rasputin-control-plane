@@ -3,9 +3,12 @@ package firewall
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"sync"
 	"testing"
 
+	"github.com/geekdojo/rasputin-control-plane/api/internal/audit"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/credmac/credmactest"
 	"github.com/geekdojo/rasputin-control-plane/proto"
 )
 
@@ -103,7 +106,9 @@ func TestSeedBaselineRules_IdempotentSecondCallNoOps(t *testing.T) {
 }
 
 // The load-bearing guarantee: a baseline rule the operator DELETES must not
-// resurrect when the seeding hook fires again.
+// resurrect when the seeding hook fires again, or when rasputin-api's
+// start-time retry (main.go, which calls this same SeedBaselineRules for each
+// registered firewall node) runs after the seed completed.
 func TestSeedBaselineRules_DeletedRuleStaysDeleted(t *testing.T) {
 	s := newStore(t)
 	ctx := context.Background()
@@ -254,4 +259,218 @@ func TestCompile_FirewallRuleProtoIGMP(t *testing.T) {
 	if h1 != h2 {
 		t.Errorf("igmp compile hash not stable: %s != %s", h1, h2)
 	}
+}
+
+// refuseStartedOnce returns a history that refuses the nth started record it is
+// given (1-based), once, and keeps every other record.
+func refuseStartedOnce(nth int) *captureHistory {
+	h := &captureHistory{}
+	started, refused := 0, false
+	h.refuse = func(r audit.Record) error {
+		if r.Outcome != audit.OutcomeStarted || refused {
+			return nil
+		}
+		started++
+		if started == nth {
+			refused = true
+			return errors.New("history unavailable")
+		}
+		return nil
+	}
+	return h
+}
+
+// seedService is a Service writing its history to h.
+func seedService(t *testing.T, s *Store, h *captureHistory) *Service {
+	t.Helper()
+	svc, err := NewService(s, credmactest.Key(t), h)
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	return svc
+}
+
+// wantBaselineOnce asserts the store holds exactly the three baseline rules,
+// each once.
+func wantBaselineOnce(t *testing.T, s *Store) []*Intent {
+	t.Helper()
+	intents, err := s.ListIntents(context.Background())
+	if err != nil {
+		t.Fatalf("ListIntents: %v", err)
+	}
+	if len(intents) != len(baselineRules) {
+		t.Fatalf("len(intents) = %d, want %d", len(intents), len(baselineRules))
+	}
+	seen := map[string]int{}
+	for _, in := range intents {
+		seen[in.Name]++
+	}
+	for _, br := range baselineRules {
+		if seen[br.name] != 1 {
+			t.Errorf("%s present %d times, want 1", br.name, seen[br.name])
+		}
+	}
+	return intents
+}
+
+// wantHistoryPairs asserts recs is exactly one started and one succeeded
+// create record for each intent.
+func wantHistoryPairs(t *testing.T, recs []audit.Record, intents []*Intent) {
+	t.Helper()
+	if len(recs) != 2*len(intents) {
+		t.Fatalf("%d records, want %d", len(recs), 2*len(intents))
+	}
+	for _, in := range intents {
+		var started, succeeded int
+		for _, r := range recs {
+			if r.TargetID != in.ID || r.Action != "firewall.intent.create" {
+				continue
+			}
+			switch r.Outcome {
+			case audit.OutcomeStarted:
+				started++
+			case audit.OutcomeSucceeded:
+				succeeded++
+			}
+		}
+		if started != 1 || succeeded != 1 {
+			t.Errorf("%s: %d started, %d succeeded, want 1 and 1", in.Name, started, succeeded)
+		}
+	}
+}
+
+// TC-324-27: history refuses once during the first firewall node's
+// registration. The seed returns the error and leaves the cluster marker
+// unset; the retry (the next registration, or the api's start-time call) lands
+// the three baseline rules, each with its history pair, exactly once.
+func TestSeedBaselineRules_TC324_27_HistoryRefusedThenRetried(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	h := refuseStartedOnce(1)
+	svc := seedService(t, s, h)
+
+	if n, err := SeedBaselineRules(ctx, s, svc, "node-fw"); err == nil || n != 0 {
+		t.Fatalf("first seed: n=%d err=%v, want 0 and an error", n, err)
+	}
+	if done, err := s.BaselineSeeded(ctx, baselineSeedKey); err != nil || done {
+		t.Fatalf("marker after a failed seed: done=%v err=%v, want unset", done, err)
+	}
+	if intents, _ := s.ListIntents(ctx); len(intents) != 0 {
+		t.Fatalf("%d intents after a refused seed, want 0", len(intents))
+	}
+
+	if n, err := SeedBaselineRules(ctx, s, svc, "node-fw"); err != nil || n != 3 {
+		t.Fatalf("retry: n=%d err=%v, want 3", n, err)
+	}
+	if done, err := s.BaselineSeeded(ctx, baselineSeedKey); err != nil || !done {
+		t.Fatalf("marker after the retry: done=%v err=%v, want set", done, err)
+	}
+	intents := wantBaselineOnce(t, s)
+	wantHistoryPairs(t, h.all(), intents)
+
+	// A further call (the next start) adds nothing.
+	if n, err := SeedBaselineRules(ctx, s, svc, "node-fw"); err != nil || n != 0 {
+		t.Fatalf("third call: n=%d err=%v, want 0", n, err)
+	}
+	wantBaselineOnce(t, s)
+	if n := len(h.all()); n != 6 {
+		t.Errorf("%d records after the third call, want 6", n)
+	}
+}
+
+// A retry after a partial seed (one rule created, then a refused history
+// write) creates the missing rules only: still exactly three, no duplicates.
+func TestSeedBaselineRules_RetryAfterPartialSeedNoDuplicates(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	h := refuseStartedOnce(2)
+	svc := seedService(t, s, h)
+
+	if n, err := SeedBaselineRules(ctx, s, svc, "node-fw"); err == nil || n != 1 {
+		t.Fatalf("partial seed: n=%d err=%v, want 1 and an error", n, err)
+	}
+	if done, _ := s.BaselineSeeded(ctx, baselineSeedKey); done {
+		t.Fatal("marker set after a partial seed")
+	}
+	if n, err := SeedBaselineRules(ctx, s, svc, "node-fw"); err != nil || n != 2 {
+		t.Fatalf("retry: n=%d err=%v, want 2", n, err)
+	}
+	intents := wantBaselineOnce(t, s)
+	wantHistoryPairs(t, h.all(), intents)
+}
+
+// failWriter fails the test on any intent write.
+type failWriter struct{ t *testing.T }
+
+func (f failWriter) CreateIntent(context.Context, Change, *Intent) error {
+	f.t.Error("CreateIntent called on a seeded cluster")
+	return nil
+}
+
+func (f failWriter) UpdateIntent(context.Context, Change, *Intent) error {
+	f.t.Error("UpdateIntent called on a seeded cluster")
+	return nil
+}
+
+func (f failWriter) DeleteIntent(context.Context, Change, string) (*Intent, error) {
+	f.t.Error("DeleteIntent called on a seeded cluster")
+	return nil, nil
+}
+
+// An already fully seeded cluster gets no writes at all: no intent write (so
+// no history record) and no new marker row.
+func TestSeedBaselineRules_SeededClusterNoWrites(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	if n, err := SeedBaselineRules(ctx, s, newService(t, s), "node-fw"); err != nil || n != 3 {
+		t.Fatalf("seed: n=%d err=%v", n, err)
+	}
+	markers := func() int {
+		var n int
+		if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM firewall_baseline_seeded`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	before := markers()
+	if n, err := SeedBaselineRules(ctx, s, failWriter{t}, "node-fw"); err != nil || n != 0 {
+		t.Fatalf("seeded-cluster call: n=%d err=%v, want 0", n, err)
+	}
+	if after := markers(); after != before {
+		t.Errorf("marker rows %d -> %d, want unchanged", before, after)
+	}
+	wantBaselineOnce(t, s)
+}
+
+// Two (here sixteen) concurrent seeds create the rules exactly once.
+func TestSeedBaselineRules_ConcurrentSeedsExactlyThree(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	h := &captureHistory{}
+	svc := seedService(t, s, h)
+
+	const goroutines = 16
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	total := 0
+	wg.Add(goroutines)
+	for i := 0; i < goroutines; i++ {
+		go func() {
+			defer wg.Done()
+			n, err := SeedBaselineRules(ctx, s, svc, "node-fw")
+			if err != nil {
+				t.Errorf("SeedBaselineRules: %v", err)
+				return
+			}
+			mu.Lock()
+			total += n
+			mu.Unlock()
+		}()
+	}
+	wg.Wait()
+	if total != 3 {
+		t.Fatalf("created %d in total, want 3", total)
+	}
+	intents := wantBaselineOnce(t, s)
+	wantHistoryPairs(t, h.all(), intents)
 }

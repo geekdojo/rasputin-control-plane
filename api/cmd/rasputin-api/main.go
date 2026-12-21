@@ -1721,6 +1721,26 @@ func main() {
 			logger.InfoContext(hookCtx, "mesh enrolment left to the mesh reconcile: mesh not ready", "node_id", n.ID, "role", n.Role)
 		}
 	})
+	// Finish a baseline seed that a failed first registration left open. The
+	// seed marks the cluster done only after every rule and its history are
+	// written, so on a seeded cluster this is one read and no write. It runs
+	// off the start path, bounded; a failure logs and the next start retries.
+	go func() {
+		seedCtx, seedCancel := context.WithTimeout(ctx, 30*time.Second)
+		defer seedCancel()
+		fwNodes, err := invStore.ListByRole(seedCtx, proto.RoleFirewall)
+		if err != nil {
+			log.Printf("rasputin-api: start-time baseline firewall seed: list firewall nodes: %v", err)
+			return
+		}
+		for _, n := range fwNodes {
+			if _, err := firewall.SeedBaselineRules(seedCtx, fwStore, fwSvc, n.ID); err != nil {
+				log.Printf("rasputin-api: start-time baseline firewall seed for %s: %v", n.ID, err)
+				continue
+			}
+			return // the seed is cluster-wide: one success completes it.
+		}
+	}()
 	// This node's own row takes its LAN address from lanWatch, not from the
 	// co-located agent's default-route guess, and moves when the address does
 	// (see SetSelfLANIP). The RASPUTIN_SELF_NODE_ID guard keeps a dev api, which

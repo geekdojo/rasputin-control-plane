@@ -336,6 +336,18 @@ func (s *Store) MarkBaselineSeeded(ctx context.Context, nodeID string) (bool, er
 	return n == 1, nil
 }
 
+// BaselineSeeded reports whether the marker key is set. It writes nothing, so
+// an already seeded cluster costs SeedBaselineRules one read.
+func (s *Store) BaselineSeeded(ctx context.Context, key string) (bool, error) {
+	var exists int
+	err := s.db.QueryRowContext(ctx,
+		`SELECT EXISTS(SELECT 1 FROM firewall_baseline_seeded WHERE node_id = ?)`, key).Scan(&exists)
+	if err != nil {
+		return false, err
+	}
+	return exists == 1, nil
+}
+
 // HasLegacyBaselineMarkers reports whether any baseline-seeded marker exists
 // under a node-id OTHER than excludeKey — i.e. the cluster was seeded under the
 // pre-2026-07 per-node scheme. SeedBaselineRules uses this to ADOPT such a
