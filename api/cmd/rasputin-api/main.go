@@ -1845,11 +1845,16 @@ func main() {
 	if doorsOn {
 		doorM = &doorMetrics{ready: doorReady, name: signinName, withheld: appDoor.check, appOnline: meshSvc.AppDoorOnline, now: time.Now}
 	}
+	// The identity service's health (#1052); break-glass is built later, so
+	// its gauge reads through a holder set below.
+	breakglassH := &breakglassHolder{}
+	identityHealthIn := identityHealthInputs{mode: identityW.mode, monitor: identityState.monitor, scraper: identityW.metrics,
+		markers: markersW, converger: identityConv.converger, breakglass: breakglassH, dataDir: dataDir, run: execrun.CombinedOutput}
 	// The fan-out adds the secret store's health to the node metrics while
 	// obs is on (geekdojo/geekdojo-brain#939).
 	fanout := func(vm *obs.VMSink) metrics.Sink {
-		return doorMetricsFanout(signinNameFanout(obsFanout(vm, readiness, selfNodeID, storeDataDir, logger), vm, signinName, selfNodeID, logger),
-			vm, doorM, selfNodeID, logger)
+		return identityHealthFanout(doorMetricsFanout(signinNameFanout(obsFanout(vm, readiness, selfNodeID, storeDataDir, logger), vm, signinName, selfNodeID, logger),
+			vm, doorM, selfNodeID, logger), vm, identityHealthIn, selfNodeID, logger)
 	}
 	obsSup, setObsSink, obsStatus := mustWireObs(ctx, logger, dataDir, selfNodeID, metricsSvc, idsLogDir, storeW.mode, obsEnabled, fanout)
 	defer func() {
@@ -2262,6 +2267,7 @@ func main() {
 		os.Exit(1)
 	}
 	if breakglassW.svc != nil {
+		breakglassH.set(breakglassW.svc)
 		srv.SetRepair(breakglassW.svc)
 		authSvc.SetAdminSignInHook(breakglassW.svc.AdminSignedIn)
 		breakglassW.socket.Start(ctx)

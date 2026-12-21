@@ -65,10 +65,7 @@ type StoreHealthSink struct {
 	// wg tracks the running sample (Wait).
 	wg sync.WaitGroup
 
-	mu sync.Mutex
-	// sizeUnreadable is set while DataBytes fails for a reason other than a
-	// missing directory, so its WARN is logged once per outage.
-	sizeUnreadable bool
+	size *sizeReading
 }
 
 // NewStoreHealthSink wraps inner.
@@ -87,7 +84,9 @@ func NewStoreHealthSink(inner Sink, d StoreHealthDeps) (*StoreHealthSink, error)
 	case d.Log == nil:
 		return nil, errors.New("obs: store health: the logger is nil")
 	}
-	return &StoreHealthSink{inner: inner, d: d}, nil
+	return &StoreHealthSink{inner: inner, d: d, size: &sizeReading{
+		read: d.DataBytes, log: d.Log, subject: "store", series: "storage", event: "obs.store_size_unreadable",
+	}}, nil
 }
 
 // Write forwards evt to the inner sink and returns its result. When evt is
@@ -133,7 +132,7 @@ func (s *StoreHealthSink) sample(ctx context.Context) {
 			m[MetricSecretStoreSealed] = 1
 		}
 	}
-	if n, ok := s.dataBytes(ctx); ok {
+	if n, ok := s.size.bytes(ctx); ok {
 		m[MetricSecretStoreStorageBytes] = float64(n)
 	}
 	evt := &proto.MetricsEvt{NodeID: s.d.SelfNodeID, Ts: s.d.Now(), Metrics: m}
@@ -145,30 +144,45 @@ func (s *StoreHealthSink) sample(ctx context.Context) {
 	}
 }
 
-// dataBytes reads the store's data size. A missing directory (no store data
-// on this host, as in mock mode) is DEBUG; any other failure is one WARN per
-// outage and one INFO when it reads again.
-func (s *StoreHealthSink) dataBytes(ctx context.Context) (uint64, bool) {
-	n, err := s.d.DataBytes()
+// sizeReading reads a subject's data size with its outage logging. A
+// missing directory (no data on this host, as in mock mode) is DEBUG; any
+// other failure is one WARN per outage, under event, and one INFO when it
+// reads again. The store's and the identity service's samples each hold one.
+type sizeReading struct {
+	read func() (uint64, error)
+	log  *slog.Logger
+	// subject and series name the reading in its messages: "<subject> size
+	// absent; <series> series omitted".
+	subject, series, event string
+
+	mu sync.Mutex
+	// unreadable is set while read fails for a reason other than a missing
+	// directory, so its WARN is logged once per outage.
+	unreadable bool
+}
+
+// bytes reads the size once; false leaves it out of the sample.
+func (r *sizeReading) bytes(ctx context.Context) (uint64, bool) {
+	n, err := r.read()
 	if err != nil && errors.Is(err, fs.ErrNotExist) {
-		s.d.Log.LogAttrs(ctx, slog.LevelDebug, "store size absent; storage series omitted",
+		r.log.LogAttrs(ctx, slog.LevelDebug, r.subject+" size absent; "+r.series+" series omitted",
 			slog.String("component", "obs"), slog.String("err", err.Error()))
 		return 0, false
 	}
-	s.mu.Lock()
-	was := s.sizeUnreadable
-	s.sizeUnreadable = err != nil
-	s.mu.Unlock()
+	r.mu.Lock()
+	was := r.unreadable
+	r.unreadable = err != nil
+	r.mu.Unlock()
 	if err != nil {
 		if !was {
-			s.d.Log.LogAttrs(ctx, slog.LevelWarn, "store size unreadable; storage series omitted",
-				slog.String("component", "obs"), slog.String("event", "obs.store_size_unreadable"),
+			r.log.LogAttrs(ctx, slog.LevelWarn, r.subject+" size unreadable; "+r.series+" series omitted",
+				slog.String("component", "obs"), slog.String("event", r.event),
 				slog.String("dir", dirOf(err)), slog.String("err", err.Error()))
 		}
 		return 0, false
 	}
 	if was {
-		s.d.Log.LogAttrs(ctx, slog.LevelInfo, "store size readable again", slog.String("component", "obs"))
+		r.log.LogAttrs(ctx, slog.LevelInfo, r.subject+" size readable again", slog.String("component", "obs"))
 	}
 	return n, true
 }

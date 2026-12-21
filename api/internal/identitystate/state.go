@@ -51,6 +51,13 @@ const (
 	RealmUnchecked State = "realm-unchecked"
 )
 
+// States is every state, Ready first: the {state} values of the identity
+// health metric's one-hot readiness series (geekdojo/geekdojo-brain#1052).
+var States = []State{
+	Ready, Starting, Upgrading, Paused, DatabaseDown, Held, OutOfMemory, Failed, Unreachable,
+	Blank, AppsPaused, HistoryBehind, FeaturesMismatch, FeaturesUnchecked, RealmUnchecked,
+}
+
 // Blocks reports whether the state refuses console identity work.
 func (s State) Blocks() bool {
 	switch s {

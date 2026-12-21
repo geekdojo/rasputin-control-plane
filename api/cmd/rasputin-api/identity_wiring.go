@@ -20,6 +20,7 @@ import (
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/recoveradmin"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/jobs"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/looptls"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/obs"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/sysunit"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/tlsca"
 	"github.com/geekdojo/rasputin-control-plane/artifactsig"
@@ -122,6 +123,10 @@ type identityWiring struct {
 	// upstream is the identity service's https listener, the doors' relay
 	// target (RASPUTIN_IDENTITY_ADDR, parsed); set only under keycloak.
 	upstream *url.URL
+	// metrics reads the service's /metrics on its management listener, over
+	// the client's TLS config, for the identity health sample
+	// (geekdojo/geekdojo-brain#1052); set only under keycloak.
+	metrics *obs.IdentityScraper
 }
 
 // register registers identity.recover_admin, under keycloak only: no other
@@ -203,6 +208,11 @@ func wireIdentity(ctx context.Context, logger *slog.Logger, release bool, backen
 	if err != nil {
 		return configFault("RASPUTIN_IDENTITY_ADDR", addr, err.Error())
 	}
+	metricsTransport := idclient.NewTransport(tlsCfg)
+	metrics, err := obs.NewIdentityScraper(&http.Client{Transport: metricsTransport, Timeout: identityCallTimeout}, mu)
+	if err != nil {
+		return identityWiring{}, fmt.Errorf("identity service: %w", err)
+	}
 	dirty := newIdentityDirty()
 	session, err := identitySession(client, dirtyAdmin{inner: client, dirty: dirty}, logger)
 	if err != nil {
@@ -224,9 +234,10 @@ func wireIdentity(ctx context.Context, logger *slog.Logger, release bool, backen
 	}
 	return identityWiring{
 		mode: identityModeKeycloak, client: client, session: session, recoverer: rec, dirty: dirty, version: client,
-		upstream: u,
+		upstream: u, metrics: metrics,
 		reload: func(context.Context, tlsca.LeafPaths) error {
 			client.CloseIdleConnections()
+			metricsTransport.CloseIdleConnections()
 			return nil
 		},
 	}, nil

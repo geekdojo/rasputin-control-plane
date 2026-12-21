@@ -48,6 +48,11 @@ name: ci
 #              self-test must run against the real Keycloak and pass
 #              (geekdojo-brain#966, docs/testing-identity.md), and it refuses a
 #              shipped api that links chromedp.
+#              On a pull request that changes none of the identity tests'
+#              inputs, the identity gate step (scripts/identity-gate.sh,
+#              geekdojo-brain#1193) leaves identitytest out of the api test
+#              step and skips the systemd step; a push to main and the nightly
+#              schedule always run both.
 #              And it refuses a tileschema contract change that did not bump
 #              ContractMinor over the latest tileschema/v* tag
 #              (scripts/tileschema-contract.sh check, geekdojo-brain#897).
@@ -70,6 +75,10 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  # Nightly, so the identity tests a pull request's gate skipped still run on
+  # main every day (geekdojo/geekdojo-brain#1193).
+  schedule:
+    - cron: "23 7 * * *"
 
 permissions:
   contents: read
@@ -401,8 +410,40 @@ jobs:
       - name: build the sign-in theme
         run: node ui/identity-theme/build.mjs "$RUNNER_TEMP/identity-theme"
 
+      # The identity gate's own tests (geekdojo/geekdojo-brain#1193): a
+      # throwaway go.work workspace and merge commits, offline. Ungated.
+      - name: test the identity gate script
+        run: ./scripts/test-identity-gate.sh
+
+      # The identity gate (geekdojo/geekdojo-brain#1193): on a pull request
+      # only, decide whether the change touches anything the identity tests
+      # depend on, computed now from go list, go.work and this job's own
+      # install and export lines (scripts/identity-gate.sh). Its decision is
+      # read by "test (api with coverage)" and "test (identity under real
+      # systemd, root)", which act only on the exact token skip. On push and
+      # schedule this step does not run, its output is empty and both run in
+      # full. The checkout is the PR's merge commit at depth 1, so its parents
+      # are fetched first; if that fails, the script decides run. A later step
+      # joins the gate by taking the same if: and adding its packages to the
+      # arguments below.
+      - name: identity gate
+        id: identity-gate
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          if ! git fetch --no-tags --depth=2 origin "$GITHUB_SHA"; then
+            echo "::warning title=identity gate::could not fetch the merge commit's parents; the gate will decide run"
+          fi
+          ./scripts/identity-gate.sh --pr-head "$PR_HEAD" -- ./api/internal/identitytest ./api/cmd/rasputin-api
+
       - name: test (api with coverage)
         env:
+          # The identity gate's decision; only the exact value skip leaves
+          # api/internal/identitytest out (geekdojo/geekdojo-brain#1193).
+          IDENTITY_GATE: ${{ steps.identity-gate.outputs.decision }}
           # Turns the appsecret Compose test's skips into failures: a runner
           # without docker or the Compose plugin fails this required job
           # instead of passing having tested nothing (geekdojo-brain#695,
@@ -438,7 +479,14 @@ jobs:
         # case prints nothing and cannot be told from one that never ran
         # (geekdojo/geekdojo-brain#994, F-994-16).
         run: |
-          go test -v -race -timeout 45m -coverprofile=api.coverage.out -covermode=atomic ./api/...
+          pkgs=(./api/...)
+          if [ "${IDENTITY_GATE:-}" = skip ]; then
+            excluded=github.com/geekdojo/rasputin-control-plane/api/internal/identitytest
+            list="$(go list ./api/...)"
+            mapfile -t pkgs < <(printf '%s\n' "$list" | grep -vxF "$excluded")
+            echo "identity gate decided skip: $excluded is excluded from this step"
+          fi
+          go test -v -race -timeout 45m -coverprofile=api.coverage.out -covermode=atomic "${pkgs[@]}"
 
       # The console's own pages under their page policy, in the pinned Chrome
       # the steps above installed (geekdojo/geekdojo-brain#999, CI UI-1's
@@ -479,6 +527,7 @@ jobs:
       # converge, and the break-glass test (#321) starts a second stack and
       # restarts its identity service and its api, so the bound is 30m.
       - name: test (identity under real systemd, root)
+        if: steps.identity-gate.outputs.decision != 'skip'
         run: |
           go test -c -race -o "$RUNNER_TEMP/identitytest.test" ./api/internal/identitytest
           go build -o "$RUNNER_TEMP/rasputin-api" ./api/cmd/rasputin-api

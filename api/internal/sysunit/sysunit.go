@@ -161,6 +161,62 @@ func ShowExits(ctx context.Context, run func(ctx context.Context, name string, a
 	return exits, nil
 }
 
+// Memory is one unit's memory use and limit in bytes, as ShowMemory reads
+// them (geekdojo/geekdojo-brain#1052). HasCurrent is false while systemd
+// has no reading ("[not set]": the unit is not running, or memory accounting
+// is off); HasMax is false for no limit ("infinity" or "[not set]").
+type Memory struct {
+	Current, Max       uint64
+	HasCurrent, HasMax bool
+}
+
+// memoryProps are the properties ShowMemory asks for, in one call.
+var memoryProps = []string{"MemoryCurrent", "MemoryMax"}
+
+// ShowMemory reads units' memory with one
+// `systemctl show --property=MemoryCurrent,MemoryMax <units...>`, in the order
+// the units are named. A value that is neither a count, "[not set]" nor
+// "infinity", a missing property or the wrong number of units is an error.
+func ShowMemory(ctx context.Context, run func(ctx context.Context, name string, args ...string) ([]byte, error),
+	units ...string) ([]Memory, error) {
+	if len(units) == 0 {
+		return nil, errors.New("sysunit: no unit named")
+	}
+	out, err := run(ctx, "systemctl", append([]string{"show", "--property=" + strings.Join(memoryProps, ",")}, units...)...)
+	if err != nil {
+		return nil, fmt.Errorf("reading the memory of %s: %w", strings.Join(units, " and "), err)
+	}
+	blocks, err := showBlocks(out, len(units), memoryProps)
+	if err != nil {
+		return nil, err
+	}
+	mem := make([]Memory, len(units))
+	for i, b := range blocks {
+		var m Memory
+		if m.Current, m.HasCurrent, err = memoryValue(b["MemoryCurrent"]); err != nil {
+			return nil, fmt.Errorf("systemctl show printed MemoryCurrent for unit %d: %w", i+1, err)
+		}
+		if m.Max, m.HasMax, err = memoryValue(b["MemoryMax"]); err != nil {
+			return nil, fmt.Errorf("systemctl show printed MemoryMax for unit %d: %w", i+1, err)
+		}
+		mem[i] = m
+	}
+	return mem, nil
+}
+
+// memoryValue reads one memory property: a byte count, or absent.
+func memoryValue(v string) (uint64, bool, error) {
+	switch v {
+	case "[not set]", "infinity":
+		return 0, false, nil
+	}
+	n, err := strconv.ParseUint(v, 10, 64)
+	if err != nil {
+		return 0, false, fmt.Errorf("%q is not a byte count", v)
+	}
+	return n, true, nil
+}
+
 // IsActive reports whether unit is active or still starting, with one
 // `systemctl is-active <unit>`. systemctl exits non-zero for every other
 // state, so its printed state is read first; a failure that printed no known
