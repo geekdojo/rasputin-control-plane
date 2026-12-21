@@ -29,7 +29,7 @@ const defaultAuditLimit = 50
 // the read routes do not take.
 const (
 	codeAuditQueryInvalid = "audit_query_invalid"
-	msgAuditQueryInvalid  = "The history can be asked for only with a limit from 1 to 200, a positive before, and a targetKind together with its targetId."
+	msgAuditQueryInvalid  = "The history can be asked for only with a limit from 1 to 200, a positive before, a targetKind together with its targetId, and view=sessions."
 )
 
 // auditEntry is one record as the read routes answer it: the record, and the
@@ -48,12 +48,12 @@ type auditPage struct {
 	Next    int64        `json:"next,omitempty"`
 }
 
-// GET /api/audit-records?limit=&before=&targetKind=&targetId=
+// GET /api/audit-records?limit=&before=&targetKind=&targetId=&view=sessions
 func (s *Server) handleAuditRecords(w http.ResponseWriter, r *http.Request) {
 	s.serveAudit(w, r, false)
 }
 
-// GET /api/me/audit-records?limit=&before=&targetKind=&targetId=
+// GET /api/me/audit-records?limit=&before=&targetKind=&targetId=&view=sessions
 func (s *Server) handleMyAuditRecords(w http.ResponseWriter, r *http.Request) {
 	s.serveAudit(w, r, true)
 }
@@ -92,8 +92,9 @@ func (s *Server) serveAudit(w http.ResponseWriter, r *http.Request, own bool) {
 }
 
 // parseAuditQuery is the query's limit (default 50, 1 to 200), before (a
-// positive seq), and target (targetKind with targetId, each non-empty and
-// within the record's bounds), or false for anything else.
+// positive seq), target (targetKind with targetId, each non-empty and within
+// the record's bounds) and view (sessions only: the session-event classes,
+// geekdojo/geekdojo-brain#323), or false for anything else.
 func parseAuditQuery(r *http.Request) (audit.Query, bool) {
 	q := audit.Query{Limit: defaultAuditLimit}
 	for k, vs := range r.URL.Query() {
@@ -102,6 +103,11 @@ func parseAuditQuery(r *http.Request) (audit.Query, bool) {
 		}
 		v := vs[0]
 		switch k {
+		case "view":
+			if v != "sessions" {
+				return q, false
+			}
+			q.Sessions = true
 		case "limit", "before":
 			n, err := strconv.ParseInt(v, 10, 64)
 			if err != nil || n <= 0 {

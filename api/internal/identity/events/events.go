@@ -92,6 +92,13 @@ type PassSink interface {
 	PassEnded(ctx context.Context, pass uint64)
 }
 
+// RecordSink records each fresh event in the audit record, before any other
+// sink hears it (history.Sink). An error stops the stream's pass.
+type RecordSink interface {
+	RecordUser(ctx context.Context, e UserEvent) error
+	RecordAdmin(ctx context.Context, e AdminEvent) error
+}
+
 // Admin is the one Admin API call the drain makes: *idclient.Session's.
 type Admin interface {
 	Admin(ctx context.Context, method, path string, in, out any) (idclient.Response, error)

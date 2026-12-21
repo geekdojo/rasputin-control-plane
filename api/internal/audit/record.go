@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/netip"
 	"strconv"
+	"time"
 
 	"github.com/geekdojo/rasputin-control-plane/proto"
 )
@@ -35,7 +36,9 @@ const (
 
 // Classes is every class the Recorder accepts, in the order ClassCounts
 // reports them.
-var Classes = []Class{ClassJob, ClassRoleEffective, ClassRoute, ClassBreakGlass, ClassTrimmed, ClassRestored, ClassFirewallIntent}
+var Classes = []Class{ClassJob, ClassRoleEffective, ClassRoute, ClassBreakGlass, ClassTrimmed, ClassRestored, ClassFirewallIntent,
+	ClassSignIn, ClassSignInFailed, ClassSignOut, ClassAccountCreated, ClassMethodAdded, ClassMethodRemoved,
+	ClassPasswordChanged, ClassMethodFailed, ClassAccountLocked, ClassSessionEnded, ClassIdentityChange}
 
 // Outcome is one of AR §3's six outcomes.
 type Outcome string
@@ -99,6 +102,13 @@ type Record struct {
 	// belongs to. When set, the outcome is written only if that record
 	// exists, and it takes that record's budget.
 	Follows string
+	// At is when the record's event happened, such as a drained event's own
+	// time; the zero time is now, on the Recorder's clock.
+	At time.Time
+	// Join is the ref whose started record this one takes its actor and
+	// budget from, when that record exists (a drained admin event joining the
+	// Job or route that made it). With none, the record keeps its own.
+	Join string
 	// Detail is the class's typed detail, encoded as JSON, at most 1 KiB.
 	Detail Detail
 }

@@ -133,9 +133,10 @@ const (
 	KindRecoveryCodes    = "recovery_codes"
 )
 
-// kindOf maps an identity-service credential type to its kind; a type not
-// here is not listed.
-var kindOf = map[string]string{
+// KindOf maps an identity-service credential type to its vendor-neutral
+// kind; a type not here is not listed. The audit record's session events
+// record the same kind (geekdojo/geekdojo-brain#323).
+var KindOf = map[string]string{
 	"password":                KindPassword,
 	markers.TypePasswordless:  KindPasskey,
 	markers.TypeWebAuthn:      KindSecurityKey,
@@ -204,7 +205,7 @@ func (r *Reader) Credentials(ctx context.Context, p auth.Principal) ([]Credentia
 	raw := make([]string, 0, len(creds))
 	webauthn := false
 	for _, c := range creds {
-		kind, ok := kindOf[c.Type]
+		kind, ok := KindOf[c.Type]
 		if !ok {
 			continue
 		}

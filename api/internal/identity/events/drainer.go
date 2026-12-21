@@ -48,7 +48,12 @@ type Deps struct {
 	UserSinks  []UserSink
 	AdminSinks []AdminSink
 	PassSinks  []PassSink
-	Log        *slog.Logger
+	// Record, when set, records every fresh event in the audit record before
+	// any other sink hears it (geekdojo/geekdojo-brain#323). A record that
+	// fails stops the stream: nothing is delivered, the mark stays, and the
+	// pass is behind; the next pass records each event once, then delivers.
+	Record RecordSink
+	Log    *slog.Logger
 }
 
 // Drainer is the drain. Run is its one goroutine.
@@ -59,6 +64,10 @@ type Drainer struct {
 
 	mu     sync.Mutex
 	behind bool
+	// ended is the number of passes ended; endedCh is closed, and replaced,
+	// each time one ends (WaitPass).
+	ended   uint64
+	endedCh chan struct{}
 	// warned are the once-per-outage WARN flags, by operation.
 	warned map[string]bool
 }
@@ -77,7 +86,7 @@ func New(d Deps) (*Drainer, error) {
 	case d.Log == nil:
 		return nil, errors.New("events: Deps.Log is nil")
 	}
-	return &Drainer{d: d, log: d.Log.With("component", "identity"), warned: map[string]bool{}}, nil
+	return &Drainer{d: d, log: d.Log.With("component", "identity"), warned: map[string]bool{}, endedCh: make(chan struct{})}, nil
 }
 
 // MarkDirty marks the drain's signal.
@@ -89,6 +98,26 @@ func (dr *Drainer) Begin() (end func()) { return dr.d.Signal.Begin() }
 
 // Pass is the number of passes started so far.
 func (dr *Drainer) Pass() uint64 { return dr.passes.Load() }
+
+// WaitPass waits until pass n has ended, failed or not, or ctx ends, whose
+// error it returns. Passes run one at a time, so the pass after
+// Pass() when the signal was marked is the one that reads what was stored
+// before the mark.
+func (dr *Drainer) WaitPass(ctx context.Context, n uint64) error {
+	for {
+		dr.mu.Lock()
+		ended, ch := dr.ended, dr.endedCh
+		dr.mu.Unlock()
+		if ended >= n {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ch:
+		}
+	}
+}
 
 // Behind is the history-behind fact: the last pass could not read or store
 // the events or a mark. It is false before the first pass.
@@ -117,6 +146,12 @@ func (dr *Drainer) pass(ctx context.Context) {
 		s.PassStarted(ctx, n)
 	}
 	userErr := drain(ctx, dr, "events.user", "/admin/realms/"+url.PathEscape(dr.d.Realm)+"/events", UserMarkKey,
+		func(e userRep) error {
+			if dr.d.Record == nil {
+				return nil
+			}
+			return dr.d.Record.RecordUser(ctx, e.event())
+		},
 		func(e userRep) {
 			ev := e.event()
 			for _, s := range dr.d.UserSinks {
@@ -124,6 +159,12 @@ func (dr *Drainer) pass(ctx context.Context) {
 			}
 		})
 	adminErr := drain(ctx, dr, "events.admin", "/admin/realms/"+url.PathEscape(dr.d.Realm)+"/admin-events", AdminMarkKey,
+		func(e adminRep) error {
+			if dr.d.Record == nil {
+				return nil
+			}
+			return dr.d.Record.RecordAdmin(ctx, e.event())
+		},
 		func(e adminRep) {
 			ev := e.event()
 			for _, s := range dr.d.AdminSinks {
@@ -132,6 +173,9 @@ func (dr *Drainer) pass(ctx context.Context) {
 		})
 	dr.mu.Lock()
 	dr.behind = userErr != nil || adminErr != nil
+	dr.ended = n
+	close(dr.endedCh)
+	dr.endedCh = make(chan struct{})
 	dr.mu.Unlock()
 	for _, s := range dr.d.PassSinks {
 		s.PassEnded(ctx, n)
@@ -262,9 +306,10 @@ func (dr *Drainer) readMark(ctx context.Context, op, key string) (mark, bool, er
 
 // ---- one stream ------------------------------------------------------------
 
-// drain reads one stream from its mark's floor, oldest first, then delivers
-// the events it has not delivered before, then stores the new mark. It
-// delivers nothing when a read fails.
+// drain reads one stream from its mark's floor, oldest first, then records
+// the events it has not delivered before, oldest first, then delivers them,
+// then stores the new mark. It delivers nothing when a read or a record
+// fails.
 //
 // The service orders events by time alone, with no tie-breaker
 // (JpaEventQuery and JpaAdminEventQuery at 26.8.2), so two offset pages can
@@ -274,7 +319,7 @@ func (dr *Drainer) readMark(ctx context.Context, op, key string) (mark, bool, er
 // time is in the page, and the next read starts at that last time. A page
 // that is all one millisecond is read again, twice as large, until it holds
 // that millisecond whole.
-func drain[T stored](ctx context.Context, dr *Drainer, op, path, markKey string, deliver func(T)) error {
+func drain[T stored](ctx context.Context, dr *Drainer, op, path, markKey string, record func(T) error, deliver func(T)) error {
 	m, have, err := dr.readMark(ctx, op, markKey)
 	if err != nil {
 		dr.outage(ctx, op, "sign-in history not drained", err)
@@ -306,6 +351,13 @@ func drain[T stored](ctx context.Context, dr *Drainer, op, path, markKey string,
 	}
 	// Oldest first; ties in the order the service returned them.
 	slices.SortStableFunc(fresh, func(a, b T) int { return cmp.Compare(a.ms(), b.ms()) })
+	for _, e := range fresh {
+		if err := record(e); err != nil {
+			err = fmt.Errorf("events: record %s: %w", op, err)
+			dr.outage(ctx, op, "sign-in history not drained", err)
+			return err
+		}
+	}
 	for _, e := range fresh {
 		deliver(e)
 	}

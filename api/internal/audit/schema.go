@@ -28,4 +28,5 @@ CREATE INDEX IF NOT EXISTS idx_audit_records_budget  ON audit_records(budget, se
 CREATE INDEX IF NOT EXISTS idx_audit_records_actor   ON audit_records(actor, seq);
 CREATE INDEX IF NOT EXISTS idx_audit_records_subject ON audit_records(subject, seq);
 CREATE INDEX IF NOT EXISTS idx_audit_records_target  ON audit_records(target_kind, target_id, seq);
+CREATE INDEX IF NOT EXISTS idx_audit_records_ref     ON audit_records(ref, seq);
 `

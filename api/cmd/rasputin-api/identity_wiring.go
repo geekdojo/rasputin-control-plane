@@ -17,6 +17,7 @@ import (
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/adminguard"
 	idclient "github.com/geekdojo/rasputin-control-plane/api/internal/identity/client"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/events"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/history"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/recoveradmin"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/jobs"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/looptls"
@@ -115,6 +116,10 @@ type identityWiring struct {
 	// sign-in history drain's signal, which the session's writes mark
 	// (events_wiring.go).
 	dirty *events.Signal
+	// writes is the ring of the api's Admin API writes the session notes,
+	// which the audit record's identity-change joins to their Job or route
+	// (geekdojo/geekdojo-brain#323); set only under keycloak.
+	writes *history.Writes
 	// version reads the resource version the doors serve theme files
 	// under; set only under keycloak.
 	version   door.VersionSource
@@ -214,7 +219,8 @@ func wireIdentity(ctx context.Context, logger *slog.Logger, release bool, backen
 		return identityWiring{}, fmt.Errorf("identity service: %w", err)
 	}
 	dirty := newIdentityDirty()
-	session, err := identitySession(client, dirtyAdmin{inner: client, dirty: dirty}, logger)
+	writes := history.NewWrites(time.Now, history.DefaultSize)
+	session, err := identitySession(client, dirtyAdmin{inner: client, dirty: dirty, writes: writes}, logger)
 	if err != nil {
 		return identityWiring{}, err
 	}
@@ -233,7 +239,7 @@ func wireIdentity(ctx context.Context, logger *slog.Logger, release bool, backen
 		return identityWiring{}, fmt.Errorf("identity service: %w", err)
 	}
 	return identityWiring{
-		mode: identityModeKeycloak, client: client, session: session, recoverer: rec, dirty: dirty, version: client,
+		mode: identityModeKeycloak, client: client, session: session, recoverer: rec, dirty: dirty, writes: writes, version: client,
 		upstream: u, metrics: metrics,
 		reload: func(context.Context, tlsca.LeafPaths) error {
 			client.CloseIdleConnections()

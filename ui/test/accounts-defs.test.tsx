@@ -415,7 +415,7 @@ describe('routes', () => {
   test('TC-1021-18: every sub-tab has a page, PEOPLE still renders at /settings/accounts, and the strip is the secondary one', async () => {
     assert.deepEqual(
       ACCOUNTS_TABS.map((t) => t.label),
-      ['PEOPLE', 'ROLES', 'GROUPS', 'CLAIMS', 'SIGN-IN POLICY'],
+      ['PEOPLE', 'ROLES', 'GROUPS', 'CLAIMS', 'SIGN-IN POLICY', 'ACTIVITY'],
     );
     for (const t of ACCOUNTS_TABS) {
       const page = path.join(UI_ROOT, 'app', '(authed)', ...t.href.split('/').filter(Boolean), 'page.tsx');

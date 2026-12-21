@@ -3,6 +3,7 @@ package audit
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -49,12 +50,14 @@ type Trimmed struct {
 
 // Filter narrows Query: every row with All, else the rows whose actor or
 // subject is Account; with TargetKind set, further to the rows whose target is
-// TargetKind and TargetID.
+// TargetKind and TargetID; with Classes set, further to the rows of those
+// classes.
 type Filter struct {
 	Account    string
 	All        bool
 	TargetKind string
 	TargetID   string
+	Classes    []string
 }
 
 // Store is the model layer over audit_records (AR §4.1). Each write is one
@@ -208,6 +211,14 @@ func (s *Store) Query(ctx context.Context, f Filter, before int64, limit int) ([
 	if f.TargetKind != "" {
 		q += ` AND target_kind = ? AND target_id = ?`
 		args = append(args, f.TargetKind, f.TargetID)
+	}
+	if len(f.Classes) > 0 {
+		classes, err := json.Marshal(f.Classes)
+		if err != nil {
+			return nil, fmt.Errorf("audit: query: %w", err)
+		}
+		q += ` AND class IN (SELECT value FROM json_each(?))`
+		args = append(args, string(classes))
 	}
 	q += ` ORDER BY seq DESC LIMIT ?`
 	args = append(args, limit)

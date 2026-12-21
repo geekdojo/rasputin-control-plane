@@ -781,6 +781,7 @@ func (r *Runner) runStep(ctx context.Context, j *Job, seq int, step WorkflowStep
 			}
 		}
 		stepCtx, cancel := context.WithTimeout(ctx, step.Timeout)
+		stepCtx = ContextWithJobID(stepCtx, j.ID)
 		sc := &StepCtx{
 			Ctx:          stepCtx,
 			JobID:        j.ID,
