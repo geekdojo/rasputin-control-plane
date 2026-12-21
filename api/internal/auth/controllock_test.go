@@ -154,3 +154,82 @@ type applyingErr struct{}
 
 func (applyingErr) Error() string         { return "applying" }
 func (applyingErr) ControlApplying() bool { return true }
+
+// reasonErr is a gate error naming its own cause (lockReason); applying
+// also makes it an applyingLock.
+type reasonErr struct {
+	code, sentence, msg string
+	applying            bool
+}
+
+func (e reasonErr) Error() string                               { return "reason" }
+func (e reasonErr) ControlLockReason() (string, string, string) { return e.code, e.sentence, e.msg }
+func (e reasonErr) ControlApplying() bool                       { return e.applying }
+
+// TC-1195-25 and TC-1195-26 (geekdojo/geekdojo-brain#1195, F-1195-04):
+// today's two 423 bodies are byte-for-byte unchanged, against literals
+// written here and never read from the package's constants; a gate error
+// naming its own reason answers exactly {"code":c,"error":s}, code first,
+// with one INFO record carrying its message, also when wrapped and when it
+// is also an applying lock. View and self routes pass, and no session is
+// still 401.
+func TestControlLock_ReasonAndGoldenBodies(t *testing.T) {
+	const (
+		differBody   = `{"code":"signin_rules_differ","error":"Administrator tools are locked because Rasputin's sign-in rules differ from its settings. They unlock when Rasputin restores them; see Alerts."}`
+		differMsg    = "A control request was refused: the sign-in rules differ from Rasputin's."
+		applyingBody = `{"code":"signin_rules_applying","error":"Administrator tools are locked while Rasputin applies its sign-in rules. They unlock when it finishes."}`
+		applyingMsg  = "A control request was refused: Rasputin is applying its sign-in rules."
+	)
+	reason := reasonErr{code: "c", sentence: "s", msg: "m"}
+	f := newAuthFixture(t)
+	sess := consoleCookie(t, f, Principal{Sub: "alice-sub", Name: "alice", Roles: []string{"admin"}})
+	mux := lockMux(f.svc)
+	send := func(method, path string, cookie bool) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, path, nil)
+		if cookie {
+			r.AddCookie(sess)
+		}
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		return w
+	}
+	for _, c := range []struct {
+		name      string
+		err       error
+		body, msg string
+	}{
+		{"TC-1195-25 plain", errors.New("differs"), differBody, differMsg},
+		{"TC-1195-25 wrapped", fmt.Errorf("check: %w", errors.New("differs")), differBody, differMsg},
+		{"TC-1195-25 applying", fmt.Errorf("start: %w", applyingErr{}), applyingBody, applyingMsg},
+		{"TC-1195-26 reason", reason, `{"code":"c","error":"s"}`, "m"},
+		{"TC-1195-26 wrapped reason", fmt.Errorf("gate: %w", reason), `{"code":"c","error":"s"}`, "m"},
+		{"TC-1195-26 reason and applying", reasonErr{code: "c", sentence: "s", msg: "m", applying: true}, `{"code":"c","error":"s"}`, "m"},
+	} {
+		log, rec := logkittest.New()
+		gateErr := c.err
+		f.svc.SetControlGate(func(context.Context) error { return gateErr }, log)
+		w := send(http.MethodPost, "/api/nodes/n1/reboot", true)
+		if w.Code != http.StatusLocked || w.Body.String() != c.body {
+			t.Errorf("%s: %d %s, want 423 %s", c.name, w.Code, w.Body.String(), c.body)
+		}
+		recs := rec.Matching(slog.LevelInfo, c.msg)
+		if len(recs) != 1 || !strings.Contains(rec.Text(), "event=auth.control_locked") ||
+			!strings.Contains(rec.Text(), "method=POST") || !strings.Contains(rec.Text(), "route=POST /api/nodes/{id}/reboot") {
+			t.Errorf("%s: records:\n%s", c.name, rec.Text())
+		}
+		for _, p := range []string{"/api/nodes"} {
+			if w := send(http.MethodGet, p, true); w.Code != http.StatusOK {
+				t.Errorf("%s: GET %s = %d", c.name, p, w.Code)
+			}
+		}
+		if w := send(http.MethodPost, "/api/auth/logout", true); w.Code != http.StatusOK {
+			t.Errorf("%s: logout = %d", c.name, w.Code)
+		}
+		if w := send(http.MethodPost, "/api/nodes/n1/reboot", false); w.Code != http.StatusUnauthorized {
+			t.Errorf("%s: no session = %d, want 401", c.name, w.Code)
+		}
+	}
+	if differBody != controlLockedBody || applyingBody != controlApplyingBody {
+		t.Error("TC-1195-25: a body constant drifted from its golden literal")
+	}
+}

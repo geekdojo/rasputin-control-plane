@@ -7,6 +7,8 @@ import (
 	"errors"
 	"slices"
 	"strings"
+
+	"github.com/geekdojo/rasputin-control-plane/api/internal/authz"
 )
 
 // The people list (geekdojo/geekdojo-brain#1020, Identity 6.2): every
@@ -49,16 +51,26 @@ func CodesLow(requireMFA bool, c *Codes) bool {
 
 // PersonRow is one account as GET /api/accounts returns it.
 type PersonRow struct {
-	ID             string   `json:"id"`
-	Username       string   `json:"username"`
-	DisplayName    string   `json:"displayName"`
-	Email          string   `json:"email"`
-	EmailConfirmed bool     `json:"emailConfirmed"`
-	Enabled        bool     `json:"enabled"`
-	Role           string   `json:"role"`
-	AppAccess      string   `json:"appAccess"`
-	GroupIDs       []string `json:"groupIds"`
-	Waiting        bool     `json:"waiting"`
+	ID             string `json:"id"`
+	Username       string `json:"username"`
+	DisplayName    string `json:"displayName"`
+	Email          string `json:"email"`
+	EmailConfirmed bool   `json:"emailConfirmed"`
+	Enabled        bool   `json:"enabled"`
+	// Role is the person's own role, as OwnRole, kept for the page until
+	// geekdojo/geekdojo-brain#1197 reads the fields below.
+	Role string `json:"role"`
+	// OwnRole is the person's own role, one choice, "" for none;
+	// EffectiveRoles every role they hold, own and through groups
+	// (authz.HeldRoles), [] for none; RoleFrom, for each role any of their
+	// groups carries, those groups' names, sorted, absent when none
+	// (geekdojo/geekdojo-brain#1195).
+	OwnRole        string              `json:"ownRole"`
+	EffectiveRoles []string            `json:"effectiveRoles"`
+	RoleFrom       map[string][]string `json:"roleFrom,omitempty"`
+	AppAccess      string              `json:"appAccess"`
+	GroupIDs       []string            `json:"groupIds"`
+	Waiting        bool                `json:"waiting"`
 	// Designated is the role or level the account holds once its setup
 	// finishes, nil for none.
 	Designated *DesignatedRole `json:"designated"`
@@ -89,6 +101,7 @@ type Codes struct {
 type DirectoryUsers interface {
 	Directory(ctx context.Context) ([]Listed, error)
 	RolesByAccount(ctx context.Context) (map[string]string, error)
+	RoleGroups(ctx context.Context) ([]Group, error)
 	GroupIDs(ctx context.Context, sub string) ([]string, error)
 	CredentialList(ctx context.Context, sub string) ([]Credential, error)
 	Locked(ctx context.Context, sub string) (bool, error)
@@ -112,9 +125,15 @@ func NewDirectory(d DirectoryDeps) (*Directory, error) {
 	return &Directory{d: d}, nil
 }
 
+// Groups is every group with the console roles it carries: the Accounts
+// page's groups read (GET /api/accounts/groups, geekdojo/geekdojo-brain#1195).
+func (d *Directory) Groups(ctx context.Context) ([]Group, error) {
+	return d.d.Users.RoleGroups(ctx)
+}
+
 // ReadError is a failed read of the people list. Cause is a fixed word for
-// the log (list, roles, designations, groups, locked, credentials or
-// events), never an account.
+// the log (list, roles, group_roles, designations, groups, locked,
+// credentials or events), never an account.
 type ReadError struct {
 	Cause string
 	Err   error
@@ -139,6 +158,14 @@ func (d *Directory) List(ctx context.Context) ([]PersonRow, error) {
 	if err != nil {
 		return nil, readErr("roles", err)
 	}
+	rgs, err := d.d.Users.RoleGroups(ctx)
+	if err != nil {
+		return nil, readErr("group_roles", err)
+	}
+	byID := make(map[string]Group, len(rgs))
+	for _, g := range rgs {
+		byID[g.ID] = g
+	}
 	ds, err := d.d.Designations.List(ctx)
 	if err != nil {
 		return nil, readErr("designations", err)
@@ -149,7 +176,7 @@ func (d *Directory) List(ctx context.Context) ([]PersonRow, error) {
 	}
 	out := make([]PersonRow, 0, len(all))
 	for _, a := range all {
-		row, err := d.row(ctx, a, roles[a.ID], des)
+		row, err := d.row(ctx, a, roles[a.ID], byID, des)
 		if err != nil {
 			return nil, err
 		}
@@ -160,11 +187,12 @@ func (d *Directory) List(ctx context.Context) ([]PersonRow, error) {
 }
 
 // row is one account's row: its own reads, then the facts.
-func (d *Directory) row(ctx context.Context, a Listed, role string, des map[string]Designation) (PersonRow, error) {
+func (d *Directory) row(ctx context.Context, a Listed, role string, byID map[string]Group, des map[string]Designation) (PersonRow, error) {
 	groups, err := d.d.Users.GroupIDs(ctx, a.ID)
 	if err != nil {
 		return PersonRow{}, readErr("groups", err)
 	}
+	held, from := heldThrough(role, groups, byID)
 	locked, err := d.d.Users.Locked(ctx, a.ID)
 	if err != nil {
 		return PersonRow{}, readErr("locked", err)
@@ -180,8 +208,9 @@ func (d *Directory) row(ctx context.Context, a Listed, role string, des map[stri
 	x, designated := des[a.ID]
 	row := PersonRow{ID: a.ID, Username: a.Username, DisplayName: a.DisplayName, Email: a.Email,
 		EmailConfirmed: a.ConfirmedEmail != "" && strings.EqualFold(a.ConfirmedEmail, a.Email), Enabled: a.Enabled,
-		Role: role, AppAccess: string(a.AppRole), GroupIDs: groups, Locked: locked, LastSignIn: last,
-		Waiting: isWaiting(a.Enabled, role != "", a.AppRole, x.Reason, designated)}
+		Role: role, OwnRole: role, EffectiveRoles: held, RoleFrom: from,
+		AppAccess: string(a.AppRole), GroupIDs: groups, Locked: locked, LastSignIn: last,
+		Waiting: isWaiting(a.Enabled, len(held) > 0, a.AppRole, x.Reason, designated)}
 	if row.GroupIDs == nil {
 		row.GroupIDs = []string{}
 	}
@@ -191,6 +220,36 @@ func (d *Directory) row(ctx context.Context, a Listed, role string, des map[stri
 	row.SignIn, row.Codes = signInOf(creds)
 	row.CodesLow = CodesLow(a.RequireMFA, row.Codes)
 	return row, nil
+}
+
+// heldThrough is the roles a person holds with own role own and the
+// groups ids (authz.HeldRoles), and for each role a group gives them, the
+// names of those groups, sorted; nil when no group gives one. A group the
+// roles read no longer listed gives none.
+func heldThrough(own string, ids []string, byID map[string]Group) ([]string, map[string][]string) {
+	var ownRoles []string
+	if own != "" {
+		ownRoles = []string{own}
+	}
+	var facts []authz.GroupFacts
+	var from map[string][]string
+	for _, id := range ids {
+		g, ok := byID[id]
+		if !ok {
+			continue
+		}
+		facts = append(facts, authz.GroupFacts{ID: id, Roles: g.Roles})
+		for _, r := range authz.HeldRoles(nil, []authz.GroupFacts{{Roles: g.Roles}}) {
+			if from == nil {
+				from = map[string][]string{}
+			}
+			from[r] = append(from[r], g.Name)
+		}
+	}
+	for _, names := range from {
+		slices.Sort(names)
+	}
+	return authz.HeldRoles(ownRoles, facts), from
 }
 
 // signInOf is the normalised kinds creds hold, in signInOrder, and the

@@ -89,7 +89,7 @@ func resetOn(t *testing.T, rv *revokeRig) *resetRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	redes, err := accounts.NewRedesignator(accounts.RedesignatorDeps{Facts: r.ra, Designations: r.designations, Users: users, Lock: r.lock})
+	redes, err := accounts.NewRedesignator(accounts.RedesignatorDeps{Facts: r.ra, Sources: r.ra, Designations: r.designations, Users: users, Lock: r.lock})
 	if err != nil {
 		t.Fatal(err)
 	}

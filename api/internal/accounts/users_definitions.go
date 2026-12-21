@@ -30,10 +30,14 @@ const groupPage = 1000
 // claimScopePrefix begins a claim's client scope's name: claim-<name>.
 const claimScopePrefix = "claim-"
 
-// Group is one realm group: its id and its name.
+// Group is one realm group: its id, its name and, as RoleGroups reads it,
+// every console role it carries, sorted (geekdojo/geekdojo-brain#1195). A
+// group with no roles, and every group Groups lists, serialises as id and
+// name alone (F-1195-11).
 type Group struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	ID    string   `json:"id"`
+	Name  string   `json:"name"`
+	Roles []string `json:"roles,omitempty"`
 }
 
 // Groups is the realm's top-level groups.
@@ -46,6 +50,60 @@ func (u *Users) Groups(ctx context.Context) ([]Group, error) {
 		return nil, fmt.Errorf("accounts: the groups fill a page of %d, so the list would be short", groupPage)
 	}
 	return gs, nil
+}
+
+// RoleGroups is every top-level group with Roles set to every console role
+// it carries, sorted, or none: the group list read once and each group's
+// roles once (register row T298). A group gone between the two reads is
+// skipped; any other read that fails is an error.
+func (u *Users) RoleGroups(ctx context.Context) ([]Group, error) {
+	groups, err := u.Groups(ctx)
+	if err != nil {
+		return nil, err
+	}
+	cid, err := u.consoleClientID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Group, 0, len(groups))
+	for _, g := range groups {
+		roles, err := u.groupRolesOn(ctx, cid, g.ID)
+		switch {
+		case errors.Is(err, authz.ErrNoGroup):
+			continue
+		case err != nil:
+			return nil, err
+		}
+		g.Roles = authz.RoleSet(roles)
+		out = append(out, g)
+	}
+	return out, nil
+}
+
+// SetGroupRoles makes roles the group's whole set of console roles, none to
+// clear them (geekdojo/geekdojo-brain#1195, register row T323): the roles
+// held and not wanted are removed, the wanted ones not held given, and the
+// set read back (setConsoleRoles). A role that is not one of RoleNames is
+// refused before any call; a group that doesn't exist is authz.ErrNoGroup;
+// a read-back holding another set is ErrNotKept.
+func (u *Users) SetGroupRoles(ctx context.Context, id string, roles []string) error {
+	if id == "" {
+		return errors.New("accounts: no group id")
+	}
+	for _, r := range roles {
+		if !slices.Contains(authz.RoleNames(), r) {
+			return fmt.Errorf("accounts: %q is not a console role", r)
+		}
+	}
+	cid, err := u.consoleClientID(ctx)
+	if err != nil {
+		return err
+	}
+	err = u.setConsoleRoles(ctx, cid, u.realmPath()+"/groups/"+url.PathEscape(id)+"/role-mappings/clients/"+url.PathEscape(cid), roles)
+	if errors.Is(err, idclient.ErrNotFound) {
+		return authz.ErrNoGroup
+	}
+	return err
 }
 
 // GroupRoles is the group's console roles: its direct client-role mappings

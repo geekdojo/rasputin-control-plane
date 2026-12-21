@@ -818,7 +818,7 @@ func TestChanges_TC994_33_MovedAdministrator(t *testing.T) {
 // only once it is released.
 func TestChanges_TC994_34_SharedLock(t *testing.T) {
 	h := newChangeHarness(t)
-	redes, err := NewRedesignator(RedesignatorDeps{Facts: h.ra, Designations: h.designations, Users: h.users, Lock: h.lock})
+	redes, err := NewRedesignator(RedesignatorDeps{Facts: h.ra, Sources: h.ra, Designations: h.designations, Users: h.users, Lock: h.lock})
 	if err != nil {
 		t.Fatal(err)
 	}

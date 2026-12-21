@@ -147,6 +147,12 @@ type accountsWiring struct {
 	// codes derives the codes-running-low warnings
 	// (geekdojo/geekdojo-brain#330).
 	codes *accounts.CodesWatch
+	// groupSink refreshes the open consoles a group change at the identity
+	// service affects, and integrity puts a group's roles back to the
+	// api's record and locks control while it can't
+	// (geekdojo/geekdojo-brain#1195).
+	groupSink *accounts.GroupRoleSink
+	integrity *accounts.GroupRoleIntegrity
 }
 
 // signInAccounts are the accounts' parts of the console's sign-in
@@ -234,7 +240,8 @@ func wireAccounts(ctx context.Context, d accountsDeps) (accountsWiring, error) {
 		return accountsWiring{}, err
 	}
 	held := accounts.NewHeld()
-	redesignator, err := accounts.NewRedesignator(accounts.RedesignatorDeps{Facts: roleAccounts, Designations: d.designations, Users: users, Lock: lock})
+	redesignator, err := accounts.NewRedesignator(accounts.RedesignatorDeps{Facts: roleAccounts, Sources: roleAccounts,
+		Designations: d.designations, Users: users, Lock: lock})
 	if err != nil {
 		return accountsWiring{}, err
 	}
@@ -275,9 +282,17 @@ func wireAccounts(ctx context.Context, d accountsDeps) (accountsWiring, error) {
 		return accountsWiring{}, err
 	}
 	fresh := accounts.NewFresh()
+	// The api's record of each group's roles, which the integrity check
+	// puts the identity service back to (geekdojo/geekdojo-brain#1195), in
+	// rasputin.db on the designations' one handle.
+	groupRoles, err := d.designations.GroupRoles(ctx)
+	if err != nil {
+		return accountsWiring{}, err
+	}
 	changes, err := accounts.NewChanges(accounts.ChangesDeps{
 		Guard: guard, Users: users, Access: access, Markers: d.markers, Designations: d.designations,
 		Facts: roleAccounts, Revoker: rev, Removed: removed, Held: held, Fresh: fresh, Lock: lock, Log: d.log,
+		Console: d.console, GroupRoles: groupRoles, Sources: roleAccounts,
 		StepTimeout: accountsStepTimeout,
 	})
 	if err != nil {
@@ -344,6 +359,15 @@ func wireAccounts(ctx context.Context, d accountsDeps) (accountsWiring, error) {
 	if err != nil {
 		return accountsWiring{}, err
 	}
+	groupSink, err := accounts.NewGroupRoleSink(users, d.console, users, d.log)
+	if err != nil {
+		return accountsWiring{}, err
+	}
+	integrity, err := accounts.NewGroupRoleIntegrity(accounts.GroupRoleIntegrityDeps{Users: users, Record: groupRoles, Lock: lock,
+		Now: time.Now, Log: d.log})
+	if err != nil {
+		return accountsWiring{}, err
+	}
 	return accountsWiring{revoker: rev, access: access, removed: removed, sessions: ender,
 		resetter: resetter, resetAction: action, reset: reset,
 		users: users, first: first, waiting: waiting, observer: observer, granter: granter,
@@ -351,7 +375,7 @@ func wireAccounts(ctx context.Context, d accountsDeps) (accountsWiring, error) {
 		grantWaiting: grantWaiting, lock: lock, facts: facts, checker: checker,
 		repairResets: repairResets, repairReset: repairReset,
 		acks: acks, directory: directory, notifier: accounts.NewNotifier(), claims: claims, policy: accountsPolicy(checker),
-		codes: codes,
+		codes: codes, groupSink: groupSink, integrity: integrity,
 		signIn: signInAccounts{firstAdmins: d.firstAdmins, firstAdmin: firstAdmin, setup: mfaSetup, codesSetup: codesSetup,
 			requireMFA: requireMFA, roles: users}}, nil
 }
@@ -383,14 +407,26 @@ func (w accountsWiring) installRequests(srv interface{ SetAccountRequests(apipkg
 }
 
 // drainSinks adds the designation observer to the drain's user sinks
-// (F-994-01), and the accounts notifier to its user and admin sinks
-// (geekdojo/geekdojo-brain#1020), under keycloak only.
+// (F-994-01), the accounts notifier to its user and admin sinks
+// (geekdojo/geekdojo-brain#1020), and the group sink and the group-role
+// integrity check to its admin and pass sinks (geekdojo/geekdojo-brain#1195),
+// under keycloak only.
 func (w accountsWiring) drainSinks(sinks convergeSinks) convergeSinks {
 	if w.observer != nil {
 		sinks.user = append(append([]events.UserSink(nil), sinks.user...), w.observer, w.notifier)
-		sinks.admin = append(append([]events.AdminSink(nil), sinks.admin...), w.notifier)
+		sinks.admin = append(append([]events.AdminSink(nil), sinks.admin...), w.notifier, w.groupSink, w.integrity)
+		sinks.pass = append(append([]events.PassSink(nil), sinks.pass...), w.groupSink, w.integrity)
 	}
 	return sinks
+}
+
+// groupRoleGate is the group-role integrity check's control gate, nil
+// outside keycloak (geekdojo/geekdojo-brain#1195).
+func (w accountsWiring) groupRoleGate() auth.ControlGate {
+	if w.integrity == nil {
+		return nil
+	}
+	return w.integrity.ControlGate
 }
 
 // accountsPage is what the Accounts page's routes take from the accounts
@@ -403,12 +439,13 @@ type accountsPage interface {
 }
 
 // installAccountsPage gives the api the reset's acknowledgement, the people
-// list, the groups, the notifier, and the definitions' reads (#1021), under
-// keycloak only; until then their routes answer 503 identity_not_ready.
+// list, the groups with their roles (the directory's, #1195), the notifier,
+// and the definitions' reads (#1021), under keycloak only; until then their
+// routes answer 503 identity_not_ready.
 func (w accountsWiring) installAccountsPage(srv accountsPage) {
 	if w.directory != nil {
 		srv.SetResetAcks(w.acks)
-		srv.SetAccountsDirectory(w.directory, w.users)
+		srv.SetAccountsDirectory(w.directory, w.directory)
 		srv.SetAccountsNotifier(w.notifier)
 		srv.SetAccountsDefinitions(apipkg.AccountsDefsDeps{Claims: w.claims, Policy: w.policy})
 	}
@@ -451,8 +488,9 @@ func (w accountsWiring) actions() map[string]auth.Action {
 	return out
 }
 
-// alerts are the removed-name list's warning and the codes-running-low
-// warnings (geekdojo/geekdojo-brain#330); none outside keycloak. Each source
+// alerts are the removed-name list's warning, the codes-running-low
+// warnings (geekdojo/geekdojo-brain#330) and the group-role integrity
+// alert (#1195); none outside keycloak. Each source
 // is read on its own, so one that is absent hides nothing of the other.
 func (w accountsWiring) alerts(ctx context.Context, now time.Time) []proto.Alert {
 	var out []proto.Alert
@@ -461,6 +499,9 @@ func (w accountsWiring) alerts(ctx context.Context, now time.Time) []proto.Alert
 	}
 	if w.codes != nil {
 		out = append(out, w.codes.Alerts(ctx, now)...)
+	}
+	if w.integrity != nil {
+		out = append(out, w.integrity.Alerts(ctx, now)...)
 	}
 	return out
 }

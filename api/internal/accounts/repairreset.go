@@ -290,7 +290,10 @@ func (c *Changes) clearAccount(ctx context.Context, users RepairResetUsers, sub 
 	if err != nil {
 		return 0, clearFacts, err
 	}
-	lv := authz.PrivilegedLevels(f)
+	lv, err := ownLevels(ctx, c.d.Sources, f)
+	if err != nil {
+		return 0, clearFacts, err
+	}
 	if err := designateLevels(ctx, c.d.Designations, sub, lv, ReasonRepair); err != nil {
 		return 0, clearDesignation, err
 	}

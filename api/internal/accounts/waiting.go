@@ -22,8 +22,9 @@ type DesignationLister interface {
 	List(ctx context.Context) ([]Designation, error)
 }
 
-// Waiting counts the accounts waiting for access: enabled persons with no
-// console role, and either no app access and no designation, or a waiting
+// Waiting counts the accounts waiting for access: enabled persons holding
+// no console role, their own or through any group (ConsoleRoleHolders, the
+// same test the people list's waiting makes, F-1195-02), and either no app access and no designation, or a waiting
 // designation (C25, geekdojo/geekdojo-brain#1004), which a moved operator
 // holds with app access user. The same count backs the
 // home door's sign-up cap (policy.Waiting) and GET /api/accounts/waiting.

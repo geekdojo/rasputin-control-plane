@@ -2,6 +2,7 @@ package accounts
 
 import (
 	"context"
+	"errors"
 	"regexp"
 	"slices"
 
@@ -19,6 +20,12 @@ var groupName = regexp.MustCompile(`^[A-Za-z0-9 _.-]{1,40}$`)
 const (
 	sentenceGroupName = "A group name is 1 to 40 letters, digits, spaces, dots, dashes or underscores."
 	sentenceNoGroup   = "This request doesn't say which group it acts on, so nothing was changed."
+	// sentenceGroupRoleRecord is a group role change the identity service
+	// kept and the api couldn't record: the integrity check puts it back.
+	sentenceGroupRoleRecord = "Rasputin changed this group's role but couldn't record it, so it will be put back. Try again."
+	// sentenceGroupRecordGone is a deleted group whose recorded roles
+	// stay; running the deletion again removes them.
+	sentenceGroupRecordGone = "Rasputin deleted this group but couldn't remove its recorded roles. Try again."
 )
 
 // defineGroup creates the group; a name the realm already holds reads that
@@ -45,16 +52,54 @@ func (c *Changes) deleteGroup(ctx context.Context, sc *jobs.StepCtx, users Defin
 		return nil, refusal(StepChange, "no_group", sentenceNoGroup)
 	}
 	ch := authz.RoleChange{Op: authz.OpDeleteGroup, Group: spec.GroupID}
-	err := c.guarded(ctx, sc, ch, func(ctx context.Context, _ authz.Decision) error {
+	d, err := c.decided(ctx, sc, ch, func(ctx context.Context, _ authz.Decision) error {
 		if err := users.DeleteGroup(ctx, spec.GroupID); err != nil {
 			return definitionWritten(err)
+		}
+		if err := c.d.GroupRoles.Delete(ctx, spec.GroupID); err != nil {
+			return failStep(StepChange, sentenceGroupRecordGone, err)
 		}
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"outcome": outcomeRemoved}, nil
+	recordEffects(sc, d.Effects, causeGroupDeleted, spec.GroupID)
+	return map[string]any{"outcome": outcomeRemoved, "accounts": affected(d.Effects)}, nil
+}
+
+// setGroupRole makes the spec's roles the group's whole set of console
+// roles through the guard (geekdojo/geekdojo-brain#1195): every role must
+// exist (unknown_role), the group must exist (no_group), the change must
+// leave an administrator (last_admin), and a raise of any member's roles
+// needs the fresh mark (C24). The set is normalised once, so the identity
+// service and the record hold the same set: the identity service is written
+// and read back first, then the record. The job's fresh mark is always
+// taken, so none lingers.
+func (c *Changes) setGroupRole(ctx context.Context, sc *jobs.StepCtx, users DefinitionUsers, spec defSpec) (map[string]any, error) {
+	fresh := c.d.Fresh.Take(sc.JobID)
+	switch {
+	case spec.GroupID == "":
+		return nil, refusal(StepChange, "no_group", sentenceNoGroup)
+	case spec.Roles == nil:
+		return nil, failStep(StepChange, sentenceSpec, errors.New("the spec names no roles"))
+	}
+	roles := authz.RoleSet(*spec.Roles)
+	ch := authz.RoleChange{Op: authz.OpSetGroupRole, Group: spec.GroupID, Roles: roles, Fresh: fresh}
+	d, err := c.decided(ctx, sc, ch, func(ctx context.Context, _ authz.Decision) error {
+		if err := users.SetGroupRoles(ctx, spec.GroupID, roles); err != nil {
+			return definitionWritten(err)
+		}
+		if err := c.d.GroupRoles.Set(ctx, spec.GroupID, roles); err != nil {
+			return failStep(StepChange, sentenceGroupRoleRecord, err)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	recordEffects(sc, d.Effects, causeGroupRole, spec.GroupID)
+	return map[string]any{"outcome": outcomeChanged, "roles": roles, "accounts": affected(d.Effects)}, nil
 }
 
 // setGroups makes the spec's groups the account's through the guard: every
@@ -72,7 +117,7 @@ func (c *Changes) setGroups(ctx context.Context, sc *jobs.StepCtx, users Definit
 	want := slices.Compact(slices.Sorted(slices.Values(spec.GroupIDs)))
 	var joined, left int
 	ch := authz.RoleChange{Target: spec.AccountID, Op: authz.OpSetGroups, Groups: want, Fresh: fresh}
-	err := c.guarded(ctx, sc, ch, func(ctx context.Context, _ authz.Decision) error {
+	d, err := c.decided(ctx, sc, ch, func(ctx context.Context, _ authz.Decision) error {
 		var err error
 		if joined, left, err = users.SetGroups(ctx, spec.AccountID, want); err != nil {
 			return written(err)
@@ -82,5 +127,6 @@ func (c *Changes) setGroups(ctx context.Context, sc *jobs.StepCtx, users Definit
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"outcome": outcomeChanged, "joined": joined, "left": left}, nil
+	recordEffects(sc, d.Effects, causeGroupMembership, "")
+	return map[string]any{"outcome": outcomeChanged, "joined": joined, "left": left, "accounts": affected(d.Effects)}, nil
 }

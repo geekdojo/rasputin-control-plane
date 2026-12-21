@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/geekdojo/rasputin-control-plane/api/internal/auth"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/authz"
 	idclient "github.com/geekdojo/rasputin-control-plane/api/internal/identity/client"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/markers"
@@ -111,6 +112,13 @@ type ChangesDeps struct {
 	Removed RemovedNames
 	Held    *Held
 	Fresh   *Fresh
+	// Console rewrites or ends the open console sessions of every account a
+	// group change affects (console_sessions); GroupRoles is the api's
+	// record of each group's roles; Sources reads a person's own roles, so a
+	// reset sets aside only those (geekdojo/geekdojo-brain#1195).
+	Console    auth.RoleSessions
+	GroupRoles GroupRoleRecord
+	Sources    OwnRolesReader
 	// Lock is the one accounts lock, for the change steps that do not go
 	// through the guard.
 	Lock sync.Locker
@@ -129,7 +137,8 @@ type Changes struct {
 // NewChanges checks d and returns a Changes. It does no I/O.
 func NewChanges(d ChangesDeps) (*Changes, error) {
 	if d.Guard == nil || d.Users == nil || d.Access == nil || d.Markers == nil || d.Designations == nil ||
-		d.Facts == nil || d.Revoker == nil || d.Removed == nil || d.Held == nil || d.Fresh == nil || d.Lock == nil || d.Log == nil {
+		d.Facts == nil || d.Revoker == nil || d.Removed == nil || d.Held == nil || d.Fresh == nil || d.Lock == nil || d.Log == nil ||
+		d.Console == nil || d.GroupRoles == nil || d.Sources == nil {
 		return nil, errors.New("accounts: NewChanges: a collaborator is nil")
 	}
 	if d.StepTimeout <= 0 {
@@ -149,7 +158,7 @@ func (c *Changes) Workflows() []jobs.Workflow {
 	}
 	one := func(s ...jobs.WorkflowStep) []jobs.WorkflowStep { return s }
 	return []jobs.Workflow{
-		{Kind: KindSetRoles, OnTerminal: c.terminal,
+		{Kind: KindSetRoles, OnTerminal: c.terminal, RecordedEvents: roleEvents,
 			Steps: then(one(c.step(KindSetRoles, StepChange, c.setRoles)), rev(RoleChange))},
 		{Kind: KindGrantAccess, OnTerminal: c.terminal, Steps: one(c.step(KindGrantAccess, StepChange, c.grantAccess))},
 		{Kind: KindRevokeAccess, OnTerminal: c.terminal,
@@ -289,18 +298,25 @@ func (c *Changes) locked(do changeDo) changeDo {
 // guarded runs ch through the guard, which holds the lock while it decides
 // and runs apply. A refusal fails the step with the guard's sentence.
 func (c *Changes) guarded(ctx context.Context, sc *jobs.StepCtx, ch authz.RoleChange, apply func(context.Context, authz.Decision) error) error {
-	_, err := c.d.Guard.Change(ctx, sc.CreatedBy, ch, apply)
+	_, err := c.decided(ctx, sc, ch, apply)
+	return err
+}
+
+// decided is guarded returning the guard's Decision too, whose Effects a
+// role change records (geekdojo/geekdojo-brain#1195).
+func (c *Changes) decided(ctx context.Context, sc *jobs.StepCtx, ch authz.RoleChange, apply func(context.Context, authz.Decision) error) (authz.Decision, error) {
+	d, err := c.d.Guard.Change(ctx, sc.CreatedBy, ch, apply)
 	var se *StepError
 	var ref *authz.Refusal
 	switch {
 	case err == nil:
-		return nil
+		return d, nil
 	case errors.As(err, &se):
-		return se
+		return authz.Decision{}, se
 	case errors.As(err, &ref):
-		return failStep(StepChange, ref.Sentence, err)
+		return authz.Decision{}, failStep(StepChange, ref.Sentence, err)
 	}
-	return failStep(StepChange, sentenceCheck, err)
+	return authz.Decision{}, failStep(StepChange, sentenceCheck, err)
 }
 
 // authorize is a fresh-gated kind's first step: the job's fresh mark,
@@ -345,7 +361,7 @@ func (c *Changes) setRoles(ctx context.Context, sc *jobs.StepCtx, spec changeSpe
 	sub := spec.AccountID
 	var out map[string]any
 	ch := authz.RoleChange{Target: sub, Op: authz.OpSetRole, Role: spec.Role, Fresh: c.d.Fresh.Take(sc.JobID)}
-	err := c.guarded(ctx, sc, ch, func(ctx context.Context, d authz.Decision) error {
+	d, err := c.decided(ctx, sc, ch, func(ctx context.Context, d authz.Decision) error {
 		if d.Kind == authz.Designate {
 			out = designated(d)
 			return c.choose(ctx, sub, LevelConsole, d.Role)
@@ -367,6 +383,7 @@ func (c *Changes) setRoles(ctx context.Context, sc *jobs.StepCtx, spec changeSpe
 	case out["outcome"] == outcomeDesignated:
 		return out, jobs.ErrStopWorkflow
 	}
+	recordEffects(sc, d.Effects, causeOwn, "")
 	return out, nil
 }
 

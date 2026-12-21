@@ -9,6 +9,7 @@ package auth
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -37,6 +38,21 @@ const (
 // applyingLock is a gate error that locks control while Rasputin applies
 // its own sign-in rules (converge.ErrSignInRulesApplying).
 type applyingLock interface{ ControlApplying() bool }
+
+// lockReason is a gate error that names its own cause: the 423 body's code
+// and sentence, and the auth.control_locked record's message
+// (geekdojo/geekdojo-brain#1195, F-1195-04). It lets a gate outside this
+// package, such as the accounts' group-role integrity check, lock control
+// with its real cause, and auth imports nothing of it.
+type lockReason interface {
+	ControlLockReason() (code, sentence, logMsg string)
+}
+
+// reasonBody is a lockReason's 423 body, code first.
+type reasonBody struct {
+	Code  string `json:"code"`
+	Error string `json:"error"`
+}
 
 // controlGate is the installed gate and its logger.
 type controlGate struct {
@@ -92,7 +108,14 @@ func (s *Service) controlLocked(w http.ResponseWriter, r *http.Request) bool {
 	}
 	body, msg := controlLockedBody, controlLockedLog
 	var a applyingLock
-	if errors.As(err, &a) && a.ControlApplying() {
+	var lr lockReason
+	switch {
+	case errors.As(err, &lr):
+		code, sentence, logMsg := lr.ControlLockReason()
+		// A struct of two strings always marshals, so the error is dropped.
+		b, _ := json.Marshal(reasonBody{Code: code, Error: sentence})
+		body, msg = string(b), logMsg
+	case errors.As(err, &a) && a.ControlApplying():
 		body, msg = controlApplyingBody, controlApplyingLog
 	}
 	if log != nil {

@@ -1448,7 +1448,7 @@ func main() {
 		os.Exit(1)
 	}
 	identityRefs.register(runner)
-	wireControlGate(authSvc, identityConv) // the control lock, under keycloak only (#987)
+	wireControlGate(authSvc, identityConv, acct.groupRoleGate()) // the control lock, under keycloak only (#987)
 	// The console's sign-in through the home door, under keycloak with the
 	// doors on (#989); its role-change sink joins the drain below.
 	var consoleReady auth.Readiness

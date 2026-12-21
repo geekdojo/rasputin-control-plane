@@ -66,7 +66,7 @@ func newResetHarness(t *testing.T) *resetHarness {
 	}
 	slogger, rec := logkittest.New()
 	h.rlog = rec
-	if h.redes, err = NewRedesignator(RedesignatorDeps{Facts: h.ra, Designations: h.designations, Users: h.users, Lock: h.lock}); err != nil {
+	if h.redes, err = NewRedesignator(RedesignatorDeps{Facts: h.ra, Sources: h.ra, Designations: h.designations, Users: h.users, Lock: h.lock}); err != nil {
 		t.Fatal(err)
 	}
 	if h.wf, err = ResetPasswordWorkflow(ResetDeps{Users: h.users, Held: h.held, Checker: h.checker, Revoker: h.rev, Redesignate: h.redes,

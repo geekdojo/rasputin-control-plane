@@ -121,6 +121,18 @@ func bundle(role string) []Capability {
 	return nil
 }
 
+// bundles is the union of every known role's bundle in roles: For's roles
+// part, and what raisesRoles compares.
+func bundles(roles []string) Set {
+	set := Set{}
+	for _, r := range roles {
+		for _, c := range bundle(r) {
+			set = set.with(c)
+		}
+	}
+	return set
+}
+
 // Grant is an agent grant's scopes: the seam an agent grant narrows a
 // principal through. No grant exists today.
 type Grant struct{ Scopes []string }
@@ -177,12 +189,7 @@ func For(s Subject) Set {
 	if s.Sub == "" {
 		return Set{}
 	}
-	set := Set{}.with(Self)
-	for _, r := range s.Roles {
-		for _, c := range bundle(r) {
-			set = set.with(c)
-		}
-	}
+	set := bundles(s.Roles).with(Self)
 	if s.Grant != nil {
 		var g Set
 		for _, scope := range s.Grant.Scopes {

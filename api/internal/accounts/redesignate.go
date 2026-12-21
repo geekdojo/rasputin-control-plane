@@ -72,9 +72,32 @@ func demoteLevels(ctx context.Context, users DemoteUsers, sub string, lv authz.L
 	return nil
 }
 
+// OwnRolesReader reads where a person's console roles come from
+// (RoleAccounts.RoleSources).
+type OwnRolesReader interface {
+	RoleSources(ctx context.Context, sub string) (authz.Sources, error)
+}
+
+// ownLevels is the privileged levels f holds with its console roles taken
+// as its own roles only (geekdojo/geekdojo-brain#1195, F-1195-01): a reset
+// sets aside, and later gives back, only the person's own role, and every
+// role a group gives stays with the group (§3.5.3, "No designation"). A
+// person holds at most one own role (SetConsoleRole), so PrivilegedLevels
+// ranks nothing here.
+func ownLevels(ctx context.Context, sources OwnRolesReader, f authz.AccountFacts) (authz.Levels, error) {
+	src, err := sources.RoleSources(ctx, f.Sub)
+	if err != nil {
+		return authz.Levels{}, fmt.Errorf("read the account's own roles: %w", err)
+	}
+	f.Roles = src.Own
+	return authz.PrivilegedLevels(f), nil
+}
+
 // RedesignatorDeps are a Redesignator's collaborators.
 type RedesignatorDeps struct {
-	Facts        FactsReader
+	Facts FactsReader
+	// Sources reads the account's own roles, which alone are set aside.
+	Sources      OwnRolesReader
 	Designations Designator
 	Users        DemoteUsers
 	// Lock is the one accounts lock, held from the facts read to the last
@@ -88,7 +111,7 @@ type Redesignator struct{ d RedesignatorDeps }
 
 // NewRedesignator checks d and returns a Redesignator. It does no I/O.
 func NewRedesignator(d RedesignatorDeps) (*Redesignator, error) {
-	if d.Facts == nil || d.Designations == nil || d.Users == nil || d.Lock == nil {
+	if d.Facts == nil || d.Sources == nil || d.Designations == nil || d.Users == nil || d.Lock == nil {
 		return nil, errors.New("accounts: NewRedesignator: a collaborator is nil")
 	}
 	return &Redesignator{d: d}, nil
@@ -107,7 +130,10 @@ func (r *Redesignator) Redesignate(ctx context.Context, sub string) (authz.Level
 	if err != nil {
 		return authz.Levels{}, fmt.Errorf("read the account's facts: %w", err)
 	}
-	lv := authz.PrivilegedLevels(f)
+	lv, err := ownLevels(ctx, r.d.Sources, f)
+	if err != nil {
+		return authz.Levels{}, err
+	}
 	if err := designateLevels(ctx, r.d.Designations, sub, lv, ReasonReset); err != nil {
 		return lv, fmt.Errorf("record the designation: %w", err)
 	}

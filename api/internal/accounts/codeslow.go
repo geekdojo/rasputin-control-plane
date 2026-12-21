@@ -28,7 +28,9 @@ const (
 	codesLowLastAdmin    = " This is the last administrator."
 )
 
-// CodesWatchUsers are the reads CodesWatch makes (*Users).
+// CodesWatchUsers are the reads CodesWatch makes (*Users). Administrators
+// counts admin held directly or through any group
+// (geekdojo/geekdojo-brain#1195), so the last-administrator line does too.
 type CodesWatchUsers interface {
 	Directory(ctx context.Context) ([]Listed, error)
 	Administrators(ctx context.Context) ([]Account, error)

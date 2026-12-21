@@ -6,12 +6,17 @@ import (
 	"errors"
 	"io/fs"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/geekdojo/rasputin-control-plane/api/internal/accounts"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/auth"
 	idclient "github.com/geekdojo/rasputin-control-plane/api/internal/identity/client"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/converge"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/signingkey"
@@ -221,5 +226,102 @@ func TestIdentityConvergeInputs_TC990_23_FirstRun(t *testing.T) {
 	d.firstRun = nil
 	if _, err := identityConvergeWiring(d); err == nil {
 		t.Error("no first-run predicate was accepted under keycloak")
+	}
+}
+
+// failingGroups is a group whose console roles differ from the record and
+// can't be put back, for the group-role integrity check.
+type failingGroups struct{}
+
+func (failingGroups) RoleGroups(context.Context) ([]accounts.Group, error) {
+	return []accounts.Group{{ID: "g1", Name: "Family", Roles: []string{"operator"}}}, nil
+}
+func (failingGroups) SetGroupRoles(context.Context, string, []string) error {
+	return errors.New("the identity service refused the write")
+}
+
+type emptyRecord struct{}
+
+func (emptyRecord) Set(context.Context, string, []string) error { return nil }
+func (emptyRecord) Delete(context.Context, string) error        { return nil }
+func (emptyRecord) All(context.Context) (map[string][]string, error) {
+	return map[string][]string{}, nil
+}
+
+// TC-1195-17 (the control gate): wireControlGate installs one gate, the
+// converger's first and then each extra gate's, the first error winning and
+// a nil extra skipped; nothing is installed outside keycloak, and the
+// existing two-argument callers compile unchanged. On a real auth.Service a
+// group-role gate that refuses answers the exact group_roles_differ body,
+// and a converger that refuses the exact signin_rules_differ body.
+func TestWireControlGate_TC1195_17_ExtraGates(t *testing.T) {
+	st, err := identityStateWiring(identityDeps(t, identityModeKeycloak, &identityCounts{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := identityConvergeWiring(convergeDeps(t, identityModeKeycloak, &st))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.converger.ControlGate(t.Context()); err != nil {
+		t.Fatalf("the fixture's converger refuses (%v); this case needs it open", err)
+	}
+	groupErr := errors.New("a group differs")
+	rec := &recordingGated{}
+	wireControlGate(rec, w, nil, func(context.Context) error { return groupErr })
+	if rec.n != 1 || !errors.Is(rec.gate(t.Context()), groupErr) {
+		t.Errorf("installed %d times, the gate answered %v, want the group gate's error", rec.n, rec.gate(t.Context()))
+	}
+	rec = &recordingGated{}
+	wireControlGate(rec, w, nil)
+	if rec.n != 1 || rec.gate(t.Context()) != nil {
+		t.Errorf("a nil extra gate was not skipped: %v", rec.gate(t.Context()))
+	}
+	convErr := errors.New("the rules differ")
+	both := firstGateError([]auth.ControlGate{func(context.Context) error { return convErr }, func(context.Context) error { return groupErr }})
+	if err := both(t.Context()); !errors.Is(err, convErr) {
+		t.Errorf("both refuse: %v, want the converger's error first", err)
+	}
+	off, _ := identityConvergeWiring(identityConvergeDeps{mode: identityModeOff})
+	rec = &recordingGated{}
+	wireControlGate(rec, off, func(context.Context) error { return groupErr })
+	if rec.n != 0 {
+		t.Error("a gate was installed outside keycloak")
+	}
+
+	integrity, err := accounts.NewGroupRoleIntegrity(accounts.GroupRoleIntegrityDeps{Users: failingGroups{}, Record: emptyRecord{},
+		Lock: &sync.Mutex{}, Now: time.Now, Log: slog.New(slog.DiscardHandler)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	integrity.Check(t.Context())
+	// The accounts' alerts carry the check's (TC-1195-17).
+	if a := (accountsWiring{integrity: integrity}).alerts(t.Context(), time.Now()); len(a) != 1 || a[0].ID != accounts.GroupRolesAlertID {
+		t.Errorf("the accounts' alerts: %+v, want the group-role alert", a)
+	}
+	store, err := auth.OpenStore(t.Context(), filepath.Join(t.TempDir(), "auth.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	svc, err := auth.NewService(store, auth.Config{RPDisplayName: "R", RPID: "localhost", RPOrigins: []string{"http://localhost"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	control := svc.ControlLock(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }))
+	send := func() *httptest.ResponseRecorder {
+		r := httptest.NewRecorder()
+		control.ServeHTTP(r, httptest.NewRequest(http.MethodPost, "/api/nodes/n1/reboot", nil))
+		return r
+	}
+	wireControlGate(svc, w, integrity.ControlGate)
+	const groupBody = `{"code":"group_roles_differ","error":"Administrator tools are locked because a group's role was changed outside Rasputin and couldn't be put back. They unlock when Rasputin puts it back; see Alerts."}`
+	if r := send(); r.Code != http.StatusLocked || r.Body.String() != groupBody {
+		t.Errorf("the group-role gate: %d %s", r.Code, r.Body.String())
+	}
+	svc.SetControlGate(firstGateError([]auth.ControlGate{func(context.Context) error { return convErr }, integrity.ControlGate}), nil)
+	const differBody = `{"code":"signin_rules_differ","error":"Administrator tools are locked because Rasputin's sign-in rules differ from its settings. They unlock when Rasputin restores them; see Alerts."}`
+	if r := send(); r.Code != http.StatusLocked || r.Body.String() != differBody {
+		t.Errorf("the converger's gate: %d %s", r.Code, r.Body.String())
 	}
 }

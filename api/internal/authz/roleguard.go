@@ -32,16 +32,19 @@ const (
 	// OpSetGroups makes RoleChange.Groups the account's whole set of groups
 	// (geekdojo/geekdojo-brain#1194).
 	OpSetGroups
-	// OpSetGroupRole sets RoleChange.Group's console role to
-	// RoleChange.Role, "" to clear it.
+	// OpSetGroupRole sets RoleChange.Group's console roles to
+	// RoleChange.Roles, none to clear them (geekdojo/geekdojo-brain#1195).
+	// RoleChange.Role must be empty.
 	OpSetGroupRole
 	// OpDeleteGroup deletes RoleChange.Group.
 	OpDeleteGroup
 )
 
 // RoleChange is one requested change: its target account's subject, the
-// Op and, for OpSetRole and OpSetGroupRole, the new role. Role is empty for
-// no role, because the fixed roles are a radio button (iam.md §9). AppRole
+// Op and, for OpSetRole, the person's one own role, empty for none (a
+// person's own role stays one choice, Bryce 2026-12-21). Roles is
+// OpSetGroupRole's whole set of the group's roles: a group carries zero to
+// many (D30). AppRole
 // is OpSetAppAccess's level and Network OpSetNetwork's grants. Group is the
 // group OpSetGroupRole and OpDeleteGroup act on, which name no Target, and
 // Groups OpSetGroups' whole new set. Fresh says the change arrived at a
@@ -51,6 +54,7 @@ type RoleChange struct {
 	Target  string
 	Op      Op
 	Role    string
+	Roles   []string
 	AppRole string
 	Network []string
 	Group   string
@@ -93,13 +97,23 @@ const (
 // role it concerns, and for Designate the sentence for the administrator.
 // Raises is RaisesPrivilege for the change on the facts read under the
 // lock. Unnamed is Sentence naming "this person", for a record that must
-// carry no name, such as a job's step outcome.
+// carry no name, such as a job's step outcome. Effects are, for a console
+// role op, every account it affects with its held roles before and after,
+// unchanged ones included (geekdojo/geekdojo-brain#1195).
 type Decision struct {
 	Kind     Kind
 	Role     string
 	Sentence string
 	Unnamed  string
 	Raises   bool
+	Effects  []Effect
+}
+
+// Effect is one account a console role op affects: its subject and its
+// HeldRoles before and after the change.
+type Effect struct {
+	Sub           string
+	Before, After []string
 }
 
 // Refusal is a change the guard refuses: a stable code and the sentence
@@ -130,7 +144,7 @@ type GroupFacts struct {
 
 // Sources are where one account's console role comes from: its own direct
 // roles and each group it is directly a member of, with that group's roles
-// (identity-authz.md §3.5.1). EffectiveRole reads them.
+// (identity-authz.md §3.5.1). HeldRoles reads them.
 type Sources struct {
 	Own    []string
 	Groups []GroupFacts
@@ -146,8 +160,8 @@ type RoleAccounts interface {
 	RoleSources(ctx context.Context, sub string) (Sources, error)
 	// Group returns the group id names, or ErrNoGroup.
 	Group(ctx context.Context, id string) (GroupFacts, error)
-	// EnabledAdmins is the subjects of the enabled accounts whose effective
-	// console role is admin, each once.
+	// EnabledAdmins is the subjects of the enabled accounts holding admin,
+	// directly or through any group, each once.
 	EnabledAdmins(ctx context.Context) ([]string, error)
 }
 
@@ -203,9 +217,9 @@ func refuse(code, sentence string) *Refusal { return &Refusal{Code: code, Senten
 var knownOps = []Op{OpSetRole, OpDisable, OpDelete, OpSetAppAccess, OpSetNetwork, OpRemoveSecondSteps,
 	OpSetGroups, OpSetGroupRole, OpDeleteGroup}
 
-// roleOps are the ops judged by effective console role
-// (geekdojo/geekdojo-brain#1194): before and after, for every account they
-// affect.
+// roleOps are the ops judged by held console roles
+// (geekdojo/geekdojo-brain#1194, #1195): before and after, for every account
+// they affect.
 var roleOps = []Op{OpSetRole, OpSetGroups, OpSetGroupRole, OpDeleteGroup, OpDisable, OpDelete}
 
 // ownRefusals are the refusals of a change to one's own account, by op. An
@@ -253,7 +267,12 @@ func (g *RoleGuard) decide(ctx context.Context, actorSub string, ch RoleChange) 
 		if err := g.keepsAdmin(ctx, effs); err != nil {
 			return Decision{}, err
 		}
-		return decision(target, ch, anyRaise(effs), ch.Op == OpSetRole)
+		d, err := decision(target, ch, anyRaise(effs), ch.Op == OpSetRole)
+		if err != nil {
+			return Decision{}, err
+		}
+		d.Effects = exported(effs)
+		return d, nil
 	}
 	target, err := g.accounts.Facts(ctx, ch.Target)
 	switch {
@@ -266,7 +285,7 @@ func (g *RoleGuard) decide(ctx context.Context, actorSub string, ch RoleChange) 
 }
 
 // Raises reports whether ch, one of the console role ops, raises any
-// affected account's effective role to a privileged rank (C24), on facts
+// affected account's held roles (C24, raisesRoles), on facts
 // read now. It takes no lock and reads no actor: it is the request's early
 // answer, and the guard decides again under the lock when the change runs.
 // A refusal the facts give (a missing account or group) is returned as a
@@ -297,12 +316,21 @@ func decision(target AccountFacts, ch RoleChange, raises, designable bool) (Deci
 	return Decision{Kind: Apply, Role: ch.Role, Raises: raises}, nil
 }
 
-// effect is one account a role op affects: its effective console role and
+// effect is one account a role op affects: its held console roles and
 // enabled state before and after.
 type effect struct {
 	sub                         string
-	before, after               string
+	before, after               []string
 	enabledBefore, enabledAfter bool
+}
+
+// exported is effs as the Decision reports them.
+func exported(effs []effect) []Effect {
+	out := make([]Effect, 0, len(effs))
+	for _, e := range effs {
+		out = append(out, Effect{Sub: e.sub, Before: e.before, After: e.after})
+	}
+	return out
 }
 
 // effects reads every account ch affects and works out its effect. The
@@ -332,7 +360,7 @@ func (g *RoleGuard) effects(ctx context.Context, ch RoleChange) ([]effect, Accou
 			case err != nil:
 				return nil, AccountFacts{}, readFailed(err)
 			}
-			out = append(out, effect{sub: m, before: EffectiveRole(src.Own, src.Groups), after: EffectiveRole(src.Own, regroup(src.Groups, ch)),
+			out = append(out, effect{sub: m, before: HeldRoles(src.Own, src.Groups), after: HeldRoles(src.Own, regroup(src.Groups, ch)),
 				enabledBefore: f.Enabled, enabledAfter: f.Enabled})
 		}
 		return out, AccountFacts{}, nil
@@ -366,7 +394,7 @@ func (g *RoleGuard) effects(ctx context.Context, ch RoleChange) ([]effect, Accou
 	case OpDisable, OpDelete:
 		enabled = false
 	}
-	return []effect{{sub: ch.Target, before: EffectiveRole(src.Own, src.Groups), after: EffectiveRole(own, groups),
+	return []effect{{sub: ch.Target, before: HeldRoles(src.Own, src.Groups), after: HeldRoles(own, groups),
 		enabledBefore: f.Enabled, enabledAfter: enabled}}, f, nil
 }
 
@@ -391,10 +419,7 @@ func regroup(groups []GroupFacts, ch RoleChange) []GroupFacts {
 			if ch.Op == OpDeleteGroup {
 				continue
 			}
-			gr.Roles = nil
-			if ch.Role != "" {
-				gr.Roles = []string{ch.Role}
-			}
+			gr.Roles = slices.Clone(ch.Roles)
 		}
 		out = append(out, gr)
 	}
@@ -421,7 +446,7 @@ func (g *RoleGuard) keepsAdmin(ctx context.Context, effs []effect) error {
 		delete(left, e.sub)
 	}
 	for _, e := range effs {
-		if e.enabledAfter && e.after == string(Admin) {
+		if e.enabledAfter && slices.Contains(e.after, string(Admin)) {
 			left[e.sub] = true
 		}
 	}
@@ -434,12 +459,13 @@ func (g *RoleGuard) keepsAdmin(ctx context.Context, effs []effect) error {
 // removesAdmin reports whether e takes an enabled administrator out of the
 // administrators: by a role, a group, a disable or a delete.
 func removesAdmin(e effect) bool {
-	return e.enabledBefore && e.before == string(Admin) && (!e.enabledAfter || e.after != string(Admin))
+	admin := string(Admin)
+	return e.enabledBefore && slices.Contains(e.before, admin) && (!e.enabledAfter || !slices.Contains(e.after, admin))
 }
 
-// anyRaise reports whether any effect raises its account's effective role.
+// anyRaise reports whether any effect raises its account's held roles.
 func anyRaise(effs []effect) bool {
-	return slices.ContainsFunc(effs, func(e effect) bool { return raisesRole(e.before, e.after) })
+	return slices.ContainsFunc(effs, func(e effect) bool { return raisesRoles(e.before, e.after) })
 }
 
 // CodeFreshSignIn is the refusal of a change that raises privilege and did
@@ -447,11 +473,20 @@ func anyRaise(effs []effect) bool {
 const CodeFreshSignIn = "fresh_signin"
 
 // unknownValue refuses a role, a level or a grant the change names that
-// does not exist.
+// does not exist. A group role change naming a person's one Role is refused
+// as a change the guard doesn't support, so it is never judged as a clear
+// while its Roles are written (F-1195-14, ERR-CLOSED).
 func unknownValue(ch RoleChange) *Refusal {
 	switch ch.Op {
-	case OpSetRole, OpSetGroupRole:
+	case OpSetRole:
 		if ch.Role != "" && !known(ch.Role) {
+			return refuse("unknown_role", "That role doesn't exist.")
+		}
+	case OpSetGroupRole:
+		if ch.Role != "" {
+			return refuse("unknown_change", "That change isn't supported.")
+		}
+		if slices.ContainsFunc(ch.Roles, func(r string) bool { return !known(r) }) {
 			return refuse("unknown_role", "That role doesn't exist.")
 		}
 	case OpSetAppAccess:

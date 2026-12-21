@@ -32,59 +32,40 @@ func roleList(r string) []string {
 	return []string{r}
 }
 
-// TC-1194-01: EffectiveRole over every own role and zero, one or two groups
-// with each role, against a maximum computed independently.
-func TestTC1194_01_EffectiveRole(t *testing.T) {
-	roles := []string{"", "viewer", "operator", "admin"}
-	order := map[string]int{"": 0, "viewer": 1, "operator": 2, "admin": 3}
-	top := func(rs ...string) string {
-		best := ""
-		for _, r := range rs {
-			if order[r] > order[best] {
-				best = r
-			}
-		}
-		return best
-	}
+// TC-1194-01, rewritten for HeldRoles (TC-1195-27 covers every
+// combination): the union of the own role and the groups' roles, each
+// once, sorted.
+func TestTC1194_01_HeldRoles(t *testing.T) {
 	g := func(id, r string) GroupFacts { return GroupFacts{ID: id, Roles: roleList(r)} }
-	n := 0
-	for _, own := range roles {
-		if got := EffectiveRole(roleList(own), nil); got != own {
-			t.Errorf("TC-1194-01 own %q, no groups: %q", own, got)
+	for _, c := range []struct {
+		own    string
+		groups []GroupFacts
+		want   []string
+	}{
+		{"", nil, []string{}},
+		{"viewer", []GroupFacts{g("g1", "admin")}, []string{"admin", "viewer"}},
+		{"operator", []GroupFacts{g("g1", "operator"), g("g2", "")}, []string{"operator"}},
+	} {
+		if got := HeldRoles(roleList(c.own), c.groups); !slices.Equal(got, c.want) {
+			t.Errorf("TC-1194-01 own %q, groups %+v: %v, want %v", c.own, c.groups, got, c.want)
 		}
-		n++
-		for _, r1 := range roles {
-			if got, want := EffectiveRole(roleList(own), []GroupFacts{g("g1", r1)}), top(own, r1); got != want {
-				t.Errorf("TC-1194-01 own %q, group %q: %q, want %q", own, r1, got, want)
-			}
-			n++
-			for _, r2 := range roles {
-				if got, want := EffectiveRole(roleList(own), []GroupFacts{g("g1", r1), g("g2", r2)}), top(own, r1, r2); got != want {
-					t.Errorf("TC-1194-01 own %q, groups %q %q: %q, want %q", own, r1, r2, got, want)
-				}
-				n++
-			}
-		}
-	}
-	if n != 4*(1+4+16) {
-		t.Errorf("TC-1194-01: %d combinations, want %d", n, 4*(1+4+16))
 	}
 }
 
 // TC-1194-02: an unknown, mis-cased or empty name counts as none.
-func TestTC1194_02_EffectiveRoleOddInputs(t *testing.T) {
+func TestTC1194_02_HeldRolesOddInputs(t *testing.T) {
 	for _, c := range []struct {
 		own    []string
 		groups []GroupFacts
-		want   string
+		want   []string
 	}{
-		{[]string{"owner"}, nil, ""},
-		{[]string{"Admin"}, []GroupFacts{{ID: "g", Roles: []string{"viewer"}}}, "viewer"},
-		{[]string{}, []GroupFacts{{ID: "g", Roles: []string{}}}, ""},
-		{nil, []GroupFacts{{ID: "g", Roles: []string{"ADMIN", "operator"}}}, "operator"},
+		{[]string{"owner"}, nil, []string{}},
+		{[]string{"Admin"}, []GroupFacts{{ID: "g", Roles: []string{"viewer"}}}, []string{"viewer"}},
+		{[]string{}, []GroupFacts{{ID: "g", Roles: []string{}}}, []string{}},
+		{nil, []GroupFacts{{ID: "g", Roles: []string{"ADMIN", "operator"}}}, []string{"operator"}},
 	} {
-		if got := EffectiveRole(c.own, c.groups); got != c.want {
-			t.Errorf("TC-1194-02 %v %+v: %q, want %q", c.own, c.groups, got, c.want)
+		if got := HeldRoles(c.own, c.groups); !slices.Equal(got, c.want) {
+			t.Errorf("TC-1194-02 %v %+v: %v, want %v", c.own, c.groups, got, c.want)
 		}
 	}
 }
@@ -119,7 +100,7 @@ func TestTC1194_03_LastAdminSetGroups(t *testing.T) {
 func TestTC1194_04_LastAdminSetGroupRole(t *testing.T) {
 	for _, role := range []string{"operator", ""} {
 		f := yThroughG()
-		ch := RoleChange{Op: OpSetGroupRole, Group: "G", Role: role, Fresh: true}
+		ch := RoleChange{Op: OpSetGroupRole, Group: "G", Roles: roleList(role), Fresh: true}
 		n := 0
 		_, err := guard(t, f).Change(t.Context(), "a", ch, countApply(f, ch, &n))
 		wantRefusal(t, "TC-1194-04 "+role, err, "last_admin", lastAdminSentence)
@@ -128,7 +109,7 @@ func TestTC1194_04_LastAdminSetGroupRole(t *testing.T) {
 		}
 	}
 	f := yThroughG()
-	ch := RoleChange{Op: OpSetGroupRole, Group: "G", Role: "admin"}
+	ch := RoleChange{Op: OpSetGroupRole, Group: "G", Roles: []string{"admin"}}
 	n := 0
 	if d, err := guard(t, f).Change(t.Context(), "a", ch, countApply(f, ch, &n)); err != nil || d.Kind != Apply || n != 1 {
 		t.Errorf("TC-1194-04 admin to admin: %+v, %v, apply %d", d, err, n)
@@ -270,7 +251,7 @@ func TestTC1194_11_OwnChangesThroughGroups(t *testing.T) {
 	for _, ch := range []RoleChange{
 		{Target: "x", Op: OpSetRole, Role: "viewer"},
 		{Target: "x", Op: OpSetGroups, Groups: []string{}},
-		{Op: OpSetGroupRole, Group: "G", Role: "operator"},
+		{Op: OpSetGroupRole, Group: "G", Roles: []string{"operator"}},
 		{Op: OpDeleteGroup, Group: "G"},
 	} {
 		f := world()
@@ -327,7 +308,7 @@ func TestTC1194_13_FreshForGroupRole(t *testing.T) {
 		return f
 	}
 	f := world()
-	ch := RoleChange{Op: OpSetGroupRole, Group: "G", Role: "operator"}
+	ch := RoleChange{Op: OpSetGroupRole, Group: "G", Roles: []string{"operator"}}
 	n := 0
 	_, err := guard(t, f).Change(t.Context(), "a", ch, countApply(f, ch, &n))
 	wantRefusal(t, "TC-1194-13", err, CodeFreshSignIn, "Giving a privileged role needs you to sign in again first. Start it again from Accounts.")
@@ -339,7 +320,7 @@ func TestTC1194_13_FreshForGroupRole(t *testing.T) {
 		t.Errorf("TC-1194-13 fresh: %+v, %v, apply %d", d, err, n)
 	}
 	f = world()
-	ch = RoleChange{Op: OpSetGroupRole, Group: "G", Role: "viewer"}
+	ch = RoleChange{Op: OpSetGroupRole, Group: "G", Roles: []string{"viewer"}}
 	n = 0
 	if d, err := guard(t, f).Change(t.Context(), "a", ch, countApply(f, ch, &n)); err != nil || d.Kind != Apply || d.Raises || n != 1 {
 		t.Errorf("TC-1194-13 viewer: %+v, %v, apply %d", d, err, n)
@@ -397,7 +378,14 @@ func TestTC1194_15_RaisesMatchesTheGuard(t *testing.T) {
 	for _, role := range []string{"operator", "viewer"} {
 		f := newFake(complete("a", "admin"), complete("m", ""))
 		f.group("G", "", "m")
-		rows = append(rows, row{f, RoleChange{Op: OpSetGroupRole, Group: "G", Role: role, Fresh: true}})
+		rows = append(rows, row{f, RoleChange{Op: OpSetGroupRole, Group: "G", Roles: roleList(role), Fresh: true}})
+	}
+	// TC-1195-28: adding operator to a viewer group, and viewer to an
+	// operator group (geekdojo/geekdojo-brain#1195).
+	for _, from := range []string{"viewer", "operator"} {
+		f := newFake(complete("a", "admin"), complete("m", ""))
+		f.group("G", from, "m")
+		rows = append(rows, row{f, RoleChange{Op: OpSetGroupRole, Group: "G", Roles: []string{"operator", "viewer"}, Fresh: true}})
 	}
 	for _, r := range rows {
 		d, err := guard(t, r.f).Change(t.Context(), "a", r.ch, (&recorder{}).apply)
@@ -490,7 +478,7 @@ func TestTC1194_17_MissingGroupsAndAccounts(t *testing.T) {
 	var rec recorder
 	_, err := g.Change(t.Context(), "a", RoleChange{Target: "t", Op: OpSetGroups, Groups: []string{"G", "none"}, Fresh: true}, rec.apply)
 	wantRefusal(t, "TC-1194-17 set_groups", err, "unknown_group", "One of the chosen groups doesn't exist, so nothing was changed.")
-	_, err = g.Change(t.Context(), "a", RoleChange{Op: OpSetGroupRole, Group: "none", Role: "viewer"}, rec.apply)
+	_, err = g.Change(t.Context(), "a", RoleChange{Op: OpSetGroupRole, Group: "none", Roles: []string{"viewer"}}, rec.apply)
 	wantRefusal(t, "TC-1194-17 set_group_role", err, "no_group", "That group no longer exists.")
 	if rec.calls != 0 {
 		t.Errorf("TC-1194-17: apply ran %d times on a refusal", rec.calls)
@@ -499,7 +487,7 @@ func TestTC1194_17_MissingGroupsAndAccounts(t *testing.T) {
 		t.Errorf("TC-1194-17 delete_group of a missing group: %+v, %v", d, err)
 	}
 	// G's member "gone" no longer exists: skipped, not a failure.
-	if d, err := g.Change(t.Context(), "a", RoleChange{Op: OpSetGroupRole, Group: "G", Role: "viewer"}, rec.apply); err != nil || d.Kind != Apply {
+	if d, err := g.Change(t.Context(), "a", RoleChange{Op: OpSetGroupRole, Group: "G", Roles: []string{"viewer"}}, rec.apply); err != nil || d.Kind != Apply {
 		t.Errorf("TC-1194-17 a vanished member: %+v, %v", d, err)
 	}
 	_, err = g.Change(t.Context(), "a", RoleChange{Target: "gone", Op: OpDelete}, rec.apply)
@@ -519,7 +507,7 @@ func TestTC1194_18_ReadsFailClosed(t *testing.T) {
 	ops := []RoleChange{
 		{Target: "t", Op: OpSetRole, Role: ""},
 		{Target: "t", Op: OpSetGroups, Groups: []string{"H"}},
-		{Op: OpSetGroupRole, Group: "G", Role: "viewer"},
+		{Op: OpSetGroupRole, Group: "G", Roles: []string{"viewer"}},
 		{Op: OpDeleteGroup, Group: "G"},
 		{Target: "t", Op: OpDisable},
 		{Target: "t", Op: OpDelete},
@@ -561,7 +549,7 @@ func TestTC1194_18_ReadsFailClosed(t *testing.T) {
 			d, err := guard(t, f).Change(t.Context(), "a", ch, rec.apply)
 			var r *Refusal
 			if !errors.Is(err, cause) || !strings.HasPrefix(err.Error(), "authz: role change: read facts:") || errors.As(err, &r) ||
-				d != (Decision{}) || rec.calls != 0 {
+				!zeroDecision(d) || rec.calls != 0 {
 				t.Errorf("TC-1194-18 op %d, %s: %+v, %v, apply %d", ch.Op, name, d, err, rec.calls)
 			}
 		}
@@ -583,7 +571,7 @@ func TestTC1194_19_ActorFirst(t *testing.T) {
 	} {
 		for _, ch := range []RoleChange{
 			{Target: "t", Op: OpSetGroups, Groups: []string{"G"}},
-			{Op: OpSetGroupRole, Group: "G", Role: "viewer"},
+			{Op: OpSetGroupRole, Group: "G", Roles: []string{"viewer"}},
 			{Op: OpDeleteGroup, Group: "G"},
 		} {
 			f := newFake(complete("t", "viewer"))
@@ -614,7 +602,7 @@ func TestTC1194_20_UnknownGroupRole(t *testing.T) {
 		rl := &readLog{fakeAccounts: f}
 		g, _ := NewRoleGuard(rl, &sync.Mutex{})
 		var rec recorder
-		_, err := g.Change(t.Context(), "a", RoleChange{Op: OpSetGroupRole, Group: "G", Role: role, Fresh: true}, rec.apply)
+		_, err := g.Change(t.Context(), "a", RoleChange{Op: OpSetGroupRole, Group: "G", Roles: roleList(role), Fresh: true}, rec.apply)
 		wantRefusal(t, "TC-1194-20 "+role, err, "unknown_role", "That role doesn't exist.")
 		if reads := rl.all(); !slices.Equal(reads, []string{"a"}) || rec.calls != 0 {
 			t.Errorf("TC-1194-20 %s: reads %v, apply %d", role, reads, rec.calls)

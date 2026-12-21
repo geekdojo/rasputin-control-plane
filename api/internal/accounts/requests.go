@@ -56,7 +56,7 @@ const (
 // (geekdojo/geekdojo-brain#1167 P5); and setting your own groups
 // (geekdojo/geekdojo-brain#1021).
 var FreshKinds = []string{KindSetRoles, KindGrantAccess, KindSetNetwork, KindRemoveSecondSteps, KindRemoveCredential, KindGrantWaiting,
-	KindSetRequireMFA, KindSetGroups}
+	KindSetRequireMFA, KindSetGroups, KindSetGroupRole}
 
 // The specs. Each carries opaque ids and enums only, never a name, an
 // email or a label: a spec is persisted, shown on the Tasks page and
@@ -114,13 +114,16 @@ type requestSpec struct {
 	Clients  *[]string `json:"clients"`
 	GroupID  *string   `json:"groupId"`
 	GroupIDs *[]string `json:"groupIds"`
+	// Roles is set_group_role's whole set (geekdojo/geekdojo-brain#1195).
+	Roles *[]string `json:"roles"`
 }
 
 // fields is which of s's fields are present, accountId aside.
 func (s requestSpec) fields() map[string]bool {
 	return map[string]bool{"role": s.Role != nil, "level": s.Level != nil, "grants": s.Grants != nil,
 		"credentialId": s.CredentialID != nil, "keepSid": s.KeepSID != nil, "on": s.On != nil, "name": s.Name != nil, "kind": s.Kind != nil,
-		"values": s.Values != nil, "clients": s.Clients != nil, "groupId": s.GroupID != nil, "groupIds": s.GroupIDs != nil}
+		"values": s.Values != nil, "clients": s.Clients != nil, "groupId": s.GroupID != nil, "groupIds": s.GroupIDs != nil,
+		"roles": s.Roles != nil}
 }
 
 // valueRule is what a kind's value must be.
@@ -142,8 +145,9 @@ const (
 	freshAlways
 	freshOnRaise
 	// freshOnOwn asks for one when the change is to the requester's own
-	// account (set_groups, geekdojo/geekdojo-brain#1021), or raises the
-	// account's effective console role (geekdojo/geekdojo-brain#1194).
+	// account (set_groups, geekdojo/geekdojo-brain#1021), or raises any
+	// affected account's held console roles (geekdojo/geekdojo-brain#1194;
+	// set_group_role, which names no account, #1195).
 	freshOnOwn
 )
 
@@ -203,6 +207,10 @@ var requestKinds = map[string]kindRule{
 	KindSetGroups: {fields: []string{"groupIds"}, fresh: freshOnOwn, op: authz.OpSetGroups,
 		build: func(s requestSpec, _ string) any {
 			return GroupsSpec{AccountID: *s.AccountID, GroupIDs: append([]string{}, *s.GroupIDs...)}
+		}},
+	KindSetGroupRole: {fields: []string{"groupId", "roles"}, noAccount: true, fresh: freshOnOwn, op: authz.OpSetGroupRole,
+		build: func(s requestSpec, _ string) any {
+			return GroupRoleSpec{GroupID: *s.GroupID, Roles: append([]string{}, *s.Roles...)}
 		}},
 	KindDefineClaim: {fields: []string{"name", "kind"}, optional: []string{"values", "clients"}, noAccount: true,
 		build: func(s requestSpec, _ string) any {
@@ -567,15 +575,25 @@ func (rq *Requests) needsFresh(ctx context.Context, kind string, rule kindRule, 
 	return authz.RaisesPrivilege(f, ch)
 }
 
-// raises reports whether the change raises the account's effective
-// console role, on facts read now through Raises. A failed read, or no
-// Raises, needs a fresh sign-in.
+// raises reports whether the change raises any affected account's held
+// console roles, on facts read now through Raises. A failed read, or no
+// Raises, needs a fresh sign-in. Target is set only when the spec names an
+// account: set_group_role names a group and its roles instead.
 func (rq *Requests) raises(ctx context.Context, kind string, rule kindRule, s requestSpec) bool {
 	err := errNoRaiseJudge
 	if rq.d.Raises != nil {
-		ch := authz.RoleChange{Target: *s.AccountID, Op: rule.op}
+		ch := authz.RoleChange{Op: rule.op}
+		if s.AccountID != nil {
+			ch.Target = *s.AccountID
+		}
 		if s.GroupIDs != nil {
 			ch.Groups = *s.GroupIDs
+		}
+		if s.GroupID != nil {
+			ch.Group = *s.GroupID
+		}
+		if s.Roles != nil {
+			ch.Roles = authz.RoleSet(*s.Roles)
 		}
 		var up bool
 		if up, err = rq.d.Raises.Raises(ctx, ch); err == nil {

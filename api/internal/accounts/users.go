@@ -315,59 +315,82 @@ func (u *Users) ConsoleRoles(ctx context.Context, sub string) ([]string, error) 
 	return out, nil
 }
 
-// EnabledAdmins is the enabled accounts whose effective console role is
-// admin (geekdojo/geekdojo-brain#1194), each once: the enabled direct
-// holders (Administrators; the role's users read lists no group member,
-// register row T299), and the enabled direct members (T300) of each group
-// whose console roles hold admin (T298). A group gone between the list and
-// its read is skipped. A page that comes back full is an error: the set
-// would be short.
+// EnabledAdmins is the enabled accounts holding the console's admin role,
+// directly or through any group (geekdojo/geekdojo-brain#1194, #1195), each
+// once: Administrators filtered to the enabled ones.
 func (u *Users) EnabledAdmins(ctx context.Context) ([]string, error) {
-	direct, err := u.Administrators(ctx)
+	all, err := u.Administrators(ctx)
 	if err != nil {
 		return nil, err
 	}
 	var out []string
-	add := func(as []Account) {
-		for _, a := range as {
-			if a.Enabled && !slices.Contains(out, a.ID) {
-				out = append(out, a.ID)
+	for _, a := range all {
+		if a.Enabled {
+			out = append(out, a.ID)
+		}
+	}
+	return out, nil
+}
+
+// Administrators is every account holding the console's admin role,
+// enabled or not, each once, with its id, sign-in name and enabled state:
+// its direct holders (the role's users read lists no group member,
+// register row T299) and the direct members (T300) of every group whose
+// console roles hold admin (T298), through groupHolders. A page that comes
+// back full, or a holder with no id, is an error, never a short list.
+func (u *Users) Administrators(ctx context.Context) ([]Account, error) {
+	direct, err := u.directAdministrators(ctx)
+	if err != nil {
+		return nil, err
+	}
+	through, err := u.groupHolders(ctx, func(roles []string) bool { return slices.Contains(roles, string(authz.Admin)) })
+	if err != nil {
+		return nil, err
+	}
+	return onceEach(direct, through), nil
+}
+
+// onceEach is the accounts in lists, in order, each id once.
+func onceEach(lists ...[]Account) []Account {
+	var out []Account
+	seen := map[string]bool{}
+	for _, l := range lists {
+		for _, a := range l {
+			if !seen[a.ID] {
+				seen[a.ID] = true
+				out = append(out, a)
 			}
 		}
 	}
-	add(direct)
-	groups, err := u.Groups(ctx)
+	return out
+}
+
+// groupHolders is the one group expansion (F-1195-15): the direct members
+// of every group RoleGroups lists whose roles match, each once, enabled or
+// not. A group gone between its reads is skipped; any other read that fails
+// is an error.
+func (u *Users) groupHolders(ctx context.Context, match func(roles []string) bool) ([]Account, error) {
+	groups, err := u.RoleGroups(ctx)
 	if err != nil {
 		return nil, err
 	}
-	cid, err := u.consoleClientID(ctx)
-	if err != nil {
-		return nil, err
-	}
+	var lists [][]Account
 	for _, g := range groups {
-		roles, err := u.groupRolesOn(ctx, cid, g.ID)
-		switch {
-		case errors.Is(err, authz.ErrNoGroup):
-			continue
-		case err != nil:
-			return nil, err
-		case !slices.Contains(roles, string(authz.Admin)):
+		if !match(g.Roles) {
 			continue
 		}
 		members, err := u.groupMemberAccounts(ctx, g.ID)
 		if err != nil {
 			return nil, err
 		}
-		add(members)
+		lists = append(lists, members)
 	}
-	return out, nil
+	return onceEach(lists...), nil
 }
 
-// Administrators is every account holding the console's admin role
-// directly, enabled or not, with its id, sign-in name and enabled state. A
-// page that comes back full, or a holder with no id, is an error, never a
-// short list.
-func (u *Users) Administrators(ctx context.Context) ([]Account, error) {
+// directAdministrators is every account holding the console's admin role
+// directly, as Administrators describes.
+func (u *Users) directAdministrators(ctx context.Context) ([]Account, error) {
 	id, err := u.consoleClientID(ctx)
 	if err != nil {
 		return nil, err
@@ -461,15 +484,27 @@ func (u *Users) listed(ctx context.Context) ([]map[string]any, error) {
 }
 
 // ConsoleRoleHolders is the ids of every account holding one of the
-// console's roles directly. A full page of any role's holders is an error.
+// console's roles: directly, or as a member of a group carrying at least
+// one of RoleNames, the same test HeldRoles makes, so the waiting list, its
+// count and the sign-up cap agree (F-1195-02). A full page of any role's
+// holders, or any failed read, is an error.
 func (u *Users) ConsoleRoleHolders(ctx context.Context) (map[string]bool, error) {
 	roles, err := u.RolesByAccount(ctx)
 	if err != nil {
 		return nil, err
 	}
-	out := make(map[string]bool, len(roles))
+	through, err := u.groupHolders(ctx, func(roles []string) bool {
+		return len(authz.HeldRoles(nil, []authz.GroupFacts{{Roles: roles}})) > 0
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]bool, len(roles)+len(through))
 	for sub := range roles {
 		out[sub] = true
+	}
+	for _, a := range through {
+		out[a.ID] = true
 	}
 	return out, nil
 }
@@ -583,14 +618,24 @@ func (u *Users) AddConsoleRole(ctx context.Context, sub, role string) error {
 	if err != nil {
 		return err
 	}
-	var rep map[string]any
-	if _, err := u.d.Admin.Admin(ctx, http.MethodGet, u.realmPath()+"/clients/"+url.PathEscape(id)+"/roles/"+url.PathEscape(role), nil, &rep); err != nil {
-		return fmt.Errorf("accounts: read the %s role: %w", role, err)
+	rep, err := u.consoleRole(ctx, id, role)
+	if err != nil {
+		return err
 	}
 	if _, err := u.d.Admin.Admin(ctx, http.MethodPost, u.userPath(sub)+"/role-mappings/clients/"+url.PathEscape(id), []any{rep}, nil); err != nil {
 		return fmt.Errorf("accounts: give the account the %s role: %w", role, err)
 	}
 	return nil
+}
+
+// consoleRole is the console role role's representation, read by name on
+// the console client clientID.
+func (u *Users) consoleRole(ctx context.Context, clientID, role string) (map[string]any, error) {
+	var rep map[string]any
+	if _, err := u.d.Admin.Admin(ctx, http.MethodGet, u.realmPath()+"/clients/"+url.PathEscape(clientID)+"/roles/"+url.PathEscape(role), nil, &rep); err != nil {
+		return nil, fmt.Errorf("accounts: read the %s role: %w", role, err)
+	}
+	return rep, nil
 }
 
 // Listed is one account as Directory lists it: its id, its createdTimestamp

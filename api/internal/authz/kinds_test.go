@@ -344,7 +344,7 @@ func TestKindTable_TC1001_16_AppendixE(t *testing.T) {
 		selfOrOthers: {"accounts.sign_out", "accounts.set_display_name", "accounts.revoke_device_certificate", "accounts.remove_mesh_device"},
 		self: {"accounts.remove_credential", "accounts.rename_credential", "accounts.set_network_password",
 			"accounts.enrol_gear_code", "accounts.issue_device_certificate", "accounts.set_require_mfa"},
-		control: {"accounts.define_group", "accounts.delete_group", "accounts.define_claim", "accounts.delete_claim",
+		control: {"accounts.define_group", "accounts.delete_group", "accounts.define_claim", "accounts.delete_claim", "accounts.set_group_role",
 			"identity.converge", "identity.clients.add", "identity.clients.edit", "identity.clients.remove",
 			"identity.rotate_signing_key", "radius.enable", "radius.disable", "radius.device_add", "radius.device_edit",
 			"radius.device_remove", "radius.set_password_wifi", "radius.set_wifi_names"},

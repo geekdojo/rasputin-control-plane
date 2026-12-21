@@ -112,6 +112,9 @@ type changeHarness struct {
 	// (geekdojo/geekdojo-brain#1021).
 	apps     *fakeApps
 	defUsers *Users
+	// groupRoles is the record of each group's roles
+	// (geekdojo/geekdojo-brain#1195), on the harness's rasputin.db.
+	groupRoles *GroupRoles
 }
 
 // switchClock is the clock-sync fact, switchable.
@@ -132,6 +135,10 @@ func newChangeHarness(t *testing.T) *changeHarness {
 		t.Fatal(err)
 	}
 	c.mw = mw
+	if c.groupRoles, err = OpenGroupRoles(t.Context(), h.dbPath); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.groupRoles.Close() })
 	kp, err := authz.NewKindPolicy(noApps{})
 	if err != nil {
 		t.Fatal(err)
@@ -142,7 +149,7 @@ func newChangeHarness(t *testing.T) *changeHarness {
 	if c.changes, err = NewChanges(ChangesDeps{Guard: recGuard{inner: h.guard, log: h.log}, Users: h.users, Access: h.access,
 		Markers: recMarkers{inner: mw, log: h.log}, Designations: recDes{inner: h.designations, log: h.log},
 		Facts: h.ra, Revoker: h.rev, Removed: c.removedC, Held: c.held, Fresh: c.fresh, Lock: h.lock, Log: slogger,
-		StepTimeout: time.Minute}); err != nil {
+		Console: h.rc, GroupRoles: c.groupRoles, Sources: h.ra, StepTimeout: time.Minute}); err != nil {
 		t.Fatal(err)
 	}
 	for _, wf := range c.changes.Workflows() {

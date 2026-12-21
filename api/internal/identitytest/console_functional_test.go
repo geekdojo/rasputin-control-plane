@@ -121,6 +121,10 @@ type consoleRig struct {
 	// of the drain, set by the accounts rig (geekdojo/geekdojo-brain#994).
 	fresh lateAction
 	users lateUserSink
+	// groups is the accounts rig's group sink and group-role integrity
+	// check, in the drain's admin and pass sinks as the composition root
+	// appends them (geekdojo/geekdojo-brain#1195).
+	groups lateGroupSinks
 	// notifier is the accounts notifier, in the drain's user and admin
 	// sinks as the composition root appends it (geekdojo/geekdojo-brain#1020).
 	notifier *accounts.Notifier
@@ -345,6 +349,50 @@ func (l *lateUserSink) UserEvent(ctx context.Context, e events.UserEvent) {
 	l.mu.Unlock()
 	if s != nil {
 		s.UserEvent(ctx, e)
+	}
+}
+
+// groupSink is an admin and a pass sink.
+type groupSink interface {
+	events.AdminSink
+	events.PassSink
+}
+
+// lateGroupSinks are admin and pass sinks of the drain set after the drain
+// is built: the accounts rig's group sink and integrity check, in order.
+// Unset, they take nothing.
+type lateGroupSinks struct {
+	mu    sync.Mutex
+	sinks []groupSink
+}
+
+func (l *lateGroupSinks) set(s ...groupSink) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.sinks = s
+}
+
+func (l *lateGroupSinks) all() []groupSink {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.sinks)
+}
+
+func (l *lateGroupSinks) AdminEvent(ctx context.Context, e events.AdminEvent) {
+	for _, s := range l.all() {
+		s.AdminEvent(ctx, e)
+	}
+}
+
+func (l *lateGroupSinks) PassStarted(ctx context.Context, pass uint64) {
+	for _, s := range l.all() {
+		s.PassStarted(ctx, pass)
+	}
+}
+
+func (l *lateGroupSinks) PassEnded(ctx context.Context, pass uint64) {
+	for _, s := range l.all() {
+		s.PassEnded(ctx, pass)
 	}
 }
 
@@ -601,7 +649,8 @@ func newConsoleRig(t *testing.T, env *Env) *consoleRig {
 	r.notifier = accounts.NewNotifier()
 	r.drainer, err = events.New(events.Deps{Admin: r.session, Marks: &doorMarks{m: map[string]string{}}, Signal: events.NewSignal(time.Now),
 		Realm: baselineRealm, UserSinks: []events.UserSink{r.th, r.sink, &r.users, r.notifier},
-		AdminSinks: []events.AdminSink{r.conv, roleSink, adminEventLog{r: r}, r.notifier}, PassSinks: []events.PassSink{r.th, r.conv, r.passes}, Log: log})
+		AdminSinks: []events.AdminSink{r.conv, roleSink, adminEventLog{r: r}, r.notifier, &r.groups},
+		PassSinks:  []events.PassSink{r.th, r.conv, &r.groups, r.passes}, Log: log})
 	if err != nil {
 		t.Fatal(err)
 	}

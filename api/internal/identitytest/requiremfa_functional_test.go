@@ -113,9 +113,13 @@ func newMFARig(t *testing.T, r *methodsRig) *mfaRig {
 	}
 	runner.Register(rev.Workflow())
 	m := &mfaRig{methodsRig: r, fresh: accounts.NewFresh(), mfaRunner: runner}
+	groupRoles, err := r.designations.GroupRoles(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
 	changes, err := accounts.NewChanges(accounts.ChangesDeps{Guard: guard, Users: r.users, Access: access, Markers: mw,
 		Designations: r.designations, Facts: ra, Revoker: rev, Removed: r.removed, Held: accounts.NewHeld(), Fresh: m.fresh,
-		Lock: r.lock, Log: log, StepTimeout: 2 * time.Minute})
+		Lock: r.lock, Log: log, Console: r.sessions, GroupRoles: groupRoles, Sources: ra, StepTimeout: 2 * time.Minute})
 	if err != nil {
 		t.Fatal(err)
 	}
