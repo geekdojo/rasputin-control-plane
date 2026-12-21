@@ -15,9 +15,11 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math/rand/v2"
 	"net"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -340,21 +342,117 @@ func Await(ctx context.Context, p *Proc, check Check, noted func(last string)) e
 	}
 }
 
-// FreePort asks the kernel for a free loopback port and releases it for a
-// child to bind. Another process can take it in between; the child then
-// exits with "address already in use", which its harness reports. It is
-// never retried. A child that can bind port 0 and report what it bound needs
-// none of this.
+// FreePortLow and FreePortHigh bound the ports FreePort hands out,
+// [FreePortLow, FreePortHigh). The band lies below every kernel ephemeral
+// range (Linux's default starts at 32768, darwin's at 49152), so the kernel
+// never assigns one of these ports to a bind(:0) or to an outgoing connect.
+// [guardLow, FreePortLow) is kept for proctest's own real-socket tests, so
+// nothing a FreePort caller does can disturb them.
+const (
+	FreePortLow  = 20096
+	FreePortHigh = 32768
+	guardLow     = 20000
+)
+
+// FreePort returns a loopback port for a child process to bind, in
+// [FreePortLow, FreePortHigh), and reserves it for the life of this process.
+//
+// The reservation is a UDP socket bound to 127.0.0.1:<port> that is never
+// closed. Every reserver binds the same way, so no other process on the host,
+// of any user, can reserve that port while this one lives: two test processes
+// never get the same port, and a port stays held through a child's stop and
+// restart. The kernel frees it when this process exits, however it exits
+// (SIGKILL and a -test.timeout panic included). A TCP bind beside it is never
+// blocked, and no FreePort child binds UDP on its port.
+//
+// Before reserving, it refuses if the kernel's ephemeral range overlaps
+// [guardLow, FreePortHigh): the band is then no longer safe from bind(:0).
+// After reserving, it probe-binds TCP to skip a port that some program that
+// does not reserve already listens on. A program that binds a fixed port in
+// the band later, without reserving, is not covered.
 func FreePort() (int, error) {
-	l, err := net.Listen("tcp", "127.0.0.1:0")
+	return freePort(ephemeralRange, portPicker{
+		low:     FreePortLow,
+		high:    FreePortHigh,
+		start:   rand.IntN,
+		reserve: reserveUDP,
+		probe:   probeLoopback,
+	})
+}
+
+// freePort is FreePort with its collaborators passed in: the ephemeral range
+// read and the picker.
+func freePort(eph func() (lo, hi int, err error), p portPicker) (int, error) {
+	if err := checkOutside(guardLow, FreePortHigh, eph); err != nil {
+		return 0, err
+	}
+	return p.pick()
+}
+
+// checkOutside returns an error unless the kernel's ephemeral range, which
+// eph reads, lies wholly outside [low, high). It fails closed: a range it
+// cannot read is an error.
+func checkOutside(low, high int, eph func() (lo, hi int, err error)) error {
+	lo, hi, err := eph()
 	if err != nil {
-		return 0, fmt.Errorf("free port: %w", err)
+		return fmt.Errorf("free port: read the kernel's ephemeral range: %w", err)
 	}
-	port := l.Addr().(*net.TCPAddr).Port
-	if err := l.Close(); err != nil {
-		return 0, fmt.Errorf("free port: %w", err)
+	if lo < high && hi >= low {
+		return fmt.Errorf("free port: the kernel's ephemeral range %d-%d overlaps [%d,%d)", lo, hi, low, high)
 	}
-	return port, nil
+	return nil
+}
+
+// portPicker walks [low, high) once, from low+start(high-low), wrapping
+// around, and returns the first port it can reserve and probe.
+type portPicker struct {
+	low, high int
+	// start is the randomness: the offset the walk starts at, in [0, n).
+	start func(n int) int
+	// reserve holds port across processes, and is called before probe.
+	reserve func(port int) (release func(), err error)
+	// probe binds TCP on 127.0.0.1:port and closes it.
+	probe func(port int) error
+}
+
+// pick returns a port that is reserved and was free to bind, with the
+// reservation still held. A port that another reserver holds, or that a
+// listener already has, is skipped; any other error ends the walk at once.
+func (p portPicker) pick() (int, error) {
+	n := p.high - p.low
+	off := p.start(n)
+	var last error
+	for i := range n {
+		port := p.low + (off+i)%n
+		release, err := p.reserve(port)
+		if err != nil {
+			if errors.Is(err, syscall.EADDRINUSE) {
+				last = err
+				continue
+			}
+			return 0, fmt.Errorf("free port: reserve 127.0.0.1:%d: %w", port, err)
+		}
+		if err := p.probe(port); err != nil {
+			release()
+			if errors.Is(err, syscall.EADDRINUSE) {
+				last = err
+				continue
+			}
+			return 0, fmt.Errorf("free port: probe 127.0.0.1:%d: %w", port, err)
+		}
+		return port, nil
+	}
+	return 0, fmt.Errorf("free port: no free loopback port in [%d,%d): last: %w", p.low, p.high, last)
+}
+
+// probeLoopback binds TCP on 127.0.0.1:port and closes it. Its error wraps
+// the errno, so a port a listener holds is errors.Is syscall.EADDRINUSE.
+func probeLoopback(port int) error {
+	l, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+	if err != nil {
+		return err
+	}
+	return l.Close()
 }
 
 // lineLog reads one stream: each line goes to the logger at DEBUG and to the
