@@ -126,7 +126,7 @@ func newRepairService(t *testing.T, r *repairRig, identity breakglass.Identity) 
 	n := 0
 	svc, err := breakglass.New(breakglass.Deps{
 		Now: time.Now, Rand: rand.Reader, IDs: func() string { n++; return fmt.Sprintf("ev-%d", n) }, Log: log,
-		Alerts: r.alertsOrNew(), Jobs: r.f.jobsStore, Identity: identity, Resets: r.resets,
+		Alerts: r.alertsOrNew(), Jobs: r.f.jobsStore, Identity: identity, Resets: r.resets, Audit: r.f.audit,
 		Busy: func(context.Context) (string, bool) { return "", false },
 		Facts: breakglass.Facts{ConsoleHost: repairHost, PrimaryIP: func() net.IP { return net.ParseIP(repairIP) },
 			BMCHost: func() bool { return r.bmcHost },

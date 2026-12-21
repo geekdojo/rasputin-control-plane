@@ -152,7 +152,7 @@ func TestIdentityHealthGauges_TC_1052_14(t *testing.T) {
 	if _, ok := h.read(); ok {
 		t.Error("the holder reads before it is set")
 	}
-	bg, err := wireBreakglass(context.Background(), breakglassDeps{alerts: nopAlerts{}, jobs: nopJobs{}, host: "ci.local",
+	bg, err := wireBreakglass(context.Background(), breakglassDeps{alerts: nopAlerts{}, jobs: nopJobs{}, audit: nopAudit{}, host: "ci.local",
 		primaryIP: func() net.IP { return nil }, dataDir: t.TempDir(), log: slog.New(slog.DiscardHandler), run: nopRun, arch: "arm64"})
 	if err != nil || bg.svc == nil {
 		t.Fatalf("wireBreakglass: %v", err)

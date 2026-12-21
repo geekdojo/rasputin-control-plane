@@ -3,10 +3,12 @@ package storage
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
 
+	"github.com/geekdojo/rasputin-control-plane/api/internal/audit"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/jobs"
 	"github.com/geekdojo/rasputin-control-plane/proto"
 )
@@ -32,6 +34,12 @@ type restoredJobLedger interface {
 	AppendEvent(ctx context.Context, jobID, eventType string, data json.RawMessage, ts time.Time) error
 }
 
+// outcomeRecorder writes the settled Job's outcome to the audit record
+// (*audit.Recorder; geekdojo/geekdojo-brain#322, F-322-09).
+type outcomeRecorder interface {
+	Record(ctx context.Context, r audit.Record) error
+}
+
 // RestoredRunReconciler settles, on the restore boot, the backup run that
 // wrote the restored generation (#903).
 //
@@ -44,15 +52,20 @@ type restoredJobLedger interface {
 type RestoredRunReconciler struct {
 	runs restoredRunLedger
 	jobs restoredJobLedger
+	rec  outcomeRecorder
 	log  *slog.Logger
 	now  func() time.Time
 }
 
 // NewRestoredRunReconciler wires the reconciler to the two ledgers, the
-// logger and the clock. The clock stamps only the reconcile's own log event;
-// every recorded finish time comes from the manifest.
-func NewRestoredRunReconciler(runs restoredRunLedger, jobLedger restoredJobLedger, log *slog.Logger, now func() time.Time) *RestoredRunReconciler {
-	return &RestoredRunReconciler{runs: runs, jobs: jobLedger, log: log, now: now}
+// audit record, the logger and the clock. The clock stamps only the
+// reconcile's own log event; every recorded finish time comes from the
+// manifest. It refuses a nil collaborator.
+func NewRestoredRunReconciler(runs restoredRunLedger, jobLedger restoredJobLedger, rec outcomeRecorder, log *slog.Logger, now func() time.Time) (*RestoredRunReconciler, error) {
+	if runs == nil || jobLedger == nil || rec == nil || log == nil || now == nil {
+		return nil, errors.New("storage: NewRestoredRunReconciler: a collaborator is nil")
+	}
+	return &RestoredRunReconciler{runs: runs, jobs: jobLedger, rec: rec, log: log, now: now}, nil
 }
 
 // Reconcile settles the run that wrote rep's generation. A report that names
@@ -144,6 +157,11 @@ func (r *RestoredRunReconciler) Reconcile(ctx context.Context, rep *RestoreRepor
 		if err := r.jobs.AppendEvent(ctx, jobID, string(proto.JobLog), data, r.now()); err != nil {
 			return fmt.Errorf("reconcile restored run %s: %w", jobID, err)
 		}
+		// The run settled outside the runner, so its outcome is recorded
+		// here, after its started record when a person started it
+		// (F-322-09). Best effort: the run is settled either way, and the
+		// Recorder logged a failure.
+		_ = r.rec.Record(ctx, audit.JobOutcome(jobID, errMsg == "", job.CreatedBy))
 	}
 
 	r.log.InfoContext(ctx, "reconciled the backup run that wrote the restored generation", append(attrs, "verdict", verdict)...)

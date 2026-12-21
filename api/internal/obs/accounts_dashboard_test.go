@@ -52,13 +52,14 @@ func TestAccountsDashboard_TC_1052_08(t *testing.T) {
 	written := map[string]bool{}
 	for _, n := range []string{MetricIdentityReady, MetricIdentityUserEvents, MetricIdentityPasswordChecks, MetricIdentityHeapBytes,
 		MetricIdentityDBConnections, MetricIdentityMemoryBytes, MetricIdentityDataBytes, MetricIdentityMarkerCorrections,
-		MetricIdentityRulesIntact, MetricBreakglassOutstanding,
+		MetricIdentityRulesIntact, MetricBreakglassOutstanding, MetricIdentityHistoryEvents,
 		MetricSigninDoorUp, MetricSigninDoorRequests, MetricSigninThrottledSources} {
 		written["rasputin_"+n] = true
 	}
 	wantTitles := map[string]bool{
 		"Sign-in service state": false, "Sign-ins and failures": false, "Sign-in requests by door": false, "Lockouts": false,
 		"Heap used against its limit": false, "Memory used against its limit": false, "Database connections": false, "Sign-in data size": false,
+		"History events by class": false, // geekdojo/geekdojo-brain#322
 	}
 	for _, p := range panels {
 		if _, ok := wantTitles[p.Title]; !ok {

@@ -30,8 +30,11 @@ type identityHealthInputs struct {
 	markers    *markers.Writer
 	converger  *converge.Converger
 	breakglass *breakglassHolder
-	dataDir    string
-	run        runFunc
+	// history is the audit record's per-class count (#322); nil adds no
+	// gauge.
+	history historyCounts
+	dataDir string
+	run     runFunc
 }
 
 // identityHealthFanout adds the identity service's health to the control
@@ -135,6 +138,9 @@ func identityGauges(in identityHealthInputs) []obs.IdentityGauge {
 	}
 	if in.breakglass != nil {
 		g = append(g, obs.IdentityGauge{Name: obs.MetricBreakglassOutstanding, Read: in.breakglass.read})
+	}
+	if in.history != nil {
+		g = append(g, historyGauges(in.history)...)
 	}
 	return g
 }

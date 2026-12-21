@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"log/slog"
 	"sync"
 	"time"
 
+	"github.com/geekdojo/rasputin-control-plane/api/internal/audit"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/authz"
 	"github.com/geekdojo/rasputin-control-plane/proto"
 	"github.com/geekdojo/rasputin-control-plane/secret"
@@ -38,6 +40,21 @@ type StepCtx struct {
 	// Log appends a log line both to the persistent job_events table and to
 	// the live NATS event stream so the UI sees it in real time.
 	Log func(level, message string)
+	// event appends a typed job event (Event); nil in a StepCtx built
+	// outside the runner.
+	event func(t proto.JobEventType, data any)
+}
+
+// Event appends a job event of type t with data to the job's ledger and its
+// live stream. When the workflow declares t in RecordedEvents, the runner
+// also writes it to the audit record (geekdojo/geekdojo-brain#322,
+// audit-record.md §4.2 (a)); a record that fails is logged and the step
+// goes on. A StepCtx built outside the runner has nowhere to append to, so
+// Event does nothing there.
+func (sc *StepCtx) Event(t proto.JobEventType, data any) {
+	if sc.event != nil {
+		sc.event(t, data)
+	}
 }
 
 // DoFn executes one step. It may return a JSON-encodable result that will be
@@ -111,6 +128,12 @@ type Workflow struct {
 	// row already in a terminal state.
 	OnTerminal func(ctx context.Context, jobID string, success bool, errMsg string)
 
+	// RecordedEvents are the job event types a step appends with
+	// StepCtx.Event that the runner also writes to the audit record.
+	// Register refuses a type the audit record does not know
+	// (audit.KnownEvent).
+	RecordedEvents []proto.JobEventType
+
 	// System marks a kind only the system starts: SubmitOperatorSpec, the
 	// operator's entry point (POST /api/jobs), refuses it with ErrSystemKind
 	// before any job exists, while Submit and the scheduler's SubmitRawSpec
@@ -146,6 +169,11 @@ func ValidateWorkflow(w Workflow) error {
 				w.Kind, i, s.Name, s.Retries)
 		}
 	}
+	for _, t := range w.RecordedEvents {
+		if !audit.KnownEvent(t) {
+			return fmt.Errorf("jobs: workflow %q declares job event %q recorded, and the audit record does not know it", w.Kind, t)
+		}
+	}
 	return nil
 }
 
@@ -173,6 +201,12 @@ type Runner struct {
 	// resume handler finishes the job). Default (nil) = fail everything, the
 	// v0 "abort, not resume" policy. See architecture O-8.
 	recoverDecider func(j *Job, steps []*JobStep) RecoverDecision
+	// rec is the audit record's feed (NewRecordedRunner); nil records
+	// nothing, as NewRunner's and NewAuthorizedRunner's runners do.
+	rec Recorder
+	// log is the logger the runner's audit code writes through; non-nil
+	// whenever rec is.
+	log *slog.Logger
 }
 
 // RecoverDecision is what to do with an in-flight job found at startup.
@@ -228,6 +262,25 @@ func NewAuthorizedRunner(store *Store, nc *nats.Conn, az Authorizer) (*Runner, e
 	}
 	r := NewRunner(store, nc)
 	r.az = az
+	return r, nil
+}
+
+// NewRecordedRunner is NewAuthorizedRunner feeding the audit record
+// (geekdojo/geekdojo-brain#322): every Job a person, a repair session or a
+// bridge grant submits is recorded as started before its prepare call and
+// its row, and its outcome when it ends; every submission the runner refuses
+// them is recorded as refused. A started record that cannot be written
+// refuses the submission with an error wrapping audit.ErrUnavailable. It
+// refuses a nil az, rec or log. The api's runner is this one.
+func NewRecordedRunner(store *Store, nc *nats.Conn, az Authorizer, rec Recorder, log *slog.Logger) (*Runner, error) {
+	if rec == nil || log == nil {
+		return nil, errors.New("jobs: NewRecordedRunner: the recorder and the logger are required")
+	}
+	r, err := NewAuthorizedRunner(store, nc, az)
+	if err != nil {
+		return nil, err
+	}
+	r.rec, r.log = rec, log
 	return r, nil
 }
 
@@ -357,6 +410,9 @@ var ErrSystemKind = errors.New("jobs: this kind runs only when the system starts
 // caller is pinned to Server.handleCreateJob (specargs_test.go).
 func (r *Runner) SubmitOperatorSpec(ctx context.Context, kind string, spec json.RawMessage, by authz.Submitter) (*Job, error) {
 	if wf, ok := r.workflowFor(kind); ok && wf.System {
+		// Refused before any job exists, so the refusal is recorded here
+		// (F-322-06).
+		r.recordRefused(ctx, by, kind, spec)
 		return nil, fmt.Errorf("%w: job kind %q", ErrSystemKind, kind)
 	}
 	if len(spec) == 0 {
@@ -389,8 +445,15 @@ func (r *Runner) authorize(ctx context.Context, by authz.Submitter, kind string,
 // the path that submit, SubmitRawSpec and SubmitOperatorSpec share once the
 // spec is bytes. A refusal returns before the id is minted, so no prepare
 // call, row, step or event exists for it.
+//
+// On a recorded runner, a submitter other than the system has its refusal
+// recorded, and its root Job's started record written once the id is minted
+// and before prepare: a started record that fails refuses the submission
+// (ERR-CLOSED). A prepare or row that fails after it is recorded as the Job's
+// failed outcome, and the original error is returned (F-322-03).
 func (r *Runner) create(ctx context.Context, by authz.Submitter, kind string, raw json.RawMessage, parentID string, prepare func(jobID string) error) (*Job, error) {
 	if err := r.authorize(ctx, by, kind, raw); err != nil {
+		r.recordRefused(ctx, by, kind, raw)
 		return nil, err
 	}
 	r.mu.RLock()
@@ -410,19 +473,32 @@ func (r *Runner) create(ctx context.Context, by authz.Submitter, kind string, ra
 	if parentID != "" {
 		j.ParentID = &parentID
 	}
+	recorded := r.rec != nil && !by.IsSystem() && parentID == ""
+	if recorded {
+		if err := r.recordStarted(ctx, by, j); err != nil {
+			return nil, fmt.Errorf("jobs: record the start of a %s job: %w: %w", auditAction(kind), audit.ErrUnavailable, err)
+		}
+	}
 	if prepare != nil {
 		if err := prepare(j.ID); err != nil {
+			if recorded {
+				r.recordOutcome(ctx, j.ID, j.CreatedBy, false)
+			}
 			return nil, err
 		}
 	}
 	if err := r.store.CreateJob(ctx, j); err != nil {
+		if recorded {
+			r.recordOutcome(ctx, j.ID, j.CreatedBy, false)
+		}
 		return nil, fmt.Errorf("create job: %w", err)
 	}
 	r.emit(ctx, j.ID, proto.JobCreated, j)
 
+	system := by.IsSystem()
 	r.wg.Add(1)
 	go func() {
-		r.run(j, wf)
+		r.run(j, wf, system)
 	}()
 	return j, nil
 }
@@ -506,6 +582,7 @@ func (r *Runner) Recover(ctx context.Context) error {
 		if wf, ok := r.workflowFor(j.Kind); ok {
 			r.fireTerminal(ctx, wf, j.ID, false, msg)
 		}
+		r.recordOutcome(ctx, j.ID, j.CreatedBy, false)
 		log.Printf("jobs: recovered (failed) %s [%s]", j.ID, j.Kind)
 	}
 	return nil
@@ -523,8 +600,10 @@ func (r *Runner) FinishDeferred(ctx context.Context, jobID string, success bool,
 	// state exactly as a step failure would, so it fires the hook too.
 	var wf Workflow
 	haveWF := false
+	createdBy := ""
 	if j, err := r.store.GetJob(ctx, jobID); err == nil && j != nil {
 		wf, haveWF = r.workflowFor(j.Kind)
+		createdBy = j.CreatedBy
 	}
 	if success {
 		_ = r.store.MarkJobSucceeded(ctx, jobID, now)
@@ -532,6 +611,7 @@ func (r *Runner) FinishDeferred(ctx context.Context, jobID string, success bool,
 		if haveWF {
 			r.fireTerminal(ctx, wf, jobID, true, "")
 		}
+		r.recordOutcome(ctx, jobID, createdBy, true)
 		return
 	}
 	_ = r.store.MarkJobFailed(ctx, jobID, errMsg, now)
@@ -539,9 +619,12 @@ func (r *Runner) FinishDeferred(ctx context.Context, jobID string, success bool,
 	if haveWF {
 		r.fireTerminal(ctx, wf, jobID, false, errMsg)
 	}
+	r.recordOutcome(ctx, jobID, createdBy, false)
 }
 
-func (r *Runner) run(j *Job, wf Workflow) {
+// run runs j's steps and ends it. system is whether the system submitted
+// it, so its recorded job events carry actor system.
+func (r *Runner) run(j *Job, wf Workflow, system bool) {
 	defer r.wg.Done()
 	ctx := context.Background()
 	now := time.Now().UTC()
@@ -551,8 +634,14 @@ func (r *Runner) run(j *Job, wf Workflow) {
 	r.emit(ctx, j.ID, proto.JobStarted, nil)
 
 	prior := make(map[string]json.RawMessage, len(wf.Steps))
+	event := func(t proto.JobEventType, data any) {
+		id, raw := r.emitID(ctx, j.ID, t, data)
+		if id > 0 {
+			r.recordEvent(ctx, wf, j, system, id, t, raw)
+		}
+	}
 	for seq, step := range wf.Steps {
-		if err := r.runStep(ctx, j, seq, step, prior); err != nil {
+		if err := r.runStep(ctx, j, seq, step, prior, event); err != nil {
 			if errors.Is(err, ErrStopWorkflow) {
 				// Guard step decided the rest is a no-op — succeed early.
 				break
@@ -561,6 +650,7 @@ func (r *Runner) run(j *Job, wf Workflow) {
 			_ = r.store.MarkJobFailed(ctx, j.ID, err.Error(), now)
 			r.emit(ctx, j.ID, proto.JobFailed, map[string]string{"error": err.Error()})
 			r.fireTerminal(ctx, wf, j.ID, false, err.Error())
+			r.recordOutcome(ctx, j.ID, j.CreatedBy, false)
 			return
 		}
 	}
@@ -568,6 +658,7 @@ func (r *Runner) run(j *Job, wf Workflow) {
 	_ = r.store.MarkJobSucceeded(ctx, j.ID, now)
 	r.emit(ctx, j.ID, proto.JobSucceeded, nil)
 	r.fireTerminal(ctx, wf, j.ID, true, "")
+	r.recordOutcome(ctx, j.ID, j.CreatedBy, true)
 }
 
 // fireTerminal invokes a workflow's OnTerminal hook, if it has one.
@@ -637,7 +728,7 @@ func (r *Runner) assertNoPriorAttempt(ctx context.Context, jobID string, seq int
 	return nil
 }
 
-func (r *Runner) runStep(ctx context.Context, j *Job, seq int, step WorkflowStep, prior map[string]json.RawMessage) error {
+func (r *Runner) runStep(ctx context.Context, j *Job, seq int, step WorkflowStep, prior map[string]json.RawMessage, event func(proto.JobEventType, any)) error {
 	if step.Irreversible {
 		// Before CreateStep, deliberately: creating the row is itself the
 		// record of an attempt, and on a replay the row is already there.
@@ -702,6 +793,7 @@ func (r *Runner) runStep(ctx context.Context, j *Job, seq int, step WorkflowStep
 					Level: level, Message: message,
 				})
 			},
+			event: event,
 		}
 		result, err := step.Do(sc)
 		cancel()
@@ -736,6 +828,12 @@ func (r *Runner) runStep(ctx context.Context, j *Job, seq int, step WorkflowStep
 // emit persists a job event and publishes it on the live NATS subject.
 // Best-effort: failures are logged but do not fail the saga.
 func (r *Runner) emit(ctx context.Context, jobID string, t proto.JobEventType, data any) {
+	r.emitID(ctx, jobID, t, data)
+}
+
+// emitID is emit, returning the persisted event's id (0 when it was not
+// persisted) and the data as encoded.
+func (r *Runner) emitID(ctx context.Context, jobID string, t proto.JobEventType, data any) (int64, json.RawMessage) {
 	var raw json.RawMessage
 	if data != nil {
 		b, err := json.Marshal(data)
@@ -744,15 +842,17 @@ func (r *Runner) emit(ctx context.Context, jobID string, t proto.JobEventType, d
 		}
 	}
 	now := time.Now().UTC()
-	if err := r.store.AppendEvent(ctx, jobID, string(t), raw, now); err != nil {
+	id, err := r.store.AppendEventID(ctx, jobID, string(t), raw, now)
+	if err != nil {
 		log.Printf("jobs: append event %s/%s: %v", jobID, t, err)
 	}
 	ev := proto.JobEvent{Type: t, JobID: jobID, Ts: now, Data: raw}
 	payload, err := json.Marshal(ev)
 	if err != nil {
-		return
+		return id, raw
 	}
 	if err := r.nc.Publish(proto.JobEventsSubject(jobID), payload); err != nil {
 		log.Printf("jobs: publish event %s/%s: %v", jobID, t, err)
 	}
+	return id, raw
 }

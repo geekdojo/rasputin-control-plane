@@ -340,10 +340,20 @@ func (s *Store) ListSteps(ctx context.Context, jobID string) ([]*JobStep, error)
 // ----- Events -------------------------------------------------------------
 
 func (s *Store) AppendEvent(ctx context.Context, jobID, eventType string, data json.RawMessage, ts time.Time) error {
-	_, err := s.db.ExecContext(ctx, `
+	_, err := s.AppendEventID(ctx, jobID, eventType, data, ts)
+	return err
+}
+
+// AppendEventID is AppendEvent, returning the new event's id: the job-event
+// id an audit record of it is keyed on (geekdojo/geekdojo-brain#322).
+func (s *Store) AppendEventID(ctx context.Context, jobID, eventType string, data json.RawMessage, ts time.Time) (int64, error) {
+	res, err := s.db.ExecContext(ctx, `
         INSERT INTO job_events (job_id, ts, type, data)
         VALUES (?, ?, ?, ?)`, jobID, tsMillis(ts), eventType, string(data))
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
 }
 
 func (s *Store) ListEvents(ctx context.Context, jobID string) ([]*JobEvent, error) {

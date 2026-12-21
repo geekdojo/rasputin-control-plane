@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/apps"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/audit"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/jobs"
 	"github.com/geekdojo/rasputin-control-plane/proto"
 	"github.com/geekdojo/rasputin-control-plane/tileschema"
@@ -40,6 +42,11 @@ type reconcileFixture struct {
 	logs *bytes.Buffer
 	rc   *RestoredRunReconciler
 	at   time.Time // the manifest's createdAt
+	// as and rec are the real audit record on the same file
+	// (geekdojo/geekdojo-brain#322).
+	as   *audit.Store
+	rec  *audit.Recorder
+	path string
 }
 
 func newReconcileFixture(t *testing.T, at time.Time) *reconcileFixture {
@@ -59,7 +66,21 @@ func newReconcileFixture(t *testing.T, at time.Time) *reconcileFixture {
 	var logs bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&logs, nil))
 	clock := func() time.Time { return at.Add(2 * time.Hour) }
-	return &reconcileFixture{st: st, js: js, logs: &logs, rc: NewRestoredRunReconciler(st, js, logger, clock), at: at}
+	as, err := audit.OpenStore(ctx, dbPath, clock, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = as.Close() })
+	rec, err := audit.NewRecorder(audit.RecorderDeps{Store: as, Now: clock, Log: logger,
+		Tailnet: func() []netip.Prefix { return nil }, Caps: audit.DefaultCaps})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rc, err := NewRestoredRunReconciler(st, js, rec, logger, clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &reconcileFixture{st: st, js: js, logs: &logs, rc: rc, at: at, as: as, rec: rec, path: dbPath}
 }
 
 // seedJob writes a job row of kind with its steps; the last step is running.

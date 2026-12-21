@@ -170,6 +170,11 @@ type Server struct {
 	// geekdojo/geekdojo-brain#321); nil keeps the repair routes at 401 and
 	// 503.
 	repair repairService
+	// rec is the audit record the route gate writes, and history what its
+	// read routes read (geekdojo/geekdojo-brain#322). Never nil: NewServer
+	// refuses one.
+	rec     AuditRecorder
+	history AuditReader
 }
 
 // SetReleaseSource wires the update-channel source used by
@@ -254,8 +259,10 @@ func (s *Server) SetHostLANInfo(fn func() (ip string, mac string)) {
 // the business service behind the operator secret routes
 // (geekdojo/geekdojo-brain#604), nodeApps what removes a removed node's apps
 // and their secrets (geekdojo/geekdojo-brain#783), bmcCSR what signs a Super4C
-// BMC's certificate request (geekdojo/geekdojo-brain#1065), logger the process logger, and
-// newCorrelationID the source of the id a coded error carries.
+// BMC's certificate request (geekdojo/geekdojo-brain#1065), logger the process logger,
+// newCorrelationID the source of the id a coded error carries, rec the audit
+// record the route gate writes and history what its read routes read
+// (geekdojo/geekdojo-brain#322).
 func NewServer(
 	store *jobs.Store,
 	runner *jobs.Runner,
@@ -282,6 +289,8 @@ func NewServer(
 	bmcCSR bmcCSRSigner,
 	logger *slog.Logger,
 	newCorrelationID func() string,
+	rec AuditRecorder,
+	history AuditReader,
 ) (*Server, error) {
 	switch {
 	case fwState == nil:
@@ -298,6 +307,10 @@ func NewServer(
 		return nil, errors.New("api: NewServer: a logger is required")
 	case newCorrelationID == nil:
 		return nil, errors.New("api: NewServer: a correlation id generator is required")
+	case rec == nil:
+		return nil, errors.New("api: NewServer: an audit recorder is required")
+	case history == nil:
+		return nil, errors.New("api: NewServer: an audit reader is required")
 	}
 	if obsStatus == nil {
 		// Always-non-nil so handler can call Snapshot without guarding.
@@ -327,6 +340,7 @@ func NewServer(
 		// source without disturbing the signature.
 		selfNodeID: os.Getenv("RASPUTIN_SELF_NODE_ID"),
 		bus:        bus, operatorSecrets: operatorSecrets, nodeApps: nodeApps, bmcCSR: bmcCSR, log: logger, newCorrelationID: newCorrelationID,
+		rec: rec, history: history,
 	}, nil
 }
 
@@ -409,23 +423,25 @@ func (s *Server) routes() *routeMux {
 	// its own session, and what it may do. Every route below them refuses
 	// it.
 	gate("GET /api/repair/state", repairNeeds(), s.handleRepairState)
-	gate("POST /api/repair/end", repairNeeds(), s.handleRepairEnd)
+	gate("POST /api/repair/end", repairNeeds().selfRecorded(), s.handleRepairEnd)
 	gate("POST /api/repair/restart", repairJob(breakglass.RestartKind), s.handleRepairRestart)
 	gate("POST /api/repair/reset", repairJob(accounts.RepairResetKind), s.handleRepairReset)
 
 	gate("POST /api/jobs", anyJob(), s.handleCreateJob)
-	gate("POST /api/accounts/{id}/reset-password", needs(authz.NeedControl(authz.IAM)), s.handleResetPassword)
+	// The audit record (#322): a route whose only change is the Job it
+	// submits is self-recorded, so the runner records it once.
+	gate("POST /api/accounts/{id}/reset-password", needs(authz.NeedControl(authz.IAM)).selfRecorded(), s.handleResetPassword)
 	// A person adds a sign-in method to their own account (#1150).
 	gate("POST /api/me/sign-in-methods", needs(authz.NeedSelf()), s.handleAddSignInMethod)
 	// Profile: a person's own account, read and changed (#319). Each route
 	// takes no account id; the caller's principal is the account.
 	gate("GET /api/me", needs(authz.NeedSelf()), s.handleProfileAccount)
-	gate("PATCH /api/me", needs(authz.NeedSelf()), s.handleProfileName)
+	gate("PATCH /api/me", needs(authz.NeedSelf()).selfRecorded(), s.handleProfileName)
 	gate("GET /api/me/credentials", needs(authz.NeedSelf()), s.handleProfileCredentials)
-	gate("PATCH /api/me/credentials/{id}", needs(authz.NeedSelf()), s.handleProfileRename)
-	gate("DELETE /api/me/credentials/{id}", needs(authz.NeedSelf()), s.handleProfileRemove)
-	gate("PUT /api/me/require-mfa", needs(authz.NeedSelf()), s.handleProfileRequireMFA)
-	gate("POST /api/me/sessions/end-others", needs(authz.NeedSelf()), s.handleProfileEndOthers)
+	gate("PATCH /api/me/credentials/{id}", needs(authz.NeedSelf()).selfRecorded(), s.handleProfileRename)
+	gate("DELETE /api/me/credentials/{id}", needs(authz.NeedSelf()).selfRecorded(), s.handleProfileRemove)
+	gate("PUT /api/me/require-mfa", needs(authz.NeedSelf()).selfRecorded(), s.handleProfileRequireMFA)
+	gate("POST /api/me/sessions/end-others", needs(authz.NeedSelf()).selfRecorded(), s.handleProfileEndOthers)
 	// A person's own access changed: read me again (#1022). Self, so it
 	// passes the control lock.
 	gate("GET /ws/me", needs(authz.NeedSelf()), s.handleMeWS)
@@ -435,6 +451,10 @@ func (s *Server) routes() *routeMux {
 	// The signing key's compromise rotation (#1033).
 	gate("POST /api/identity/signing-key/rotate", job(signingkey.RotateKind), s.handleRotateSigningKey)
 	gate("GET /api/accounts/waiting", needs(authz.AccountsRead()), s.handleWaiting)
+	// The audit record's reads (#322): everyone's under iam, one's own
+	// under self.
+	gate("GET /api/audit-records", needs(authz.NeedControl(authz.IAM)), s.handleAuditRecords)
+	gate("GET /api/me/audit-records", needs(authz.NeedSelf()), s.handleMyAuditRecords)
 	// The Accounts page's reads and its socket (#1020).
 	gate("GET /api/accounts", needs(authz.AccountsRead()), s.handleAccountsList)
 	gate("GET /api/accounts/status", needs(authz.AccountsRead()), s.handleAccountsStatus)
@@ -537,7 +557,8 @@ func (s *Server) routes() *routeMux {
 	gate("GET /api/mesh/state", needs(authz.NeedView()), s.handleMeshState)
 	gate("GET /api/mesh/devices", needs(authz.NeedView()), s.handleListMeshDevices)
 	gate("DELETE /api/mesh/devices/{hsId}", needs(authz.NeedControl(authz.Mesh)), s.handleDeleteMeshDevice)
-	gate("GET /api/mesh/keys", needs(authz.NeedControl(authz.Mesh)), s.handleListMeshKeys)
+	// A recorded read: it reveals the private network's pre-auth keys (#322).
+	gate("GET /api/mesh/keys", needs(authz.NeedControl(authz.Mesh)).recordedRead(), s.handleListMeshKeys)
 	gate("POST /api/mesh/keys", needs(authz.NeedControl(authz.Mesh)), s.handleCreateMeshKey)
 	gate("PATCH /api/mesh/keys/{id}", needs(authz.NeedControl(authz.Mesh)), s.handleUpdateMeshKey)
 	gate("DELETE /api/mesh/keys/{id}", needs(authz.NeedControl(authz.Mesh)), s.handleDeleteMeshKey)
@@ -587,7 +608,8 @@ func (s *Server) routes() *routeMux {
 	gate("POST /api/bmc/csr", needs(authz.NeedControl(authz.BMC)), s.handleBMCSignCSR)
 	gate("GET /api/bmc/{nodeId}/status", needs(authz.NeedView()), s.handleBMCStatus)
 	gate("POST /api/bmc/{nodeId}/power/{verb}", job("bmc.power"), s.handleBMCPower)
-	gate("GET /ws/bmc/{nodeId}/sol", needs(authz.NeedControl(authz.BMC)), s.handleBMCSOL)
+	// A recorded read: the SoL console's opened and closed (#322).
+	gate("GET /ws/bmc/{nodeId}/sol", needs(authz.NeedControl(authz.BMC)).recordedRead(), s.handleBMCSOL)
 
 	gate("GET /api/alerts", needs(authz.NeedView()), s.handleListAlerts)
 	gate("POST /api/alerts/{id}/ack", needs(authz.NeedControl(authz.System)), s.handleAlertAck)

@@ -55,6 +55,8 @@ func seedAccountsMetrics(t *testing.T, sup *DockerComposeSupervisor) {
 			{Name: MetricIdentityDBConnections, Labels: l("state", "active"), Value: 2},
 			{Name: MetricIdentityDBConnections, Labels: l("state", "idle"), Value: 6},
 			{Name: MetricIdentityDataBytes, Value: 1 << 24},
+			{Name: MetricIdentityHistoryEvents, Labels: l("class", "route"), Value: 5 + 2*n},
+			{Name: MetricIdentityHistoryEvents, Labels: l("class", "job"), Value: 3 + n},
 		}))
 	}
 	vmtest.Seed(t, sup.VMBaseURL(), b.Bytes())

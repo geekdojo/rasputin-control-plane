@@ -31,6 +31,7 @@ import (
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/api/door/policy"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/doors"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/httpstatus"
 )
 
 // Policy is the door policy service, as the endpoint calls it.
@@ -263,36 +264,11 @@ func stateOf(r *http.Request) *reqState {
 	return &reqState{}
 }
 
-// statusWriter records the status a handler set. A handler that writes a
-// body without setting one, or writes nothing, has answered 200 (net/http
-// sends it), so the record reads 200 then.
-type statusWriter struct {
-	http.ResponseWriter
-	status int
-}
-
-func (s *statusWriter) WriteHeader(code int) {
-	if s.status == 0 {
-		s.status = code
-	}
-	s.ResponseWriter.WriteHeader(code)
-}
-
-// written is the status the client was sent.
-func (s *statusWriter) written() int {
-	if s.status == 0 {
-		return http.StatusOK
-	}
-	return s.status
-}
-
-func (s *statusWriter) Unwrap() http.ResponseWriter { return s.ResponseWriter }
-
 // ServeHTTP serves one door request and writes its one log record.
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.requests.Add(1)
 	st := &reqState{id: h.cfg.IDs(), pattern: "none", level: slog.LevelDebug}
-	sw := &statusWriter{ResponseWriter: w}
+	sw := httpstatus.Wrap(w)
 	defer h.logRequest(r.Context(), st, sw)
 	r = r.WithContext(context.WithValue(r.Context(), stateKey{}, st))
 	if bad := checkShape(r.RequestURI); bad != nil {
@@ -306,10 +282,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // logRequest writes the request's one record: its door, pattern, status and
 // correlation id, a refusal's reason, and the breach check's outcome. Never the URL, its query, a
 // cookie, the address or a user (LOG-SECRETS).
-func (h *Handler) logRequest(ctx context.Context, st *reqState, sw *statusWriter) {
+func (h *Handler) logRequest(ctx context.Context, st *reqState, sw *httpstatus.Writer) {
 	attrs := []slog.Attr{
 		slog.String("door", h.cfg.Kind.String()), slog.String("pattern", st.pattern),
-		slog.Int("status", sw.written()), slog.String("correlation_id", st.id),
+		slog.Int("status", sw.Status()), slog.String("correlation_id", st.id),
 	}
 	level, msg := st.level, "sign-in door request relayed"
 	if st.refused != "" {

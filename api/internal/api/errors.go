@@ -183,8 +183,11 @@ type codedError struct {
 //
 // The route is the pattern the request matched ("GET /api/bus/tls"), never
 // the path the client sent, so nothing a caller types reaches the log.
+//
+// The id is the request's own when the route gate minted one, so the body's
+// correlationId is the audit record's ref (geekdojo/geekdojo-brain#322).
 func (s *Server) writeCodedError(w http.ResponseWriter, r *http.Request, status int, code, msg string, cause ...slog.Attr) {
-	id := s.newCorrelationID()
+	id := s.correlationID(r)
 	logRefusal(r.Context(), s.log, id, r.Pattern, code, cause...)
 	writeCodedBody(w, status, code, msg, id)
 }

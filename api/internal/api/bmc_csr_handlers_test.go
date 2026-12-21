@@ -74,7 +74,7 @@ func bmcCSRServer(t *testing.T, f *apiFixture, signer bmcCSRSigner) (func(body s
 	srv, err := NewServer(f.jobsStore, f.runner, f.inv, inventory.NewService(f.inv, f.nc, slog.New(slog.DiscardHandler)),
 		f.fw, f.fwSvc, f.appsStore, f.metricsStore, f.updStore, f.verifier, f.bundleDir, f.srv.trustDir,
 		f.mesh, f.bmcSvc, f.setupSvc, f.authSvc, nil, f.srv.busTokens, f.nc,
-		f.srv.bus, f.srv.operatorSecrets, f.srv.nodeApps, signer, log, sequentialIDs())
+		f.srv.bus, f.srv.operatorSecrets, f.srv.nodeApps, signer, log, sequentialIDs(), f.srv.rec, f.srv.history)
 	if err != nil {
 		t.Fatal(err)
 	}
