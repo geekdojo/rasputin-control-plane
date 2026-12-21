@@ -54,6 +54,7 @@ import (
 	"github.com/geekdojo/rasputin-control-plane/api/internal/auth"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/functest"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/obs"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/vmtest"
 )
 
 const proxyFuncProject = "rasputin-obs-proxyfunc"
@@ -731,9 +732,8 @@ func TestObsProxyGrafanaUI_OverSocket(t *testing.T) {
 
 // seedStarterDashboardMetrics writes the rasputin_* series the starter
 // dashboard plots into VictoriaMetrics, stamped at least 30s back so VM's
-// search latency offset does not hide them, and waits for the checkable fact that VM
-// serves them. The deadline bounds only VM making an accepted import
-// searchable.
+// search latency offset does not hide them, and waits until VM serves every
+// sample of every one (vmtest.Seed).
 func seedStarterDashboardMetrics(t *testing.T, vmURL string, nodes ...string) {
 	t.Helper()
 	// A sample every 10s for the last five minutes, ending 30s back, as an
@@ -751,41 +751,7 @@ func seedStarterDashboardMetrics(t *testing.T, vmURL string, nodes ...string) {
 			fmt.Fprintf(&b, "rasputin_mem_total_bytes{nodeId=%q} 4e9 %d\n", n, ts)
 		}
 	}
-	c := &http.Client{Timeout: 10 * time.Second}
-	resp, err := c.Post(vmURL+"/api/v1/import/prometheus", "text/plain", strings.NewReader(b.String()))
-	if err != nil {
-		t.Fatalf("seed VM: %v", err)
-	}
-	_ = resp.Body.Close()
-	if resp.StatusCode/100 != 2 {
-		t.Fatalf("seed VM: HTTP %d", resp.StatusCode)
-	}
-	deadline := time.Now().Add(90 * time.Second)
-	var last string
-	for {
-		// The fact the panels read: a RANGE query of the panels' shape whose
-		// newest point counts every seeded node. An instant query is not
-		// enough — right after an import VM answers instant queries with the
-		// new series while range queries still miss them for a moment
-		// (measured on v1.103.0: instant 2, range 1).
-		end := time.Now().Unix()
-		r, err := c.Get(fmt.Sprintf("%s/api/v1/query_range?query=count(rasputin_cpu_percent)&start=%d&end=%d&step=15",
-			vmURL, end-900, end))
-		if err == nil {
-			body, _ := io.ReadAll(r.Body)
-			_ = r.Body.Close()
-			last = string(body)
-			if rangeLastValueIs(last, fmt.Sprint(len(nodes))) {
-				return
-			}
-		} else {
-			last = err.Error()
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("VictoriaMetrics never served the seeded series within 90s (last: %.300s)", last)
-		}
-		time.Sleep(500 * time.Millisecond)
-	}
+	vmtest.Seed(t, vmURL, []byte(b.String()))
 }
 
 // starterDashboardUID is the fixed uid in the provisioned cluster-overview
@@ -897,24 +863,4 @@ func waitDashboardRendered(t *testing.T, tab *walkTab, titles []string) []string
 		t.Logf("recorded violation: %s", v.Text)
 	}
 	return append(report.Problems, dashboardViolationProblems(report.Violations)...)
-}
-
-// rangeLastValueIs reports whether a Prometheus query_range response has
-// exactly one series whose newest point is want.
-func rangeLastValueIs(body, want string) bool {
-	var resp struct {
-		Data struct {
-			Result []struct {
-				Values [][]any `json:"values"`
-			} `json:"result"`
-		} `json:"data"`
-	}
-	if json.Unmarshal([]byte(body), &resp) != nil || len(resp.Data.Result) != 1 {
-		return false
-	}
-	v := resp.Data.Result[0].Values
-	if len(v) == 0 || len(v[len(v)-1]) != 2 {
-		return false
-	}
-	return v[len(v)-1][1] == want
 }
