@@ -883,7 +883,7 @@ func accountsCases(t *testing.T, c *consoleRig) {
 	t.Run("TC-1020-29 T293 last sign-in", r.tc1020LastSignIn)
 	t.Run("TC-319-24 TS-21 C18 Profile's removal waits for its fresh sign-in", r.tc319Remove)
 	// Last: TC-1194-29 changes the actor's own role (geekdojo/geekdojo-brain#1194).
-	t.Run("TC-1194-28 T297 T298 T299 role reads through groups", r.tc1194Reads)
+	t.Run("TC-1194-28 T298 T299 T300 role reads through groups", r.tc1194Reads)
 	t.Run("TC-1194-29 the last administrator counted by effective role", r.tc1194LastAdmin)
 }
 

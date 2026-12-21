@@ -6,6 +6,7 @@ package identitytest
 // administrator counted by effective role end to end.
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -19,6 +20,20 @@ import (
 )
 
 const sentenceLastAdmin1194 = "This would leave no administrator. Give someone else the administrator role first."
+
+// undo is a t.Cleanup's Admin API call, as rasputin-admin with a fresh
+// token. Go cancels t.Context() before cleanups run (F-1194-16), so the
+// token and the call run in a context that outlives the test. A status
+// other than want, or 404 when gone is true, is reported, not fatal, so
+// the cleanups after it still run.
+func (r *accountsRig) undo(t *testing.T, gone bool, want int, method, path string, body any) {
+	t.Helper()
+	api, _ := baselineAdminIn(t, r.env, context.WithoutCancel(t.Context()))
+	status, _, out := api.do(method, path, body)
+	if status != want && (!gone || status != http.StatusNotFound) {
+		t.Errorf("cleanup: Admin API %s %s answered %d, want %d: %.300s", method, path, status, want, out)
+	}
+}
 
 // consoleRole is the console client's internal id and role's
 // representation.
@@ -41,7 +56,8 @@ func (r *accountsRig) adminGroup(t *testing.T, name string) string {
 	api := r.admin(t)
 	loc, _ := api.must(http.StatusCreated, http.MethodPost, "/groups", map[string]any{"name": name})
 	gid := loc[strings.LastIndex(loc, "/")+1:]
-	t.Cleanup(func() { r.admin(t).do(http.MethodDelete, "/groups/"+gid, nil) })
+	// TC-1194-28 deletes its group itself: gone is done.
+	t.Cleanup(func() { r.undo(t, true, http.StatusNoContent, http.MethodDelete, "/groups/"+gid, nil) })
 	cid, rep := r.consoleRole(t, "admin")
 	api.must(http.StatusNoContent, http.MethodPost, "/groups/"+gid+"/role-mappings/clients/"+cid, []any{rep})
 	return gid
@@ -58,7 +74,7 @@ func (r *accountsRig) joinGroup(t *testing.T, id, gid string) {
 func (r *accountsRig) tempUser(t *testing.T, name string) string {
 	t.Helper()
 	id, _ := r.household(t, name)
-	t.Cleanup(func() { r.admin(t).do(http.MethodDelete, "/users/"+id, nil) })
+	t.Cleanup(func() { r.undo(t, true, http.StatusNoContent, http.MethodDelete, "/users/"+id, nil) })
 	return id
 }
 
@@ -144,13 +160,16 @@ func (r *accountsRig) tc1194LastAdmin(t *testing.T) {
 	}
 	api := r.admin(t)
 	cid, rep := r.consoleRole(t, "admin")
-	t.Cleanup(func() { r.grantRole(t, r.actor.Sub, "admin") })
+	restore := func(id string) {
+		r.undo(t, false, http.StatusNoContent, http.MethodPost, "/users/"+id+"/role-mappings/clients/"+cid, []any{rep})
+	}
+	t.Cleanup(func() { restore(r.actor.Sub) })
 	for _, a := range admins {
 		if a == r.actor.Sub {
 			continue
 		}
 		api.must(http.StatusNoContent, http.MethodDelete, "/users/"+a+"/role-mappings/clients/"+cid, []any{rep})
-		t.Cleanup(func() { r.grantRole(t, a, "admin") })
+		t.Cleanup(func() { restore(a) })
 	}
 	r.settle(t)
 	own := `{"accountId":"` + r.actor.Sub + `","role":""}`
