@@ -114,7 +114,15 @@ var seedMu sync.Mutex
 // the call is a read-only no-op, so a baseline rule the operator later DELETES
 // does not resurrect: the marker is never cleared.
 //
-// nodeID is used only for logging (the guard is cluster-global, not per-node).
+// A registration on a cluster that predates the seed adopts it: when no seed
+// was ever opened (no cluster marker, no open marker) and the cluster already
+// holds a firewall intent of any kind, or a firewall node other than nodeID is
+// registered in nodes, the cluster marker is set and nothing else is written,
+// so a baseline rule the operator deleted before the seed existed is never
+// created. The adoption is logged through logger at info level.
+//
+// nodeID is the registering node; besides the pre-seed check above it is used
+// only for logging (the guard is cluster-global, not per-node).
 //
 // The seeded intents go through the normal CreateIntent path: enabled=true,
 // kind=firewall_rule, so they appear in GET /api/firewall/intents and the rules
@@ -125,14 +133,14 @@ var seedMu sync.Mutex
 // Returns the number of intents created (0 when already seeded). Errors are
 // returned to the caller, which logs them — a seeding failure must never break
 // node registration or api start.
-func SeedBaselineRules(ctx context.Context, store *Store, w IntentWriter, nodeID string) (int, error) {
-	return seedBaseline(ctx, store, w, nodeID, false)
+func SeedBaselineRules(ctx context.Context, store *Store, w IntentWriter, nodes FirewallNodeLister, logger *slog.Logger, nodeID string) (int, error) {
+	return seedBaseline(ctx, store, w, nodes, logger, nodeID, false)
 }
 
 // seedBaseline is SeedBaselineRules. With resumeOnly set it finishes only a
 // seed that a registration opened (baselineOpenKey set, cluster marker unset)
 // and writes nothing otherwise.
-func seedBaseline(ctx context.Context, store *Store, w IntentWriter, nodeID string, resumeOnly bool) (int, error) {
+func seedBaseline(ctx context.Context, store *Store, w IntentWriter, nodes FirewallNodeLister, logger *slog.Logger, nodeID string, resumeOnly bool) (int, error) {
 	seedMu.Lock()
 	defer seedMu.Unlock()
 
@@ -163,6 +171,20 @@ func seedBaseline(ctx context.Context, store *Store, w IntentWriter, nodeID stri
 		}
 		log.Printf("firewall: baseline already seeded under the legacy per-node scheme; adopting, not reseeding (trigger node %s)", nodeID)
 		return 0, nil
+	}
+
+	if !resumeOnly {
+		pre, why, err := preSeedCluster(ctx, store, nodes, nodeID)
+		if err != nil {
+			return 0, err
+		}
+		if pre {
+			if _, err := store.MarkBaselineSeeded(ctx, baselineSeedKey); err != nil {
+				return 0, fmt.Errorf("baseline marker: %w", err)
+			}
+			logger.InfoContext(ctx, "baseline firewall rules not seeded: the cluster predates the seed; adopted it", "node_id", nodeID, "reason", why)
+			return 0, nil
+		}
 	}
 
 	if _, err := store.MarkBaselineSeeded(ctx, baselineOpenKey); err != nil {
@@ -221,6 +243,37 @@ func seedBaseline(ctx context.Context, store *Store, w IntentWriter, nodeID stri
 	return created, nil
 }
 
+// preSeedCluster reports whether a registration is on a cluster whose firewall
+// registered before the seed existed, and why: no seed was opened, and the
+// cluster already holds a firewall intent or a firewall node other than nodeID.
+// A seed a registration opened is never pre-seed, so a partial seed finishes.
+func preSeedCluster(ctx context.Context, store *Store, nodes FirewallNodeLister, nodeID string) (bool, string, error) {
+	open, err := store.BaselineSeeded(ctx, baselineOpenKey)
+	if err != nil {
+		return false, "", fmt.Errorf("baseline open marker: %w", err)
+	}
+	if open {
+		return false, "", nil
+	}
+	intents, err := store.ListIntents(ctx)
+	if err != nil {
+		return false, "", fmt.Errorf("baseline list intents: %w", err)
+	}
+	if len(intents) > 0 {
+		return true, "firewall intents exist", nil
+	}
+	fwNodes, err := nodes.ListByRole(ctx, proto.RoleFirewall)
+	if err != nil {
+		return false, "", fmt.Errorf("baseline list firewall nodes: %w", err)
+	}
+	for _, n := range fwNodes {
+		if n.ID != nodeID {
+			return true, "another firewall node is registered", nil
+		}
+	}
+	return false, "", nil
+}
+
 // FirewallNodeLister lists the registered nodes of a role. *inventory.Store
 // satisfies it.
 type FirewallNodeLister interface {
@@ -241,7 +294,7 @@ func ResumeBaselineSeed(ctx context.Context, store *Store, w IntentWriter, nodes
 		return
 	}
 	for _, n := range fwNodes {
-		if _, err := seedBaseline(ctx, store, w, n.ID, true); err != nil {
+		if _, err := seedBaseline(ctx, store, w, nodes, logger, n.ID, true); err != nil {
 			logger.WarnContext(ctx, "baseline firewall seed not finished at start", "node_id", n.ID, "err", err)
 			continue
 		}

@@ -30,7 +30,7 @@ func TestSeedBaselineRules_CreatesExactlyThree(t *testing.T) {
 	s := newStore(t)
 	ctx := context.Background()
 
-	n, err := SeedBaselineRules(ctx, s, newService(t, s), "node-fw")
+	n, err := SeedBaselineRules(ctx, s, newService(t, s), noOtherFirewalls, discardLog, "node-fw")
 	if err != nil {
 		t.Fatalf("SeedBaselineRules: %v", err)
 	}
@@ -89,11 +89,11 @@ func TestSeedBaselineRules_IdempotentSecondCallNoOps(t *testing.T) {
 	s := newStore(t)
 	ctx := context.Background()
 
-	if n, err := SeedBaselineRules(ctx, s, newService(t, s), "node-fw"); err != nil || n != 3 {
+	if n, err := SeedBaselineRules(ctx, s, newService(t, s), noOtherFirewalls, discardLog, "node-fw"); err != nil || n != 3 {
 		t.Fatalf("first seed: n=%d err=%v", n, err)
 	}
 	// Second call must create nothing.
-	n, err := SeedBaselineRules(ctx, s, newService(t, s), "node-fw")
+	n, err := SeedBaselineRules(ctx, s, newService(t, s), noOtherFirewalls, discardLog, "node-fw")
 	if err != nil {
 		t.Fatalf("second seed: %v", err)
 	}
@@ -117,7 +117,7 @@ func TestSeedBaselineRules_DeletedRuleStaysDeleted(t *testing.T) {
 	s := newStore(t)
 	ctx := context.Background()
 
-	if _, err := SeedBaselineRules(ctx, s, newService(t, s), "node-fw"); err != nil {
+	if _, err := SeedBaselineRules(ctx, s, newService(t, s), noOtherFirewalls, discardLog, "node-fw"); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 	intents, _ := s.ListIntents(ctx)
@@ -130,7 +130,7 @@ func TestSeedBaselineRules_DeletedRuleStaysDeleted(t *testing.T) {
 	}
 
 	// Hook fires again (e.g. inventory row was wiped + node re-registered).
-	if n, err := SeedBaselineRules(ctx, s, newService(t, s), "node-fw"); err != nil || n != 0 {
+	if n, err := SeedBaselineRules(ctx, s, newService(t, s), noOtherFirewalls, discardLog, "node-fw"); err != nil || n != 0 {
 		t.Fatalf("reseed after delete: n=%d err=%v", n, err)
 	}
 	intents, _ = s.ListIntents(ctx)
@@ -151,11 +151,11 @@ func TestSeedBaselineRules_ClusterGlobalNoDuplicateOnNodeIDChange(t *testing.T) 
 	s := newStore(t)
 	ctx := context.Background()
 
-	if n, err := SeedBaselineRules(ctx, s, newService(t, s), "node-a"); err != nil || n != 3 {
+	if n, err := SeedBaselineRules(ctx, s, newService(t, s), noOtherFirewalls, discardLog, "node-a"); err != nil || n != 3 {
 		t.Fatalf("seed node-a: n=%d err=%v", n, err)
 	}
 	// Firewall re-enrolls under a NEW node-id — must be a no-op, not a re-seed.
-	if n, err := SeedBaselineRules(ctx, s, newService(t, s), "node-b"); err != nil || n != 0 {
+	if n, err := SeedBaselineRules(ctx, s, newService(t, s), noOtherFirewalls, discardLog, "node-b"); err != nil || n != 0 {
 		t.Fatalf("re-enroll under node-b should not reseed: n=%d err=%v", n, err)
 	}
 	intents, _ := s.ListIntents(ctx)
@@ -177,14 +177,14 @@ func TestSeedBaselineRules_AdoptsLegacyPerNodeMarker(t *testing.T) {
 		t.Fatalf("seed legacy marker: %v", err)
 	}
 	// Next firewall registration must adopt (no re-seed), not duplicate.
-	if n, err := SeedBaselineRules(ctx, s, newService(t, s), "new-fw"); err != nil || n != 0 {
+	if n, err := SeedBaselineRules(ctx, s, newService(t, s), noOtherFirewalls, discardLog, "new-fw"); err != nil || n != 0 {
 		t.Fatalf("adopt legacy: n=%d err=%v", n, err)
 	}
 	if intents, _ := s.ListIntents(ctx); len(intents) != 0 {
 		t.Fatalf("adoption must not seed: len(intents)=%d", len(intents))
 	}
 	// Sticky: subsequent calls stay no-ops.
-	if n, _ := SeedBaselineRules(ctx, s, newService(t, s), "another"); n != 0 {
+	if n, _ := SeedBaselineRules(ctx, s, newService(t, s), noOtherFirewalls, discardLog, "another"); n != 0 {
 		t.Fatal("should remain a no-op after adoption")
 	}
 }
@@ -353,7 +353,7 @@ func TestSeedBaselineRules_TC324_27_HistoryRefusedThenRetried(t *testing.T) {
 	h := refuseStartedOnce(1)
 	svc := seedService(t, s, h)
 
-	if n, err := SeedBaselineRules(ctx, s, svc, "node-fw"); err == nil || n != 0 {
+	if n, err := SeedBaselineRules(ctx, s, svc, noOtherFirewalls, discardLog, "node-fw"); err == nil || n != 0 {
 		t.Fatalf("first seed: n=%d err=%v, want 0 and an error", n, err)
 	}
 	if done, err := s.BaselineSeeded(ctx, baselineSeedKey); err != nil || done {
@@ -363,7 +363,7 @@ func TestSeedBaselineRules_TC324_27_HistoryRefusedThenRetried(t *testing.T) {
 		t.Fatalf("%d intents after a refused seed, want 0", len(intents))
 	}
 
-	if n, err := SeedBaselineRules(ctx, s, svc, "node-fw"); err != nil || n != 3 {
+	if n, err := SeedBaselineRules(ctx, s, svc, noOtherFirewalls, discardLog, "node-fw"); err != nil || n != 3 {
 		t.Fatalf("retry: n=%d err=%v, want 3", n, err)
 	}
 	if done, err := s.BaselineSeeded(ctx, baselineSeedKey); err != nil || !done {
@@ -373,7 +373,7 @@ func TestSeedBaselineRules_TC324_27_HistoryRefusedThenRetried(t *testing.T) {
 	wantHistoryPairs(t, h.all(), intents)
 
 	// A further call (the next start) adds nothing.
-	if n, err := SeedBaselineRules(ctx, s, svc, "node-fw"); err != nil || n != 0 {
+	if n, err := SeedBaselineRules(ctx, s, svc, noOtherFirewalls, discardLog, "node-fw"); err != nil || n != 0 {
 		t.Fatalf("third call: n=%d err=%v, want 0", n, err)
 	}
 	wantBaselineOnce(t, s)
@@ -390,13 +390,13 @@ func TestSeedBaselineRules_RetryAfterPartialSeedNoDuplicates(t *testing.T) {
 	h := refuseStartedOnce(2)
 	svc := seedService(t, s, h)
 
-	if n, err := SeedBaselineRules(ctx, s, svc, "node-fw"); err == nil || n != 1 {
+	if n, err := SeedBaselineRules(ctx, s, svc, noOtherFirewalls, discardLog, "node-fw"); err == nil || n != 1 {
 		t.Fatalf("partial seed: n=%d err=%v, want 1 and an error", n, err)
 	}
 	if done, _ := s.BaselineSeeded(ctx, baselineSeedKey); done {
 		t.Fatal("marker set after a partial seed")
 	}
-	if n, err := SeedBaselineRules(ctx, s, svc, "node-fw"); err != nil || n != 2 {
+	if n, err := SeedBaselineRules(ctx, s, svc, noOtherFirewalls, discardLog, "node-fw"); err != nil || n != 2 {
 		t.Fatalf("retry: n=%d err=%v, want 2", n, err)
 	}
 	intents := wantBaselineOnce(t, s)
@@ -426,7 +426,7 @@ func (f failWriter) DeleteIntent(context.Context, Change, string) (*Intent, erro
 func TestSeedBaselineRules_SeededClusterNoWrites(t *testing.T) {
 	ctx := context.Background()
 	s := newStore(t)
-	if n, err := SeedBaselineRules(ctx, s, newService(t, s), "node-fw"); err != nil || n != 3 {
+	if n, err := SeedBaselineRules(ctx, s, newService(t, s), noOtherFirewalls, discardLog, "node-fw"); err != nil || n != 3 {
 		t.Fatalf("seed: n=%d err=%v", n, err)
 	}
 	markers := func() int {
@@ -437,7 +437,7 @@ func TestSeedBaselineRules_SeededClusterNoWrites(t *testing.T) {
 		return n
 	}
 	before := markers()
-	if n, err := SeedBaselineRules(ctx, s, failWriter{t}, "node-fw"); err != nil || n != 0 {
+	if n, err := SeedBaselineRules(ctx, s, failWriter{t}, noOtherFirewalls, discardLog, "node-fw"); err != nil || n != 0 {
 		t.Fatalf("seeded-cluster call: n=%d err=%v, want 0", n, err)
 	}
 	if after := markers(); after != before {
@@ -461,7 +461,7 @@ func TestSeedBaselineRules_ConcurrentSeedsExactlyThree(t *testing.T) {
 	for i := 0; i < goroutines; i++ {
 		go func() {
 			defer wg.Done()
-			n, err := SeedBaselineRules(ctx, s, svc, "node-fw")
+			n, err := SeedBaselineRules(ctx, s, svc, noOtherFirewalls, discardLog, "node-fw")
 			if err != nil {
 				t.Errorf("SeedBaselineRules: %v", err)
 				return
@@ -486,7 +486,7 @@ func TestSeedBaselineRules_ConcurrentSeedsExactlyThree(t *testing.T) {
 func TestSeedBaselineRules_TC324_29_DeletedAfterPartialSeedStaysDeleted(t *testing.T) {
 	retries := map[string]func(ctx context.Context, s *Store, svc *Service) error{
 		"registration": func(ctx context.Context, s *Store, svc *Service) error {
-			n, err := SeedBaselineRules(ctx, s, svc, "node-fw")
+			n, err := SeedBaselineRules(ctx, s, svc, noOtherFirewalls, discardLog, "node-fw")
 			if err == nil && n != 2 {
 				t.Errorf("registration retry created %d, want 2", n)
 			}
@@ -508,7 +508,7 @@ func TestSeedBaselineRules_TC324_29_DeletedAfterPartialSeedStaysDeleted(t *testi
 			h := refuseStartedOnce(2)
 			svc := seedService(t, s, h)
 
-			if n, err := SeedBaselineRules(ctx, s, svc, "node-fw"); err == nil || n != 1 {
+			if n, err := SeedBaselineRules(ctx, s, svc, noOtherFirewalls, discardLog, "node-fw"); err == nil || n != 1 {
 				t.Fatalf("partial seed: n=%d err=%v, want 1 and an error", n, err)
 			}
 			intents, _ := s.ListIntents(ctx)
@@ -543,7 +543,7 @@ func TestSeedBaselineRules_TC324_29_DeletedAfterPartialSeedStaysDeleted(t *testi
 				t.Fatalf("marker after the retry: done=%v err=%v, want set", done, err)
 			}
 			// A further registration adds nothing.
-			if n, err := SeedBaselineRules(ctx, s, svc, "node-fw"); err != nil || n != 0 {
+			if n, err := SeedBaselineRules(ctx, s, svc, noOtherFirewalls, discardLog, "node-fw"); err != nil || n != 0 {
 				t.Fatalf("further seed: n=%d err=%v, want 0", n, err)
 			}
 		})
@@ -570,4 +570,137 @@ func TestHasLegacyBaselineMarkers_IgnoresProgressMarkers(t *testing.T) {
 	if legacy, err := s.HasLegacyBaselineMarkers(ctx, baselineSeedKey); err != nil || !legacy {
 		t.Fatalf("with a per-node marker: legacy=%v err=%v, want true", legacy, err)
 	}
+}
+
+// noOtherFirewalls is an inventory with no firewall node registered, and
+// discardLog drops the seed's log lines.
+var (
+	noOtherFirewalls = fakeNodes{}
+	discardLog       = slog.New(slog.DiscardHandler)
+)
+
+// markerKeys is every key in the baseline marker table.
+func markerKeys(t *testing.T, s *Store) []string {
+	t.Helper()
+	rows, err := s.db.QueryContext(context.Background(), `SELECT node_id FROM firewall_baseline_seeded ORDER BY node_id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var keys []string
+	for rows.Next() {
+		var k string
+		if err := rows.Scan(&k); err != nil {
+			t.Fatal(err)
+		}
+		keys = append(keys, k)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return keys
+}
+
+// TC-324-32: a new firewall node registers on a cluster whose firewall
+// registered before the seed existed (no marker of any kind). The cluster
+// holds (a) firewall intents, among them an operator rule, with one baseline
+// rule deleted, or (b) another registered firewall node. The registration
+// adopts the cluster: no intent write (failWriter fails the test on one, and
+// every history record is made by a Service write, so none is recorded), the
+// intents unchanged, and the cluster marker the only marker set. A fresh
+// cluster, whose inventory lists only the registering node, still seeds.
+func TestSeedBaselineRules_TC324_32_PreSeedClusterNewNodeNoWrites(t *testing.T) {
+	ctx := context.Background()
+	fw := func(ids ...string) fakeNodes {
+		var nodes []*proto.Node
+		for _, id := range ids {
+			nodes = append(nodes, &proto.Node{ID: id, Role: proto.RoleFirewall})
+		}
+		return fakeNodes{nodes: nodes}
+	}
+	cases := map[string]struct {
+		setup func(t *testing.T, s *Store)
+		nodes fakeNodes
+	}{
+		"(a) firewall intents exist": {
+			setup: func(t *testing.T, s *Store) {
+				if err := s.CreateIntent(ctx, makePortForwardIntent(t, "op-1", "operator-forward", true, 8080, 80)); err != nil {
+					t.Fatal(err)
+				}
+				// The pre-seed firewall's operator kept Allow-Ping and
+				// Allow-IGMP and deleted Allow-DHCP-Renew.
+				for _, br := range baselineRules {
+					if br.name == "Allow-DHCP-Renew" {
+						continue
+					}
+					raw, err := json.Marshal(br.spec)
+					if err != nil {
+						t.Fatal(err)
+					}
+					now := time.Now().UTC()
+					in := &Intent{ID: "op-" + br.name, Kind: string(proto.IntentFirewallRule), Name: br.name, Enabled: true, Spec: raw, CreatedAt: now, UpdatedAt: now}
+					if err := s.CreateIntent(ctx, in); err != nil {
+						t.Fatal(err)
+					}
+				}
+			},
+			nodes: fw("node-new"),
+		},
+		"(b) another firewall node is registered": {
+			setup: func(*testing.T, *Store) {},
+			nodes: fw("node-old", "node-new"),
+		},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			s := newStore(t)
+			c.setup(t, s)
+			before, err := s.ListIntents(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			logger, rec := logkittest.New()
+			if n, err := SeedBaselineRules(ctx, s, failWriter{t}, c.nodes, logger, "node-new"); err != nil || n != 0 {
+				t.Fatalf("registration: n=%d err=%v, want 0", n, err)
+			}
+			after, err := s.ListIntents(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(after) != len(before) {
+				t.Fatalf("%d intents -> %d, want unchanged", len(before), len(after))
+			}
+			for _, b := range before {
+				a := findIntent(after, b.Name)
+				if a == nil || a.ID != b.ID || !a.UpdatedAt.Equal(b.UpdatedAt) || string(a.Spec) != string(b.Spec) {
+					t.Errorf("%s changed: before %+v after %+v", b.Name, b, a)
+				}
+			}
+			if findIntent(after, "Allow-DHCP-Renew") != nil {
+				t.Error("Allow-DHCP-Renew created on a pre-seed cluster")
+			}
+			if keys := markerKeys(t, s); len(keys) != 1 || keys[0] != baselineSeedKey {
+				t.Errorf("marker keys %q, want only %q", keys, baselineSeedKey)
+			}
+			infos := rec.AtLevel(slog.LevelInfo)
+			if len(infos) != 1 {
+				t.Fatalf("%d info lines, want 1 adoption line: %s", len(infos), rec.Text())
+			}
+			if id, _ := logkittest.Attr(infos[0], "node_id"); id != "node-new" {
+				t.Errorf("adoption line node_id=%q, want node-new", id)
+			}
+			// Adopted for good: a further registration writes nothing either.
+			if n, err := SeedBaselineRules(ctx, s, failWriter{t}, c.nodes, discardLog, "node-newer"); err != nil || n != 0 {
+				t.Fatalf("further registration: n=%d err=%v, want 0", n, err)
+			}
+		})
+	}
+	t.Run("fresh cluster: inventory lists only the registering node", func(t *testing.T) {
+		s := newStore(t)
+		h := &captureHistory{}
+		if n, err := SeedBaselineRules(ctx, s, seedService(t, s, h), fw("node-new"), discardLog, "node-new"); err != nil || n != 3 {
+			t.Fatalf("fresh registration: n=%d err=%v, want 3", n, err)
+		}
+		wantHistoryPairs(t, h.all(), wantBaselineOnce(t, s))
+	})
 }
