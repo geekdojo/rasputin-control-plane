@@ -27,6 +27,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"net/http/cookiejar"
 	"net/netip"
 	"net/url"
 	"path/filepath"
@@ -851,5 +852,150 @@ func (h *lc4) tc34(t *testing.T, fs []fixture) {
 	}
 	if err := rs.Err(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestHistoryConsoleSignOut_AgainstPinnedKeycloak (geekdojo/geekdojo-brain#323;
+// lifecycle.md §5.4, audit-record.md "Session end"): a console sign-out,
+// POST /api/auth/logout on the console rig's auth service as main wires it,
+// ends the identity session it was signed in under, and the history records
+// it once. Only the normal path: the sign-out's session end succeeds. It
+// runs on a console rig of its own, as TestConsole_AgainstPinnedKeycloak
+// does, since the sign-in rules' rig carries no console api.
+func TestHistoryConsoleSignOut_AgainstPinnedKeycloak(t *testing.T) {
+	p := NewPackage(func() (Config, error) {
+		c, err := ConfigFromEnv()
+		c.DoorMode = true
+		return c, err
+	})
+	if !p.RequireTheme(t) {
+		return
+	}
+	env := p.Env(t)
+	if env == nil {
+		return
+	}
+	t.Cleanup(func() {
+		if err := env.Close(context.Background()); err != nil {
+			t.Errorf("identitytest: teardown proof failed: %v", err)
+		}
+	})
+	importBaseline(t, env)
+	r := newConsoleRig(t, env)
+	leaf, err := env.CA().MintLeafToDisk(t.TempDir(), tlsca.LeafSpec{Usage: tlsca.UsageClient, CommonName: "rasputin-api"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &lc4{path: filepath.Join(t.TempDir(), "rasputin.db"), marks: &doorMarks{m: map[string]string{}},
+		client: productionClient(t, env, leaf)}
+	h.life = h.start(t, true)
+	t.Cleanup(h.life.stop)
+	if h.db, err = sql.Open("sqlite", h.path); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = h.db.Close() })
+
+	const name, from = "lc4-console-signout", "127.0.0.53"
+	id, pw := r.fixture(t, name, "viewer")
+	api := r.admin(t)
+	_, out := api.must(http.StatusOK, http.MethodGet, "/users/"+id, nil)
+	var rep map[string]any
+	if err := json.Unmarshal(out, &rep); err != nil {
+		t.Fatal(err)
+	}
+	rep["attributes"] = map[string][]string{"rasputin_app_role": {"user"}}
+	api.must(http.StatusNoContent, http.MethodPut, "/users/"+id, rep)
+
+	c := r.signInGo(t, from, name, pw)
+	if got := gated(t, c); got != http.StatusOK {
+		t.Fatalf("a gated route after the console sign-in: %d, want 200", got)
+	}
+	jar, ok := c.Jar.(*cookiejar.Jar)
+	if !ok {
+		t.Fatal("the console sign-in's client holds no cookie jar")
+	}
+	g := &goClient{t: t, jar: jar, c: r.sites.Client(netip.MustParseAddr(from), jar)}
+	silent := func(a doorAnswer) bool {
+		return a.loc != nil && a.loc.Path == callbackPath && a.loc.Query().Get("code") != ""
+	}
+	home, app := g.follow(r.homeAuth(baselineConsole, nil)), g.follow(r.appAuth(doorTestApp, nil))
+	t.Logf("before the sign-out, the jar's new authorizations: home door page %q code %v, app door page %q code %v",
+		home.pageID(), silent(home), app.pageID(), silent(app))
+
+	// (1) the identity session: exactly one before, none after.
+	if n := r.sessionCount(t, id); n != 1 {
+		t.Fatalf("before the console sign-out the account holds %d identity sessions, want 1", n)
+	}
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://"+ConsoleHost+"/api/auth/logout", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/auth/logout answered %d, want 200", resp.StatusCode)
+	}
+	t.Run("the console sign-out ends the identity session", func(t *testing.T) {
+		if n := r.sessionCount(t, id); n != 0 {
+			t.Errorf("after the console sign-out the account holds %d identity sessions, want 0", n)
+		}
+		if got := gated(t, c); got != http.StatusUnauthorized {
+			t.Errorf("a gated route after the console sign-out: %d, want 401", got)
+		}
+	})
+
+	// (2) the same jar signs in afresh at either door, and is given no code
+	// without one.
+	t.Run("the same jar is asked to sign in at the home and app doors", func(t *testing.T) {
+		for door, target := range map[string]string{"home": r.homeAuth(baselineConsole, nil), "app": r.appAuth(doorTestApp, nil)} {
+			a := g.follow(target)
+			if silent(a) || a.pageID() != "login-login" {
+				t.Errorf("the %s door after the console sign-out: page %q (%d), code given %v; want the sign-in page and no code",
+					door, a.pageID(), a.status, silent(a))
+			}
+		}
+	})
+
+	// (3) the history records the sign-out once.
+	h.life.pass(t)
+	t.Run("the history holds one signout or session-ended record for it", func(t *testing.T) {
+		got, _, _ := h.classes(t, id)
+		if n := got[string(audit.ClassSignOut)] + got[string(audit.ClassSessionEnded)]; n != 1 {
+			t.Errorf("the account holds %d signout and session-ended records, want 1 (%v)", n, got)
+			h.shapeOfSignOut(t, r.doorRig, id)
+		}
+	})
+}
+
+// shapeOfSignOut logs what the identity service stored for the account:
+// its user events' types and detail keys, and the admin events' resource
+// types, operations and path shapes, never a value.
+func (h *lc4) shapeOfSignOut(t *testing.T, r *doorRig, id string) {
+	t.Helper()
+	q := url.Values{"user": {id}, "max": {"1000"}}
+	_, out := r.admin(t).must(http.StatusOK, http.MethodGet, "/events?"+q.Encode(), nil)
+	var users []map[string]any
+	if err := json.Unmarshal(out, &users); err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range users {
+		details, _ := e["details"].(map[string]any)
+		t.Logf("stored user event %v, detail keys %v", e["type"], slices.Sorted(maps.Keys(details)))
+	}
+	_, out = r.admin(t).must(http.StatusOK, http.MethodGet, "/admin-events?max=100000", nil)
+	var admins []map[string]any
+	if err := json.Unmarshal(out, &admins); err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range admins {
+		path, _ := e["resourcePath"].(string)
+		segs := strings.Split(path, "/")
+		for i := 1; i < len(segs); i += 2 {
+			segs[i] = "{id}"
+		}
+		t.Logf("stored admin event %v %v on %s", e["resourceType"], e["operationType"], strings.Join(segs, "/"))
 	}
 }
