@@ -70,10 +70,14 @@ type RunInput struct {
 	// Image is the reference docker run is given: an image ID on an
 	// appliance, the digest-pinned reference elsewhere.
 	Image string
+	// BridgeHost is the name FreeRADIUS reaches the api by, <cid>.local:
+	// mapped to the host's gateway (--add-host … :host-gateway, D-HOSTGW).
+	BridgeHost string
 }
 
 // RunArgs is the docker run argument list after "run -d": pure, with no
-// label (WithLabel adds it after hashing). It publishes 1812/udp and
+// label (WithLabel adds it after hashing). It maps BridgeHost to the host's
+// gateway, so FreeRADIUS reaches the api's node listener. It publishes 1812/udp and
 // 1813/udp, and 2083/tcp only with RadSec, on each LAN IPv4 by value, never
 // on every address. It refuses no address, a loopback, unspecified or
 // non-IPv4 one, root as the owner, and an empty generation or image.
@@ -81,8 +85,8 @@ func RunArgs(in RunInput) ([]string, error) {
 	if len(in.LANIPs) == 0 {
 		return nil, errNoLANIPv4
 	}
-	if in.GenDir == "" || in.Image == "" {
-		return nil, errors.New("radius: run arguments need a generation directory and an image")
+	if in.GenDir == "" || in.Image == "" || in.BridgeHost == "" {
+		return nil, errors.New("radius: run arguments need a generation directory, an image and the api's host name")
 	}
 	if in.Owner.UID <= 0 || in.Owner.GID <= 0 {
 		return nil, fmt.Errorf("radius: the container must not run as root (uid %d, gid %d)", in.Owner.UID, in.Owner.GID)
@@ -91,6 +95,7 @@ func RunArgs(in RunInput) ([]string, error) {
 		"--name", ContainerName,
 		"--restart", "unless-stopped",
 		"--network", NetworkName, "--ip", containerIP,
+		"--add-host", in.BridgeHost + ":host-gateway",
 	}
 	for _, ip := range in.LANIPs {
 		if !ip.Is4() || ip.IsLoopback() || ip.IsUnspecified() {

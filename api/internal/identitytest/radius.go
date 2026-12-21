@@ -40,7 +40,6 @@ import (
 	"github.com/geekdojo/rasputin-control-plane/api/internal/mesh"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/proctest"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/tlsca"
-	"github.com/geekdojo/rasputin-control-plane/proto"
 )
 
 // FreeRADIUSImage is the RADIUS server image: the freeradius entry of the
@@ -109,6 +108,8 @@ const (
 	AccessAccept RadiusReply = iota + 1
 	// AccessReject is "Received Access-Reject".
 	AccessReject
+	// AccountingResponse is "Received Accounting-Response".
+	AccountingResponse
 )
 
 // EapolVerdict is eapol_test's final line when it got an answer.
@@ -167,8 +168,9 @@ type RadiusRig struct {
 	udpPort  int // the host's 127.0.0.1 port for 1812/udp
 	tlsPort  int // the host's 127.0.0.1 port for 2083/tcp
 
-	// validPurpose is CI-R11's check; nil is proto.ValidNodeKeyPurpose.
-	validPurpose func(proto.NodeKeyPurpose) bool
+	// bridge is how the rendered server reaches the api; nil renders it
+	// with a key registered nowhere (radius_rendered.go).
+	bridge *renderedBridge
 
 	confs atomic.Int64
 
@@ -199,7 +201,7 @@ func newRadiusRig(cfg Config) (*RadiusRig, error) {
 	return &RadiusRig{
 		cfg: cfg, docker: docker{bin: cfg.DockerBin, run: cfg.Run}, log: cfg.Logger,
 		name: "rasputin-identitytest-radius-" + suffix, label: radiusLabelKey + "=" + suffix,
-		root: root, validPurpose: proto.ValidNodeKeyPurpose,
+		root: root,
 	}, nil
 }
 
@@ -356,11 +358,12 @@ func (r *RadiusRig) RadclientLoopback(ctx context.Context, req RadiusRequest) (R
 const (
 	radclientAccept  = "Received Access-Accept"
 	radclientReject  = "Received Access-Reject"
+	radclientAcctRsp = "Received Accounting-Response"
 	radclientNoReply = "No reply from server for ID"
 )
 
-// classifyRadclient reads radclient's output: an Access-Accept or
-// Access-Reject line is the answer; the no-reply line with a non-zero exit
+// classifyRadclient reads radclient's output: an Access-Accept,
+// Access-Reject or Accounting-Response line is the answer; the no-reply line with a non-zero exit
 // is ErrNoReply; anything else is an unclassified error carrying the output.
 func classifyRadclient(out []byte, runErr error) (RadiusReply, error) {
 	text := strings.TrimSpace(string(out))
@@ -369,6 +372,8 @@ func classifyRadclient(out []byte, runErr error) (RadiusReply, error) {
 		return AccessAccept, nil
 	case strings.Contains(text, radclientReject):
 		return AccessReject, nil
+	case strings.Contains(text, radclientAcctRsp):
+		return AccountingResponse, nil
 	case strings.Contains(text, radclientNoReply) && runErr != nil:
 		return 0, fmt.Errorf("%w: %s", ErrNoReply, text)
 	default:

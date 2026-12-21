@@ -44,6 +44,10 @@ import (
 // server's bridge (10.255.18.0/29; the server is .2).
 const renderedSiblingIP = "10.255.18.5"
 
+// renderedBridgeHost is the name the rendered server reaches the api by,
+// mapped to the host gateway.
+const renderedBridgeHost = "identitytest.local"
+
 // renderedStatusPort is the server's statistics listener, on its own
 // loopback.
 const renderedStatusPort = 18121
@@ -63,20 +67,76 @@ type RenderedServer struct {
 	conv   *radius.Converger
 	root   string
 	runDir string
+	// bridgeKeyDir holds the bridge key the converger made.
+	bridgeKeyDir string
 	// HostIP is the runner's LAN IPv4: the address the ports are published
 	// on, and the one registered device.
 	HostIP net.IP
 }
 
-// renderedDevice is the one registered device: the runner's own address,
-// with a synthetic shared secret.
-type renderedDevice struct {
-	addr   netip.Addr
+// The registered devices (geekdojo/geekdojo-brain#1043). The runner's own
+// address is gear and an access point with the Standard profile; on the
+// server's bridge, renderedAccessIP is an access point only and
+// renderedCustomIP is gear with a Custom profile. renderedSiblingIP holds
+// none.
+const (
+	renderedHostDevice   = "identitytest-gear"
+	renderedAccessDevice = "identitytest-ap"
+	renderedCustomDevice = "identitytest-custom"
+	renderedAccessIP     = "10.255.18.6"
+	renderedCustomIP     = "10.255.18.3"
+)
+
+// renderedCustomProfile is the Custom device's gear-read attributes. The
+// Reply-Message is a literal %{User-Password}: the answer must carry it
+// unexpanded (TC-1043-07, FR-REST-XLAT).
+var renderedCustomProfile = radius.Profile{Custom: map[radius.Level][]radius.Attr{
+	radius.LevelGearRead: {{Name: "Service-Type", Value: "NAS-Prompt-User"}, {Name: "Reply-Message", Value: "%{User-Password}"}},
+}}
+
+// renderedDevices is the device registry the converger renders clients
+// from and the decider looks devices up in: the runner's address host, and
+// one synthetic shared secret for all three.
+type renderedDevices struct {
+	host   netip.Addr
 	secret string
 }
 
-func (d renderedDevice) Devices(context.Context) (int64, []radius.Client, bool, error) {
-	return 1, []radius.Client{{Addr: d.addr, Secret: secret.New([]byte(d.secret))}}, false, nil
+func (d renderedDevices) list() []radius.Client {
+	return []radius.Client{
+		{Device: radius.Device{ID: renderedHostDevice, Uses: radius.Uses{Gear: true, Access: true}}, Addr: d.host},
+		{Device: radius.Device{ID: renderedAccessDevice, Uses: radius.Uses{Access: true}}, Addr: netip.MustParseAddr(renderedAccessIP)},
+		{Device: radius.Device{ID: renderedCustomDevice, Uses: radius.Uses{Gear: true}, Profile: renderedCustomProfile}, Addr: netip.MustParseAddr(renderedCustomIP)},
+	}
+}
+
+// Devices is the converger's DeviceSource.
+func (d renderedDevices) Devices(context.Context) (int64, []radius.Client, bool, error) {
+	clients := d.list()
+	for i := range clients {
+		clients[i].Secret = secret.New([]byte(d.secret))
+	}
+	return 1, clients, false, nil
+}
+
+// DeviceInfo is the decider's device lookup.
+func (d renderedDevices) DeviceInfo(_ context.Context, id string) (radius.Device, error) {
+	for _, c := range d.list() {
+		if c.ID == id {
+			return c.Device, nil
+		}
+	}
+	return radius.Device{}, radius.ErrDeviceNotFound
+}
+
+// renderedBridge is how the rendered server reaches the api: the URL of
+// the bridge listener under renderedBridgeHost, and the registration of
+// the bridge key at the node registry. The CI cases set it before the
+// server is first made (radius_bridge_test.go); without it the server is
+// rendered with a key registered nowhere and a URL where nothing listens.
+type renderedBridge struct {
+	url      string
+	register func(ctx context.Context, spki string) error
 }
 
 // Rendered returns the rendered server, enabled and converged, with the
@@ -108,6 +168,14 @@ func (r *RadiusRig) Rendered(ctx context.Context, deviceSecret string) (*Rendere
 	return s, st.mu.Unlock, nil
 }
 
+// renderedCADir is the rendered server's controlplane CA: the CA its
+// mods/rest verifies the api's listener by.
+func (r *RadiusRig) renderedCADir() string { return filepath.Join(r.root, "rendered", "cp") }
+
+// renderedTrustDir is the rendered server's network-access CA, which issues
+// the device certificates its EAP-TLS accepts.
+func (r *RadiusRig) renderedTrustDir() string { return filepath.Join(r.root, "rendered", "trust") }
+
 func (r *RadiusRig) newRendered(ctx context.Context, deviceSecret string) (*RenderedServer, error) {
 	addrs, err := lanaddr.SystemSource().List()
 	if err != nil {
@@ -121,11 +189,11 @@ func (r *RadiusRig) newRendered(ctx context.Context, deviceSecret string) (*Rend
 	hostAddr, _ := netip.AddrFromSlice(host.To4())
 	root := filepath.Join(r.root, "rendered")
 	deps := tlsca.Deps{Now: r.cfg.Now, Rand: r.cfg.Rand, Log: r.cfg.Logger}
-	cp, err := tlsca.Ensure(tlsca.ControlplaneConfig(), filepath.Join(root, "cp"), "identitytest", deps)
+	cp, err := tlsca.Ensure(tlsca.ControlplaneConfig(), r.renderedCADir(), "identitytest", deps)
 	if err != nil {
 		return nil, fmt.Errorf("identitytest: the rendered server's controlplane CA: %w", err)
 	}
-	trust := filepath.Join(root, "trust")
+	trust := r.renderedTrustDir()
 	if _, err := tlsca.Ensure(tlsca.NetworkAccessConfig(), trust, "identitytest", deps); err != nil {
 		return nil, fmt.Errorf("identitytest: the rendered server's network-access CA: %w", err)
 	}
@@ -133,7 +201,12 @@ func (r *RadiusRig) newRendered(ctx context.Context, deviceSecret string) (*Rend
 	if err != nil {
 		return nil, err
 	}
-	s := &RenderedServer{rig: r, store: store, root: root, runDir: filepath.Join(root, "run"), HostIP: host}
+	s := &RenderedServer{rig: r, store: store, root: root, runDir: filepath.Join(root, "run"),
+		bridgeKeyDir: filepath.Join(root, "tls", "radius-bridge"), HostIP: host}
+	bridge := renderedBridge{url: "https://" + renderedBridgeHost + ":8443", register: func(context.Context, string) error { return nil }}
+	if r.bridge != nil {
+		bridge = *r.bridge
+	}
 	conv, err := radius.NewConverger(radius.ConvergerDeps{
 		Store:  store,
 		Docker: radius.Docker{Bin: r.cfg.DockerBin, Run: radius.CmdRunner(r.cfg.Run), Stream: radius.ExecStream},
@@ -147,9 +220,12 @@ func (r *RadiusRig) newRendered(ctx context.Context, deviceSecret string) (*Rend
 		NetworkCA:      func() (*tlsca.CA, error) { return tlsca.Load(tlsca.NetworkAccessConfig(), trust, deps) },
 		ControlplaneCA: cp, LeafDir: filepath.Join(root, "tls", "radius"),
 		LAN:     func() lanaddr.Snapshot { return snap },
-		Devices: renderedDevice{addr: hostAddr, secret: deviceSecret},
+		Devices: renderedDevices{host: hostAddr, secret: deviceSecret},
 		RunDir:  s.runDir, ClusterID: "identitytest",
 		Owner: radius.Owner{UID: os.Getuid(), GID: os.Getgid()}, Chown: os.Chown,
+		// The bridge to the api (geekdojo/geekdojo-brain#1043).
+		BridgeKeyDir: s.bridgeKeyDir, RegisterBridgeKey: bridge.register,
+		BridgeHost: renderedBridgeHost, BridgeURL: bridge.url,
 		Rand: r.cfg.Rand, Log: r.cfg.Logger,
 	})
 	if err != nil {
@@ -261,6 +337,44 @@ func (s *RenderedServer) RadclientHost(ctx context.Context, req RadiusRequest, e
 // renderedSiblingIP, an address no device holds, straight to the server.
 func (s *RenderedServer) RadclientSibling(ctx context.Context, req RadiusRequest) (RadiusReply, string, error) {
 	return s.radclient(ctx, []string{"--network", radius.NetworkName, "--ip", renderedSiblingIP}, "10.255.18.2", req, nil)
+}
+
+// RadclientFrom sends req from a container on the server's bridge at ip,
+// straight to the server: a registered device's address there, or not.
+func (s *RenderedServer) RadclientFrom(ctx context.Context, ip string, req RadiusRequest, extra ...string) (RadiusReply, string, error) {
+	return s.radclient(ctx, []string{"--network", radius.NetworkName, "--ip", ip}, "10.255.18.2", req, extra)
+}
+
+// EapolTest runs eapol_test on the runner against the published 1812 on
+// HostIP: from the runner's own address, the registered host device. It
+// returns the verdict and eapol_test's output, which dumps every RADIUS
+// message it receives.
+func (s *RenderedServer) EapolTest(ctx context.Context, run EapolRun) (EapolVerdict, string, error) {
+	conf := filepath.Join(s.rig.root, "eapol-"+strconv.FormatInt(s.rig.confs.Add(1), 10)+".conf")
+	if err := os.WriteFile(conf, []byte(run.Conf), 0o600); err != nil {
+		return 0, "", fmt.Errorf("identitytest: eapol_test configuration: %w", err)
+	}
+	ctx, cancel := context.WithTimeout(ctx, radiusCallBound)
+	defer cancel()
+	out, err := s.rig.cfg.Run(ctx, s.rig.cfg.EapolTestPath, "-c", conf, "-a", s.HostIP.String(), "-p", "1812",
+		"-s", run.Secret, "-t", strconv.Itoa(radiusToolTimeout))
+	v, cerr := classifyEapol(out, err)
+	return v, string(out), cerr
+}
+
+// BridgeKey is the bridge key the converger made and registered.
+func (s *RenderedServer) BridgeKey() (radius.BridgeKey, error) {
+	return radius.EnsureBridgeKey(s.bridgeKeyDir, s.rig.cfg.Rand)
+}
+
+// Store is the server's RADIUS store: its state, which the decider reads,
+// and the failure counts the decider writes.
+func (s *RenderedServer) Store() *radius.Store { return s.store }
+
+// Alerts is the alert service's RADIUS list: the converger's and the
+// decider's alerts together, as the composition root joins them.
+func (s *RenderedServer) Alerts(dec radius.AlertSource) radius.AlertSource {
+	return radius.JoinAlerts(s.conv.Alerts, dec)
 }
 
 func (s *RenderedServer) radclient(ctx context.Context, net []string, host string, req RadiusRequest, extra []string) (RadiusReply, string, error) {

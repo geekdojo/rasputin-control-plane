@@ -52,19 +52,21 @@ const retry = " To try again, enable RADIUS again."
 // detail, in the administrator's terms (ERR-MESSAGE): the stored code is
 // never shown.
 var reasonDetails = map[string]string{
-	reasonCAAbsent:  "RADIUS has no certificate authority on the control plane. Enable RADIUS again to create it.",
-	reasonNoLANIPv4: "RADIUS can't start because the control plane has no IPv4 address on its LAN. RADIUS starts by itself once the control plane has one.",
-	"ca":            "RADIUS couldn't read its certificate authority on the control plane." + retry,
-	"leaf":          "RADIUS couldn't issue its server certificate. Check that the control plane's clock is right, then enable RADIUS again.",
-	"image":         "RADIUS couldn't find its server image on the control plane or download it. Check that the control plane can reach the internet, then enable RADIUS again.",
-	"devices":       "RADIUS couldn't read the list of registered network devices." + retry,
-	"args":          "RADIUS couldn't prepare its server with the control plane's LAN addresses." + retry,
-	"inspect":       "RADIUS couldn't check its server container on the control plane." + retry,
-	"render":        "RADIUS couldn't write its server configuration on the control plane." + retry,
-	"network":       "RADIUS couldn't set up its container network on the control plane." + retry,
-	"remove":        "RADIUS couldn't remove its old server container to start the new one." + retry,
-	"run":           "RADIUS couldn't start its server container." + retry,
-	"ready":         "RADIUS's server container started but did not report that it was ready." + retry,
+	reasonCAAbsent:       "RADIUS has no certificate authority on the control plane. Enable RADIUS again to create it.",
+	reasonNoLANIPv4:      "RADIUS can't start because the control plane has no IPv4 address on its LAN. RADIUS starts by itself once the control plane has one.",
+	"ca":                 "RADIUS couldn't read its certificate authority on the control plane." + retry,
+	"leaf":               "RADIUS couldn't issue its server certificate. Check that the control plane's clock is right, then enable RADIUS again.",
+	"image":              "RADIUS couldn't find its server image on the control plane or download it. Check that the control plane can reach the internet, then enable RADIUS again.",
+	"devices":            "RADIUS couldn't read the list of registered network devices." + retry,
+	reasonBridge:         "RADIUS couldn't register its key with the control plane." + retry,
+	reasonNoNodeListener: "RADIUS can't start because the control plane's node listener is off. Turn on HTTPS and the node listener, then enable RADIUS again.",
+	"args":               "RADIUS couldn't prepare its server with the control plane's LAN addresses." + retry,
+	"inspect":            "RADIUS couldn't check its server container on the control plane." + retry,
+	"render":             "RADIUS couldn't write its server configuration on the control plane." + retry,
+	"network":            "RADIUS couldn't set up its container network on the control plane." + retry,
+	"remove":             "RADIUS couldn't remove its old server container to start the new one." + retry,
+	"run":                "RADIUS couldn't start its server container." + retry,
+	"ready":              "RADIUS's server container started but did not report that it was ready." + retry,
 }
 
 // reasonUnknown is the detail for a reason this build doesn't know.
@@ -80,4 +82,19 @@ func reasonDetail(reason string) string {
 func notRunning(now time.Time, detail string) proto.Alert {
 	return proto.Alert{ID: AlertNotRunning, Severity: proto.AlertCrit, Source: proto.AlertSourceSecurity,
 		Title: alertTitle, Detail: detail, Since: now}
+}
+
+// AlertSource is one of RADIUS's alert sources: the converger's, the
+// decider's.
+type AlertSource func(ctx context.Context, now time.Time) []proto.Alert
+
+// JoinAlerts is one source returning every source's alerts, in order.
+func JoinAlerts(fns ...AlertSource) func(ctx context.Context, now time.Time) []proto.Alert {
+	return func(ctx context.Context, now time.Time) []proto.Alert {
+		var out []proto.Alert
+		for _, fn := range fns {
+			out = append(out, fn(ctx, now)...)
+		}
+		return out
+	}
 }

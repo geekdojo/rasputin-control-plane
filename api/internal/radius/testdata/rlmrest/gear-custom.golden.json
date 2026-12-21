@@ -1,0 +1,23 @@
+{
+  "reply:Filter-Id": {
+    "op": ":=",
+    "do_xlat": false,
+    "is_json": false,
+    "value": [
+      "a",
+      "b"
+    ]
+  },
+  "reply:Reply-Message": {
+    "op": ":=",
+    "do_xlat": false,
+    "is_json": false,
+    "value": "%{User-Password}"
+  },
+  "reply:Session-Timeout": {
+    "op": ":=",
+    "do_xlat": false,
+    "is_json": false,
+    "value": "604800"
+  }
+}

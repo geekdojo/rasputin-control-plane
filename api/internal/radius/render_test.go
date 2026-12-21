@@ -39,10 +39,10 @@ func fixedCA(t *testing.T) *x509.Certificate {
 
 func renderSet(t *testing.T, f Facts) Generation {
 	t.Helper()
-	g, err := Render(RenderInput{
+	g, err := Render(withBridge(RenderInput{
 		Facts: f, ServerCert: []byte("-----BEGIN CERTIFICATE-----\nAA==\n-----END CERTIFICATE-----\n"),
 		ServerKey: secret.New([]byte("server-key-bytes")), NetworkCA: fixedCA(t),
-	}, zeroRand{})
+	}), zeroRand{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,8 +50,24 @@ func renderSet(t *testing.T, f Facts) Generation {
 	return g
 }
 
+// testBridgeURL is the goldens' bridge: the api's node listener under
+// home1.local.
+const testBridgeURL = "https://home1.local:8443"
+
+// withBridge is in with a bridge key, the controlplane CA and the bridge URL.
+func withBridge(in RenderInput) RenderInput {
+	in.BridgeCert = []byte("-----BEGIN CERTIFICATE-----\nAQ==\n-----END CERTIFICATE-----\n")
+	in.BridgeKey = secret.New([]byte("bridge-key-bytes"))
+	in.ControlplaneCA = []byte("-----BEGIN CERTIFICATE-----\nAg==\n-----END CERTIFICATE-----\n")
+	if in.Facts.BridgeURL == "" {
+		in.Facts.BridgeURL = testBridgeURL
+	}
+	return in
+}
+
 var (
-	oneDevice  = []Client{{Addr: netip.MustParseAddr("192.168.1.20"), Secret: secret.New([]byte("device-shared-secret-1"))}}
+	oneDevice = []Client{{Device: Device{ID: "switch-1", Uses: Uses{Gear: true, Access: true}},
+		Addr: netip.MustParseAddr("192.168.1.20"), Secret: secret.New([]byte("device-shared-secret-1"))}}
 	renderSets = map[string]Facts{
 		"tls-only": {Enabled: true, LANIPs: []netip.Addr{netip.MustParseAddr("192.168.1.10")}, Devices: oneDevice},
 		"ttls-on":  {Enabled: true, PasswordWiFi: true, LANIPs: []netip.Addr{netip.MustParseAddr("192.168.1.10")}, Devices: oneDevice},
@@ -212,16 +228,20 @@ func checkRendered(t *testing.T, f Facts, g Generation) {
 	if !hasLine(eap, "timer_expire = "+strconv.Itoa(int(eapStateLifetime.Seconds()))) {
 		t.Error("timer_expire is not eapStateLifetime")
 	}
-	// Every request path ends in do_not_respond.
-	for _, p := range []struct{ file, section string }{
-		{fileSiteDefault, "authorize"}, {fileSiteDefault, "preacct"}, {fileSiteCheckTLS, "authorize"}, {fileSiteInner, "authorize"},
+	// Every request path that cannot be decided ends in silence: the outer
+	// server's own, or, inside a fake request, the outer request's
+	// (geekdojo/geekdojo-brain#1043).
+	for _, p := range []struct{ file, section, silence string }{
+		{fileSiteDefault, "authorize", "do_not_respond"}, {fileSiteDefault, "Auth-Type rasputin-pap", "do_not_respond"},
+		{fileSiteDefault, "accounting", "do_not_respond"}, {fileSiteCheckTLS, "authorize", "rasputin_silence_outer"},
+		{fileSiteInner, "Auth-Type rasputin-ttls", "rasputin_silence_outer"},
 	} {
 		if p.file == fileSiteInner && !f.PasswordWiFi {
 			continue
 		}
 		sec := block(t, string(g.Files[p.file]), p.section)
-		if !strings.Contains(sec, "do_not_respond") {
-			t.Errorf("%s %s does not end in do_not_respond", p.file, p.section)
+		if !strings.Contains(sec, p.silence) {
+			t.Errorf("%s %s does not end in %s", p.file, p.section, p.silence)
 		}
 	}
 	if !strings.Contains(string(g.Files[filePolicy]), "&Response-Packet-Type := Do-Not-Respond") {
@@ -247,10 +267,11 @@ func fixedCASubject(t *testing.T, g Generation) pkix.Name {
 // is too short, without echoing it.
 func TestRender_RefusesBadSecret(t *testing.T) {
 	for _, s := range []string{"tiny1", `has"quote-in-it`, "has\nnewline-in-it", `back\slash-in-it`, "dollar$sign-in-it"} {
-		_, err := Render(RenderInput{
-			Facts:      Facts{Devices: []Client{{Addr: netip.MustParseAddr("192.168.1.20"), Secret: secret.New([]byte(s))}}},
+		_, err := Render(withBridge(RenderInput{
+			Facts: Facts{Devices: []Client{{Device: Device{ID: "switch-1"}, Addr: netip.MustParseAddr("192.168.1.20"),
+				Secret: secret.New([]byte(s))}}},
 			ServerCert: []byte("x"), ServerKey: secret.New([]byte("k")), NetworkCA: fixedCA(t),
-		}, zeroRand{})
+		}), zeroRand{})
 		if err == nil {
 			t.Errorf("secret %q accepted", s)
 		} else if strings.Contains(err.Error(), s) {

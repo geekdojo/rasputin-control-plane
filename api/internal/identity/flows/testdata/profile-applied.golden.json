@@ -86,6 +86,32 @@
       }
     },
     {
+      "displayName": "rasputin_network_devices",
+      "multivalued": true,
+      "name": "rasputin_network_devices",
+      "permissions": {
+        "edit": [
+          "admin"
+        ],
+        "view": [
+          "admin"
+        ]
+      }
+    },
+    {
+      "displayName": "rasputin_network_verifier",
+      "multivalued": false,
+      "name": "rasputin_network_verifier",
+      "permissions": {
+        "edit": [
+          "admin"
+        ],
+        "view": [
+          "admin"
+        ]
+      }
+    },
+    {
       "displayName": "rasputin_require_mfa",
       "multivalued": false,
       "name": "rasputin_require_mfa",

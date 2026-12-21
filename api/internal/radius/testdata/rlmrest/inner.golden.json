@@ -1,0 +1,14 @@
+{
+  "outer.session-state:Session-Timeout": {
+    "op": ":=",
+    "do_xlat": false,
+    "is_json": false,
+    "value": "604800"
+  },
+  "outer.session-state:Termination-Action": {
+    "op": ":=",
+    "do_xlat": false,
+    "is_json": false,
+    "value": "RADIUS-Request"
+  }
+}
