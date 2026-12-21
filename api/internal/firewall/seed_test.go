@@ -4,11 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/audit"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/credmac/credmactest"
+	"github.com/geekdojo/rasputin-control-plane/logkit/logkittest"
 	"github.com/geekdojo/rasputin-control-plane/proto"
 )
 
@@ -107,8 +111,8 @@ func TestSeedBaselineRules_IdempotentSecondCallNoOps(t *testing.T) {
 
 // The load-bearing guarantee: a baseline rule the operator DELETES must not
 // resurrect when the seeding hook fires again, or when rasputin-api's
-// start-time retry (main.go, which calls this same SeedBaselineRules for each
-// registered firewall node) runs after the seed completed.
+// start-time retry (ResumeBaselineSeed, which main.go runs at api start) runs
+// after the seed completed.
 func TestSeedBaselineRules_DeletedRuleStaysDeleted(t *testing.T) {
 	s := newStore(t)
 	ctx := context.Background()
@@ -473,4 +477,97 @@ func TestSeedBaselineRules_ConcurrentSeedsExactlyThree(t *testing.T) {
 	}
 	intents := wantBaselineOnce(t, s)
 	wantHistoryPairs(t, h.all(), intents)
+}
+
+// TC-324-29: a seed creates Allow-DHCP-Renew, then fails on Allow-Ping and
+// leaves the seed open. The operator deletes Allow-DHCP-Renew. The retry, by a
+// registration and by the start-time retry, never re-creates it: Allow-Ping and
+// Allow-IGMP land once each with their history pairs and the seed is done.
+func TestSeedBaselineRules_TC324_29_DeletedAfterPartialSeedStaysDeleted(t *testing.T) {
+	retries := map[string]func(ctx context.Context, s *Store, svc *Service) error{
+		"registration": func(ctx context.Context, s *Store, svc *Service) error {
+			n, err := SeedBaselineRules(ctx, s, svc, "node-fw")
+			if err == nil && n != 2 {
+				t.Errorf("registration retry created %d, want 2", n)
+			}
+			return err
+		},
+		"start-time retry": func(ctx context.Context, s *Store, svc *Service) error {
+			logger, rec := logkittest.New()
+			ResumeBaselineSeed(ctx, s, svc, fakeNodes{nodes: []*proto.Node{{ID: "node-fw", Role: proto.RoleFirewall}}}, logger, 30*time.Second)
+			if w := rec.AtLevel(slog.LevelWarn); len(w) != 0 {
+				return fmt.Errorf("start-time retry warned: %s", rec.Text())
+			}
+			return nil
+		},
+	}
+	for name, retry := range retries {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			s := newStore(t)
+			h := refuseStartedOnce(2)
+			svc := seedService(t, s, h)
+
+			if n, err := SeedBaselineRules(ctx, s, svc, "node-fw"); err == nil || n != 1 {
+				t.Fatalf("partial seed: n=%d err=%v, want 1 and an error", n, err)
+			}
+			intents, _ := s.ListIntents(ctx)
+			renew := findIntent(intents, "Allow-DHCP-Renew")
+			if len(intents) != 1 || renew == nil {
+				t.Fatalf("after the partial seed: %d intents, Allow-DHCP-Renew=%v", len(intents), renew != nil)
+			}
+			if err := s.DeleteIntent(ctx, renew.ID); err != nil {
+				t.Fatalf("operator delete: %v", err)
+			}
+
+			if err := retry(ctx, s, svc); err != nil {
+				t.Fatalf("retry: %v", err)
+			}
+			intents, _ = s.ListIntents(ctx)
+			if findIntent(intents, "Allow-DHCP-Renew") != nil {
+				t.Fatal("Allow-DHCP-Renew re-created after the operator deleted it")
+			}
+			if len(intents) != 2 || findIntent(intents, "Allow-Ping") == nil || findIntent(intents, "Allow-IGMP") == nil {
+				t.Fatalf("after the retry: %d intents, want Allow-Ping and Allow-IGMP once each", len(intents))
+			}
+			// History: the first seed's pair for the deleted rule, plus one pair
+			// for each rule the retry created.
+			var retried []audit.Record
+			for _, r := range h.all() {
+				if r.TargetID != renew.ID {
+					retried = append(retried, r)
+				}
+			}
+			wantHistoryPairs(t, retried, intents)
+			if done, err := s.BaselineSeeded(ctx, baselineSeedKey); err != nil || !done {
+				t.Fatalf("marker after the retry: done=%v err=%v, want set", done, err)
+			}
+			// A further registration adds nothing.
+			if n, err := SeedBaselineRules(ctx, s, svc, "node-fw"); err != nil || n != 0 {
+				t.Fatalf("further seed: n=%d err=%v, want 0", n, err)
+			}
+		})
+	}
+}
+
+// The seed's own progress markers (the open marker and the per-rule created
+// markers) share the marker table with legacy per-node markers; the legacy
+// check must not read them as legacy.
+func TestHasLegacyBaselineMarkers_IgnoresProgressMarkers(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	for _, k := range []string{baselineSeedKey, baselineOpenKey, baselineCreatedKey("Allow-Ping")} {
+		if _, err := s.MarkBaselineSeeded(ctx, k); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if legacy, err := s.HasLegacyBaselineMarkers(ctx, baselineSeedKey); err != nil || legacy {
+		t.Fatalf("progress markers only: legacy=%v err=%v, want false", legacy, err)
+	}
+	if _, err := s.MarkBaselineSeeded(ctx, "legacy-fw"); err != nil {
+		t.Fatal(err)
+	}
+	if legacy, err := s.HasLegacyBaselineMarkers(ctx, baselineSeedKey); err != nil || !legacy {
+		t.Fatalf("with a per-node marker: legacy=%v err=%v, want true", legacy, err)
+	}
 }

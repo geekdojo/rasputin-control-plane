@@ -349,14 +349,15 @@ func (s *Store) BaselineSeeded(ctx context.Context, key string) (bool, error) {
 }
 
 // HasLegacyBaselineMarkers reports whether any baseline-seeded marker exists
-// under a node-id OTHER than excludeKey — i.e. the cluster was seeded under the
-// pre-2026-07 per-node scheme. SeedBaselineRules uses this to ADOPT such a
-// cluster (set the global marker, skip seeding) so an upgrade never re-seeds and
-// duplicates the baseline.
-func (s *Store) HasLegacyBaselineMarkers(ctx context.Context, excludeKey string) (bool, error) {
+// under a key that does not begin with clusterPrefix — i.e. the cluster was
+// seeded under the pre-2026-07 per-node scheme. The cluster marker and the
+// seed's progress markers all begin with clusterPrefix, so none of them counts.
+// SeedBaselineRules uses this to ADOPT such a cluster (set the global marker,
+// skip seeding) so an upgrade never re-seeds and duplicates the baseline.
+func (s *Store) HasLegacyBaselineMarkers(ctx context.Context, clusterPrefix string) (bool, error) {
 	var exists int
 	err := s.db.QueryRowContext(ctx,
-		`SELECT EXISTS(SELECT 1 FROM firewall_baseline_seeded WHERE node_id != ?)`, excludeKey).Scan(&exists)
+		`SELECT EXISTS(SELECT 1 FROM firewall_baseline_seeded WHERE substr(node_id, 1, length(?1)) != ?1)`, clusterPrefix).Scan(&exists)
 	if err != nil {
 		return false, err
 	}

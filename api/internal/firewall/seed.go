@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -74,6 +75,21 @@ var baselineRules = []baselineRule{
 // contain a leading underscore + parens shape below).
 const baselineSeedKey = "_cluster_baseline_"
 
+// The seed's progress markers share firewall_baseline_seeded with the cluster
+// marker, under keys that begin with baselineSeedKey (so the legacy per-node
+// check, which ignores that prefix, never reads them as a legacy marker).
+//
+// baselineOpenKey records that a registration started the seed. It is written
+// before the seed's first rule, and the start-time retry acts only when it is
+// set and the cluster marker is not: a cluster that never started a seed (its
+// firewall registered before the seed existed) gets no writes from the retry.
+const baselineOpenKey = baselineSeedKey + "open"
+
+// baselineCreatedKey records that a seed attempt created the named baseline
+// rule. A rule so marked is never created again, so a rule the operator deleted
+// after a partial seed stays deleted when the seed is retried.
+func baselineCreatedKey(name string) string { return baselineSeedKey + "created:" + name }
+
 // seedMu serializes SeedBaselineRules within the process. The seed is a
 // read-check-create-mark sequence over two tables, so the marker's own
 // INSERT ... ON CONFLICT no longer makes it atomic: without the lock, two
@@ -92,7 +108,9 @@ var seedMu sync.Mutex
 // history are written. A failed write returns the error and leaves the marker
 // unset, so the next call (the next firewall registration, or the start-time
 // retry) finishes the seed. A rule already present by kind and name is skipped,
-// so a retry after a partial seed creates no duplicates. Once the marker is set
+// so a retry after a partial seed creates no duplicates, and a rule an earlier
+// attempt created is never created again (baselineCreatedKey), so one the
+// operator deleted in between stays deleted. Once the marker is set
 // the call is a read-only no-op, so a baseline rule the operator later DELETES
 // does not resurrect: the marker is never cleared.
 //
@@ -108,6 +126,13 @@ var seedMu sync.Mutex
 // returned to the caller, which logs them — a seeding failure must never break
 // node registration or api start.
 func SeedBaselineRules(ctx context.Context, store *Store, w IntentWriter, nodeID string) (int, error) {
+	return seedBaseline(ctx, store, w, nodeID, false)
+}
+
+// seedBaseline is SeedBaselineRules. With resumeOnly set it finishes only a
+// seed that a registration opened (baselineOpenKey set, cluster marker unset)
+// and writes nothing otherwise.
+func seedBaseline(ctx context.Context, store *Store, w IntentWriter, nodeID string, resumeOnly bool) (int, error) {
 	seedMu.Lock()
 	defer seedMu.Unlock()
 
@@ -117,6 +142,15 @@ func SeedBaselineRules(ctx context.Context, store *Store, w IntentWriter, nodeID
 	}
 	if done {
 		return 0, nil // cluster already seeded — never reseed.
+	}
+	if resumeOnly {
+		open, err := store.BaselineSeeded(ctx, baselineOpenKey)
+		if err != nil {
+			return 0, fmt.Errorf("baseline open marker: %w", err)
+		}
+		if !open {
+			return 0, nil // no registration started a seed: leave the cluster as it is.
+		}
 	}
 	// A cluster seeded under the OLD per-node scheme already HAS the baseline
 	// (possibly edited). Adopt it: set the global marker, seed nothing, so
@@ -129,6 +163,10 @@ func SeedBaselineRules(ctx context.Context, store *Store, w IntentWriter, nodeID
 		}
 		log.Printf("firewall: baseline already seeded under the legacy per-node scheme; adopting, not reseeding (trigger node %s)", nodeID)
 		return 0, nil
+	}
+
+	if _, err := store.MarkBaselineSeeded(ctx, baselineOpenKey); err != nil {
+		return 0, fmt.Errorf("baseline open marker: %w", err)
 	}
 
 	existing, err := store.ListIntents(ctx)
@@ -146,7 +184,14 @@ func SeedBaselineRules(ctx context.Context, store *Store, w IntentWriter, nodeID
 	created := 0
 	for _, br := range baselineRules {
 		if present[br.name] {
-			continue // written by an earlier, partial seed.
+			continue // a rule of this name is already there.
+		}
+		createdBefore, err := store.BaselineSeeded(ctx, baselineCreatedKey(br.name))
+		if err != nil {
+			return created, fmt.Errorf("baseline created marker %s: %w", br.name, err)
+		}
+		if createdBefore {
+			continue // an earlier attempt created it and the operator deleted it.
 		}
 		raw, err := json.Marshal(br.spec)
 		if err != nil {
@@ -165,10 +210,41 @@ func SeedBaselineRules(ctx context.Context, store *Store, w IntentWriter, nodeID
 			return created, fmt.Errorf("create %s: %w", br.name, err)
 		}
 		created++
+		if _, err := store.MarkBaselineSeeded(ctx, baselineCreatedKey(br.name)); err != nil {
+			return created, fmt.Errorf("baseline created marker %s: %w", br.name, err)
+		}
 	}
 	if _, err := store.MarkBaselineSeeded(ctx, baselineSeedKey); err != nil {
 		return created, fmt.Errorf("baseline marker: %w", err)
 	}
 	log.Printf("firewall: seeded %d baseline rule(s) for firewall node %s", created, nodeID)
 	return created, nil
+}
+
+// FirewallNodeLister lists the registered nodes of a role. *inventory.Store
+// satisfies it.
+type FirewallNodeLister interface {
+	ListByRole(ctx context.Context, role proto.NodeRole) ([]*proto.Node, error)
+}
+
+// ResumeBaselineSeed is the api's start-time retry of the baseline seed. It
+// finishes only a seed that a firewall registration opened and did not finish;
+// on a seeded cluster, and on one whose firewall registered before the seed
+// existed, it writes nothing. It gives up after bound. A failure is logged at
+// warning level through logger and left to the next start or registration.
+func ResumeBaselineSeed(ctx context.Context, store *Store, w IntentWriter, nodes FirewallNodeLister, logger *slog.Logger, bound time.Duration) {
+	ctx, cancel := context.WithTimeout(ctx, bound)
+	defer cancel()
+	fwNodes, err := nodes.ListByRole(ctx, proto.RoleFirewall)
+	if err != nil {
+		logger.WarnContext(ctx, "baseline firewall seed not resumed at start: list firewall nodes", "err", err)
+		return
+	}
+	for _, n := range fwNodes {
+		if _, err := seedBaseline(ctx, store, w, n.ID, true); err != nil {
+			logger.WarnContext(ctx, "baseline firewall seed not finished at start", "node_id", n.ID, "err", err)
+			continue
+		}
+		return // the seed is cluster-wide: one success completes it.
+	}
 }
