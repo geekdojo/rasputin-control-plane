@@ -223,10 +223,16 @@ func (m *MeshRelay) rewrite(pr *httputil.ProxyRequest) {
 	if rt := routeOf(pr.In.Context()); rt != nil {
 		rule = rt.in
 	}
+	// The pairs are passed as they arrived: Cookies has already dropped any
+	// name or value that is not a valid cookie's.
 	var kept []string
 	for _, c := range (&http.Request{Header: out}).Cookies() {
 		if rule(c.Name) && !auth.IsOwnCookie(c.Name) {
-			kept = append(kept, (&http.Cookie{Name: c.Name, Value: c.Value, Quoted: c.Quoted}).String())
+			v := c.Value
+			if c.Quoted {
+				v = `"` + v + `"`
+			}
+			kept = append(kept, c.Name+"="+v)
 		}
 	}
 	out.Del("Cookie")
