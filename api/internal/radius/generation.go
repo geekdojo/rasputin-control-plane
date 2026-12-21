@@ -127,19 +127,27 @@ func removeGenerations(runDir, keep string) error {
 	return errors.Join(errs...)
 }
 
+// RemoveGenerationDir removes one generation directory, as a reboot clears
+// the appliance's tmpfs. A missing one is removed.
+func RemoveGenerationDir(p string) error { return removeTree(p) }
+
 // removeTree removes p, first giving its directories back the owner's write
 // bit: a generation's directories are 0500, which an unprivileged owner
-// cannot empty.
+// cannot empty. The walk only lists them; the modes change after it.
 func removeTree(p string) error {
 	if _, err := os.Lstat(p); errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
+	var dirs []string
 	_ = filepath.WalkDir(p, func(q string, d fs.DirEntry, err error) error {
 		if err == nil && d.IsDir() {
-			_ = os.Chmod(q, 0o700) // best effort; RemoveAll below reports what stays
+			dirs = append(dirs, q)
 		}
-		return nil
+		return nil // best effort; RemoveAll below reports what stays
 	})
+	for _, d := range dirs {
+		_ = os.Chmod(d, 0o700) // best effort, as above
+	}
 	if err := os.RemoveAll(p); err != nil {
 		return fmt.Errorf("radius: remove generation %s: %w", strings.TrimSuffix(filepath.Base(p), tmpSuffix), err)
 	}

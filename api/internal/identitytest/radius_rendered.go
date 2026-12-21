@@ -25,7 +25,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"net"
 	"net/netip"
 	"os"
@@ -189,22 +188,13 @@ func (s *RenderedServer) Generation(ctx context.Context) (string, error) {
 }
 
 // RemoveGeneration deletes the mounted generation from the host, as a
-// reboot clears tmpfs. Its directories are 0500, so they get the owner's
-// write bit back first.
+// reboot clears tmpfs.
 func (s *RenderedServer) RemoveGeneration(ctx context.Context) error {
 	gen, err := s.Generation(ctx)
 	if err != nil {
 		return err
 	}
-	if err := filepath.WalkDir(gen, func(p string, d fs.DirEntry, err error) error {
-		if err == nil && d.IsDir() {
-			err = os.Chmod(p, 0o700)
-		}
-		return err
-	}); err != nil {
-		return fmt.Errorf("identitytest: open the generation for removal: %w", err)
-	}
-	return os.RemoveAll(gen)
+	return radius.RemoveGenerationDir(gen)
 }
 
 // ContainerState is the server container's id, label, state and error, as
