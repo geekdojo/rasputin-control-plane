@@ -16,13 +16,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/geekdojo/rasputin-control-plane/api/internal/vmtest"
 	"github.com/geekdojo/rasputin-control-plane/proto"
 )
 
 // seedSecretStoreMetrics writes five minutes of the four store-health series,
 // rendered by encodePromText exactly as VMSink sends them, one sample every
 // 10s ending 30s back, then waits until VictoriaMetrics serves every sample
-// of every one (seedVM).
+// of every one (vmtest.Seed).
 func seedSecretStoreMetrics(t *testing.T, sup *DockerComposeSupervisor) {
 	t.Helper()
 	now := time.Now()
@@ -40,7 +41,7 @@ func seedSecretStoreMetrics(t *testing.T, sup *DockerComposeSupervisor) {
 			},
 		}))
 	}
-	seedVM(t, sup.VMBaseURL(), b.Bytes())
+	vmtest.Seed(t, sup.VMBaseURL(), b.Bytes())
 }
 
 // TC-939-17: the "Secret store" dashboard, loaded through the real Grafana by

@@ -25,6 +25,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/geekdojo/rasputin-control-plane/api/internal/vmtest"
 )
 
 // grafanaPost is grafanaGet's POST twin, for /api/ds/query.
@@ -69,7 +71,7 @@ const previousGrafanaImage = "grafana/grafana:11.5.1@sha256:5781759b3d27734d4d54
 
 // seedClusterMetrics writes two nodes' worth of the rasputin_* series the
 // starter dashboard plots straight into VictoriaMetrics, then waits until VM
-// serves every sample of every one (seedVM). The newest sample is 30s old so VM's
+// serves every sample of every one (vmtest.Seed). The newest sample is 30s old so VM's
 // search latency offset does not hide it.
 func seedClusterMetrics(t *testing.T, sup *DockerComposeSupervisor) {
 	t.Helper()
@@ -89,7 +91,7 @@ func seedClusterMetrics(t *testing.T, sup *DockerComposeSupervisor) {
 			fmt.Fprintf(&b, "rasputin_mem_total_bytes{nodeId=%q} %g %d\n", n.id, 4e9, ts)
 		}
 	}
-	seedVM(t, sup.VMBaseURL(), b.Bytes())
+	vmtest.Seed(t, sup.VMBaseURL(), b.Bytes())
 }
 
 type panelQuery struct {

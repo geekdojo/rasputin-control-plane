@@ -15,12 +15,14 @@ import (
 	"net/http"
 	"testing"
 	"time"
+
+	"github.com/geekdojo/rasputin-control-plane/api/internal/vmtest"
 )
 
 // seedAccountsMetrics writes five minutes of every series the dashboard
 // queries, rendered by encodeSeries exactly as VMSink sends them, one sample
 // every 10s ending 30s back, then waits until VictoriaMetrics serves every
-// sample of every one (seedVM).
+// sample of every one (vmtest.Seed).
 func seedAccountsMetrics(t *testing.T, sup *DockerComposeSupervisor) {
 	t.Helper()
 	now := time.Now()
@@ -55,7 +57,7 @@ func seedAccountsMetrics(t *testing.T, sup *DockerComposeSupervisor) {
 			{Name: MetricIdentityDataBytes, Value: 1 << 24},
 		}))
 	}
-	seedVM(t, sup.VMBaseURL(), b.Bytes())
+	vmtest.Seed(t, sup.VMBaseURL(), b.Bytes())
 }
 
 // TC-1052-23: the "Accounts and sign-in" dashboard, provisioned from
