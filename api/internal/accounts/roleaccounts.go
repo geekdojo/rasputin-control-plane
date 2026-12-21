@@ -50,7 +50,62 @@ func (a RoleAccounts) Facts(ctx context.Context, sub string) (authz.AccountFacts
 		RequireMFA: p.RequireMFA}, nil
 }
 
-// EnabledAdmins counts the enabled administrators.
-func (a RoleAccounts) EnabledAdmins(ctx context.Context) (int, error) {
+// RoleSources reads sub's own console roles (its direct mappings), its
+// groups and each group's console roles, or authz.ErrNoAccount for an
+// account that does not exist. A group gone between the two reads is
+// skipped (geekdojo/geekdojo-brain#1194).
+func (a RoleAccounts) RoleSources(ctx context.Context, sub string) (authz.Sources, error) {
+	if sub == "" {
+		return authz.Sources{}, authz.ErrNoAccount
+	}
+	held, cid, err := a.users.directConsoleRoles(ctx, sub)
+	if errors.Is(err, idclient.ErrNotFound) {
+		return authz.Sources{}, authz.ErrNoAccount
+	}
+	if err != nil {
+		return authz.Sources{}, fmt.Errorf("accounts: role sources: %w", err)
+	}
+	var src authz.Sources
+	for _, r := range held {
+		if name, ok := r["name"].(string); ok {
+			src.Own = append(src.Own, name)
+		}
+	}
+	ids, err := a.users.GroupIDs(ctx, sub)
+	if errors.Is(err, idclient.ErrNotFound) {
+		return authz.Sources{}, authz.ErrNoAccount
+	}
+	if err != nil {
+		return authz.Sources{}, fmt.Errorf("accounts: role sources: %w", err)
+	}
+	for _, id := range ids {
+		roles, err := a.users.groupRolesOn(ctx, cid, id)
+		switch {
+		case errors.Is(err, authz.ErrNoGroup):
+			continue
+		case err != nil:
+			return authz.Sources{}, fmt.Errorf("accounts: role sources: %w", err)
+		}
+		src.Groups = append(src.Groups, authz.GroupFacts{ID: id, Roles: roles})
+	}
+	return src, nil
+}
+
+// Group reads the group's console roles and its direct members' ids, or
+// authz.ErrNoGroup for a group that does not exist.
+func (a RoleAccounts) Group(ctx context.Context, id string) (authz.GroupFacts, error) {
+	roles, err := a.users.GroupRoles(ctx, id)
+	if err != nil {
+		return authz.GroupFacts{}, err
+	}
+	members, err := a.users.GroupMembers(ctx, id)
+	if err != nil {
+		return authz.GroupFacts{}, err
+	}
+	return authz.GroupFacts{ID: id, Roles: roles, Members: members}, nil
+}
+
+// EnabledAdmins is the enabled administrators, each once.
+func (a RoleAccounts) EnabledAdmins(ctx context.Context) ([]string, error) {
 	return a.users.EnabledAdmins(ctx)
 }

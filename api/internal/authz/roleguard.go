@@ -29,20 +29,32 @@ const (
 	// OpRemoveSecondSteps removes the account's second steps and demotes
 	// it until it adds one again.
 	OpRemoveSecondSteps
+	// OpSetGroups makes RoleChange.Groups the account's whole set of groups
+	// (geekdojo/geekdojo-brain#1194).
+	OpSetGroups
+	// OpSetGroupRole sets RoleChange.Group's console role to
+	// RoleChange.Role, "" to clear it.
+	OpSetGroupRole
+	// OpDeleteGroup deletes RoleChange.Group.
+	OpDeleteGroup
 )
 
 // RoleChange is one requested change: its target account's subject, the
-// Op and, for OpSetRole, the new role. Role is empty for no role, because
-// the fixed roles are a radio button (iam.md §9). AppRole is
-// OpSetAppAccess's level and Network OpSetNetwork's grants. Fresh says the
-// change arrived at a fresh sign-in's callback (C24): a change that raises
-// privilege is refused without it.
+// Op and, for OpSetRole and OpSetGroupRole, the new role. Role is empty for
+// no role, because the fixed roles are a radio button (iam.md §9). AppRole
+// is OpSetAppAccess's level and Network OpSetNetwork's grants. Group is the
+// group OpSetGroupRole and OpDeleteGroup act on, which name no Target, and
+// Groups OpSetGroups' whole new set. Fresh says the change arrived at a
+// fresh sign-in's callback (C24): a change that raises privilege is refused
+// without it.
 type RoleChange struct {
 	Target  string
 	Op      Op
 	Role    string
 	AppRole string
 	Network []string
+	Group   string
+	Groups  []string
 	Fresh   bool
 }
 
@@ -100,17 +112,43 @@ type Refusal struct {
 // Error names the code only. The sentence is for the response.
 func (r *Refusal) Error() string { return "authz: role change refused: " + r.Code }
 
-// ErrNoAccount is what RoleAccounts.Facts returns for an account that does
-// not exist.
+// ErrNoAccount is what RoleAccounts.Facts and RoleSources return for an
+// account that does not exist.
 var ErrNoAccount = errors.New("authz: no such account")
+
+// ErrNoGroup is what RoleAccounts.Group returns for a group that does not
+// exist.
+var ErrNoGroup = errors.New("authz: no such group")
+
+// GroupFacts are what the guard reads about one group: its id, its console
+// roles and, from RoleAccounts.Group, its direct members' subjects.
+type GroupFacts struct {
+	ID      string
+	Roles   []string
+	Members []string
+}
+
+// Sources are where one account's console role comes from: its own direct
+// roles and each group it is directly a member of, with that group's roles
+// (identity-authz.md §3.5.1). EffectiveRole reads them.
+type Sources struct {
+	Own    []string
+	Groups []GroupFacts
+}
 
 // RoleAccounts is what the guard reads accounts through. Identity 4.12
 // (geekdojo/geekdojo-brain#994) implements it over the identity service.
 type RoleAccounts interface {
-	// Facts returns the account sub names, or ErrNoAccount.
+	// Facts returns the account sub names, or ErrNoAccount. Its Roles are
+	// the console roles as the account holds them, groups included.
 	Facts(ctx context.Context, sub string) (AccountFacts, error)
-	// EnabledAdmins counts the enabled accounts holding the admin role.
-	EnabledAdmins(ctx context.Context) (int, error)
+	// RoleSources returns sub's own roles and groups, or ErrNoAccount.
+	RoleSources(ctx context.Context, sub string) (Sources, error)
+	// Group returns the group id names, or ErrNoGroup.
+	Group(ctx context.Context, id string) (GroupFacts, error)
+	// EnabledAdmins is the subjects of the enabled accounts whose effective
+	// console role is admin, each once.
+	EnabledAdmins(ctx context.Context) ([]string, error)
 }
 
 // RoleGuard decides role changes, disables and deletes (identity-authz.md
@@ -161,9 +199,19 @@ func (g *RoleGuard) Change(ctx context.Context, actorSub string, ch RoleChange, 
 
 func refuse(code, sentence string) *Refusal { return &Refusal{Code: code, Sentence: sentence} }
 
-// ownRefusals are the refusals of a change to one's own account, by op.
+// knownOps are the ops the guard decides; any other is refused.
+var knownOps = []Op{OpSetRole, OpDisable, OpDelete, OpSetAppAccess, OpSetNetwork, OpRemoveSecondSteps,
+	OpSetGroups, OpSetGroupRole, OpDeleteGroup}
+
+// roleOps are the ops judged by effective console role
+// (geekdojo/geekdojo-brain#1194): before and after, for every account they
+// affect.
+var roleOps = []Op{OpSetRole, OpSetGroups, OpSetGroupRole, OpDeleteGroup, OpDisable, OpDelete}
+
+// ownRefusals are the refusals of a change to one's own account, by op. An
+// administrator may change their own role, directly or through groups,
+// unless that leaves no administrator (Bryce, 2026-12-20).
 var ownRefusals = map[Op]*Refusal{
-	OpSetRole:           {Code: "own_role", Sentence: "You can't change your own role."},
 	OpDisable:           {Code: "own_account_disable", Sentence: "You can't disable your own account."},
 	OpDelete:            {Code: "own_account_delete", Sentence: "You can't delete your own account."},
 	OpSetAppAccess:      {Code: "own_app_access", Sentence: "You can't change your own app access."},
@@ -171,15 +219,18 @@ var ownRefusals = map[Op]*Refusal{
 	OpRemoveSecondSteps: {Code: "own_second_steps", Sentence: "You can't remove your own second steps here."},
 }
 
+// sentenceLastAdmin is the refusal of a change that would leave no enabled
+// administrator.
+const sentenceLastAdmin = "This would leave no administrator. Give someone else the administrator role first."
+
 // decide is the guards, in order (identity-authz.md §9.1). Authorization is
 // judged before any fact about the target is read, so a caller without iam
 // learns nothing about it.
 func (g *RoleGuard) decide(ctx context.Context, actorSub string, ch RoleChange) (Decision, error) {
-	own, known := ownRefusals[ch.Op]
-	if !known {
+	if !slices.Contains(knownOps, ch.Op) {
 		return Decision{}, refuse("unknown_change", "That change isn't supported.")
 	}
-	if ch.Target == actorSub {
+	if own, ok := ownRefusals[ch.Op]; ok && ch.Target == actorSub {
 		return Decision{}, refuse(own.Code, own.Sentence)
 	}
 	actor, err := g.accounts.Facts(ctx, actorSub)
@@ -187,41 +238,208 @@ func (g *RoleGuard) decide(ctx context.Context, actorSub string, ch RoleChange) 
 	case errors.Is(err, ErrNoAccount):
 		return Decision{}, notPermitted()
 	case err != nil:
-		return Decision{}, fmt.Errorf("authz: role change: read facts: %w", err)
+		return Decision{}, readFailed(err)
 	case !actor.Enabled || !For(Subject{Sub: actorSub, Roles: actor.Roles}).Has(IAM):
 		return Decision{}, notPermitted()
 	}
 	if r := unknownValue(ch); r != nil {
 		return Decision{}, r
 	}
+	if slices.Contains(roleOps, ch.Op) {
+		effs, target, err := g.effects(ctx, ch)
+		if err != nil {
+			return Decision{}, err
+		}
+		if err := g.keepsAdmin(ctx, effs); err != nil {
+			return Decision{}, err
+		}
+		return decision(target, ch, anyRaise(effs), ch.Op == OpSetRole)
+	}
 	target, err := g.accounts.Facts(ctx, ch.Target)
 	switch {
 	case errors.Is(err, ErrNoAccount):
-		return Decision{}, refuse("no_account", "That account no longer exists.")
+		return Decision{}, noAccount()
 	case err != nil:
-		return Decision{}, fmt.Errorf("authz: role change: read facts: %w", err)
+		return Decision{}, readFailed(err)
 	}
-	if removesAdmin(target, ch) {
-		n, err := g.accounts.EnabledAdmins(ctx)
-		if err != nil {
-			return Decision{}, fmt.Errorf("authz: role change: read facts: %w", err)
-		}
-		// With consistent facts nobody reaches this: the actor is an enabled
-		// administrator other than the target. It stays as defence in depth.
-		if n <= 1 {
-			return Decision{}, refuse("last_admin", "Rasputin needs at least one administrator, so this one can't be removed.")
-		}
+	return decision(target, ch, RaisesPrivilege(target, ch), true)
+}
+
+// Raises reports whether ch, one of the console role ops, raises any
+// affected account's effective role to a privileged rank (C24), on facts
+// read now. It takes no lock and reads no actor: it is the request's early
+// answer, and the guard decides again under the lock when the change runs.
+// A refusal the facts give (a missing account or group) is returned as a
+// *Refusal, a read error wrapped.
+func (g *RoleGuard) Raises(ctx context.Context, ch RoleChange) (bool, error) {
+	if !slices.Contains(roleOps, ch.Op) {
+		return false, refuse("unknown_change", "That change isn't supported.")
 	}
-	raises := RaisesPrivilege(target, ch)
+	effs, _, err := g.effects(ctx, ch)
+	if err != nil {
+		return false, err
+	}
+	return anyRaise(effs), nil
+}
+
+// decision is the guard's answer to an allowed change: refused without a
+// fresh sign-in when it raises, a designation when it raises, designable
+// and the target has not finished its setup (C29), and Apply otherwise.
+func decision(target AccountFacts, ch RoleChange, raises, designable bool) (Decision, error) {
 	switch {
 	case raises && !ch.Fresh:
 		return Decision{}, refuse(CodeFreshSignIn, "Giving a privileged role needs you to sign in again first. Start it again from Accounts.")
-	case raises && !DesignationComplete(target):
+	case raises && designable && !DesignationComplete(target):
 		unnamed := target
 		unnamed.Name, unnamed.Username = "", ""
 		return Decision{Kind: Designate, Role: ch.Role, Sentence: designationSentence(target), Unnamed: designationSentence(unnamed), Raises: true}, nil
 	}
 	return Decision{Kind: Apply, Role: ch.Role, Raises: raises}, nil
+}
+
+// effect is one account a role op affects: its effective console role and
+// enabled state before and after.
+type effect struct {
+	sub                         string
+	before, after               string
+	enabledBefore, enabledAfter bool
+}
+
+// effects reads every account ch affects and works out its effect. The
+// target of set_roles, set_groups, disable and delete must exist
+// (no_account); set_groups' every group must exist (unknown_group);
+// set_group_role's group must exist (no_group), and delete_group of one
+// already gone affects nobody. A group member that no longer exists is
+// skipped. It returns the target's facts for the designation, when the op
+// has a target.
+func (g *RoleGuard) effects(ctx context.Context, ch RoleChange) ([]effect, AccountFacts, error) {
+	if ch.Op == OpSetGroupRole || ch.Op == OpDeleteGroup {
+		grp, err := g.accounts.Group(ctx, ch.Group)
+		switch {
+		case errors.Is(err, ErrNoGroup) && ch.Op == OpDeleteGroup:
+			return nil, AccountFacts{}, nil
+		case errors.Is(err, ErrNoGroup):
+			return nil, AccountFacts{}, refuse("no_group", "That group no longer exists.")
+		case err != nil:
+			return nil, AccountFacts{}, readFailed(err)
+		}
+		var out []effect
+		for _, m := range grp.Members {
+			f, src, err := g.sources(ctx, m)
+			switch {
+			case errors.Is(err, ErrNoAccount):
+				continue
+			case err != nil:
+				return nil, AccountFacts{}, readFailed(err)
+			}
+			out = append(out, effect{sub: m, before: EffectiveRole(src.Own, src.Groups), after: EffectiveRole(src.Own, regroup(src.Groups, ch)),
+				enabledBefore: f.Enabled, enabledAfter: f.Enabled})
+		}
+		return out, AccountFacts{}, nil
+	}
+	f, src, err := g.sources(ctx, ch.Target)
+	switch {
+	case errors.Is(err, ErrNoAccount):
+		return nil, AccountFacts{}, noAccount()
+	case err != nil:
+		return nil, AccountFacts{}, readFailed(err)
+	}
+	own, groups, enabled := src.Own, src.Groups, f.Enabled
+	switch ch.Op {
+	case OpSetRole:
+		own = nil
+		if ch.Role != "" {
+			own = []string{ch.Role}
+		}
+	case OpSetGroups:
+		groups = nil
+		for _, id := range ch.Groups {
+			grp, err := g.accounts.Group(ctx, id)
+			switch {
+			case errors.Is(err, ErrNoGroup):
+				return nil, AccountFacts{}, refuse("unknown_group", "One of the chosen groups doesn't exist, so nothing was changed.")
+			case err != nil:
+				return nil, AccountFacts{}, readFailed(err)
+			}
+			groups = append(groups, grp)
+		}
+	case OpDisable, OpDelete:
+		enabled = false
+	}
+	return []effect{{sub: ch.Target, before: EffectiveRole(src.Own, src.Groups), after: EffectiveRole(own, groups),
+		enabledBefore: f.Enabled, enabledAfter: enabled}}, f, nil
+}
+
+// sources reads sub's facts and role sources.
+func (g *RoleGuard) sources(ctx context.Context, sub string) (AccountFacts, Sources, error) {
+	f, err := g.accounts.Facts(ctx, sub)
+	if err != nil {
+		return AccountFacts{}, Sources{}, err
+	}
+	src, err := g.accounts.RoleSources(ctx, sub)
+	if err != nil {
+		return AccountFacts{}, Sources{}, err
+	}
+	return f, src, nil
+}
+
+// regroup is groups after ch, set_group_role or delete_group, on ch.Group.
+func regroup(groups []GroupFacts, ch RoleChange) []GroupFacts {
+	out := make([]GroupFacts, 0, len(groups))
+	for _, gr := range groups {
+		if gr.ID == ch.Group {
+			if ch.Op == OpDeleteGroup {
+				continue
+			}
+			gr.Roles = nil
+			if ch.Role != "" {
+				gr.Roles = []string{ch.Role}
+			}
+		}
+		out = append(out, gr)
+	}
+	return out
+}
+
+// keepsAdmin refuses effs with last_admin when they would leave no enabled
+// administrator. The enabled administrators are read only when an affected
+// account loses the role, as a set: every affected account is taken out,
+// and each one still an enabled administrator afterwards put back.
+func (g *RoleGuard) keepsAdmin(ctx context.Context, effs []effect) error {
+	if !slices.ContainsFunc(effs, removesAdmin) {
+		return nil
+	}
+	admins, err := g.accounts.EnabledAdmins(ctx)
+	if err != nil {
+		return readFailed(err)
+	}
+	left := map[string]bool{}
+	for _, a := range admins {
+		left[a] = true
+	}
+	for _, e := range effs {
+		delete(left, e.sub)
+	}
+	for _, e := range effs {
+		if e.enabledAfter && e.after == string(Admin) {
+			left[e.sub] = true
+		}
+	}
+	if len(left) == 0 {
+		return refuse("last_admin", sentenceLastAdmin)
+	}
+	return nil
+}
+
+// removesAdmin reports whether e takes an enabled administrator out of the
+// administrators: by a role, a group, a disable or a delete.
+func removesAdmin(e effect) bool {
+	return e.enabledBefore && e.before == string(Admin) && (!e.enabledAfter || e.after != string(Admin))
+}
+
+// anyRaise reports whether any effect raises its account's effective role.
+func anyRaise(effs []effect) bool {
+	return slices.ContainsFunc(effs, func(e effect) bool { return raisesRole(e.before, e.after) })
 }
 
 // CodeFreshSignIn is the refusal of a change that raises privilege and did
@@ -232,7 +450,7 @@ const CodeFreshSignIn = "fresh_signin"
 // does not exist.
 func unknownValue(ch RoleChange) *Refusal {
 	switch ch.Op {
-	case OpSetRole:
+	case OpSetRole, OpSetGroupRole:
 		if ch.Role != "" && !known(ch.Role) {
 			return refuse("unknown_role", "That role doesn't exist.")
 		}
@@ -254,22 +472,10 @@ func notPermitted() *Refusal {
 	return refuse("not_permitted", "Only an administrator can change roles.")
 }
 
-// removesAdmin reports whether ch takes the admin role from an enabled
-// administrator: a disable, a delete, or a role other than admin. Removing
-// the second steps keeps the role (geekdojo/geekdojo-brain#1167), and app
-// access and network grants leave the console role alone.
-func removesAdmin(target AccountFacts, ch RoleChange) bool {
-	if !target.Enabled || highest(target.Roles) != rank(string(Admin)) {
-		return false
-	}
-	switch ch.Op {
-	case OpSetRole:
-		return ch.Role != string(Admin)
-	case OpDisable, OpDelete:
-		return true
-	}
-	return false
-}
+func noAccount() *Refusal { return refuse("no_account", "That account no longer exists.") }
+
+// readFailed is a failed read of the facts a decision needs.
+func readFailed(err error) error { return fmt.Errorf("authz: role change: read facts: %w", err) }
 
 // highest is the rank of the highest console role in roles.
 func highest(roles []string) int {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/geekdojo/rasputin-control-plane/api/internal/accounts"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/authz"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identitystate"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/jobs"
 )
 
 // Identity 6.2's api (geekdojo/geekdojo-brain#1020): the acknowledgements on
@@ -81,21 +83,161 @@ func TestAccounts_TC1020_01_04_GiveAccessUser(t *testing.T) {
 	}
 }
 
-// TC-1020-02 (the api's part): an administrator's set_roles for their own
-// account is refused with the kind table's code and sentence, and nothing
-// is submitted.
-func TestAccounts_TC1020_02_OwnRole(t *testing.T) {
-	f, sub := accountJobsRoute(t, true)
-	admin := f.authenticateAs(t, "sub-alice", "alice", "admin")
-	for _, body := range []string{
-		`{"kind":"accounts.set_roles","spec":{"accountId":"sub-alice","role":"viewer"}}`,
-		`{"changes":[{"kind":"accounts.set_roles","spec":{"accountId":"sub-alice","role":"viewer"}}]}`,
-	} {
-		w := postAccountJob(f, body, admin)
-		wantRefused(t, "own role", w, "job_own_account")
+// guardAccounts is a RoleAccounts over in-memory direct console roles: every
+// account is enabled and in no group (geekdojo/geekdojo-brain#1194).
+type guardAccounts struct {
+	mu    sync.Mutex
+	roles map[string]string
+}
+
+func (g *guardAccounts) Facts(_ context.Context, sub string) (authz.AccountFacts, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	r, ok := g.roles[sub]
+	if !ok {
+		return authz.AccountFacts{}, authz.ErrNoAccount
 	}
-	if sub.count() != 0 {
-		t.Errorf("submitted %v", sub.jobs)
+	f := authz.AccountFacts{Sub: sub, Username: sub, Enabled: true}
+	if r != "" {
+		f.Roles = []string{r}
+	}
+	return f, nil
+}
+
+func (g *guardAccounts) RoleSources(ctx context.Context, sub string) (authz.Sources, error) {
+	f, err := g.Facts(ctx, sub)
+	return authz.Sources{Own: f.Roles}, err
+}
+
+func (g *guardAccounts) Group(context.Context, string) (authz.GroupFacts, error) {
+	return authz.GroupFacts{}, authz.ErrNoGroup
+}
+
+func (g *guardAccounts) EnabledAdmins(context.Context) ([]string, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	var out []string
+	for sub, r := range g.roles {
+		if r == "admin" {
+			out = append(out, sub)
+		}
+	}
+	return out, nil
+}
+
+func (g *guardAccounts) role(sub string) string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.roles[sub]
+}
+
+// guardRunner runs each submitted set_roles through a real *authz.RoleGuard
+// over accounts, as the job's step does, and records the outcome.
+type guardRunner struct {
+	accounts *guardAccounts
+	guard    *authz.RoleGuard
+	mu       sync.Mutex
+	errs     []error
+	applied  int
+}
+
+func (r *guardRunner) SubmitFor(ctx context.Context, by authz.Submitter, kind string, spec any, _ func(string) error) (*jobs.Job, error) {
+	var s struct {
+		AccountID string `json:"accountId"`
+		Role      string `json:"role"`
+	}
+	b, _ := json.Marshal(spec)
+	if err := json.Unmarshal(b, &s); err != nil || kind != accounts.KindSetRoles {
+		return nil, errors.New("not a set_roles")
+	}
+	_, err := r.guard.Change(ctx, by.CreatedBy(), authz.RoleChange{Target: s.AccountID, Op: authz.OpSetRole, Role: s.Role},
+		func(context.Context, authz.Decision) error {
+			r.accounts.mu.Lock()
+			r.accounts.roles[s.AccountID] = s.Role
+			r.accounts.mu.Unlock()
+			r.mu.Lock()
+			r.applied++
+			r.mu.Unlock()
+			return nil
+		})
+	r.mu.Lock()
+	r.errs = append(r.errs, err)
+	r.mu.Unlock()
+	return &jobs.Job{ID: "job-1", Kind: kind}, nil
+}
+
+// guardRoute is the account jobs route with Requests over the real kind
+// table, its acknowledgement and its runner reading roles, the runner
+// sending each set_roles through the real guard.
+func guardRoute(t *testing.T, roles map[string]string) (*apiFixture, *guardRunner) {
+	t.Helper()
+	f := newAPIFixture(t)
+	ga := &guardAccounts{roles: roles}
+	g, err := authz.NewRoleGuard(ga, &sync.Mutex{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner := &guardRunner{accounts: ga, guard: g}
+	kp, err := authz.NewKindPolicy(noAppFacts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	acks, err := accounts.NewAcks(accounts.AcksDeps{Facts: ga, Apps: accounts.NoAppSignIns{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rq, err := accounts.NewRequests(accounts.RequestsDeps{Authorizer: kp, Runner: runner, Held: accounts.NewHeld(), Facts: ga,
+		Credentials: allCreds{}, Clock: syncedClock{}, Acks: acks, Raises: g, Log: slog.New(slog.DiscardHandler)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.srv.SetAccountRequests(rq)
+	return f, runner
+}
+
+// postAcknowledged posts body, which must answer 409 confirm_needed, then
+// resends it with the token: the lowering acknowledgement.
+func postAcknowledged(t *testing.T, f *apiFixture, body string, cookie *http.Cookie) *httptest.ResponseRecorder {
+	t.Helper()
+	w := postAccountJob(f, body, cookie)
+	c := confirmOf(t, w)
+	if w.Code != http.StatusConflict || c.Code != "confirm_needed" || c.StateToken == "" {
+		t.Fatalf("%s without a token: %d %s", body, w.Code, w.Body.String())
+	}
+	return postAccountJob(f, strings.TrimSuffix(body, "}")+`,"stateToken":"`+c.StateToken+`"}`, cookie)
+}
+
+// TC-1194-30 (rewrites TC-1020-02's api part, Bryce 2026-12-20): an
+// administrator's own set_roles is taken at the route. (a) With another
+// administrator it lowers their role, single and batched. (b) The last
+// administrator's is refused by the guard with last_admin, and their admin
+// role stays.
+func TestAccounts_TC1194_30_OwnRole(t *testing.T) {
+	const single = `{"kind":"accounts.set_roles","spec":{"accountId":"sub-alice","role":"viewer"}}`
+	const batch = `{"changes":[{"kind":"accounts.set_roles","spec":{"accountId":"sub-alice","role":"viewer"}}]}`
+	for name, body := range map[string]string{"single": single, "batched": batch} {
+		f, runner := guardRoute(t, map[string]string{"sub-alice": "admin", "sub-bob": "admin"})
+		admin := f.authenticateAs(t, "sub-alice", "alice", "admin")
+		w := postAcknowledged(t, f, body, admin)
+		if w.Code != http.StatusAccepted || strings.Contains(w.Body.String(), "job_own_account") || !strings.Contains(w.Body.String(), "job-1") {
+			t.Errorf("TC-1194-30 (a) %s: %d %s", name, w.Code, w.Body.String())
+		}
+		if len(runner.errs) != 1 || runner.errs[0] != nil || runner.applied != 1 || runner.accounts.role("sub-alice") != "viewer" {
+			t.Errorf("TC-1194-30 (a) %s: guard %v, applied %d, alice %q", name, runner.errs, runner.applied, runner.accounts.role("sub-alice"))
+		}
+	}
+	f, runner := guardRoute(t, map[string]string{"sub-alice": "admin", "sub-carol": "viewer"})
+	admin := f.authenticateAs(t, "sub-alice", "alice", "admin")
+	if w := postAcknowledged(t, f, single, admin); w.Code != http.StatusAccepted {
+		t.Errorf("TC-1194-30 (b): %d %s", w.Code, w.Body.String())
+	}
+	var r *authz.Refusal
+	if len(runner.errs) != 1 || !errors.As(runner.errs[0], &r) || r.Code != "last_admin" ||
+		r.Sentence != "This would leave no administrator. Give someone else the administrator role first." {
+		t.Errorf("TC-1194-30 (b): guard %v, want last_admin", runner.errs)
+	}
+	if runner.applied != 0 || runner.accounts.role("sub-alice") != "admin" {
+		t.Errorf("TC-1194-30 (b): applied %d, alice %q", runner.applied, runner.accounts.role("sub-alice"))
 	}
 }
 

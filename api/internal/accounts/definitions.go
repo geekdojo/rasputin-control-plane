@@ -13,7 +13,9 @@ import (
 // administrator defines, and each person's groups and claim values. Each is
 // one Job, submitted through the same Requests seam as every account change,
 // and its one step runs under the one accounts lock, so a write of a whole
-// account here never overlaps another account change.
+// account here never overlaps another account change. delete_group and
+// set_groups take the lock through the guard, which judges the roles they
+// change (geekdojo/geekdojo-brain#1194).
 
 // The definition kinds.
 const (
@@ -71,7 +73,6 @@ const (
 // DefinitionUsers is the identity-service calls the definitions make
 // (*Users).
 type DefinitionUsers interface {
-	Groups(ctx context.Context) ([]Group, error)
 	DefineGroup(ctx context.Context, name string) (string, bool, error)
 	DeleteGroup(ctx context.Context, id string) error
 	SetGroups(ctx context.Context, sub string, want []string) (int, int, error)
@@ -107,30 +108,41 @@ func (c *Changes) DefinitionWorkflows(users DefinitionUsers, apps ClaimApps) ([]
 		return c.defineClaim(ctx, users, apps, spec)
 	}
 	one := func(kind string, do defDo) []jobs.WorkflowStep {
+		return []jobs.WorkflowStep{c.defStep(kind, users, c.lockedDef(do))}
+	}
+	// delete_group and set_groups go through the guard, which takes the
+	// one accounts lock itself (geekdojo/geekdojo-brain#1194).
+	guarded := func(kind string, do defDo) []jobs.WorkflowStep {
 		return []jobs.WorkflowStep{c.defStep(kind, users, do)}
 	}
 	return []jobs.Workflow{
 		{Kind: KindDefineGroup, OnTerminal: c.terminal, Steps: one(KindDefineGroup, c.defineGroup)},
-		{Kind: KindDeleteGroup, OnTerminal: c.terminal, Steps: one(KindDeleteGroup, c.deleteGroup)},
-		{Kind: KindSetGroups, OnTerminal: c.terminal, Steps: one(KindSetGroups, c.setGroups)},
+		{Kind: KindDeleteGroup, OnTerminal: c.terminal, Steps: guarded(KindDeleteGroup, c.deleteGroup)},
+		{Kind: KindSetGroups, OnTerminal: c.terminal, Steps: guarded(KindSetGroups, c.setGroups)},
 		{Kind: KindDefineClaim, OnTerminal: c.terminal, Steps: one(KindDefineClaim, defineClaim)},
 		{Kind: KindDeleteClaim, OnTerminal: c.terminal, Steps: one(KindDeleteClaim, c.deleteClaim)},
 		{Kind: KindSetClaims, OnTerminal: c.terminal, Steps: one(KindSetClaims, c.setClaims)},
 	}, nil
 }
 
-// defStep is kind's change step: the spec decoded, then do under the one
-// accounts lock.
+// defStep is kind's change step: the spec decoded, then do.
 func (c *Changes) defStep(kind string, users DefinitionUsers, do defDo) jobs.WorkflowStep {
 	return c.stepOf(kind, StepChange, func(sc *jobs.StepCtx) (map[string]any, error) {
 		var spec defSpec
 		if err := json.Unmarshal(sc.Spec, &spec); err != nil {
 			return nil, failStep(StepChange, sentenceSpec, errors.New("the spec does not decode"))
 		}
-		c.d.Lock.Lock()
-		defer c.d.Lock.Unlock()
 		return do(sc.Ctx, sc, users, spec)
 	})
+}
+
+// lockedDef runs do under the one accounts lock.
+func (c *Changes) lockedDef(do defDo) defDo {
+	return func(ctx context.Context, sc *jobs.StepCtx, users DefinitionUsers, spec defSpec) (map[string]any, error) {
+		c.d.Lock.Lock()
+		defer c.d.Lock.Unlock()
+		return do(ctx, sc, users, spec)
+	}
 }
 
 // definitionWritten is a definition write's failure.

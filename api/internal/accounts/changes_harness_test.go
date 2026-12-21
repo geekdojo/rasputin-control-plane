@@ -171,7 +171,7 @@ func newChangeHarness(t *testing.T) *changeHarness {
 	c.runner.Register(c.granter.Workflow())
 	c.clock = &switchClock{synced: true}
 	if c.requests, err = NewRequests(RequestsDeps{Authorizer: kp, Runner: c.runner, Held: c.held, Facts: c.factsC,
-		Credentials: h.users, Clock: c.clock, Acks: acksWith(t, c.factsC, c.defUsers), ClaimApps: c.apps, Log: slogger}); err != nil {
+		Credentials: h.users, Clock: c.clock, Acks: acksWith(t, c.factsC, c.defUsers), ClaimApps: c.apps, Raises: h.guard, Log: slogger}); err != nil {
 		t.Fatal(err)
 	}
 	return c

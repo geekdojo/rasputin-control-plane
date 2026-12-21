@@ -53,7 +53,8 @@ func RaisesPrivilege(f AccountFacts, ch RoleChange) bool {
 	have := PrivilegedLevels(f)
 	switch ch.Op {
 	case OpSetRole:
-		return Privileged(ch.Role) && rank(ch.Role) > highest(f.Roles)
+		top, _ := TopRole(f.Roles)
+		return raisesRole(string(top), ch.Role)
 	case OpSetAppAccess:
 		return ch.AppRole == AppRoleAdmin && !have.App
 	case OpSetNetwork:

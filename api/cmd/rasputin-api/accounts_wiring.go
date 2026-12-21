@@ -303,7 +303,7 @@ func wireAccounts(ctx context.Context, d accountsDeps) (accountsWiring, error) {
 	// app can be chosen to receive a claim (#1021).
 	claimApps := accounts.NoClaimApps{}
 	requests, err := accounts.NewRequests(accounts.RequestsDeps{Authorizer: d.kinds, Runner: d.runner, Held: held, Facts: roleAccounts,
-		Credentials: users, Clock: d.clock, Acks: acks, ClaimApps: claimApps, Log: d.log})
+		Credentials: users, Clock: d.clock, Acks: acks, ClaimApps: claimApps, Raises: guard, Log: d.log})
 	if err != nil {
 		return accountsWiring{}, err
 	}

@@ -443,7 +443,7 @@ func TestRepairResets_TC321_43_ConfirmAndSubmit(t *testing.T) {
 }
 
 // TC-321-53 (the new part): Administrators reads every admin holder with
-// its name and state; EnabledAdmins counts the enabled ones over it; a full
+// its name and state; EnabledAdmins is the enabled ones over it; a full
 // page is an error. AddRequiredAction leaves a pending action alone.
 func TestUsers_TC321_53_AdministratorsAndRequiredAction(t *testing.T) {
 	h := newRepairHarness(t)
@@ -460,15 +460,15 @@ func TestUsers_TC321_53_AdministratorsAndRequiredAction(t *testing.T) {
 	if want := []string{"adm/adm/on", "admin-a/admina/on", "admin-b/adminb/on", "admin-c/adminc/off"}; !slices.Equal(got, want) {
 		t.Errorf("administrators %v, want %v", got, want)
 	}
-	if n, err := h.users.EnabledAdmins(t.Context()); err != nil || n != 3 {
-		t.Errorf("EnabledAdmins = %d, %v; want 3", n, err)
+	if got, err := h.users.EnabledAdmins(t.Context()); err != nil || !slices.Equal(slices.Sorted(slices.Values(got)), []string{"adm", "admin-a", "admin-b"}) {
+		t.Errorf("EnabledAdmins = %v, %v; want the three enabled ones", got, err)
 	}
 	h.kc.fullPage = true
 	if _, err := h.users.Administrators(t.Context()); err == nil {
 		t.Error("a full page read as a list")
 	}
 	if _, err := h.users.EnabledAdmins(t.Context()); err == nil {
-		t.Error("a full page read as a count")
+		t.Error("a full page read as a set")
 	}
 	h.kc.fullPage = false
 

@@ -187,7 +187,7 @@ var kindTable = func() map[string]rule {
 	}
 	// Appendix E: accounts.
 	add(rule{shape: others, cap: IAM},
-		"accounts.grant_access", "accounts.revoke_access", "accounts.set_roles", "accounts.set_network",
+		"accounts.grant_access", "accounts.revoke_access", "accounts.set_network",
 		"accounts.set_claims", "accounts.set_email", "accounts.confirm_email",
 		"accounts.disable", "accounts.enable", "accounts.delete", "accounts.decline", "accounts.unlock",
 		"accounts.reset_password", "accounts.remove_second_steps", "accounts.clear_network_password",
@@ -196,6 +196,10 @@ var kindTable = func() map[string]rule {
 	// asks for the fresh sign-in mark (Bryce, 2026-12-16;
 	// geekdojo/geekdojo-brain#1021).
 	add(rule{shape: othersOrOwn, cap: IAM}, "accounts.set_groups")
+	// An administrator may lower their own role; the guard refuses the
+	// change that would leave no administrator (Bryce, 2026-12-20;
+	// geekdojo/geekdojo-brain#1194).
+	add(rule{shape: othersOrOwn, cap: IAM}, "accounts.set_roles")
 	add(rule{shape: selfOrOthers, cap: IAM},
 		"accounts.sign_out", "accounts.set_display_name", "accounts.revoke_device_certificate", "accounts.remove_mesh_device")
 	add(rule{shape: self},

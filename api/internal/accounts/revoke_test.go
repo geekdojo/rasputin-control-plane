@@ -187,7 +187,7 @@ func TestRevoke_LastAdministratorStays(t *testing.T) {
 	h.kc.add(person{sub: adminA, name: "admina", enabled: true, console: []string{"admin"}})
 	h.kc.add(person{sub: target, name: "t", enabled: true, console: []string{"admin"}, directAdmin: true})
 	r := h.run(t, Spec{AccountID: target, Kind: Delete}, adminA)
-	const want = "Rasputin needs at least one administrator, so this one can't be removed."
+	const want = "This would leave no administrator. Give someone else the administrator role first."
 	if r.job.Status != jobs.StatusFailed || r.job.Error != want {
 		t.Errorf("job %s %q", r.job.Status, r.job.Error)
 	}
@@ -218,7 +218,7 @@ func TestRevoke_LastAdministratorUnderConcurrency(t *testing.T) {
 				ok++
 			case jobs.StatusFailed:
 				if r.job.Error != "Only an administrator can change roles." &&
-					r.job.Error != "Rasputin needs at least one administrator, so this one can't be removed." {
+					r.job.Error != "This would leave no administrator. Give someone else the administrator role first." {
 					t.Errorf("the refused job's error %q is not a guard sentence", r.job.Error)
 				}
 			}
