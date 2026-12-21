@@ -3,6 +3,7 @@ package updater
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"reflect"
 	"strings"
 	"sync"
@@ -233,4 +234,34 @@ func TestSelfMeshCheck_TC1037_13(t *testing.T) {
 			t.Error("nil logger accepted")
 		}
 	})
+}
+
+// cancelAfterRead is a ctx whose first Err returns the error read and then
+// cancels it: a cancel that lands just after Pass reads ctx.Err.
+type cancelAfterRead struct {
+	context.Context
+	cancel context.CancelFunc
+	once   sync.Once
+}
+
+func (c *cancelAfterRead) Err() error {
+	err := c.Context.Err()
+	c.once.Do(c.cancel)
+	return err
+}
+
+// A cancel between Pass's reads of ctx and the window derived from it is
+// ctx's error and no verdict, not the not-started sentence (the race behind
+// TestSelfMeshCheck_TC1037_13's cancelled mid-wait case, CI run 50910169623).
+func TestSelfMeshCheck_CancelBetweenReadsIsNoVerdict(t *testing.T) {
+	inner, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ctx := &cancelAfterRead{Context: inner, cancel: cancel}
+	window, wcancel := context.WithTimeout(inner, time.Hour)
+	defer wcancel()
+	c, _ := newMeshCheck(t, newFakeStart())
+	ok, s, err := c.Pass(ctx, window, "cp", "j1", nil)
+	if !errors.Is(err, context.Canceled) || ok || s != "" {
+		t.Fatalf("Pass = %v %q %v; want context.Canceled and no verdict", ok, s, err)
+	}
 }
