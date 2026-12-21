@@ -330,16 +330,44 @@ func TestAlerts(t *testing.T) {
 		if n == 1 && (a[0].Title != "RADIUS is enabled but not running." || a[0].Severity != proto.AlertCrit || a[0].ID != AlertNotRunning || !a[0].Since.Equal(now)) {
 			t.Errorf("alert = %+v", a[0])
 		}
+		if n == 1 {
+			assertReaderDetail(t, a[0].Detail)
+		}
 	}
 	r := newRig(t)
 	want(t, r.conv.Alerts(ctx, now), 0) // disabled
 	r.enable()
 	want(t, r.conv.Alerts(ctx, now), 0) // nothing recorded yet
-	for _, o := range []string{OutcomeFailed, OutcomeRefused} {
-		if err := r.store.RecordOutcome(ctx, "", o, "x"); err != nil {
+	// F-1042-45: every reason the converger records reads as a sentence in
+	// the administrator's terms, and an unknown one falls back to a generic
+	// sentence, never the code.
+	retry := " To try again, enable RADIUS again."
+	details := []struct{ outcome, reason, detail string }{
+		{OutcomeRefused, "ca_absent", "RADIUS has no certificate authority on the control plane. Enable RADIUS again to create it."},
+		{OutcomeRefused, "no_lan_ipv4", "RADIUS can't start because the control plane has no IPv4 address on its LAN. RADIUS starts by itself once the control plane has one."},
+		{OutcomeFailed, "ca", "RADIUS couldn't read its certificate authority on the control plane." + retry},
+		{OutcomeFailed, "leaf", "RADIUS couldn't issue its server certificate. Check that the control plane's clock is right, then enable RADIUS again."},
+		{OutcomeFailed, "image", "RADIUS couldn't find its server image on the control plane or download it. Check that the control plane can reach the internet, then enable RADIUS again."},
+		{OutcomeFailed, "devices", "RADIUS couldn't read the list of registered network devices." + retry},
+		{OutcomeFailed, "args", "RADIUS couldn't prepare its server with the control plane's LAN addresses." + retry},
+		{OutcomeFailed, "inspect", "RADIUS couldn't check its server container on the control plane." + retry},
+		{OutcomeFailed, "render", "RADIUS couldn't write its server configuration on the control plane." + retry},
+		{OutcomeFailed, "network", "RADIUS couldn't set up its container network on the control plane." + retry},
+		{OutcomeFailed, "remove", "RADIUS couldn't remove its old server container to start the new one." + retry},
+		{OutcomeFailed, "run", "RADIUS couldn't start its server container." + retry},
+		{OutcomeFailed, "ready", "RADIUS's server container started but did not report that it was ready." + retry},
+		{OutcomeFailed, "some_new_reason", "RADIUS couldn't apply its current settings." + retry},
+		{OutcomeRefused, "", "RADIUS couldn't apply its current settings." + retry},
+	}
+	for _, d := range details {
+		if err := r.store.RecordOutcome(ctx, "", d.outcome, d.reason); err != nil {
 			t.Fatal(err)
 		}
-		want(t, r.conv.Alerts(ctx, now), 1)
+		a := r.conv.Alerts(ctx, now)
+		want(t, a, 1)
+		if a[0].Detail != d.detail {
+			t.Errorf("reason %q: detail = %q, want %q", d.reason, a[0].Detail, d.detail)
+		}
 	}
 	if err := r.conv.Converge(ctx); err != nil {
 		t.Fatal(err)
@@ -360,6 +388,21 @@ func TestAlerts(t *testing.T) {
 	}
 	r.docker.state = ContainerState{}
 	want(t, r.conv.Alerts(ctx, now), 0) // disabled again
+}
+
+// assertReaderDetail fails when an alert detail carries a stored reason
+// code or internal wording (F-1042-45). The codes that are not English words
+// carry "_" or are "args"; the old form put any code in brackets.
+func assertReaderDetail(t *testing.T, detail string) {
+	t.Helper()
+	if !strings.HasPrefix(detail, "RADIUS") && !strings.HasPrefix(detail, "The RADIUS") {
+		t.Errorf("detail %q does not call it RADIUS", detail)
+	}
+	for _, bad := range []string{"converge", "(", "_", reasonCAAbsent, reasonNoLANIPv4, "args"} {
+		if strings.Contains(strings.ToLower(detail), bad) {
+			t.Errorf("detail %q contains %q", detail, bad)
+		}
+	}
 }
 
 // TC-1042-13 (converger half): a failed rm leaves enabled true and logs an
