@@ -25,6 +25,9 @@ const (
 	// KindSetGroupRole sets a group's whole set of console roles
 	// (geekdojo/geekdojo-brain#1195).
 	KindSetGroupRole = "accounts.set_group_role"
+	// KindSetGroupApps sets the whole list of apps that receive a group's
+	// name (geekdojo/geekdojo-brain#1196).
+	KindSetGroupApps = "accounts.set_group_apps"
 	KindDefineClaim  = "accounts.define_claim"
 	KindDeleteClaim  = "accounts.delete_claim"
 	KindSetClaims    = "accounts.set_claims"
@@ -52,6 +55,12 @@ type (
 	GroupRoleSpec struct {
 		GroupID string   `json:"groupId"`
 		Roles   []string `json:"roles"`
+	}
+	// GroupAppsSpec is set_group_apps': the group's whole list of apps,
+	// by client id, empty to clear it.
+	GroupAppsSpec struct {
+		GroupID string   `json:"groupId"`
+		Clients []string `json:"clients"`
 	}
 	// ClaimSpec is define_claim's. Clients are the apps chosen to
 	// receive the claim, each one of the listed ClaimApps (claimDef).
@@ -91,6 +100,10 @@ type DefinitionUsers interface {
 	SetClaimClients(ctx context.Context, name string, chosen, known []string) error
 	DeleteClaim(ctx context.Context, name string) (int, error)
 	SetClaims(ctx context.Context, sub string, values map[string][]string) error
+	// The group-app calls (geekdojo/geekdojo-brain#1196).
+	Groups(ctx context.Context) ([]Group, error)
+	GroupsClaimTaken(ctx context.Context, clientID string) (bool, error)
+	EnsureGroupsClient(ctx context.Context, clientID string) error
 }
 
 // defSpec is every definition spec's fields, as a step reads them.
@@ -111,14 +124,18 @@ type defSpec struct {
 type defDo func(ctx context.Context, sc *jobs.StepCtx, users DefinitionUsers, spec defSpec) (map[string]any, error)
 
 // DefinitionWorkflows are the definition kinds' workflows, one literal per
-// kind, over users; define_claim checks its chosen apps against apps. Each
-// is one change step under the one accounts lock.
-func (c *Changes) DefinitionWorkflows(users DefinitionUsers, apps ClaimApps) ([]jobs.Workflow, error) {
-	if users == nil || apps == nil {
+// kind, over users; define_claim checks its chosen apps against apps, and
+// set_group_apps against groupApps. Each is one change step under the one
+// accounts lock, and the group kinds' steps after it.
+func (c *Changes) DefinitionWorkflows(users DefinitionUsers, apps ClaimApps, groupApps GroupAppSource) ([]jobs.Workflow, error) {
+	if users == nil || apps == nil || groupApps == nil {
 		return nil, errors.New("accounts: DefinitionWorkflows: a collaborator is nil")
 	}
 	defineClaim := func(ctx context.Context, _ *jobs.StepCtx, users DefinitionUsers, spec defSpec) (map[string]any, error) {
 		return c.defineClaim(ctx, users, apps, spec)
+	}
+	setGroupApps := func(ctx context.Context, _ *jobs.StepCtx, users DefinitionUsers, spec defSpec) (map[string]any, error) {
+		return c.setGroupApps(ctx, users, groupApps, spec)
 	}
 	one := func(kind string, do defDo) []jobs.WorkflowStep {
 		return []jobs.WorkflowStep{c.defStep(kind, users, c.lockedDef(do))}
@@ -132,11 +149,19 @@ func (c *Changes) DefinitionWorkflows(users DefinitionUsers, apps ClaimApps) ([]
 	guarded := func(kind string, do defDo) []jobs.WorkflowStep {
 		return []jobs.WorkflowStep{c.defStep(kind, users, do), c.consoleStep(kind)}
 	}
+	// A change of membership or a deleted group also changes what the
+	// group's apps receive, brought up to date after the consoles, so a
+	// failure there never skips their refresh (F-1196-01).
+	withApps := func(kind string, do defDo) []jobs.WorkflowStep {
+		return append(guarded(kind, do), c.groupAppsStep(kind))
+	}
 	return []jobs.Workflow{
 		{Kind: KindDefineGroup, OnTerminal: c.terminal, Steps: one(KindDefineGroup, c.defineGroup)},
-		{Kind: KindDeleteGroup, OnTerminal: c.terminal, RecordedEvents: roleEvents, Steps: guarded(KindDeleteGroup, c.deleteGroup)},
-		{Kind: KindSetGroups, OnTerminal: c.terminal, RecordedEvents: roleEvents, Steps: guarded(KindSetGroups, c.setGroups)},
+		{Kind: KindDeleteGroup, OnTerminal: c.terminal, RecordedEvents: roleEvents, Steps: withApps(KindDeleteGroup, c.deleteGroup)},
+		{Kind: KindSetGroups, OnTerminal: c.terminal, RecordedEvents: roleEvents, Steps: withApps(KindSetGroups, c.setGroups)},
 		{Kind: KindSetGroupRole, OnTerminal: c.terminal, RecordedEvents: roleEvents, Steps: guarded(KindSetGroupRole, c.setGroupRole)},
+		{Kind: KindSetGroupApps, OnTerminal: c.terminal,
+			Steps: append(one(KindSetGroupApps, setGroupApps), c.groupAppsStep(KindSetGroupApps))},
 		{Kind: KindDefineClaim, OnTerminal: c.terminal, Steps: one(KindDefineClaim, defineClaim)},
 		{Kind: KindDeleteClaim, OnTerminal: c.terminal, Steps: one(KindDeleteClaim, c.deleteClaim)},
 		{Kind: KindSetClaims, OnTerminal: c.terminal, Steps: one(KindSetClaims, c.setClaims)},

@@ -117,9 +117,21 @@ func newMFARig(t *testing.T, r *methodsRig) *mfaRig {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The group-app record and sync main wires (geekdojo/geekdojo-brain#1196);
+	// no case here lists an app.
+	groupApps, err := r.designations.GroupApps(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	appSync, err := accounts.NewGroupAppSync(accounts.GroupAppSyncDeps{Users: r.users, Record: groupApps, Apps: accounts.NoOutsideApps{},
+		Lock: r.lock, Log: log})
+	if err != nil {
+		t.Fatal(err)
+	}
 	changes, err := accounts.NewChanges(accounts.ChangesDeps{Guard: guard, Users: r.users, Access: access, Markers: mw,
 		Designations: r.designations, Facts: ra, Revoker: rev, Removed: r.removed, Held: accounts.NewHeld(), Fresh: m.fresh,
-		Lock: r.lock, Log: log, Console: r.sessions, GroupRoles: groupRoles, Sources: ra, StepTimeout: 2 * time.Minute})
+		Lock: r.lock, Log: log, Console: r.sessions, GroupRoles: groupRoles, Sources: ra, GroupApps: groupApps, AppSync: appSync,
+		StepTimeout: 2 * time.Minute})
 	if err != nil {
 		t.Fatal(err)
 	}

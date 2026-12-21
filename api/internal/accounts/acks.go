@@ -25,8 +25,10 @@ import (
 
 // acknowledgedKinds always need an acknowledgement; delete_group needs one
 // while the group has members (confirmGroup, geekdojo/geekdojo-brain#1021).
+// set_group_apps needs one when it adds an app to a group carrying a
+// privileged role (confirmGroupApps, geekdojo/geekdojo-brain#1196).
 var acknowledgedKinds = []string{KindRevokeAccess, KindDisable, KindDelete, KindDecline, KindSetEmail, KindRemoveSecondSteps, ResetKind,
-	KindDeleteGroup, KindRemoveCredential}
+	KindDeleteGroup, KindRemoveCredential, KindSetGroupApps}
 
 // loweringKinds need one when the change lowers the account's access.
 var loweringKinds = []string{KindSetRoles, KindGrantAccess}
@@ -56,6 +58,13 @@ type AcksDeps struct {
 	// delete_group an error wrapping ErrIdentityUnavailable, never "no
 	// confirmation needed".
 	Groups GroupMembersReader
+	// GroupRoles reads a group's console roles and GroupAppRows the apps
+	// each group lists, for adding an app to a group
+	// (geekdojo/geekdojo-brain#1196). Optional: nil makes every
+	// set_group_apps that adds an app an error wrapping
+	// ErrIdentityUnavailable, never "no confirmation needed".
+	GroupRoles   GroupRolesReader
+	GroupAppRows GroupAppReader
 }
 
 // Acks decides the acknowledgements.
@@ -91,8 +100,11 @@ func (a *Acks) Confirm(ctx context.Context, kind string, spec []byte, token stri
 	if !Acknowledged(kind) {
 		return nil, nil
 	}
-	if kind == KindDeleteGroup {
+	switch kind {
+	case KindDeleteGroup:
 		return a.confirmGroup(ctx, spec, token)
+	case KindSetGroupApps:
+		return a.confirmGroupApps(ctx, spec, token)
 	}
 	var s ackSpec
 	if err := json.Unmarshal(spec, &s); err != nil {

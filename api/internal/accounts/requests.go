@@ -212,6 +212,10 @@ var requestKinds = map[string]kindRule{
 		build: func(s requestSpec, _ string) any {
 			return GroupRoleSpec{GroupID: *s.GroupID, Roles: append([]string{}, *s.Roles...)}
 		}},
+	KindSetGroupApps: {fields: []string{"groupId", "clients"}, noAccount: true,
+		build: func(s requestSpec, _ string) any {
+			return GroupAppsSpec{GroupID: *s.GroupID, Clients: append([]string{}, *s.Clients...)}
+		}},
 	KindDefineClaim: {fields: []string{"name", "kind"}, optional: []string{"values", "clients"}, noAccount: true,
 		build: func(s requestSpec, _ string) any {
 			c := ClaimSpec{Name: *s.Name, Kind: *s.Kind}
@@ -301,7 +305,7 @@ type Acknowledger interface {
 }
 
 // RequestsDeps are a Requests' collaborators. NewRequests refuses a
-// missing one, ClaimApps aside.
+// missing one, ClaimApps, GroupApps and Raises aside.
 type RequestsDeps struct {
 	// Authorizer is the kind table (*authz.KindPolicy), the dry run.
 	Authorizer ResetAuthorizer
@@ -324,6 +328,11 @@ type RequestsDeps struct {
 	// (geekdojo/geekdojo-brain#1021). Optional: nil reads as no apps, so
 	// every chosen app is refused.
 	ClaimApps ClaimApps
+	// GroupApps are the apps a group can list, which set_group_apps' chosen
+	// apps are checked against when the request arrives
+	// (geekdojo/geekdojo-brain#1196). Optional: nil reads as no apps, so
+	// every chosen app is refused.
+	GroupApps GroupAppSource
 	// Raises tells whether a set_groups raises the account's effective
 	// console role, read without the lock; the job decides again under it
 	// (geekdojo/geekdojo-brain#1194). Optional: nil, like a failed read,
@@ -464,7 +473,7 @@ func (rq *Requests) decide(ctx context.Context, by authz.Submitter, sid string, 
 	if err := rq.d.Authorizer.Authorize(ctx, in.Kind, b, by); err != nil {
 		return decided{}, err
 	}
-	if err := checkDefinition(ctx, in.Kind, b, rq.d.ClaimApps); err != nil {
+	if err := checkDefinition(ctx, in.Kind, b, rq.d.ClaimApps, rq.d.GroupApps); err != nil {
 		return decided{}, err
 	}
 	return decided{kind: in.Kind, rule: rule, raw: raw, spec: spec, encoded: b, own: own}, nil

@@ -60,11 +60,17 @@ type accountsRig struct {
 	groupRoles *accounts.GroupRoles
 	groupSink  *accounts.GroupRoleSink
 	integrity  *accounts.GroupRoleIntegrity
+	// groupApps are the apps a group can list, groupAppRows the record of
+	// each group's apps, and appSync the sync of what they receive, on the
+	// drain as main appends it (geekdojo/geekdojo-brain#1196).
+	groupApps    *rigGroupApps
+	groupAppRows *accounts.GroupApps
+	appSync      *accounts.GroupAppSync
 }
 
 func newAccountsRig(t *testing.T, c *consoleRig) *accountsRig {
 	t.Helper()
-	r := &accountsRig{resetRig: resetOn(t, revokeOn(t, c)), claimApps: &rigClaimApps{}}
+	r := &accountsRig{resetRig: resetOn(t, revokeOn(t, c)), claimApps: &rigClaimApps{}, groupApps: &rigGroupApps{}}
 	log, rec := logkittest.New()
 	r.acctLog = rec
 	table := r.sites.Table
@@ -85,9 +91,17 @@ func newAccountsRig(t *testing.T, c *consoleRig) *accountsRig {
 	if r.groupRoles, err = r.designations.GroupRoles(t.Context()); err != nil {
 		t.Fatal(err)
 	}
+	if r.groupAppRows, err = r.designations.GroupApps(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if r.appSync, err = accounts.NewGroupAppSync(accounts.GroupAppSyncDeps{Users: r.users, Record: r.groupAppRows, Apps: r.groupApps,
+		Lock: r.lock, Log: log}); err != nil {
+		t.Fatal(err)
+	}
 	changes, err := accounts.NewChanges(accounts.ChangesDeps{Guard: r.guard, Users: r.users, Access: r.access,
 		Markers: mw, Designations: r.designations, Facts: r.ra, Revoker: r.rev, Removed: r.removed, Held: r.held, Fresh: fresh,
-		Lock: r.lock, Log: log, Console: r.sessions, GroupRoles: r.groupRoles, Sources: r.ra, StepTimeout: 2 * time.Minute})
+		Lock: r.lock, Log: log, Console: r.sessions, GroupRoles: r.groupRoles, Sources: r.ra, GroupApps: r.groupAppRows,
+		AppSync: r.appSync, StepTimeout: 2 * time.Minute})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,12 +131,14 @@ func newAccountsRig(t *testing.T, c *consoleRig) *accountsRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	acks, err := accounts.NewAcks(accounts.AcksDeps{Facts: r.ra, Apps: accounts.NoAppSignIns{}, Groups: r.users})
+	acks, err := accounts.NewAcks(accounts.AcksDeps{Facts: r.ra, Apps: accounts.NoAppSignIns{}, Groups: r.users,
+		GroupRoles: r.users, GroupAppRows: r.groupAppRows})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if r.requests, err = accounts.NewRequests(accounts.RequestsDeps{Authorizer: kp, Runner: r.runner, Held: r.held, Facts: r.ra,
-		Credentials: r.users, Clock: c.clock, Acks: acks, ClaimApps: r.claimApps, Raises: r.guard, Log: log}); err != nil {
+		Credentials: r.users, Clock: c.clock, Acks: acks, ClaimApps: r.claimApps, GroupApps: r.groupApps, Raises: r.guard,
+		Log: log}); err != nil {
 		t.Fatal(err)
 	}
 	action, err := accounts.NewFreshAction(r.runner, fresh)
@@ -156,7 +172,7 @@ func newAccountsRig(t *testing.T, c *consoleRig) *accountsRig {
 		Lock: r.lock, Now: time.Now, Log: log}); err != nil {
 		t.Fatal(err)
 	}
-	c.groups.set(r.groupSink, r.integrity)
+	c.groups.set(r.groupSink, r.integrity, r.appSync)
 	if r.directory, err = accounts.NewDirectory(accounts.DirectoryDeps{Users: r.users, Designations: r.designations}); err != nil {
 		t.Fatal(err)
 	}
@@ -904,6 +920,7 @@ func accountsCases(t *testing.T, c *consoleRig) {
 	t.Run("TC-1195-18 TC-1195-19 TC-1195-20 T323 T324 T325 roles through a group's set", r.tc1195Roles)
 	t.Run("TC-1195-21 T326 the group sink on real admin events", r.tc1195Sink)
 	t.Run("TC-1195-22 T323 T326 a group's role put back", r.tc1195Integrity)
+	t.Run("TC-1196-21 to TC-1196-26 TC-1196-35 T327 T328 each group lists the apps that receive it", r.tc1196)
 	// Last: TC-1194-29 changes the actor's own role (geekdojo/geekdojo-brain#1194).
 	t.Run("TC-1194-28 T298 T299 T300 role reads through groups", r.tc1194Reads)
 	t.Run("TC-1194-29 the last administrator counted by effective role", r.tc1194LastAdmin)

@@ -19,7 +19,7 @@ import (
 // definitions registers the definitions' workflows on the rig's runner.
 func (r *accountsRig) definitions(t *testing.T, changes *accounts.Changes) {
 	t.Helper()
-	wfs, err := changes.DefinitionWorkflows(r.users, r.claimApps)
+	wfs, err := changes.DefinitionWorkflows(r.users, r.claimApps, r.groupApps)
 	if err != nil {
 		t.Fatal(err)
 	}

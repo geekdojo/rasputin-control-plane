@@ -43,6 +43,11 @@ type fakeDefs struct {
 	roles map[string][]string
 	// dropRoleWrite answers a group's console role write and keeps nothing.
 	dropRoleWrite bool
+	// clientMappers are each app client's own protocol mappers, by
+	// internal id; dropMapperWrite answers a mapper write and keeps nothing
+	// (geekdojo/geekdojo-brain#1196).
+	clientMappers   map[string][]map[string]any
+	dropMapperWrite bool
 }
 
 // groupRolesOf is the console roles sub holds through its groups. The
@@ -318,7 +323,8 @@ func (a appsAdmin) Admin(ctx context.Context, method, path string, in, out any) 
 	k.mu.Lock()
 	d := &k.defs
 	_, app := d.appClients[u.Query().Get("clientId")]
-	uuidOK := len(parts) >= 3 && parts[2] == "default-client-scopes" && slices.Contains(mapsValues(d.appClients), parts[1])
+	uuidOK := len(parts) >= 3 && (parts[2] == "default-client-scopes" || parts[2] == "protocol-mappers") &&
+		slices.Contains(mapsValues(d.appClients), parts[1])
 	k.mu.Unlock()
 	if parts[0] != "clients" || !(len(parts) == 1 && app || uuidOK) {
 		return k.Admin(ctx, method, path, in, out)
@@ -341,6 +347,9 @@ func (a appsAdmin) Admin(ctx context.Context, method, path string, in, out any) 
 		if id == parts[1] {
 			clientOf = cid
 		}
+	}
+	if parts[2] == "protocol-mappers" {
+		return k.clientMapperCall(method, path, parts, in, out)
 	}
 	held := d.clientScopes[parts[1]]
 	switch {
@@ -365,6 +374,47 @@ func (a appsAdmin) Admin(ctx context.Context, method, path string, in, out any) 
 		}
 		k.log.add("scope-off:" + clientOf)
 		d.clientScopes[parts[1]] = slices.DeleteFunc(slices.Clone(held), func(x string) bool { return x == parts[3] })
+	default:
+		return idclient.Response{}, notFound(path)
+	}
+	return ok, nil
+}
+
+// clientMapperCall answers GET and POST of /clients/{id}/protocol-mappers/models
+// and PUT of /models/{mid}, as Keycloak 26.8.2 does, logged as
+// mapper-get:<uuid>, mapper-add:<uuid> and mapper-put:<uuid>. The fake's lock is held.
+func (k *fakeKC) clientMapperCall(method, path string, parts []string, in, out any) (idclient.Response, error) {
+	d := &k.defs
+	if d.clientMappers == nil {
+		d.clientMappers = map[string][]map[string]any{}
+	}
+	uuid := parts[1]
+	var m map[string]any
+	if in != nil {
+		b, _ := json.Marshal(in)
+		_ = json.Unmarshal(b, &m)
+	}
+	ok := idclient.Response{Status: http.StatusOK}
+	switch {
+	case len(parts) == 4 && method == http.MethodGet:
+		k.log.add("mapper-get:" + uuid)
+		answer(out, d.clientMappers[uuid])
+	case len(parts) == 4 && method == http.MethodPost:
+		k.log.add("mapper-add:" + uuid)
+		if !d.dropMapperWrite {
+			m["id"] = d.next("cm")
+			d.clientMappers[uuid] = append(d.clientMappers[uuid], m)
+		}
+		return idclient.Response{Status: http.StatusCreated}, nil
+	case len(parts) == 5 && method == http.MethodPut:
+		i := slices.IndexFunc(d.clientMappers[uuid], func(x map[string]any) bool { return x["id"] == parts[4] })
+		if i < 0 {
+			return idclient.Response{}, notFound(path)
+		}
+		k.log.add("mapper-put:" + uuid)
+		if !d.dropMapperWrite {
+			d.clientMappers[uuid][i] = m
+		}
 	default:
 		return idclient.Response{}, notFound(path)
 	}

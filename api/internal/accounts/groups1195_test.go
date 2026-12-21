@@ -333,7 +333,7 @@ func (c *changeHarness) roleEventsOf(t *testing.T, r result) map[string]audit.Ro
 func TestGroupRole_TC1195_13_AuditEvents(t *testing.T) {
 	h := newChangeHarness(t)
 	wfs := h.changes.Workflows()
-	defs, err := h.changes.DefinitionWorkflows(h.defUsers, h.apps)
+	defs, err := h.changes.DefinitionWorkflows(h.defUsers, h.apps, h.groupAppSrc)
 	if err != nil {
 		t.Fatal(err)
 	}

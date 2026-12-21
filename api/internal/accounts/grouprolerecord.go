@@ -3,7 +3,6 @@ package accounts
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/authz"
@@ -70,29 +69,17 @@ func (g *GroupRoles) Close() error {
 	return g.db.Close()
 }
 
+// rows is the table as groupRows, each set normalised as console roles.
+func (g *GroupRoles) rows() groupRows {
+	return groupRows{db: g.db, label: "group roles", clear: `DELETE FROM group_roles WHERE group_id = ?`,
+		insert: `INSERT INTO group_roles (group_id, role) VALUES (?, ?)`,
+		all:    `SELECT group_id, role FROM group_roles ORDER BY group_id, role`, norm: authz.RoleSet}
+}
+
 // Set makes roles the group's whole set of rows, in one transaction; none
 // removes every row of the group.
 func (g *GroupRoles) Set(ctx context.Context, groupID string, roles []string) error {
-	if groupID == "" {
-		return errors.New("group roles: no group id")
-	}
-	tx, err := g.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("group roles: begin: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }() // after Commit, Rollback is a no-op
-	if _, err := tx.ExecContext(ctx, `DELETE FROM group_roles WHERE group_id = ?`, groupID); err != nil {
-		return fmt.Errorf("group roles: clear: %w", err)
-	}
-	for _, r := range authz.RoleSet(roles) {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO group_roles (group_id, role) VALUES (?, ?)`, groupID, r); err != nil {
-			return fmt.Errorf("group roles: insert: %w", err)
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("group roles: commit: %w", err)
-	}
-	return nil
+	return g.rows().set(ctx, groupID, roles)
 }
 
 // Delete removes every row of the group.
@@ -103,21 +90,5 @@ func (g *GroupRoles) Delete(ctx context.Context, groupID string) error {
 // All is every group's recorded roles, each set sorted. A group with no
 // rows is not in it.
 func (g *GroupRoles) All(ctx context.Context) (map[string][]string, error) {
-	rows, err := g.db.QueryContext(ctx, `SELECT group_id, role FROM group_roles ORDER BY group_id, role`)
-	if err != nil {
-		return nil, fmt.Errorf("group roles: read: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-	out := map[string][]string{}
-	for rows.Next() {
-		var gid, role string
-		if err := rows.Scan(&gid, &role); err != nil {
-			return nil, fmt.Errorf("group roles: read: %w", err)
-		}
-		out[gid] = append(out[gid], role)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("group roles: read: %w", err)
-	}
-	return out, nil
+	return g.rows().read(ctx)
 }
