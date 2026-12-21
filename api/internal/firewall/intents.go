@@ -27,6 +27,7 @@ type IntentHistory interface {
 // intents (the seed, the dns_forward upkeep). *Service satisfies it.
 type IntentWriter interface {
 	CreateIntent(ctx context.Context, ch Change, i *Intent) error
+	CreateIntentMarked(ctx context.Context, ch Change, i *Intent, markerKey string) error
 	UpdateIntent(ctx context.Context, ch Change, i *Intent) error
 	DeleteIntent(ctx context.Context, ch Change, id string) (*Intent, error)
 }
@@ -65,6 +66,19 @@ func (s *Service) CreateIntent(ctx context.Context, ch Change, i *Intent) error 
 	}
 	return s.write(ctx, ch, i, intentRecord(ctx, ch, opCreate, i.ID, audit.IntentChange(nil, after, typed...)),
 		func() error { return s.store.CreateIntent(ctx, i) })
+}
+
+// CreateIntentMarked is CreateIntent that also sets the store marker
+// markerKey in the intent's own transaction (the seed's created marker), so
+// the intent is never stored without its marker, nor the marker without it.
+// Its history is CreateIntent's.
+func (s *Service) CreateIntentMarked(ctx context.Context, ch Change, i *Intent, markerKey string) error {
+	after, typed, err := stateOf(i)
+	if err != nil {
+		return err
+	}
+	return s.write(ctx, ch, i, intentRecord(ctx, ch, opCreate, i.ID, audit.IntentChange(nil, after, typed...)),
+		func() error { return s.store.CreateIntentMarked(ctx, i, markerKey) })
 }
 
 // UpdateIntent overwrites the stored intent with i, recording the stored row

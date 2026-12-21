@@ -28,6 +28,7 @@ type stateStore interface {
 	GetIntent(ctx context.Context, id string) (*Intent, error)
 	ListIntents(ctx context.Context) ([]*Intent, error)
 	CreateIntent(ctx context.Context, i *Intent) error
+	CreateIntentMarked(ctx context.Context, i *Intent, markerKey string) error
 	UpdateIntent(ctx context.Context, i *Intent) error
 	DeleteIntent(ctx context.Context, id string) error
 	DisableOtherWANConfigs(ctx context.Context, keepID string) (int64, error)

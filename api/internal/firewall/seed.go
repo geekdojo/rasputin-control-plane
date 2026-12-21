@@ -228,13 +228,12 @@ func seedBaseline(ctx context.Context, store *Store, w IntentWriter, nodes Firew
 			CreatedAt: now,
 			UpdatedAt: now,
 		}
-		if err := w.CreateIntent(ctx, Change{Actor: audit.ActorSystem}, in); err != nil {
+		// The rule and its created marker are one transaction: neither exists
+		// without the other.
+		if err := w.CreateIntentMarked(ctx, Change{Actor: audit.ActorSystem}, in, baselineCreatedKey(br.name)); err != nil {
 			return created, fmt.Errorf("create %s: %w", br.name, err)
 		}
 		created++
-		if _, err := store.MarkBaselineSeeded(ctx, baselineCreatedKey(br.name)); err != nil {
-			return created, fmt.Errorf("baseline created marker %s: %w", br.name, err)
-		}
 	}
 	if _, err := store.MarkBaselineSeeded(ctx, baselineSeedKey); err != nil {
 		return created, fmt.Errorf("baseline marker: %w", err)

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -411,6 +412,11 @@ func (f failWriter) CreateIntent(context.Context, Change, *Intent) error {
 	return nil
 }
 
+func (f failWriter) CreateIntentMarked(context.Context, Change, *Intent, string) error {
+	f.t.Error("CreateIntentMarked called on a seeded cluster")
+	return nil
+}
+
 func (f failWriter) UpdateIntent(context.Context, Change, *Intent) error {
 	f.t.Error("UpdateIntent called on a seeded cluster")
 	return nil
@@ -703,4 +709,103 @@ func TestSeedBaselineRules_TC324_32_PreSeedClusterNewNodeNoWrites(t *testing.T) 
 		}
 		wantHistoryPairs(t, h.all(), wantBaselineOnce(t, s))
 	})
+}
+
+// TC-324-31 (F-324-20): a baseline rule and its created marker are written
+// in one transaction. A trigger on the temp store makes every created-marker
+// insert fail: the seed returns the error, neither the rule nor its marker
+// exists, and the create's history is a started record with a failed outcome.
+// With the trigger gone the retry creates every rule with its marker, and
+// each rule's history pair is the pair Service.CreateIntent records for the
+// same intent.
+func TestSeedBaselineRules_TC324_31_RuleAndCreatedMarkerOneTransaction(t *testing.T) {
+	ctx := context.Background()
+	s := newStore(t)
+	if _, err := s.db.ExecContext(ctx, `
+        CREATE TRIGGER fail_created_marker BEFORE INSERT ON firewall_baseline_seeded
+        WHEN NEW.node_id LIKE '_cluster_baseline_created:%'
+        BEGIN SELECT RAISE(ABORT, 'created marker refused'); END`); err != nil {
+		t.Fatal(err)
+	}
+	h := &captureHistory{}
+	svc := seedService(t, s, h)
+
+	if n, err := SeedBaselineRules(ctx, s, svc, noOtherFirewalls, discardLog, "node-fw"); err == nil || n != 0 {
+		t.Fatalf("seed with the marker refused: n=%d err=%v, want 0 and an error", n, err)
+	}
+	if intents, err := s.ListIntents(ctx); err != nil || len(intents) != 0 {
+		t.Fatalf("after the refused marker: %d intents (err %v), want none", len(intents), err)
+	}
+	for _, br := range baselineRules {
+		if set, err := s.BaselineSeeded(ctx, baselineCreatedKey(br.name)); err != nil || set {
+			t.Errorf("%s created marker set=%v err=%v, want unset", br.name, set, err)
+		}
+	}
+	recs := h.all()
+	if len(recs) != 2 {
+		t.Fatalf("%d history records, want a started and its outcome", len(recs))
+	}
+	started, outcome := recs[0], recs[1]
+	if started.Outcome != audit.OutcomeStarted || started.Action != "firewall.intent.create" || started.Actor != audit.ActorSystem {
+		t.Errorf("started record %+v", started)
+	}
+	if outcome.Outcome != audit.OutcomeFailed || outcome.Follows != started.ID || outcome.TargetID != started.TargetID {
+		t.Errorf("outcome record %+v, want failed, following %s", outcome, started.ID)
+	}
+
+	if _, err := s.db.ExecContext(ctx, `DROP TRIGGER fail_created_marker`); err != nil {
+		t.Fatal(err)
+	}
+	h.recs = nil
+	if n, err := SeedBaselineRules(ctx, s, svc, noOtherFirewalls, discardLog, "node-fw"); err != nil || n != 3 {
+		t.Fatalf("retry: n=%d err=%v, want 3", n, err)
+	}
+	intents := wantBaselineOnce(t, s)
+	wantHistoryPairs(t, h.all(), intents)
+	created := 0
+	for _, k := range markerKeys(t, s) {
+		if len(k) > len(baselineCreatedKey("")) && k[:len(baselineCreatedKey(""))] == baselineCreatedKey("") {
+			created++
+			if findIntent(intents, k[len(baselineCreatedKey("")):]) == nil {
+				t.Errorf("marker %s has no rule", k)
+			}
+		}
+	}
+	if created != len(intents) {
+		t.Errorf("%d created markers for %d rules", created, len(intents))
+	}
+	for _, in := range intents {
+		if set, err := s.BaselineSeeded(ctx, baselineCreatedKey(in.Name)); err != nil || !set {
+			t.Errorf("%s has no created marker (err %v)", in.Name, err)
+		}
+	}
+
+	// The same intents, created by an ordinary CreateIntent on another store,
+	// record exactly the seed's pairs.
+	ordinary := &captureHistory{}
+	other := newStore(t)
+	osvc := seedService(t, other, ordinary)
+	for _, in := range intents {
+		cp := &Intent{ID: in.ID, Kind: in.Kind, Name: in.Name, Enabled: in.Enabled, Spec: in.Spec, CreatedAt: in.CreatedAt, UpdatedAt: in.UpdatedAt}
+		if err := osvc.CreateIntent(ctx, Change{Actor: audit.ActorSystem}, cp); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, want := range ordinary.all() {
+		found := false
+		for _, got := range h.all() {
+			if got.ID == want.ID {
+				found = true
+				if !reflect.DeepEqual(got, want) {
+					t.Errorf("seeded record %s:\n got  %+v\n want %+v", want.ID, got, want)
+				}
+			}
+		}
+		if !found {
+			t.Errorf("seed recorded no %s", want.ID)
+		}
+	}
+	if len(ordinary.all()) != len(h.all()) {
+		t.Errorf("seed recorded %d, ordinary creates %d", len(h.all()), len(ordinary.all()))
+	}
 }

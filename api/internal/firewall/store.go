@@ -70,6 +70,44 @@ func (s *Store) CreateIntent(ctx context.Context, i *Intent) error {
 	return nil
 }
 
+// CreateIntentMarked is CreateIntent that also sets the baseline marker
+// markerKey (as MarkBaselineSeeded does) in the same transaction, so neither
+// the intent nor its marker is stored without the other.
+func (s *Store) CreateIntentMarked(ctx context.Context, i *Intent, markerKey string) error {
+	spec, secret, err := splitSecret(i.Kind, i.Spec)
+	if err != nil {
+		return err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `
+        INSERT INTO firewall_intents (id, kind, name, enabled, spec, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		i.ID, i.Kind, i.Name, boolToInt(i.Enabled), string(spec),
+		ms(i.CreatedAt), ms(i.UpdatedAt)); err != nil {
+		return err
+	}
+	if err := putSecret(ctx, tx, i.ID, secret); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `
+        INSERT INTO firewall_baseline_seeded (node_id, seeded_at)
+        VALUES (?, ?)
+        ON CONFLICT(node_id) DO NOTHING`,
+		markerKey, ms(time.Now().UTC())); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	i.Spec = spec
+	i.SecretSet = secret != ""
+	return nil
+}
+
 // UpdateIntent overwrites i. As in CreateIntent the secret is split out of the
 // spec; an update whose spec carries no secret keeps the stored one. i is
 // updated in place to the reader's form.
