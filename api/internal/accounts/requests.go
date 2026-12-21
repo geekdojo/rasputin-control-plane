@@ -142,7 +142,8 @@ const (
 	freshAlways
 	freshOnRaise
 	// freshOnOwn asks for one when the change is to the requester's own
-	// account (set_groups, geekdojo/geekdojo-brain#1021).
+	// account (set_groups, geekdojo/geekdojo-brain#1021), or raises the
+	// account's effective console role (geekdojo/geekdojo-brain#1194).
 	freshOnOwn
 )
 
@@ -199,7 +200,7 @@ var requestKinds = map[string]kindRule{
 		build: func(s requestSpec, _ string) any { return GroupSpec{Name: *s.Name} }},
 	KindDeleteGroup: {fields: []string{"groupId"}, noAccount: true,
 		build: func(s requestSpec, _ string) any { return GroupIDSpec{GroupID: *s.GroupID} }},
-	KindSetGroups: {fields: []string{"groupIds"}, fresh: freshOnOwn,
+	KindSetGroups: {fields: []string{"groupIds"}, fresh: freshOnOwn, op: authz.OpSetGroups,
 		build: func(s requestSpec, _ string) any {
 			return GroupsSpec{AccountID: *s.AccountID, GroupIDs: append([]string{}, *s.GroupIDs...)}
 		}},
@@ -315,8 +316,22 @@ type RequestsDeps struct {
 	// (geekdojo/geekdojo-brain#1021). Optional: nil reads as no apps, so
 	// every chosen app is refused.
 	ClaimApps ClaimApps
-	Log       *slog.Logger
+	// Raises tells whether a set_groups raises the account's effective
+	// console role, read without the lock; the job decides again under it
+	// (geekdojo/geekdojo-brain#1194). Optional: nil, like a failed read,
+	// asks for a fresh sign-in (ERR-CLOSED).
+	Raises RaiseJudge
+	Log    *slog.Logger
 }
+
+// RaiseJudge tells whether a role change raises any affected account's
+// effective console role to a privileged one (*authz.RoleGuard).
+type RaiseJudge interface {
+	Raises(ctx context.Context, ch authz.RoleChange) (bool, error)
+}
+
+// errNoRaiseJudge is the cause logged when no RaiseJudge is wired.
+var errNoRaiseJudge = errors.New("accounts: no raise judge")
 
 // Requests decides an account change request (geekdojo/geekdojo-brain#994).
 type Requests struct {
@@ -533,12 +548,11 @@ func (rq *Requests) needsFresh(ctx context.Context, kind string, rule kindRule, 
 	case freshNever:
 		return false
 	case freshOnOwn:
-		return own
+		return own || rq.raises(ctx, kind, rule, s)
 	}
 	f, err := rq.d.Facts.Facts(ctx, *s.AccountID)
 	if err != nil {
-		rq.log.LogAttrs(ctx, slog.LevelWarn, "An account could not be read to decide on a fresh sign-in, so one is asked for.",
-			slog.String("event", "accounts.request.facts_unreadable"), slog.String("kind", tableKind(kind)), slog.String("err_kind", ErrKind(err)))
+		rq.unreadable(ctx, kind, err)
 		return true
 	}
 	ch := authz.RoleChange{Op: rule.op}
@@ -551,6 +565,32 @@ func (rq *Requests) needsFresh(ctx context.Context, kind string, rule kindRule, 
 		ch.Network = *s.Grants
 	}
 	return authz.RaisesPrivilege(f, ch)
+}
+
+// raises reports whether the change raises the account's effective
+// console role, on facts read now through Raises. A failed read, or no
+// Raises, needs a fresh sign-in.
+func (rq *Requests) raises(ctx context.Context, kind string, rule kindRule, s requestSpec) bool {
+	err := errNoRaiseJudge
+	if rq.d.Raises != nil {
+		ch := authz.RoleChange{Target: *s.AccountID, Op: rule.op}
+		if s.GroupIDs != nil {
+			ch.Groups = *s.GroupIDs
+		}
+		var up bool
+		if up, err = rq.d.Raises.Raises(ctx, ch); err == nil {
+			return up
+		}
+	}
+	rq.unreadable(ctx, kind, err)
+	return true
+}
+
+// unreadable logs that the facts deciding a fresh sign-in could not be
+// read, so one is asked for.
+func (rq *Requests) unreadable(ctx context.Context, kind string, err error) {
+	rq.log.LogAttrs(ctx, slog.LevelWarn, "An account could not be read to decide on a fresh sign-in, so one is asked for.",
+		slog.String("event", "accounts.request.facts_unreadable"), slog.String("kind", tableKind(kind)), slog.String("err_kind", ErrKind(err)))
 }
 
 // tableKind is the request table's own key equal to kind, "" for none: the

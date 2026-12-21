@@ -38,6 +38,19 @@ type fakeDefs struct {
 	dropScopePut bool
 	// fullMembers answers a group's members read with a full page.
 	fullMembers bool
+	// roles are each group's console roles, by group id
+	// (geekdojo/geekdojo-brain#1194).
+	roles map[string][]string
+}
+
+// groupRolesOf is the console roles sub holds through its groups. The
+// caller holds the fake's lock.
+func (k *fakeKC) groupRolesOf(sub string) []string {
+	var out []string
+	for _, g := range k.defs.members[sub] {
+		out = append(out, k.defs.roles[g]...)
+	}
+	return out
 }
 
 func (d *fakeDefs) next(prefix string) string {
@@ -94,14 +107,29 @@ func (k *fakeKC) definitions(method, path string, parts []string, body []byte, o
 		if !slices.ContainsFunc(d.groups, func(x Group) bool { return x.ID == parts[1] }) {
 			return idclient.Response{}, notFound(path)
 		}
-		list := []map[string]string{}
+		// The full representation carries each member's enabled state
+		// (register row T300).
+		list := []map[string]any{}
 		for sub, gs := range d.members {
 			if slices.Contains(gs, parts[1]) {
-				list = append(list, map[string]string{"id": sub})
+				m := map[string]any{"id": sub}
+				if x := k.users[sub]; x != nil && strings.Contains(path, "briefRepresentation=false") {
+					m["username"], m["enabled"] = x.rep["username"], x.rep["enabled"]
+				}
+				list = append(list, m)
 			}
 		}
 		for d.fullMembers && len(list) < groupPage {
-			list = append(list, map[string]string{"id": "filler" + strconv.Itoa(len(list))})
+			list = append(list, map[string]any{"id": "filler" + strconv.Itoa(len(list)), "enabled": true})
+		}
+		answer(out, list)
+	case parts[0] == "groups" && len(parts) == 5 && parts[2] == "role-mappings" && parts[4] == consoleUUID && method == http.MethodGet:
+		if !slices.ContainsFunc(d.groups, func(x Group) bool { return x.ID == parts[1] }) {
+			return idclient.Response{}, notFound(path)
+		}
+		list := []map[string]string{}
+		for _, r := range d.roles[parts[1]] {
+			list = append(list, map[string]string{"name": r})
 		}
 		answer(out, list)
 	case parts[0] == "groups" && len(parts) == 2 && method == http.MethodDelete:
@@ -110,6 +138,7 @@ func (k *fakeKC) definitions(method, path string, parts []string, body []byte, o
 			return idclient.Response{}, notFound(path)
 		}
 		d.groups = slices.Delete(d.groups, i, i+1)
+		delete(d.roles, parts[1])
 		for sub, gs := range d.members {
 			d.members[sub] = slices.DeleteFunc(gs, func(g string) bool { return g == parts[1] })
 		}

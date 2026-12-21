@@ -133,6 +133,17 @@ type adminAPI struct {
 	client *http.Client
 	base   string // <KeycloakURL>/admin/realms/rasputin
 	token  string
+	// ctx, when set, carries the requests instead of t.Context(): a
+	// t.Cleanup's calls need one that outlives the test (cleanupAdmin).
+	ctx context.Context
+}
+
+// context is the requests' context: ctx, or else the test's.
+func (a adminAPI) context() context.Context {
+	if a.ctx != nil {
+		return a.ctx
+	}
+	return a.t.Context()
 }
 
 // do sends body (JSON-encoded unless nil) and returns the status, the
@@ -152,7 +163,7 @@ func (a adminAPI) do(method, path string, body any) (int, string, []byte) {
 	if !strings.HasPrefix(path, "https://") {
 		target = a.base + path
 	}
-	req, err := http.NewRequestWithContext(a.t.Context(), method, target, r)
+	req, err := http.NewRequestWithContext(a.context(), method, target, r)
 	if err != nil {
 		a.t.Fatal(err)
 	}
@@ -256,6 +267,17 @@ func jwtClaims(t *testing.T, jwt string) map[string]any {
 // config. The baseline must be imported.
 func baselineAdmin(t *testing.T, env *Env) (adminAPI, *tls.Config) {
 	t.Helper()
+	return baselineAdminIn(t, env, nil)
+}
+
+// baselineAdminIn is baselineAdmin whose token request and Admin API
+// requests run in ctx; nil is t.Context().
+func baselineAdminIn(t *testing.T, env *Env, ctx context.Context) (adminAPI, *tls.Config) {
+	t.Helper()
+	reqCtx := ctx
+	if reqCtx == nil {
+		reqCtx = t.Context()
+	}
 	leafTLS := apiLeafTLS(t, env)
 	tr := &http.Transport{TLSClientConfig: leafTLS}
 	t.Cleanup(tr.CloseIdleConnections)
@@ -267,7 +289,7 @@ func baselineAdmin(t *testing.T, env *Env) (adminAPI, *tls.Config) {
 	// rasputin-admin's client_credentials token, straight from Keycloak so
 	// the request presents the api leaf.
 	form := url.Values{"grant_type": {"client_credentials"}, "client_id": {baselineAdminClient}}
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost,
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost,
 		env.KeycloakURL()+"/realms/"+baselineRealm+"/protocol/openid-connect/token", strings.NewReader(form.Encode()))
 	if err != nil {
 		t.Fatal(err)
@@ -292,7 +314,7 @@ func baselineAdmin(t *testing.T, env *Env) (adminAPI, *tls.Config) {
 		t.Fatalf("rasputin-admin by client-x509: status %d, error %q, token present %v; want 200 with a token",
 			resp.StatusCode, tok.Error, tok.AccessToken != "")
 	}
-	return adminAPI{t: t, client: client, base: env.KeycloakURL() + "/admin/realms/" + baselineRealm, token: tok.AccessToken}, leafTLS
+	return adminAPI{t: t, client: client, base: env.KeycloakURL() + "/admin/realms/" + baselineRealm, token: tok.AccessToken, ctx: ctx}, leafTLS
 }
 
 // TC-980-25: the real baseline, imported by the pinned Keycloak, gives

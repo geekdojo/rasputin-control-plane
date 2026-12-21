@@ -10,22 +10,51 @@ import (
 )
 
 // fakeAccounts is an in-memory RoleAccounts. Its own mutex makes it safe
-// under -race; the guard's lock is what serializes decisions.
+// under -race; the guard's lock is what serializes decisions. An account's
+// facts' Roles are its own (direct) roles; Facts answers them with its
+// groups' roles added, as the identity service's composite read does.
 type fakeAccounts struct {
 	mu       sync.Mutex
 	facts    map[string]AccountFacts
 	factsErr map[string]error
 	adminErr error
-	// admins, when set, overrides the counted enabled administrators.
-	admins *int
+	// admins, when set, overrides the enabled administrators read.
+	admins []string
+	// groups are the groups by id; sourcesErr and groupErr fail a read.
+	groups     map[string]*GroupFacts
+	sourcesErr map[string]error
+	groupErr   map[string]error
 }
 
 func newFake(accounts ...AccountFacts) *fakeAccounts {
-	f := &fakeAccounts{facts: map[string]AccountFacts{}, factsErr: map[string]error{}}
+	f := &fakeAccounts{facts: map[string]AccountFacts{}, factsErr: map[string]error{}, groups: map[string]*GroupFacts{},
+		sourcesErr: map[string]error{}, groupErr: map[string]error{}}
 	for _, a := range accounts {
 		f.facts[a.Sub] = a
 	}
 	return f
+}
+
+// group adds group id with role ("" for none) and members.
+func (f *fakeAccounts) group(id, role string, members ...string) *fakeAccounts {
+	g := &GroupFacts{ID: id, Members: members}
+	if role != "" {
+		g.Roles = []string{role}
+	}
+	f.groups[id] = g
+	return f
+}
+
+// groupsOf is sub's groups, sorted by id. The caller holds mu.
+func (f *fakeAccounts) groupsOf(sub string) []GroupFacts {
+	var out []GroupFacts
+	for _, g := range f.groups {
+		if slices.Contains(g.Members, sub) {
+			out = append(out, GroupFacts{ID: g.ID, Roles: slices.Clone(g.Roles)})
+		}
+	}
+	slices.SortFunc(out, func(a, b GroupFacts) int { return strings.Compare(a.ID, b.ID) })
+	return out
 }
 
 func (f *fakeAccounts) Facts(_ context.Context, sub string) (AccountFacts, error) {
@@ -39,31 +68,79 @@ func (f *fakeAccounts) Facts(_ context.Context, sub string) (AccountFacts, error
 		return AccountFacts{}, ErrNoAccount
 	}
 	a.Roles = slices.Clone(a.Roles)
+	for _, g := range f.groupsOf(sub) {
+		a.Roles = append(a.Roles, g.Roles...)
+	}
 	return a, nil
 }
 
-func (f *fakeAccounts) EnabledAdmins(context.Context) (int, error) {
+func (f *fakeAccounts) RoleSources(_ context.Context, sub string) (Sources, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.sourcesErr[sub]; err != nil {
+		return Sources{}, err
+	}
+	a, ok := f.facts[sub]
+	if !ok {
+		return Sources{}, ErrNoAccount
+	}
+	return Sources{Own: slices.Clone(a.Roles), Groups: f.groupsOf(sub)}, nil
+}
+
+func (f *fakeAccounts) Group(_ context.Context, id string) (GroupFacts, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.groupErr[id]; err != nil {
+		return GroupFacts{}, err
+	}
+	g, ok := f.groups[id]
+	if !ok {
+		return GroupFacts{}, ErrNoGroup
+	}
+	return GroupFacts{ID: g.ID, Roles: slices.Clone(g.Roles), Members: slices.Clone(g.Members)}, nil
+}
+
+func (f *fakeAccounts) EnabledAdmins(context.Context) ([]string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.adminErr != nil {
-		return 0, f.adminErr
+		return nil, f.adminErr
 	}
 	if f.admins != nil {
-		return *f.admins, nil
+		return slices.Clone(f.admins), nil
 	}
-	n := 0
-	for _, a := range f.facts {
-		if a.Enabled && slices.Contains(a.Roles, "admin") {
-			n++
+	var out []string
+	for sub, a := range f.facts {
+		if a.Enabled && EffectiveRole(a.Roles, f.groupsOf(sub)) == "admin" {
+			out = append(out, sub)
 		}
 	}
-	return n, nil
+	return out, nil
 }
 
 // write applies d for ch, so the next read sees it.
 func (f *fakeAccounts) write(ch RoleChange, d Decision) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	switch ch.Op {
+	case OpSetGroups:
+		for _, g := range f.groups {
+			g.Members = slices.DeleteFunc(g.Members, func(m string) bool { return m == ch.Target })
+			if slices.Contains(ch.Groups, g.ID) {
+				g.Members = append(g.Members, ch.Target)
+			}
+		}
+		return
+	case OpSetGroupRole:
+		f.groups[ch.Group].Roles = nil
+		if ch.Role != "" {
+			f.groups[ch.Group].Roles = []string{ch.Role}
+		}
+		return
+	case OpDeleteGroup:
+		delete(f.groups, ch.Group)
+		return
+	}
 	a := f.facts[ch.Target]
 	switch {
 	case ch.Op == OpDelete:
@@ -124,15 +201,20 @@ func wantRefusal(t *testing.T, id string, err error, code, sentence string) {
 	}
 }
 
-// TC-1000-03: an administrator cannot change their own role, even with a
-// second administrator present.
+// TC-1000-03 (revised by TC-1194-09, Bryce 2026-12-20): an administrator
+// may change their own role while a second administrator is present.
 func TestTC1000_03_OwnRole(t *testing.T) {
-	g := guard(t, newFake(complete("a", "admin"), complete("b", "admin")))
+	f := newFake(complete("a", "admin"), complete("b", "admin"))
 	var rec recorder
-	d, err := g.Change(t.Context(), "a", RoleChange{Target: "a", Op: OpSetRole, Role: "operator"}, rec.apply)
-	wantRefusal(t, "TC-1000-03", err, "own_role", "You can't change your own role.")
-	if rec.calls != 0 || d != (Decision{}) {
-		t.Errorf("TC-1000-03: apply called %d times, decision %+v", rec.calls, d)
+	d, err := guard(t, f).Change(t.Context(), "a", RoleChange{Target: "a", Op: OpSetRole, Role: "operator"}, func(ctx context.Context, d Decision) error {
+		f.write(RoleChange{Target: "a", Op: OpSetRole}, d)
+		return rec.apply(ctx, d)
+	})
+	if err != nil || d.Kind != Apply || d.Raises || rec.calls != 1 {
+		t.Errorf("TC-1000-03: %+v, %v, apply %d, want Apply", d, err, rec.calls)
+	}
+	if got, _ := f.Facts(t.Context(), "a"); !slices.Equal(got.Roles, []string{"operator"}) {
+		t.Errorf("TC-1000-03: a's roles %v", got.Roles)
 	}
 }
 
@@ -201,17 +283,17 @@ func TestTC1000_13_LastAdmin(t *testing.T) {
 		{Target: "t", Op: OpDisable},
 		{Target: "t", Op: OpDelete},
 	}
-	for _, admins := range []int{1, 2} {
+	for _, admins := range [][]string{{"t"}, {"t", "a"}} {
 		for _, ch := range changes {
 			off := complete("off", "admin")
 			off.Enabled = false
 			f := newFake(complete("t", "admin"), complete("a", "admin"), off)
 			// The actor's demotion is simulated away: it is not counted.
-			f.admins = &admins
+			f.admins = admins
 			var rec recorder
 			d, err := guard(t, f).Change(t.Context(), "a", ch, rec.apply)
-			if admins == 1 {
-				wantRefusal(t, "TC-1000-13", err, "last_admin", "Rasputin needs at least one administrator, so this one can't be removed.")
+			if len(admins) == 1 {
+				wantRefusal(t, "TC-1000-13", err, "last_admin", "This would leave no administrator. Give someone else the administrator role first.")
 				if rec.calls != 0 {
 					t.Errorf("TC-1000-13 %+v: apply called", ch)
 				}
@@ -223,9 +305,9 @@ func TestTC1000_13_LastAdmin(t *testing.T) {
 		}
 	}
 	// Setting admin on the last administrator removes nothing.
-	one := 1
+	one := []string{"t"}
 	f := newFake(complete("t", "admin"), complete("a", "admin"))
-	f.admins = &one
+	f.admins = one
 	if d, err := guard(t, f).Change(t.Context(), "a", RoleChange{Target: "t", Op: OpSetRole, Role: "admin"}, (&recorder{}).apply); err != nil || d.Kind != Apply {
 		t.Errorf("TC-1000-13 admin to admin: %+v, %v, want Apply", d, err)
 	}
@@ -233,7 +315,7 @@ func TestTC1000_13_LastAdmin(t *testing.T) {
 	off := complete("t", "admin")
 	off.Enabled = false
 	f = newFake(off, complete("a", "admin"))
-	f.admins = &one
+	f.admins = one
 	if d, err := guard(t, f).Change(t.Context(), "a", RoleChange{Target: "t", Op: OpDelete}, (&recorder{}).apply); err != nil || d.Kind != Apply {
 		t.Errorf("TC-1000-13 deleting a disabled admin: %+v, %v, want Apply", d, err)
 	}
@@ -330,12 +412,11 @@ func TestTC1167_31_NoSecondStepWait(t *testing.T) {
 			t.Errorf("op %d: %+v, %v, want Apply", ch.Op, d, err)
 		}
 	}
-	if removesAdmin(AccountFacts{Enabled: true, Roles: []string{"admin"}}, RoleChange{Op: OpRemoveSecondSteps}) {
-		t.Error("removesAdmin is true for OpRemoveSecondSteps")
+	if slices.Contains(roleOps, OpRemoveSecondSteps) {
+		t.Error("OpRemoveSecondSteps is judged by console role")
 	}
-	one := 1
 	f := newFake(complete("a", "admin"), complete("t", "admin"))
-	f.admins = &one
+	f.admins = []string{"t"}
 	var rec recorder
 	if d, err := guard(t, f).Change(t.Context(), "a", RoleChange{Target: "t", Op: OpRemoveSecondSteps, Fresh: true}, rec.apply); err != nil || rec.calls != 1 {
 		t.Errorf("removing the only other admin's second steps: %+v, %v", d, err)
@@ -459,9 +540,9 @@ func TestTC1000_14_GuardsUnderConcurrency(t *testing.T) {
 					t.Errorf("TC-1000-14 %s #%d: goroutine %d got %v, %v", p.name, i, j, kinds[j], results[j])
 				}
 			}
-			n, _ := f.EnabledAdmins(context.Background())
-			if applied != 1 || refused != 1 || n != 1 {
-				t.Fatalf("TC-1000-14 %s #%d: %d applied, %d refused not_permitted, %d enabled admins; want 1, 1, 1", p.name, i, applied, refused, n)
+			admins, _ := f.EnabledAdmins(context.Background())
+			if n := len(admins); applied != 1 || refused != 1 || n != 1 {
+				t.Fatalf("TC-1000-14 %s #%d: %d applied, %d refused not_permitted, %d enabled admins; want 1, 1, 1", p.name, i, applied, refused, len(admins))
 			}
 		}
 	}

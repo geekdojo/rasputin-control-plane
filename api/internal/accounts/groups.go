@@ -38,19 +38,29 @@ func (c *Changes) defineGroup(ctx context.Context, _ *jobs.StepCtx, users Defini
 	return out, nil
 }
 
-// deleteGroup deletes the group; one already gone counts as deleted.
-func (c *Changes) deleteGroup(ctx context.Context, _ *jobs.StepCtx, users DefinitionUsers, spec defSpec) (map[string]any, error) {
+// deleteGroup deletes the group through the guard, which refuses it when
+// it would leave no administrator; one already gone counts as deleted.
+func (c *Changes) deleteGroup(ctx context.Context, sc *jobs.StepCtx, users DefinitionUsers, spec defSpec) (map[string]any, error) {
 	if spec.GroupID == "" {
 		return nil, refusal(StepChange, "no_group", sentenceNoGroup)
 	}
-	if err := users.DeleteGroup(ctx, spec.GroupID); err != nil {
-		return nil, definitionWritten(err)
+	ch := authz.RoleChange{Op: authz.OpDeleteGroup, Group: spec.GroupID}
+	err := c.guarded(ctx, sc, ch, func(ctx context.Context, _ authz.Decision) error {
+		if err := users.DeleteGroup(ctx, spec.GroupID); err != nil {
+			return definitionWritten(err)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return map[string]any{"outcome": outcomeRemoved}, nil
 }
 
-// setGroups makes the spec's groups the account's: every one must exist,
-// and only the difference is applied. The job's fresh mark is always taken,
+// setGroups makes the spec's groups the account's through the guard: every
+// one must exist (unknown_group), the change must leave an administrator,
+// and a raise of the account's effective role needs the fresh mark (C24).
+// Only the difference is applied. The job's fresh mark is always taken,
 // so none lingers; a change to the submitter's own account without it was
 // not submitted at a fresh sign-in's callback, and is refused before
 // anything is read or written (C24, geekdojo/geekdojo-brain#1021).
@@ -59,19 +69,18 @@ func (c *Changes) setGroups(ctx context.Context, sc *jobs.StepCtx, users Definit
 	if spec.AccountID == sc.CreatedBy && !fresh {
 		return nil, refusal(StepChange, authz.CodeFreshSignIn, sentenceFresh)
 	}
-	all, err := users.Groups(ctx)
-	if err != nil {
-		return nil, failStep(StepChange, sentenceCheck, err)
-	}
 	want := slices.Compact(slices.Sorted(slices.Values(spec.GroupIDs)))
-	for _, g := range want {
-		if !slices.ContainsFunc(all, func(x Group) bool { return x.ID == g }) {
-			return nil, refusal(StepChange, "unknown_group", sentenceUnknownGroup)
+	var joined, left int
+	ch := authz.RoleChange{Target: spec.AccountID, Op: authz.OpSetGroups, Groups: want, Fresh: fresh}
+	err := c.guarded(ctx, sc, ch, func(ctx context.Context, _ authz.Decision) error {
+		var err error
+		if joined, left, err = users.SetGroups(ctx, spec.AccountID, want); err != nil {
+			return written(err)
 		}
-	}
-	joined, left, err := users.SetGroups(ctx, spec.AccountID, want)
+		return nil
+	})
 	if err != nil {
-		return nil, written(err)
+		return nil, err
 	}
 	return map[string]any{"outcome": outcomeChanged, "joined": joined, "left": left}, nil
 }

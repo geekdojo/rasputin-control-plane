@@ -66,13 +66,31 @@ func (a *Acks) confirmGroup(ctx context.Context, spec []byte, token string) (*Co
 // GroupMembers is the ids of the group's direct members; none for a group
 // that doesn't exist. A full page is an error, never a short list.
 func (u *Users) GroupMembers(ctx context.Context, id string) ([]string, error) {
+	ms, err := u.groupMemberAccounts(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(ms))
+	for _, m := range ms {
+		out = append(out, m.ID)
+	}
+	return out, nil
+}
+
+// groupMemberAccounts is the group's direct members, each with its id,
+// sign-in name and enabled state (the full representation, register row
+// T300); none for a group that doesn't exist. A full page, or a member with
+// no id, is an error, never a short list.
+func (u *Users) groupMemberAccounts(ctx context.Context, id string) ([]Account, error) {
 	if id == "" {
 		return nil, errors.New("accounts: no group id")
 	}
 	var ms []struct {
-		ID string `json:"id"`
+		ID       string `json:"id"`
+		Username string `json:"username"`
+		Enabled  bool   `json:"enabled"`
 	}
-	path := u.realmPath() + "/groups/" + url.PathEscape(id) + "/members?briefRepresentation=true&first=0&max=" + strconv.Itoa(groupPage)
+	path := u.realmPath() + "/groups/" + url.PathEscape(id) + "/members?briefRepresentation=false&first=0&max=" + strconv.Itoa(groupPage)
 	_, err := u.d.Admin.Admin(ctx, http.MethodGet, path, nil, &ms)
 	switch {
 	case errors.Is(err, idclient.ErrNotFound):
@@ -82,9 +100,12 @@ func (u *Users) GroupMembers(ctx context.Context, id string) ([]string, error) {
 	case len(ms) >= groupPage:
 		return nil, fmt.Errorf("accounts: the group's members fill a page of %d", groupPage)
 	}
-	out := make([]string, 0, len(ms))
+	out := make([]Account, 0, len(ms))
 	for _, m := range ms {
-		out = append(out, m.ID)
+		if m.ID == "" {
+			return nil, errors.New("accounts: a group member has no id")
+		}
+		out = append(out, Account{ID: m.ID, Username: m.Username, Enabled: m.Enabled})
 	}
 	return out, nil
 }

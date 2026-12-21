@@ -316,8 +316,9 @@ func (k *fakeKC) Admin(_ context.Context, method, path string, in, out any) (idc
 		}
 		answer(out, list)
 	case tail == "role-mappings/clients/"+consoleUUID+"/composite":
+		// The composite read holds the roles the groups give too.
 		var list []map[string]string
-		for _, r := range x.console {
+		for _, r := range append(slices.Clone(x.console), k.groupRolesOf(parts[1])...) {
 			list = append(list, map[string]string{"name": r})
 		}
 		answer(out, list)

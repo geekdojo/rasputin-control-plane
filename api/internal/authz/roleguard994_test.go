@@ -21,25 +21,53 @@ var allOps = []RoleChange{
 	{Op: OpRemoveSecondSteps},
 }
 
-// readLog wraps a fakeAccounts and records every Facts read, by subject.
+// readLog wraps a fakeAccounts and records every read: a Facts read by
+// subject, a RoleSources read as sources:<sub>, a Group read as
+// group:<id>, and the administrators read as admins.
 type readLog struct {
 	*fakeAccounts
 	mu    sync.Mutex
 	reads []string
 }
 
-func (r *readLog) Facts(ctx context.Context, sub string) (AccountFacts, error) {
+func (r *readLog) add(s string) {
 	r.mu.Lock()
-	r.reads = append(r.reads, sub)
+	r.reads = append(r.reads, s)
 	r.mu.Unlock()
+}
+
+func (r *readLog) Facts(ctx context.Context, sub string) (AccountFacts, error) {
+	r.add(sub)
 	return r.fakeAccounts.Facts(ctx, sub)
 }
 
-// TC-994-07: one's own account is refused for every op, with its own code
-// and sentence, and apply never runs.
+func (r *readLog) RoleSources(ctx context.Context, sub string) (Sources, error) {
+	r.add("sources:" + sub)
+	return r.fakeAccounts.RoleSources(ctx, sub)
+}
+
+func (r *readLog) Group(ctx context.Context, id string) (GroupFacts, error) {
+	r.add("group:" + id)
+	return r.fakeAccounts.Group(ctx, id)
+}
+
+func (r *readLog) EnabledAdmins(ctx context.Context) ([]string, error) {
+	r.add("admins")
+	return r.fakeAccounts.EnabledAdmins(ctx)
+}
+
+func (r *readLog) all() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.reads)
+}
+
+// TC-994-07 (its OpSetRole row revised by TC-1194-09, Bryce 2026-12-20):
+// one's own account is refused for every op but a role change, with its own
+// code and sentence, and apply never runs. One's own role change is applied
+// while another administrator remains.
 func TestTC994_07_OwnAccount(t *testing.T) {
 	want := map[Op][2]string{
-		OpSetRole:           {"own_role", "You can't change your own role."},
 		OpDisable:           {"own_account_disable", "You can't disable your own account."},
 		OpDelete:            {"own_account_delete", "You can't delete your own account."},
 		OpSetAppAccess:      {"own_app_access", "You can't change your own app access."},
@@ -50,7 +78,13 @@ func TestTC994_07_OwnAccount(t *testing.T) {
 		f := newFake(complete("a", "admin"), complete("b", "admin"))
 		ch.Target, ch.Fresh = "a", true
 		var rec recorder
-		_, err := guard(t, f).Change(t.Context(), "a", ch, rec.apply)
+		d, err := guard(t, f).Change(t.Context(), "a", ch, rec.apply)
+		if ch.Op == OpSetRole {
+			if err != nil || d.Kind != Apply || rec.calls != 1 {
+				t.Errorf("TC-994-07 own role: %+v, %v, apply %d, want Apply", d, err, rec.calls)
+			}
+			continue
+		}
 		wantRefusal(t, "TC-994-07", err, want[ch.Op][0], want[ch.Op][1])
 		if rec.calls != 0 {
 			t.Errorf("TC-994-07 op %d: apply ran %d times", ch.Op, rec.calls)
@@ -63,21 +97,21 @@ func TestTC994_07_OwnAccount(t *testing.T) {
 // last-administrator changes, and since #1167 (TC-1167-31) neither is
 // removing the second steps, which keeps the role.
 func TestTC994_08_LastAdmin(t *testing.T) {
-	one := 1
+	one := []string{"t"}
 	for _, ch := range []RoleChange{{Op: OpSetRole, Role: "operator"}, {Op: OpDisable}, {Op: OpDelete}} {
 		f := newFake(complete("a", "admin"), complete("t", "admin"))
-		f.admins = &one
+		f.admins = one
 		ch.Target, ch.Fresh = "t", true
 		var rec recorder
 		_, err := guard(t, f).Change(t.Context(), "a", ch, rec.apply)
-		wantRefusal(t, "TC-994-08", err, "last_admin", "Rasputin needs at least one administrator, so this one can't be removed.")
+		wantRefusal(t, "TC-994-08", err, "last_admin", "This would leave no administrator. Give someone else the administrator role first.")
 		if rec.calls != 0 {
 			t.Errorf("TC-994-08 op %d: apply ran", ch.Op)
 		}
 	}
 	for _, ch := range []RoleChange{{Op: OpSetAppAccess, AppRole: AppRoleUser}, {Op: OpSetNetwork, Network: []string{NetworkJoin}}} {
 		f := newFake(complete("a", "admin"), complete("t", "admin"))
-		f.admins = &one
+		f.admins = one
 		ch.Target, ch.Fresh = "t", true
 		var rec recorder
 		if d, err := guard(t, f).Change(t.Context(), "a", ch, rec.apply); err != nil || d.Kind != Apply || rec.calls != 1 {

@@ -315,21 +315,52 @@ func (u *Users) ConsoleRoles(ctx context.Context, sub string) ([]string, error) 
 	return out, nil
 }
 
-// EnabledAdmins counts the enabled accounts holding the console's admin
-// role (Administrators). A page that comes back full is an error: the count
+// EnabledAdmins is the enabled accounts whose effective console role is
+// admin (geekdojo/geekdojo-brain#1194), each once: the enabled direct
+// holders (Administrators; the role's users read lists no group member,
+// register row T299), and the enabled direct members (T300) of each group
+// whose console roles hold admin (T298). A group gone between the list and
+// its read is skipped. A page that comes back full is an error: the set
 // would be short.
-func (u *Users) EnabledAdmins(ctx context.Context) (int, error) {
-	admins, err := u.Administrators(ctx)
+func (u *Users) EnabledAdmins(ctx context.Context) ([]string, error) {
+	direct, err := u.Administrators(ctx)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	n := 0
-	for _, a := range admins {
-		if a.Enabled {
-			n++
+	var out []string
+	add := func(as []Account) {
+		for _, a := range as {
+			if a.Enabled && !slices.Contains(out, a.ID) {
+				out = append(out, a.ID)
+			}
 		}
 	}
-	return n, nil
+	add(direct)
+	groups, err := u.Groups(ctx)
+	if err != nil {
+		return nil, err
+	}
+	cid, err := u.consoleClientID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, g := range groups {
+		roles, err := u.groupRolesOn(ctx, cid, g.ID)
+		switch {
+		case errors.Is(err, authz.ErrNoGroup):
+			continue
+		case err != nil:
+			return nil, err
+		case !slices.Contains(roles, string(authz.Admin)):
+			continue
+		}
+		members, err := u.groupMemberAccounts(ctx, g.ID)
+		if err != nil {
+			return nil, err
+		}
+		add(members)
+	}
+	return out, nil
 }
 
 // Administrators is every account holding the console's admin role

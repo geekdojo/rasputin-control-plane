@@ -12,6 +12,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/geekdojo/rasputin-control-plane/api/internal/authz"
 	idclient "github.com/geekdojo/rasputin-control-plane/api/internal/identity/client"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/flows"
 )
@@ -45,6 +46,40 @@ func (u *Users) Groups(ctx context.Context) ([]Group, error) {
 		return nil, fmt.Errorf("accounts: the groups fill a page of %d, so the list would be short", groupPage)
 	}
 	return gs, nil
+}
+
+// GroupRoles is the group's console roles: its direct client-role mappings
+// on the console client (register row T298). A group that doesn't exist is
+// authz.ErrNoGroup.
+func (u *Users) GroupRoles(ctx context.Context, id string) ([]string, error) {
+	cid, err := u.consoleClientID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return u.groupRolesOn(ctx, cid, id)
+}
+
+// groupRolesOn is GroupRoles with the console client's id read already.
+func (u *Users) groupRolesOn(ctx context.Context, clientID, id string) ([]string, error) {
+	if id == "" {
+		return nil, errors.New("accounts: no group id")
+	}
+	var roles []struct {
+		Name string `json:"name"`
+	}
+	p := u.realmPath() + "/groups/" + url.PathEscape(id) + "/role-mappings/clients/" + url.PathEscape(clientID)
+	_, err := u.d.Admin.Admin(ctx, http.MethodGet, p, nil, &roles)
+	switch {
+	case errors.Is(err, idclient.ErrNotFound):
+		return nil, authz.ErrNoGroup
+	case err != nil:
+		return nil, fmt.Errorf("accounts: read the group's console roles: %w", err)
+	}
+	out := make([]string, 0, len(roles))
+	for _, r := range roles {
+		out = append(out, r.Name)
+	}
+	return out, nil
 }
 
 // DefineGroup creates the top-level group name and returns its id, and

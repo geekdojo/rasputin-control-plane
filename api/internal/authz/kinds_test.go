@@ -333,13 +333,14 @@ func TestSpecTarget_TC1001_15_Duplicates(t *testing.T) {
 // sign-in relay (app.backchannel_logout) runs.
 func TestKindTable_TC1001_16_AppendixE(t *testing.T) {
 	want := map[shape][]string{
-		others: {"accounts.grant_access", "accounts.revoke_access", "accounts.set_roles", "accounts.set_network",
+		others: {"accounts.grant_access", "accounts.revoke_access", "accounts.set_network",
 			"accounts.set_claims", "accounts.set_email", "accounts.confirm_email",
 			"accounts.disable", "accounts.enable", "accounts.delete", "accounts.decline", "accounts.unlock",
 			"accounts.reset_password", "accounts.remove_second_steps", "accounts.clear_network_password",
 			"accounts.grant_waiting"},
-		// TC-1021-21: an administrator may also set their own groups.
-		othersOrOwn:  {"accounts.set_groups"},
+		// TC-1021-21: an administrator may also set their own groups;
+		// TC-1194-21: and their own role.
+		othersOrOwn:  {"accounts.set_groups", "accounts.set_roles"},
 		selfOrOthers: {"accounts.sign_out", "accounts.set_display_name", "accounts.revoke_device_certificate", "accounts.remove_mesh_device"},
 		self: {"accounts.remove_credential", "accounts.rename_credential", "accounts.set_network_password",
 			"accounts.enrol_gear_code", "accounts.issue_device_certificate", "accounts.set_require_mfa"},

@@ -113,7 +113,7 @@ func newAccountsRig(t *testing.T, c *consoleRig) *accountsRig {
 		t.Fatal(err)
 	}
 	if r.requests, err = accounts.NewRequests(accounts.RequestsDeps{Authorizer: kp, Runner: r.runner, Held: r.held, Facts: r.ra,
-		Credentials: r.users, Clock: c.clock, Acks: acks, ClaimApps: r.claimApps, Log: log}); err != nil {
+		Credentials: r.users, Clock: c.clock, Acks: acks, ClaimApps: r.claimApps, Raises: r.guard, Log: log}); err != nil {
 		t.Fatal(err)
 	}
 	action, err := accounts.NewFreshAction(r.runner, fresh)
@@ -882,6 +882,9 @@ func accountsCases(t *testing.T, c *consoleRig) {
 	t.Run("TC-1020-27 a designation, then the role", r.tc1020Designated)
 	t.Run("TC-1020-29 T293 last sign-in", r.tc1020LastSignIn)
 	t.Run("TC-319-24 TS-21 C18 Profile's removal waits for its fresh sign-in", r.tc319Remove)
+	// Last: TC-1194-29 changes the actor's own role (geekdojo/geekdojo-brain#1194).
+	t.Run("TC-1194-28 T298 T299 T300 role reads through groups", r.tc1194Reads)
+	t.Run("TC-1194-29 the last administrator counted by effective role", r.tc1194LastAdmin)
 }
 
 // rolesOf is a /api/auth/me body's roles.

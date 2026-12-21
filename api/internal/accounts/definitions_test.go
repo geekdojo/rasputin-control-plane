@@ -438,7 +438,8 @@ func TestDefinitions_IdentityServiceFailures(t *testing.T) {
 		{"define_claim's mappers", http.MethodPost, "/client-scopes/", KindDefineClaim, ClaimSpec{Name: "tier", Kind: ClaimText}, sentenceDefinition},
 		{"delete_claim's profile", http.MethodPut, "/users/profile", KindDeleteClaim, ClaimNameSpec{Name: "tier"}, sentenceDefinition},
 		{"set_groups' join", http.MethodPut, "/users/" + target + "/groups/", KindSetGroups, GroupsSpec{AccountID: target, GroupIDs: []string{"g1"}}, sentenceChange},
-		{"set_groups' group list", http.MethodGet, "/groups", KindSetGroups, GroupsSpec{AccountID: target, GroupIDs: []string{"g1"}}, sentenceCheck},
+		// The guard's read of a chosen group (geekdojo/geekdojo-brain#1194).
+		{"set_groups' group read", http.MethodGet, "/groups/g1/role-mappings/", KindSetGroups, GroupsSpec{AccountID: target, GroupIDs: []string{"g1"}}, sentenceCheck},
 	}
 	for _, c := range cases {
 		h := newChangeHarness(t)
@@ -523,7 +524,7 @@ func TestRequests_TC1021_22_OwnGroupsFresh(t *testing.T) {
 	}
 	facts, runner := &countFacts{}, &recSubmit{}
 	rq, err := NewRequests(RequestsDeps{Authorizer: kp, Runner: runner, Held: NewHeld(), Facts: facts,
-		Credentials: &fakeCreds{}, Clock: fixedClock(true), Acks: acksOver(t, facts), ClaimApps: &fakeApps{}, Log: discard()})
+		Credentials: &fakeCreds{}, Clock: fixedClock(true), Acks: acksOver(t, facts), ClaimApps: &fakeApps{}, Raises: &fixedRaise{}, Log: discard()})
 	if err != nil {
 		t.Fatal(err)
 	}
