@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/jobs"
@@ -37,10 +38,39 @@ const childCreator = "radius"
 const maxWiFiNameBytes = 32
 
 // Refusal is a job refusal a person reads on the job: its Error is a whole
-// sentence (ERR-MESSAGE), unlike this package's internal errors.
-type Refusal struct{ Sentence string }
+// sentence (ERR-MESSAGE), unlike this package's internal errors. A failure
+// carries its internal cause for errors.Is and the log, never in Error.
+type Refusal struct {
+	Sentence string
+	err      error
+}
 
 func (e *Refusal) Error() string { return e.Sentence }
+func (e *Refusal) Unwrap() error { return e.err }
+
+// The failure sentences a person reads on a failed RADIUS job
+// (ERR-MESSAGE), as identity.move's are (api/internal/identity/move).
+const (
+	sentenceEnableCA   = "RADIUS couldn't be enabled because its certificate authority couldn't be set up."
+	sentenceEnableLeaf = "RADIUS couldn't be enabled because its server certificate couldn't be issued. Check that the control plane's clock is right, then enable RADIUS again."
+	sentenceEnableSave = "RADIUS couldn't be enabled because the setting couldn't be saved. Try again."
+	sentenceApply      = "The RADIUS setting was saved, but RADIUS couldn't start applying it. Make the change again to retry."
+	sentenceDisable    = "RADIUS couldn't be fully disabled. Try disabling RADIUS again."
+	sentencePWSave     = "RADIUS couldn't save the password Wi-Fi setting. Try again."
+	sentenceNamesSave  = "RADIUS couldn't save the Wi-Fi names. Try again."
+	sentenceConverge   = "RADIUS couldn't apply its current settings. To try again, enable or disable RADIUS again."
+)
+
+// The causes a radius.job.failed record carries: a fixed code for what
+// failed (LOG-STRUCT).
+const (
+	causeCA       = "ca"
+	causeLeaf     = "leaf"
+	causeStore    = "store"
+	causeSubmit   = "submit"
+	causeDisable  = "disable"
+	causeConverge = "converge"
+)
 
 // ErrWiFiName is radius.set_wifi_names' refusal.
 var ErrWiFiName error = &Refusal{Sentence: "Each Wi-Fi name must be 1 to 32 bytes."}
@@ -138,9 +168,18 @@ func decodeSpec(raw json.RawMessage, v any) error {
 	return nil
 }
 
-func (j *Jobs) submitConverge(sc *jobs.StepCtx) error {
+// fail writes the failure's one ERROR record, with the job, the kind, the
+// cause code and the internal error, and returns the sentence the runner
+// records as the job's error.
+func (j *Jobs) fail(sc *jobs.StepCtx, kind, cause, sentence string, err error, attrs ...any) error {
+	args := append([]any{"event", "radius.job.failed", "kind", kind, "cause", cause, "err", err.Error()}, attrs...)
+	jobs.LogStep(j.d.CADeps.Log, sc, slog.LevelError, kind+": failed", args...)
+	return &Refusal{Sentence: sentence, err: err}
+}
+
+func (j *Jobs) submitConverge(sc *jobs.StepCtx, kind string) error {
 	if _, err := j.d.Jobs.SubmitChild(sc.Ctx, KindConverge, nil, childCreator, sc.JobID); err != nil {
-		return fmt.Errorf("radius: submit the converge: %w", err)
+		return j.fail(sc, kind, causeSubmit, sentenceApply, fmt.Errorf("radius: submit the converge: %w", err))
 	}
 	return nil
 }
@@ -154,26 +193,29 @@ func (j *Jobs) enable(sc *jobs.StepCtx) (json.RawMessage, error) {
 	log := j.d.CADeps.Log
 	ca, err := tlsca.Ensure(tlsca.NetworkAccessConfig(), j.d.TrustDir, j.d.ClusterID, j.d.CADeps)
 	if err != nil {
-		log.ErrorContext(sc.Ctx, "radius.enable", "ca", tlsca.NetworkAccessConfig().Name, "err", err.Error())
-		return nil, fmt.Errorf("radius: the network-access CA: %w", err)
+		return nil, j.fail(sc, KindEnable, causeCA, sentenceEnableCA, fmt.Errorf("radius: the network-access CA: %w", err),
+			"ca", tlsca.NetworkAccessConfig().Name)
 	}
 	cp := j.d.ControlplaneCA
 	if _, err := cp.MintLeafToDisk(j.d.LeafDir, cp.Fit(ServerLeafSpec(j.d.ClusterID))); err != nil {
-		log.ErrorContext(sc.Ctx, "radius.enable", "leaf", LeafConsumerName, "err", err.Error())
-		return nil, fmt.Errorf("radius: the server leaf: %w", err)
+		return nil, j.fail(sc, KindEnable, causeLeaf, sentenceEnableLeaf, fmt.Errorf("radius: the server leaf: %w", err),
+			"leaf", LeafConsumerName)
 	}
 	if err := j.d.Store.SetEnabled(sc.Ctx, true); err != nil {
-		return nil, err
+		return nil, j.fail(sc, KindEnable, causeStore, sentenceEnableSave, err)
 	}
 	log.InfoContext(sc.Ctx, "radius enabled", "ca_sha256", fingerprint(ca.Cert.Raw))
-	return nil, j.submitConverge(sc)
+	return nil, j.submitConverge(sc, KindEnable)
 }
 
 func (j *Jobs) disable(sc *jobs.StepCtx) (json.RawMessage, error) {
 	if err := decodeSpec(sc.Spec, &EmptySpec{}); err != nil {
 		return nil, err
 	}
-	return nil, j.d.Converger.Disable(sc.Ctx)
+	if err := j.d.Converger.Disable(sc.Ctx); err != nil {
+		return nil, j.fail(sc, KindDisable, causeDisable, sentenceDisable, err)
+	}
+	return nil, nil
 }
 
 func (j *Jobs) setPasswordWiFi(sc *jobs.StepCtx) (json.RawMessage, error) {
@@ -185,9 +227,9 @@ func (j *Jobs) setPasswordWiFi(sc *jobs.StepCtx) (json.RawMessage, error) {
 		return nil, ErrSpec
 	}
 	if err := j.d.Store.SetPasswordWiFi(sc.Ctx, *spec.On); err != nil {
-		return nil, err
+		return nil, j.fail(sc, KindSetPasswordWiFi, causeStore, sentencePWSave, err)
 	}
-	return nil, j.submitConverge(sc)
+	return nil, j.submitConverge(sc, KindSetPasswordWiFi)
 }
 
 // setWiFiNames stores the names; the server never reads them, so it submits
@@ -205,11 +247,17 @@ func (j *Jobs) setWiFiNames(sc *jobs.StepCtx) (json.RawMessage, error) {
 			return nil, ErrWiFiName
 		}
 	}
-	return nil, j.d.Store.SetWiFiNames(sc.Ctx, *spec.Names)
+	if err := j.d.Store.SetWiFiNames(sc.Ctx, *spec.Names); err != nil {
+		return nil, j.fail(sc, KindSetWiFiNames, causeStore, sentenceNamesSave, err)
+	}
+	return nil, nil
 }
 
 func (j *Jobs) converge(sc *jobs.StepCtx) (json.RawMessage, error) {
-	return nil, j.d.Converger.Converge(sc.Ctx)
+	if err := j.d.Converger.Converge(sc.Ctx); err != nil {
+		return nil, j.fail(sc, KindConverge, causeConverge, sentenceConverge, err)
+	}
+	return nil, nil
 }
 
 // SubmitConverge starts a system converge, for the composition root's

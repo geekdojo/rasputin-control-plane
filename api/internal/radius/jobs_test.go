@@ -211,7 +211,28 @@ func TestEnable(t *testing.T) {
 		if l := r.log.String(); !strings.Contains(l, "level=ERROR") || !strings.Contains(l, "ca=network-access") {
 			t.Errorf("log: %s", l)
 		}
+		// F-1042-37 (ERR-MESSAGE): the job's error is the sentence, with no
+		// host path or internal chain; the cause goes to the log.
+		if j.Error != sentenceEnableCA {
+			t.Errorf("job error = %q, want %q", j.Error, sentenceEnableCA)
+		}
+		assertNoInternals(t, j.Error, r.trustDir)
+		if l := r.log.String(); !strings.Contains(l, "event=radius.job.failed") || !strings.Contains(l, "cause=ca") ||
+			!strings.Contains(l, "job_id="+j.ID) || !strings.Contains(l, r.trustDir) {
+			t.Errorf("log lacks the cause: %s", l)
+		}
 	})
+}
+
+// assertNoInternals fails when msg, a job error a person reads, carries a
+// host path, docker output or a Go error chain (F-1042-37).
+func assertNoInternals(t *testing.T, msg string, paths ...string) {
+	t.Helper()
+	for _, bad := range append([]string{"exit status", "radius:", "tlsca", "docker", "/"}, paths...) {
+		if strings.Contains(msg, bad) {
+			t.Errorf("job error %q carries %q", msg, bad)
+		}
+	}
 }
 
 // TC-1042-10: the one warning, and no confirmation export or token field.
@@ -306,9 +327,18 @@ func TestDisableJob(t *testing.T) {
 	if j := r.submit(KindDisable, `{}`); j.Status != jobs.StatusSucceeded || r.conv.disables != 1 {
 		t.Errorf("disable = %s %s, disables %d", j.Status, j.Error, r.conv.disables)
 	}
-	r.conv.disableErr = errors.New("rm failed")
-	if j := r.submit(KindDisable, `{}`); j.Status != jobs.StatusFailed {
-		t.Errorf("failed disable = %s", j.Status)
+	// F-1042-37 (ERR-MESSAGE): a docker rm failure is the sentence on the
+	// job, and the docker output goes to the log.
+	r.conv.disableErr = errors.New("radius: docker rm rasputin-radius: docker rm -f rasputin-radius: exit status 1 (output: /var/run/docker.sock: denied)")
+	j := r.submit(KindDisable, `{}`)
+	if j.Status != jobs.StatusFailed || j.Error != sentenceDisable {
+		t.Errorf("failed disable = %s %q, want %q", j.Status, j.Error, sentenceDisable)
+	}
+	assertNoInternals(t, j.Error, "/var/run")
+	if l := r.log.String(); !strings.Contains(l, "level=ERROR") || !strings.Contains(l, "event=radius.job.failed") ||
+		!strings.Contains(l, "kind=radius.disable") || !strings.Contains(l, "cause=disable") ||
+		!strings.Contains(l, "job_id="+j.ID) || !strings.Contains(l, "exit status 1") {
+		t.Errorf("log lacks the cause: %s", l)
 	}
 	if j := r.submit(KindDisable, `{"confirm":true}`); j.Status != jobs.StatusFailed || r.conv.disables != 2 {
 		t.Errorf("unknown field: %s, disables %d", j.Status, r.conv.disables)
