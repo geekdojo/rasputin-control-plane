@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/jobs"
@@ -79,7 +78,7 @@ func wireRadius(ctx context.Context, w radiusWiring) error {
 		return fmt.Errorf("radius: %w", err)
 	}
 	leafDir := filepath.Join(w.dataDir, "tls", "radius")
-	resolve := resolveRadiusImageTemporary(w.run, "docker", defaultRadiusImage, w.log)
+	resolve := resolveRadiusImage(w.run, "docker", defaultRadiusImage, w.log)
 	if err := tileschema.ValidateImagePin(defaultRadiusImage); err != nil {
 		// The pin is embedded at build time; a refused one is a build bug.
 		// RADIUS stays off-able and every converge fails with this reason.
@@ -143,46 +142,21 @@ func sameIPs(a, b []net.IP) bool {
 	return slices.EqualFunc(a, b, func(x, y net.IP) bool { return x.Equal(y) })
 }
 
-// resolveRadiusImageTemporary settles the image a converge runs: ref when
-// docker already holds it, else a digest-verified pull of ref. It returns
-// ref and the image ID docker reports for it.
-//
-// TEMPORARY until geekdojo/rasputin-control-plane#674 merges. The approved
-// plan binds mesh.ResolveImage here, extracted from the mesh supervisor's
-// ensureImage after #674; that one also runs the OS-baked image by its
-// recorded ID, which this resolver does not, so an appliance with no
-// internet cannot start RADIUS from the baked tarball until the extraction
-// lands. Replacing this function with mesh.ResolveImage is a wiring change:
-// the converger takes any radius.ResolveImageFunc.
-func resolveRadiusImageTemporary(run radius.CmdRunner, dockerBin, ref string, log *slog.Logger) radius.ResolveImageFunc {
-	inspect := func(ctx context.Context) (string, error) {
-		out, err := run(ctx, dockerBin, "image", "inspect", "--format", "{{.Id}}", ref)
-		if err != nil {
-			return "", fmt.Errorf("docker image inspect %s: %w", ref, err)
-		}
-		id := strings.TrimSpace(string(out))
-		if id == "" {
-			return "", errors.New("docker image inspect " + ref + ": no image ID")
-		}
-		return id, nil
-	}
+// radiusPullTimeout caps a FreeRADIUS pull, as the mesh supervisor's default
+// caps Headscale's.
+const radiusPullTimeout = 5 * time.Minute
+
+// resolveRadiusImage binds mesh.ResolveImage to ref: the OS-baked image by
+// its recorded ID, else ref when docker holds it, else a digest-verified pull.
+func resolveRadiusImage(run radius.CmdRunner, dockerBin, ref string, log *slog.Logger) radius.ResolveImageFunc {
 	return func(ctx context.Context) (string, string, error) {
 		if ref == "" {
 			return "", "", errors.New("radius: the build carries no FreeRADIUS pin")
 		}
-		if id, err := inspect(ctx); err == nil {
-			log.DebugContext(ctx, "radius image", "image", ref, "id", id, "source", "local")
-			return ref, id, nil
-		}
-		log.InfoContext(ctx, "radius image: pulling", "image", ref, "source", "pull")
-		if _, err := run(ctx, dockerBin, "pull", ref); err != nil {
-			return "", "", fmt.Errorf("radius: docker pull %s: %w", ref, err)
-		}
-		id, err := inspect(ctx)
+		runRef, id, err := mesh.ResolveImage(ctx, mesh.CmdRunner(run), dockerBin, ref, radiusPullTimeout, log)
 		if err != nil {
-			return "", "", fmt.Errorf("radius: after the pull: %w", err)
+			return "", "", fmt.Errorf("radius: %w", err)
 		}
-		log.InfoContext(ctx, "radius image", "image", ref, "id", id, "source", "pull")
-		return ref, id, nil
+		return runRef, id, nil
 	}
 }
