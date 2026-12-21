@@ -353,7 +353,8 @@ func ciR9Body(ctx context.Context, r *RadiusRig) error {
 	}
 	// TC-1042-25: a changed fact recreates the container, which serves.
 	if err := s.SetPasswordWiFi(ctx, true); err != nil {
-		return fmt.Errorf("CI-R9: turn password Wi-Fi on: %w", err)
+		logs, _ := s.Logs(ctx)
+		return fmt.Errorf("CI-R9: turn password Wi-Fi on: %w; its log: %s", err, strings.TrimSpace(string(logs)))
 	}
 	second, err := s.State(ctx)
 	if err != nil {
@@ -411,7 +412,8 @@ func ciR9Body(ctx context.Context, r *RadiusRig) error {
 	}
 	r.log.Info("CI-R9 absent mount refused", "error", down.Error, "restart", strings.TrimSpace(string(out)))
 	if err := s.Converge(ctx); err != nil {
-		return fmt.Errorf("CI-R9: converge after the absent mount: %w", err)
+		logs, _ := s.Logs(ctx)
+		return fmt.Errorf("CI-R9: converge after the absent mount: %w; its log: %s", err, strings.TrimSpace(string(logs)))
 	}
 	if back, err := s.State(ctx); err != nil || !back.Running {
 		return fmt.Errorf("CI-R9: after the converge, container %+v (%v), want running", back, err)

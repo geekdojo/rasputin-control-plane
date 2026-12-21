@@ -102,8 +102,9 @@ func (r *RadiusRig) Rendered(ctx context.Context, deviceSecret string) (*Rendere
 		return nil, func() {}, err
 	}
 	if err := s.conv.Converge(ctx); err != nil {
+		logs, _ := s.Logs(ctx) // the server's own account of why, when it ran at all
 		st.mu.Unlock()
-		return nil, func() {}, fmt.Errorf("identitytest: converge the rendered RADIUS server: %w", err)
+		return nil, func() {}, fmt.Errorf("identitytest: converge the rendered RADIUS server: %w; its log: %s", err, strings.TrimSpace(string(logs)))
 	}
 	return s, st.mu.Unlock, nil
 }
