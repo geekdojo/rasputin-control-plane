@@ -127,7 +127,8 @@ func TestIdentity_UpgradeFromStableTheme(t *testing.T) {
 		Inputs: func(context.Context) (converge.Inputs, error) {
 			return converge.Inputs{InstallName: convergeInstallName, RedirectURIs: map[string][]string{baselineConsole: {RedirectURI}}, ClockSynced: true}, nil
 		},
-		Now: time.Now, Ready: func(context.Context) error { return nil }, Log: env.log,
+		Now: time.Now, Ready: func(context.Context) error { return nil },
+		SigningKey: signingKeeper(t, rig.admin, rig.settings, baselineRealm, rig.lock), Log: env.log,
 	})
 	if err != nil {
 		t.Fatal(err)

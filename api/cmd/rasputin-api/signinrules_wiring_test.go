@@ -53,8 +53,11 @@ func TestSignInRulesWiring(t *testing.T) {
 		t.Error("the installed gate is not the converger's")
 	}
 	sinks := w.eventSinks()
-	if len(sinks.admin) != 1 || sinks.admin[0] != any(w.converger) || len(sinks.pass) != 1 || sinks.pass[0] != any(w.converger) {
-		t.Errorf("sinks = %+v, want the converger as admin and pass sink", sinks)
+	// geekdojo/geekdojo-brain#1033: the signing-key Keeper is the second
+	// admin sink, for the CLIENT DELETE that ends a device's alert.
+	if len(sinks.admin) != 2 || sinks.admin[0] != any(w.converger) || sinks.admin[1] != any(w.keeper) ||
+		len(sinks.pass) != 1 || sinks.pass[0] != any(w.converger) {
+		t.Errorf("sinks = %+v, want the converger as admin and pass sink and the Keeper as admin sink", sinks)
 	}
 	table, err := doors.New("ci")
 	if err != nil {
@@ -78,7 +81,7 @@ func TestSignInRulesWiring(t *testing.T) {
 			throttle = true
 		}
 	}
-	if !writer || !throttle || th == nil || len(deps.AdminSinks) != 1 || deps.AdminSinks[0] != any(w.converger) {
+	if !writer || !throttle || th == nil || len(deps.AdminSinks) != 2 || deps.AdminSinks[0] != any(w.converger) || deps.AdminSinks[1] != any(w.keeper) {
 		t.Errorf("drain deps: marker writer %v, throttle %v, admin sinks %v", writer, throttle, deps.AdminSinks)
 	}
 	if len(deps.PassSinks) != 2 {

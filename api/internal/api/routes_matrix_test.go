@@ -80,6 +80,8 @@ var wantClass = map[string]string{
 	// TC-992-22: the administrator's password reset (geekdojo/geekdojo-brain#992).
 	"POST /api/accounts/{id}/reset-password": "control:iam",
 	"POST /api/accounts/jobs":                "anyjob",
+	// TC-1033-25: the signing key's compromise rotation (geekdojo/geekdojo-brain#1033).
+	"POST /api/identity/signing-key/rotate": "job:identity.rotate_signing_key",
 	// TC-1150-13: a person adds a sign-in method to their own account.
 	"POST /api/me/sign-in-methods": "self",
 	// TC-1022-23: a person's own access changed (geekdojo/geekdojo-brain#1022).
@@ -373,8 +375,8 @@ func TestRouteClasses_TC1002_02_EveryRouteIsClassified(t *testing.T) {
 	if got := classProblems(real, openRoutes, signinSessionRoutes); len(got) != 0 {
 		t.Errorf("routes() class problems:\n%s", strings.Join(got, "\n"))
 	}
-	if n := len(real.rules); n != 135 { // #1020 adds the four Accounts reads, #1022 /ws/me, #1021 the three definitions' reads, #319 Profile's seven
-		t.Errorf("%d rules recorded, want 135", n)
+	if n := len(real.rules); n != 136 { // #1020 adds the four Accounts reads, #1022 /ws/me, #1021 the three definitions' reads, #319 Profile's seven, #1033 the signing-key rotation
+		t.Errorf("%d rules recorded, want 136", n)
 	}
 }
 

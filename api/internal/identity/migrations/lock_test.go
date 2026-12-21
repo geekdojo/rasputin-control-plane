@@ -24,7 +24,7 @@ func TestLock(t *testing.T) {
 
 // fixtureApply is defined in this file, so it is never inside a locked
 // migration file.
-func fixtureApply(context.Context, Admin, string) error { return nil }
+func fixtureApply(context.Context, Env) error { return nil }
 
 func sum(b string) string {
 	s := sha256.Sum256([]byte(b))

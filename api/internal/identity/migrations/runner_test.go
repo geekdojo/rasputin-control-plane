@@ -2,6 +2,7 @@ package migrations
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	idclient "github.com/geekdojo/rasputin-control-plane/api/internal/identity/client"
 	"github.com/geekdojo/rasputin-control-plane/logkit/logkittest"
@@ -82,7 +84,8 @@ func (f *fakeRealm) attr(k string) (string, bool) {
 func fixtures(n int, applied *[]int, fail int) []Migration {
 	var out []Migration
 	for i := 1; i <= n; i++ {
-		out = append(out, Migration{ID: i, Name: fmt.Sprintf("fixture-%d", i), Apply: func(ctx context.Context, a Admin, realm string) error {
+		out = append(out, Migration{ID: i, Name: fmt.Sprintf("fixture-%d", i), Apply: func(ctx context.Context, env Env) error {
+			a, realm := env.Admin, env.Realm
 			if i == fail {
 				return errors.New("fixture failure")
 			}
@@ -105,7 +108,7 @@ func newRunner(t *testing.T, f *fakeRealm, all []Migration) (*Runner, *logkittes
 	if f.lock == nil {
 		f.lock = &sync.Mutex{}
 	}
-	r, err := New(Deps{Admin: f, Realm: "rasputin", Lock: f.lock, All: all, Log: log})
+	r, err := New(Deps{Admin: f, Realm: "rasputin", Lock: f.lock, All: all, Rand: rand.Reader, Now: time.Now, Log: log})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +117,7 @@ func newRunner(t *testing.T, f *fakeRealm, all []Migration) (*Runner, *logkittes
 
 // TC-981-15: New refuses IDs that are not 1..n in order.
 func TestNew_RefusesBadIDs(t *testing.T) {
-	apply := func(context.Context, Admin, string) error { return nil }
+	apply := func(context.Context, Env) error { return nil }
 	m := func(id int) Migration { return Migration{ID: id, Name: "x", Apply: apply} }
 	log := slog.New(slog.DiscardHandler)
 	for name, all := range map[string][]Migration{
@@ -123,15 +126,22 @@ func TestNew_RefusesBadIDs(t *testing.T) {
 		"zero":      {m(0)},
 		"unordered": {m(2), m(1)},
 	} {
-		if _, err := New(Deps{Admin: &fakeRealm{}, Realm: "rasputin", Lock: &sync.Mutex{}, All: all, Log: log}); err == nil {
+		if _, err := New(Deps{Admin: &fakeRealm{}, Realm: "rasputin", Lock: &sync.Mutex{}, All: all, Rand: rand.Reader, Now: time.Now, Log: log}); err == nil {
 			t.Errorf("%s: New accepted %v", name, all)
 		}
 	}
-	if _, err := New(Deps{Admin: &fakeRealm{}, Realm: "rasputin", Lock: &sync.Mutex{}, All: []Migration{m(1), m(2)}, Log: log}); err != nil {
+	if _, err := New(Deps{Admin: &fakeRealm{}, Realm: "rasputin", Lock: &sync.Mutex{}, All: []Migration{m(1), m(2)}, Rand: rand.Reader, Now: time.Now, Log: log}); err != nil {
 		t.Errorf("1..2: %v", err)
 	}
-	if _, err := New(Deps{Realm: "rasputin", Lock: &sync.Mutex{}, Log: log}); err == nil {
+	if _, err := New(Deps{Realm: "rasputin", Lock: &sync.Mutex{}, Rand: rand.Reader, Now: time.Now, Log: log}); err == nil {
 		t.Error("a nil Admin was accepted")
+	}
+	// TC-1033-08: the randomness and the clock a migration's Env carries.
+	if _, err := New(Deps{Admin: &fakeRealm{}, Realm: "rasputin", Lock: &sync.Mutex{}, Now: time.Now, Log: log}); err == nil {
+		t.Error("a nil Rand was accepted")
+	}
+	if _, err := New(Deps{Admin: &fakeRealm{}, Realm: "rasputin", Lock: &sync.Mutex{}, Rand: rand.Reader, Log: log}); err == nil {
+		t.Error("a nil Now was accepted")
 	}
 }
 
@@ -232,7 +242,7 @@ func TestRun_StopsAtTheFirstFailure(t *testing.T) {
 	// A record write that fails stops the run.
 	f = &fakeRealm{attrs: map[string]string{}, putErr: errors.New("refused")}
 	applied = nil
-	r, _ = newRunner(t, f, []Migration{{ID: 1, Name: "noop", Apply: func(context.Context, Admin, string) error { return nil }}})
+	r, _ = newRunner(t, f, []Migration{{ID: 1, Name: "noop", Apply: func(context.Context, Env) error { return nil }}})
 	if done, err := r.Run(t.Context()); !errors.Is(err, errRecordWrite) || len(done) != 0 {
 		t.Errorf("record write refused: Run = %v, %v", done, err)
 	}

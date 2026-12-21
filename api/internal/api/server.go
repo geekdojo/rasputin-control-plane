@@ -20,6 +20,7 @@ import (
 	"github.com/geekdojo/rasputin-control-plane/api/internal/catalogsync"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/console"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/firewall"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/signingkey"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/inventory"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/jobs"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/mesh"
@@ -106,6 +107,9 @@ type Server struct {
 	// accountRequests decides every account change
 	// (geekdojo/geekdojo-brain#994); nil answers 503 identity_not_ready.
 	accountRequests AccountRequester
+	// signingKey decides the signing key's compromise rotation
+	// (geekdojo/geekdojo-brain#1033); nil answers 503 identity_not_ready.
+	signingKey SigningKeyRotation
 	// profileReader and profileChanges are Profile's reads and changes
 	// (geekdojo/geekdojo-brain#319); nil answers 503 identity_not_ready.
 	profileReader  ProfileReader
@@ -428,6 +432,8 @@ func (s *Server) routes() *routeMux {
 	// Every account change (#994): the request names its kind, so the
 	// router checks Self and the runner decides the kind.
 	gate("POST /api/accounts/jobs", anyJob(), s.handleAccountJob)
+	// The signing key's compromise rotation (#1033).
+	gate("POST /api/identity/signing-key/rotate", job(signingkey.RotateKind), s.handleRotateSigningKey)
 	gate("GET /api/accounts/waiting", needs(authz.AccountsRead()), s.handleWaiting)
 	// The Accounts page's reads and its socket (#1020).
 	gate("GET /api/accounts", needs(authz.AccountsRead()), s.handleAccountsList)

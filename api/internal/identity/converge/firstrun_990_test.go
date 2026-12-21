@@ -32,7 +32,7 @@ func TestFirstRun_TC990_23_DefaultActionFollowsTheClaim(t *testing.T) {
 	if !r.recoveryDefault(t) {
 		t.Error("during first run the recovery codes are not a default action")
 	}
-	cond := ConvergeCond(r.c, laggingNone{})
+	cond := ConvergeCond(r.c, laggingNone{}, r.sk)
 	_, _, before, err := cond(t.Context())
 	if err != nil {
 		t.Fatal(err)

@@ -586,10 +586,12 @@ func newConsoleRig(t *testing.T, env *Env) *consoleRig {
 		t.Fatal(err)
 	}
 
+	realmLock := &sync.Mutex{}
 	if r.conv, err = converge.New(converge.Deps{
-		Admin: r.session, Settings: r.settings, Realm: baselineRealm, Lock: &sync.Mutex{},
+		Admin: r.session, Settings: r.settings, Realm: baselineRealm, Lock: realmLock,
 		Inputs: func(context.Context) (converge.Inputs, error) { return r.inputs(), nil },
-		Now:    time.Now, Ready: func(context.Context) error { return nil }, Log: log,
+		Now:    time.Now, Ready: func(context.Context) error { return nil },
+		SigningKey: signingKeeper(t, r.session, r.settings, baselineRealm, realmLock), Log: log,
 	}); err != nil {
 		t.Fatal(err)
 	}

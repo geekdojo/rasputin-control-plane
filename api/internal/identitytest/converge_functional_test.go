@@ -89,7 +89,8 @@ func newRealmRig(t *testing.T, env *Env, client *idclient.Client, realm string) 
 		Inputs: func(context.Context) (converge.Inputs, error) {
 			return converge.Inputs{InstallName: convergeInstallName, RedirectURIs: map[string][]string{}}, nil
 		},
-		Now: time.Now, Ready: func(context.Context) error { return nil }, Log: env.log,
+		Now: time.Now, Ready: func(context.Context) error { return nil },
+		SigningKey: signingKeeper(t, r.admin, r.settings, realm, r.lock), Log: env.log,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -100,7 +101,7 @@ func newRealmRig(t *testing.T, env *Env, client *idclient.Client, realm string) 
 // runner is a migrations runner over all for the rig's realm.
 func (r *realmRig) runner(t *testing.T, env *Env, all []migrations.Migration) *migrations.Runner {
 	t.Helper()
-	m, err := migrations.New(migrations.Deps{Admin: r.admin, Realm: r.name, Lock: r.lock, All: all, Log: env.log})
+	m, err := migrations.New(migrations.Deps{Admin: r.admin, Realm: r.name, Lock: r.lock, All: all, Rand: env.h.cfg.Rand, Now: time.Now, Log: env.log})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -459,12 +460,13 @@ func convergeUpgrade(t *testing.T, env *Env, client *idclient.Client, raw func(*
 	log, rec := logkittest.New()
 	settings := &memSettings{m: map[string]string{converge.HashKey: "the-previous-release"}}
 	admin := &countingAdmin{inner: sess}
+	lock := &sync.Mutex{}
 	conv, err := converge.New(converge.Deps{
-		Admin: admin, Settings: settings, Realm: name, Lock: &sync.Mutex{},
+		Admin: admin, Settings: settings, Realm: name, Lock: lock,
 		Inputs: func(context.Context) (converge.Inputs, error) {
 			return converge.Inputs{InstallName: convergeInstallName, RedirectURIs: map[string][]string{}, ClockSynced: true}, nil
 		},
-		Now: time.Now, Ready: func(context.Context) error { return nil }, Log: log,
+		Now: time.Now, Ready: func(context.Context) error { return nil }, SigningKey: signingKeeper(t, admin, settings, name, lock), Log: log,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -641,7 +643,8 @@ func sameStrings(a, b []string) bool {
 func fixtureMigrations(after int) []migrations.Migration {
 	path := func(realm string) string { return "/admin/realms/" + url.PathEscape(realm) }
 	return []migrations.Migration{
-		{ID: after + 1, Name: "test-fixture-attribute", Apply: func(ctx context.Context, a migrations.Admin, realm string) error {
+		{ID: after + 1, Name: "test-fixture-attribute", Apply: func(ctx context.Context, env migrations.Env) error {
+			a, realm := env.Admin, env.Realm
 			var rep struct {
 				Attributes map[string]json.RawMessage `json:"attributes"`
 			}
@@ -655,8 +658,8 @@ func fixtureMigrations(after int) []migrations.Migration {
 			_, err := a.Admin(ctx, http.MethodPut, path(realm), map[string]any{"attributes": rep.Attributes}, nil)
 			return err
 		}},
-		{ID: after + 2, Name: "test-fixture-field", Apply: func(ctx context.Context, a migrations.Admin, realm string) error {
-			_, err := a.Admin(ctx, http.MethodPut, path(realm), map[string]any{"accessTokenLifespan": 240}, nil)
+		{ID: after + 2, Name: "test-fixture-field", Apply: func(ctx context.Context, env migrations.Env) error {
+			_, err := env.Admin.Admin(ctx, http.MethodPut, path(env.Realm), map[string]any{"accessTokenLifespan": 240}, nil)
 			return err
 		}},
 	}

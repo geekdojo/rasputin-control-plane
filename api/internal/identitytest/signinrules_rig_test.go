@@ -178,7 +178,8 @@ func newRulesRig(t *testing.T, env *Env) *rulesRig {
 	r.conv, err = converge.New(converge.Deps{
 		Admin: session, Settings: r.settings, Realm: baselineRealm, Lock: r.lock,
 		Inputs: func(context.Context) (converge.Inputs, error) { return r.inputs(), nil },
-		Now:    time.Now, Ready: func(context.Context) error { return nil }, Log: log,
+		Now:    time.Now, Ready: func(context.Context) error { return nil },
+		SigningKey: signingKeeper(t, session, r.settings, baselineRealm, r.lock), Log: log,
 	})
 	if err != nil {
 		t.Fatal(err)

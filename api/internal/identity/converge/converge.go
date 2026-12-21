@@ -75,7 +75,17 @@ type Deps struct {
 	// Ready): the control gate locks while the integrity state is unknown
 	// only once the service is ready.
 	Ready func(ctx context.Context) error
-	Log   *slog.Logger
+	// SigningKey is the signing-key Check (*signingkey.Keeper), run once
+	// per run under the realm lock, after the first reading and before any
+	// write (geekdojo/geekdojo-brain#1033).
+	SigningKey signingCheck
+	Log        *slog.Logger
+}
+
+// signingCheck is the signing-key Check: it raises or clears its own alert,
+// and an error is a check that could not finish.
+type signingCheck interface {
+	Check(ctx context.Context, jobID string) error
 }
 
 // Converger runs identity.converge's one step.
@@ -101,7 +111,7 @@ type Converger struct {
 
 // New checks d and returns a Converger. It does no I/O.
 func New(d Deps) (*Converger, error) {
-	if d.Admin == nil || d.Settings == nil || d.Lock == nil || d.Inputs == nil || d.Now == nil || d.Ready == nil || d.Log == nil {
+	if d.Admin == nil || d.Settings == nil || d.Lock == nil || d.Inputs == nil || d.Now == nil || d.Ready == nil || d.SigningKey == nil || d.Log == nil {
 		return nil, errors.New("converge: a collaborator is nil")
 	}
 	if d.Realm == "" {
@@ -126,6 +136,7 @@ const (
 	errWrite        = stepError("A sign-in setting could not be written back to Rasputin's.")
 	errStillDiffers = stepError("A sign-in setting still differs from Rasputin's after it was written back.")
 	errHashWrite    = stepError("The sign-in settings were put back, but the record of it could not be stored.")
+	errSigningKey   = stepError("The sign-in signing key could not be checked, so no setting was changed.")
 )
 
 // client is a client's owned fields, by its internal id. The secret is
@@ -484,6 +495,11 @@ func (c *Converger) RunJob(ctx context.Context, jobID string) ([]string, error) 
 	o, err := c.observe(ctx)
 	if err != nil {
 		return fail(errRead, "The sign-in service's settings could not be read.", err)
+	}
+	// The signing key as this run found it, before converge deletes a
+	// fallback provider: the Check sees the realm as it came up.
+	if err := c.d.SigningKey.Check(ctx, jobID); err != nil {
+		return fail(errSigningKey, "The sign-in signing key could not be checked.", err)
 	}
 	w := diff(desired, o)
 	// The integrity state, from this reading (F-987-02): a difference

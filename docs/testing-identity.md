@@ -901,3 +901,62 @@ What it does not prove: the screens (Identity 6.2, 6.3 and 9.6, and #319), the a
 and 7.4), and the appliance itself. The unit tests (`api/internal/accounts`, TC-994-01 to
 TC-994-34, TC-994-42 and TC-994-43) prove the guard's decisions, the lock, the designations
 and every kind's steps over a fake Admin API.
+
+## The signing key (CI AS-8)
+
+[geekdojo-brain#1033](https://github.com/geekdojo/geekdojo-brain/issues/1033) (Identity 7.9)
+gives every realm one RS256 signing key for SAML responses and tokens. The api mints it, and it
+is never minted again. Migration m0001 installs it as the `rasputin-signing` key provider, with an
+explicit `rasputin-` kid and a certificate whose `notAfter` is `99991231235959Z`. It then removes
+the baseline's `rsa-generated`. On every converge, the signing-key Check compares the realm with
+the record in `rasputin.db` (`identity.signing_key`), and any difference raises the critical
+alert `identity:signing-key-changed`. The key changes only through the compromise Job
+`identity.rotate_signing_key` (`POST /api/identity/signing-key/rotate`).
+
+Two tests prove it against the pin, and neither has a skip path in CI:
+
+- **`TestSigningKey_AgainstPinnedKeycloak`** (`api/internal/identitytest/signingkey_functional_test.go`)
+  runs in the backend job's identity step, under `RASPUTIN_IDENTITY_FUNCTIONAL=required`, on an
+  Env of its own with the baseline imported. It proves:
+  - Keycloak accepts the `99991231235959Z` certificate: the minted key is the only enabled
+    RS256 key, and it is ACTIVE. `rsa-generated` and every `fallback-*` provider are gone. The
+    SAML descriptor has exactly one signing certificate, byte-equal to the minted one, and the
+    JWKS lists the kid. Converge completes on the same Session after the delete, which proves its
+    re-login. The key is recorded and no alert is raised (TC-1033-27).
+  - After `kc.sh export` and `kc.sh import`, the kid, the certificate bytes and the JWKS `n` are
+    unchanged, and the Check against the restored record raises no alert (TC-1033-29). The
+    running server caches the realms it serves, so the export is imported as a realm it has not
+    seen yet.
+  - With `rasputin-signing` deleted through the Admin API, converge raises the exact critical
+    alert and creates or changes no key component (TC-1033-30).
+- **`TestIdentitySystemd_SigningKey`** (`api/internal/identitytest/signingkey_systemd_test.go`)
+  runs on the console stack, so CI's `-test.run '^TestIdentitySystemd_'` step runs it under
+  `RASPUTIN_IDENTITY_SYSTEMD_FUNCTIONAL=required`. It proves:
+  - `keycloak.service` is stopped until converge's trigger has seen it not ready, then started.
+    The converge that follows finds the same kid and the same descriptor certificate, and raises
+    no alert (TC-1033-28).
+  - With a fixture `protocol=saml` client, the route answers 409 naming the device and then 202
+    with its token. After the job, the JWKS lists only the new kid, the descriptor holds only the
+    new certificate, the old provider reads `enabled=false`, and the record and the job's result
+    list the device. The alert holds across the next scheduler converge, which runs on the api's
+    own Admin session (TC-1033-31).
+  - Deleting the device clears the alert on that fact alone. A request through the home door
+    marks the drain, the drain delivers the `CLIENT` `DELETE`, the Keeper's generation makes
+    converge due, and its Check clears the alert and empties the record's devices. There is no
+    restart and no manual converge (TC-1033-32).
+
+What they do not prove: a real SAML device accepting the certificate (none exists before
+Identity 7.8), a key changed outside Rasputin being caught before the next identity-service
+start, and any Keycloak but the pin. The unit tests (`api/internal/identity/signingkey`,
+`migrations` and `converge`, `api/internal/api` and `api/cmd/rasputin-api`; TC-1033-01 to
+TC-1033-26 and TC-1033-33) prove the mint, the Check's decisions, the rotation's fail-closed
+paths, the generation and converge's due-once, over fake Admin APIs.
+
+| Test case | Where |
+|---|---|
+| TC-1033-27 | `TestSigningKey_AgainstPinnedKeycloak`, subtest TC-1033-27 (CI) |
+| TC-1033-28 | `TestIdentitySystemd_SigningKey`, subtest TC-1033-28 (CI) |
+| TC-1033-29 | `TestSigningKey_AgainstPinnedKeycloak`, subtest TC-1033-29 (CI) |
+| TC-1033-30 | `TestSigningKey_AgainstPinnedKeycloak`, subtest TC-1033-30 (CI) |
+| TC-1033-31 | `TestIdentitySystemd_SigningKey`, the rotation subtest (CI) |
+| TC-1033-32 | `TestIdentitySystemd_SigningKey`, the rotation subtest (CI) |

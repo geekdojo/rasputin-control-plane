@@ -1315,7 +1315,8 @@ func (r *rulesRig) tc1145missing(t *testing.T) {
 	conv, err := converge.New(converge.Deps{
 		Admin: r.session, Settings: settings, Realm: baselineRealm, Lock: r.lock,
 		Inputs: func(context.Context) (converge.Inputs, error) { return r.inputs(), nil },
-		Now:    time.Now, Ready: func(context.Context) error { return nil }, Log: log,
+		Now:    time.Now, Ready: func(context.Context) error { return nil },
+		SigningKey: signingKeeper(t, r.session, settings, baselineRealm, r.lock), Log: log,
 	})
 	if err != nil {
 		t.Fatal(err)

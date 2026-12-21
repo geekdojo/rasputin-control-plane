@@ -16,6 +16,8 @@ package migrations
 
 import (
 	"context"
+	"io"
+	"time"
 
 	idclient "github.com/geekdojo/rasputin-control-plane/api/internal/identity/client"
 )
@@ -25,20 +27,30 @@ type Admin interface {
 	Admin(ctx context.Context, method, path string, in, out any) (idclient.Response, error)
 }
 
+// Env is what a migration's Apply works with: the Admin API session, the
+// realm migrated, and the runner's randomness and clock.
+type Env struct {
+	Admin Admin
+	Realm string
+	Rand  io.Reader
+	Now   func() time.Time
+}
+
 // Migration is one realm change.
 //
 // Apply must be idempotent: a run that fails after Apply and before the
 // record is written applies it again. It must not write a field converge
 // owns (converge's desired state), because converge puts those back and the
-// two would then disagree about the realm. It writes the realm through a,
-// for the realm named realm.
+// two would then disagree about the realm. It writes the realm through
+// env.Admin, for the realm named env.Realm.
 type Migration struct {
 	ID    int
 	Name  string
-	Apply func(ctx context.Context, a Admin, realm string) error
+	Apply func(ctx context.Context, env Env) error
 }
 
-// All is the shipped migrations, in order, IDs 1..n. It is empty while the
-// baseline is unarmed (armed-at=none): until then a realm change goes into
-// the baseline itself.
-var All = []Migration{}
+// All is the shipped migrations, in order, IDs 1..n. The baseline is armed
+// (armed-at names a release), so every realm change ships here.
+var All = []Migration{
+	{ID: 1, Name: "signing-key", Apply: applySigningKey},
+}
