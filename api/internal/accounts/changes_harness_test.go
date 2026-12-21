@@ -115,6 +115,13 @@ type changeHarness struct {
 	// groupRoles is the record of each group's roles
 	// (geekdojo/geekdojo-brain#1195), on the harness's rasputin.db.
 	groupRoles *GroupRoles
+	// groupApps is the record of each group's apps, groupAppSrc the apps a
+	// group can list, and appSync the sync over defUsers
+	// (geekdojo/geekdojo-brain#1196).
+	groupApps   *GroupApps
+	groupAppRec *recGroupApps
+	groupAppSrc *fakeGroupApps
+	appSync     *GroupAppSync
 }
 
 // switchClock is the clock-sync fact, switchable.
@@ -146,20 +153,30 @@ func newChangeHarness(t *testing.T) *changeHarness {
 	if c.runner, err = jobs.NewAuthorizedRunner(h.jobs, h.nc, kp); err != nil {
 		t.Fatal(err)
 	}
+	c.apps = &fakeApps{}
+	if c.defUsers, err = NewUsers(UsersDeps{Admin: appsAdmin{k: h.kc}, Realm: realm, ConsoleClient: consoleClient}); err != nil {
+		t.Fatal(err)
+	}
+	if c.groupApps, err = h.designations.GroupApps(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	c.groupAppRec = &recGroupApps{inner: c.groupApps, log: h.log}
+	c.groupAppSrc = &fakeGroupApps{}
+	if c.appSync, err = NewGroupAppSync(GroupAppSyncDeps{Users: c.defUsers, Record: c.groupApps, Apps: c.groupAppSrc, Lock: h.lock,
+		Log: slogger}); err != nil {
+		t.Fatal(err)
+	}
 	if c.changes, err = NewChanges(ChangesDeps{Guard: recGuard{inner: h.guard, log: h.log}, Users: h.users, Access: h.access,
 		Markers: recMarkers{inner: mw, log: h.log}, Designations: recDes{inner: h.designations, log: h.log},
 		Facts: h.ra, Revoker: h.rev, Removed: c.removedC, Held: c.held, Fresh: c.fresh, Lock: h.lock, Log: slogger,
-		Console: h.rc, GroupRoles: c.groupRoles, Sources: h.ra, StepTimeout: time.Minute}); err != nil {
+		Console: h.rc, GroupRoles: c.groupRoles, Sources: h.ra, GroupApps: c.groupAppRec, AppSync: c.appSync,
+		StepTimeout: time.Minute}); err != nil {
 		t.Fatal(err)
 	}
 	for _, wf := range c.changes.Workflows() {
 		c.runner.Register(wf)
 	}
-	c.apps = &fakeApps{}
-	if c.defUsers, err = NewUsers(UsersDeps{Admin: appsAdmin{k: h.kc}, Realm: realm, ConsoleClient: consoleClient}); err != nil {
-		t.Fatal(err)
-	}
-	defs, err := c.changes.DefinitionWorkflows(c.defUsers, c.apps)
+	defs, err := c.changes.DefinitionWorkflows(c.defUsers, c.apps, c.groupAppSrc)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,7 +195,8 @@ func newChangeHarness(t *testing.T) *changeHarness {
 	c.runner.Register(c.granter.Workflow())
 	c.clock = &switchClock{synced: true}
 	if c.requests, err = NewRequests(RequestsDeps{Authorizer: kp, Runner: c.runner, Held: c.held, Facts: c.factsC,
-		Credentials: h.users, Clock: c.clock, Acks: acksWith(t, c.factsC, c.defUsers), ClaimApps: c.apps, Raises: h.guard, Log: slogger}); err != nil {
+		Credentials: h.users, Clock: c.clock, Acks: acksGroupApps(t, c.factsC, c.defUsers, c.groupApps), ClaimApps: c.apps, GroupApps: c.groupAppSrc, Raises: h.guard,
+		Log: slogger}); err != nil {
 		t.Fatal(err)
 	}
 	return c

@@ -357,10 +357,10 @@ func TestClaims_TC1021_09_Reader(t *testing.T) {
 	if _, err := NewClaimsReader(h.defUsers, nil); err == nil {
 		t.Error("NewClaimsReader took a nil apps")
 	}
-	if _, err := h.changes.DefinitionWorkflows(h.defUsers, nil); err == nil {
+	if _, err := h.changes.DefinitionWorkflows(h.defUsers, nil, h.groupAppSrc); err == nil {
 		t.Error("DefinitionWorkflows took a nil apps")
 	}
-	if _, err := h.changes.DefinitionWorkflows(nil, h.apps); err == nil {
+	if _, err := h.changes.DefinitionWorkflows(nil, h.apps, h.groupAppSrc); err == nil {
 		t.Error("DefinitionWorkflows took a nil users")
 	}
 	if got, err := (NoClaimApps{}).ClaimApps(context.Background()); err != nil || got != nil {

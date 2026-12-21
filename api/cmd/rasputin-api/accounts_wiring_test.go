@@ -352,12 +352,14 @@ func TestWireAccounts_TC994_AccountChanges(t *testing.T) {
 	}
 	// geekdojo/geekdojo-brain#1020: the notifier joins the drain's user and
 	// admin sinks beside the observer; TC-1195-17: the group sink and the
-	// group-role integrity check join the admin and pass sinks, exactly.
+	// group-role integrity check join the admin and pass sinks, exactly;
+	// geekdojo/geekdojo-brain#1196: the group-app sync after them.
 	s := w.drainSinks(convergeSinks{})
 	if len(s.user) != 2 || s.user[0] != w.observer || s.user[1] != w.notifier ||
-		len(s.admin) != 3 || s.admin[0] != w.notifier || s.admin[1] != w.groupSink || s.admin[2] != w.integrity ||
-		len(s.pass) != 2 || s.pass[0] != w.groupSink || s.pass[1] != w.integrity || w.groupSink == nil || w.integrity == nil {
-		t.Errorf("user sinks %v, admin sinks %v, pass sinks %v, want [observer notifier], [notifier groupSink integrity], [groupSink integrity]",
+		len(s.admin) != 4 || s.admin[0] != w.notifier || s.admin[1] != w.groupSink || s.admin[2] != w.integrity || s.admin[3] != w.appSync ||
+		len(s.pass) != 3 || s.pass[0] != w.groupSink || s.pass[1] != w.integrity || s.pass[2] != w.appSync ||
+		w.groupSink == nil || w.integrity == nil || w.appSync == nil {
+		t.Errorf("user sinks %v, admin sinks %v, pass sinks %v, want [observer notifier], [notifier groupSink integrity appSync], [groupSink integrity appSync]",
 			s.user, s.admin, s.pass)
 	}
 	if off.groupRoleGate() != nil || len(off.drainSinks(convergeSinks{}).pass) != 0 || w.groupRoleGate() == nil {
@@ -453,7 +455,8 @@ func TestWireAccounts_TC1021_19_Definitions(t *testing.T) {
 	for _, wf := range w.definitions {
 		names = append(names, wf.Kind)
 	}
-	if len(names) != 7 {
+	// geekdojo/geekdojo-brain#1196 adds set_group_apps.
+	if len(names) != 8 {
 		t.Errorf("the definitions' workflows: %v", names)
 	}
 }

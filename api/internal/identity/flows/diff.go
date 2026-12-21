@@ -48,10 +48,11 @@ func ClientSwitches() []string { return slices.Clone(clientSwitches) }
 // it, is an integrity difference: the flows, the bindings (each client's and
 // the realm default), the required actions, the roles, the scopes, the
 // client switches, the default roles and the profile attributes the
-// conditions read. Lifetimes, the password policy, brute force and WebAuthn
-// are not: they keep converge's drift behaviour.
+// conditions read, the claims and the groups attributes. Lifetimes, the
+// password policy, brute force and WebAuthn are not: they keep converge's
+// drift behaviour.
 func IsIntegrity(field string) bool {
-	for _, p := range []string{"flow.", "action.", "role.", "defaultRoles.", "profile.attribute.", "profile.claim."} {
+	for _, p := range []string{"flow.", "action.", "role.", "defaultRoles.", "profile.attribute.", "profile.claim.", "profile.groups."} {
 		if strings.HasPrefix(field, p) {
 			return true
 		}

@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 
+	"github.com/geekdojo/rasputin-control-plane/api/internal/authz"
 	idclient "github.com/geekdojo/rasputin-control-plane/api/internal/identity/client"
 )
 
@@ -108,4 +109,93 @@ func (u *Users) groupMemberAccounts(ctx context.Context, id string) ([]Account, 
 		out = append(out, Account{ID: m.ID, Username: m.Username, Enabled: m.Enabled})
 	}
 	return out, nil
+}
+
+// GroupRolesReader reads a group's console roles (*Users). A group that
+// doesn't exist is authz.ErrNoGroup.
+type GroupRolesReader interface {
+	GroupRoles(ctx context.Context, id string) ([]string, error)
+}
+
+// confirmGroupApps decides set_group_apps' acknowledgement
+// (geekdojo/geekdojo-brain#1196; identity-authz.md §3.5.4): none unless the
+// spec adds a client the record doesn't list for the group and the group
+// carries Operator or Administrator, since some apps give administrator
+// rights from group names; otherwise groupAppsSentence and a token over the
+// group, its privileged roles and the added clients, unless token is that
+// token. A group already gone needs none: the step refuses it. A failed
+// read, or no reader, is an error wrapping ErrIdentityUnavailable
+// (ERR-CLOSED).
+func (a *Acks) confirmGroupApps(ctx context.Context, spec []byte, token string) (*Confirmation, error) {
+	var s struct {
+		GroupID string   `json:"groupId"`
+		Clients []string `json:"clients"`
+	}
+	if err := json.Unmarshal(spec, &s); err != nil {
+		return nil, fmt.Errorf("accounts: acknowledgement: the spec: %w", err)
+	}
+	if a.d.GroupAppRows == nil {
+		return nil, fmt.Errorf("%w: acknowledgement: no reader of the groups' apps", ErrIdentityUnavailable)
+	}
+	rows, err := a.d.GroupAppRows.All(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("%w: acknowledgement: %w", ErrIdentityUnavailable, err)
+	}
+	var added []string
+	for _, c := range slices.Compact(slices.Sorted(slices.Values(s.Clients))) {
+		if !slices.Contains(rows[s.GroupID], c) {
+			added = append(added, c)
+		}
+	}
+	if len(added) == 0 {
+		return nil, nil
+	}
+	if a.d.GroupRoles == nil {
+		return nil, fmt.Errorf("%w: acknowledgement: no reader of a group's roles", ErrIdentityUnavailable)
+	}
+	roles, err := a.d.GroupRoles.GroupRoles(ctx, s.GroupID)
+	switch {
+	case errors.Is(err, authz.ErrNoGroup):
+		return nil, nil
+	case err != nil:
+		return nil, fmt.Errorf("%w: acknowledgement: %w", ErrIdentityUnavailable, err)
+	}
+	var privileged []string
+	for _, r := range authz.RoleSet(roles) {
+		if authz.Privileged(r) {
+			privileged = append(privileged, r)
+		}
+	}
+	if len(privileged) == 0 {
+		return nil, nil
+	}
+	want := stateToken(append(append([]string{KindSetGroupApps, s.GroupID}, privileged...), added...)...)
+	if token != "" && subtle.ConstantTimeCompare([]byte(token), []byte(want)) == 1 {
+		return nil, nil
+	}
+	return &Confirmation{Sentence: groupAppsSentence(privileged, len(added)), Token: want}, nil
+}
+
+// roleTitles are the privileged console roles as a sentence names them.
+var roleTitles = map[string]string{string(authz.Admin): "Administrator", string(authz.Operator): "Operator"}
+
+// groupAppsSentence is the consequence of adding n apps to a group carrying
+// the privileged roles (ERR-MESSAGE: one role or app, or several).
+func groupAppsSentence(roles []string, n int) string {
+	titles := make([]string, 0, len(roles))
+	for _, r := range authz.RoleNames() { // highest first
+		if slices.Contains(roles, r) {
+			titles = append(titles, roleTitles[r])
+		}
+	}
+	role := "role"
+	if len(titles) > 1 {
+		role = "roles"
+	}
+	apps := "This app"
+	if n > 1 {
+		apps = "These apps"
+	}
+	return "People in this group get the " + JoinNames(titles) + " " + role + " in Rasputin. " + apps +
+		" will also receive the group's name. Some apps give administrator rights from group names."
 }

@@ -3,6 +3,8 @@ package accounts
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
 	"regexp"
 	"slices"
 
@@ -58,6 +60,13 @@ func (c *Changes) deleteGroup(ctx context.Context, sc *jobs.StepCtx, users Defin
 		}
 		if err := c.d.GroupRoles.Delete(ctx, spec.GroupID); err != nil {
 			return failStep(StepChange, sentenceGroupRecordGone, err)
+		}
+		// The rows of a gone group add nothing (wantGroupsAttrs) and a new
+		// group gets a new id, so rows kept are logged, not a failure
+		// (geekdojo/geekdojo-brain#1196).
+		if err := c.d.GroupApps.Delete(ctx, spec.GroupID); err != nil {
+			jobs.LogStep(c.log, sc, slog.LevelWarn, StepChange+": the group's app rows were kept",
+				"event", "accounts.delete_group.apps_record_kept", "err_kind", ErrKind(err))
 		}
 		return nil
 	})
@@ -129,4 +138,76 @@ func (c *Changes) setGroups(ctx context.Context, sc *jobs.StepCtx, users Definit
 	}
 	recordEffects(sc, d.Effects, causeGroupMembership, "")
 	return map[string]any{"outcome": outcomeChanged, "joined": joined, "left": left, "accounts": affected(d.Effects)}, nil
+}
+
+// StepGroupApps is the group kinds' step that brings what their apps
+// receive up to date (geekdojo/geekdojo-brain#1196).
+const StepGroupApps = "group_apps"
+
+// setGroupApps makes the spec's clients the whole list of apps that receive
+// the group's name (geekdojo/geekdojo-brain#1196), in order: a spec naming
+// no group is no_group; the list is sorted with no repeat; every client must
+// be one apps lists (group_app_unknown) and of the groups shape
+// (group_app_takes_role); the group must exist (no_group); and no client may
+// already carry another mapper writing groups (group_app_claim_taken),
+// checked for every client before any is written. Then each client gets its
+// declaration and mapper, and the record holds the list. A failed read of
+// apps fails the step with the check sentence. The group's roles are never
+// touched.
+func (c *Changes) setGroupApps(ctx context.Context, users DefinitionUsers, apps GroupAppSource, spec defSpec) (map[string]any, error) {
+	if spec.GroupID == "" {
+		return nil, refusal(StepChange, "no_group", sentenceNoGroup)
+	}
+	clients := slices.Compact(slices.Sorted(slices.Values(spec.Clients)))
+	if clients == nil {
+		clients = []string{}
+	}
+	listed, err := groupAppsOf(ctx, apps)
+	if err != nil {
+		return nil, failStep(StepChange, sentenceCheck, err)
+	}
+	if ref := groupAppRefusal(clients, listed); ref != nil {
+		return nil, failStep(StepChange, ref.Sentence, ref)
+	}
+	groups, err := users.Groups(ctx)
+	if err != nil {
+		return nil, definitionWritten(err)
+	}
+	if !slices.ContainsFunc(groups, func(g Group) bool { return g.ID == spec.GroupID }) {
+		return nil, refusal(StepChange, "no_group", sentenceGroupGone)
+	}
+	for _, cl := range clients {
+		taken, err := users.GroupsClaimTaken(ctx, cl)
+		switch {
+		case err != nil:
+			return nil, definitionWritten(err)
+		case taken:
+			return nil, refusal(StepChange, codeGroupAppClaimTaken, fmt.Sprintf(sentenceGroupAppClaimTaken, listed[cl].Name))
+		}
+	}
+	for _, cl := range clients {
+		if err := users.EnsureGroupsClient(ctx, cl); err != nil {
+			return nil, definitionWritten(err)
+		}
+	}
+	if err := c.d.GroupApps.Set(ctx, spec.GroupID, clients); err != nil {
+		return nil, failStep(StepChange, sentenceGroupAppsRecord, err)
+	}
+	return map[string]any{"outcome": outcomeChanged, "clients": clients}, nil
+}
+
+// groupAppsStep is kind's group_apps step: under the one accounts lock, the
+// sync gives every account what the record now implies, and the step
+// records how many it wrote. A failure leaves the sync due, so the next
+// drain pass tries again.
+func (c *Changes) groupAppsStep(kind string) jobs.WorkflowStep {
+	return c.stepOf(kind, StepGroupApps, func(sc *jobs.StepCtx) (map[string]any, error) {
+		c.d.Lock.Lock()
+		defer c.d.Lock.Unlock()
+		n, err := c.d.AppSync.Sync(sc.Ctx)
+		if err != nil {
+			return nil, failStep(StepGroupApps, sentenceGroupAppsSync, err)
+		}
+		return map[string]any{"outcome": outcomeChanged, "accounts": n}, nil
+	})
 }

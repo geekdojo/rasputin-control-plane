@@ -359,7 +359,8 @@ type groupSink interface {
 }
 
 // lateGroupSinks are admin and pass sinks of the drain set after the drain
-// is built: the accounts rig's group sink and integrity check, in order.
+// is built: the accounts rig's group sink, integrity check and group-app
+// sync, in order.
 // Unset, they take nothing.
 type lateGroupSinks struct {
 	mu    sync.Mutex

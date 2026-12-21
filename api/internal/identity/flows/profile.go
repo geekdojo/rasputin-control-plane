@@ -20,7 +20,25 @@ const (
 	// ClaimPrefix begins the name of the user attribute that holds an
 	// administrator's claim (identity-authz.md §3.4): claim_<name>.
 	ClaimPrefix = "claim_"
+	// GroupsAttrPrefix begins the name of the user attribute that holds, for
+	// one app, the names of the person's groups that list it
+	// (geekdojo/geekdojo-brain#1196): rasputin_groups_<clientId>.
+	GroupsAttrPrefix = "rasputin_groups_"
+	// GroupsMapperName is the client-level mapper that sends that attribute
+	// to its app as the groups claim.
+	GroupsMapperName = "rasputin groups"
 )
+
+// GroupsMapperConfig is the rasputin groups mapper's config for the
+// attribute attr: a User Attribute mapper writing it, every value, as the
+// groups claim in the ID token, the access token, userinfo and
+// introspection. A person with no value gets no groups key.
+func GroupsMapperConfig(attr string) map[string]string {
+	return map[string]string{
+		"user.attribute": attr, "claim.name": "groups", "jsonType.label": "String", "multivalued": "true",
+		"id.token.claim": "true", "access.token.claim": "true", "userinfo.token.claim": "true", "introspection.token.claim": "true",
+	}
+}
 
 // AdminOnlyAttributes are the user attributes only an administrator sees or
 // edits, by name, with whether each holds more than one value: the app role,
@@ -79,7 +97,9 @@ func usernameValidations(observed map[string]any) map[string]any {
 // profile as read (GET /users/profile), keeping every other part as read.
 // It returns the profile to write and the owned parts that differ; the
 // profile is unchanged when diffs is empty. A claim_* attribute is checked
-// for being admin-only, and repaired, but never created.
+// for being admin-only, and repaired, but never created; so is a
+// rasputin_groups_* attribute, which must also hold many values
+// (geekdojo/geekdojo-brain#1196).
 func ApplyProfile(raw []byte) (map[string]any, []ProfileDiff, error) {
 	var p map[string]any
 	if err := json.Unmarshal(raw, &p); err != nil {
@@ -126,6 +146,11 @@ func ApplyProfile(raw []byte) (map[string]any, []ProfileDiff, error) {
 			if !SameJSON(m["permissions"], AdminOnlyPermissions()) {
 				differ("claim."+name, true)
 				m["permissions"] = AdminOnlyPermissions()
+			}
+		case strings.HasPrefix(name, GroupsAttrPrefix):
+			if !SameJSON(m["permissions"], AdminOnlyPermissions()) || m["multivalued"] != true {
+				differ("groups."+name, true)
+				m["permissions"], m["multivalued"] = AdminOnlyPermissions(), true
 			}
 		default:
 			if multi, owned := AdminOnlyAttributes[name]; owned {

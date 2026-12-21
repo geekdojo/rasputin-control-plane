@@ -153,6 +153,9 @@ type accountsWiring struct {
 	// (geekdojo/geekdojo-brain#1195).
 	groupSink *accounts.GroupRoleSink
 	integrity *accounts.GroupRoleIntegrity
+	// appSync gives each member of a group what the apps it lists receive
+	// (geekdojo/geekdojo-brain#1196), on the drain as on the group Jobs.
+	appSync *accounts.GroupAppSync
 }
 
 // signInAccounts are the accounts' parts of the console's sign-in
@@ -289,10 +292,23 @@ func wireAccounts(ctx context.Context, d accountsDeps) (accountsWiring, error) {
 	if err != nil {
 		return accountsWiring{}, err
 	}
+	// The apps each group lists, in rasputin.db on the same handle, the
+	// apps a group can list, and the sync of what they receive
+	// (geekdojo/geekdojo-brain#1196).
+	groupAppRecord, err := d.designations.GroupApps(ctx)
+	if err != nil {
+		return accountsWiring{}, err
+	}
+	groupApps := groupAppSource()
+	appSync, err := accounts.NewGroupAppSync(accounts.GroupAppSyncDeps{Users: users, Record: groupAppRecord, Apps: groupApps,
+		Lock: lock, Log: d.log})
+	if err != nil {
+		return accountsWiring{}, err
+	}
 	changes, err := accounts.NewChanges(accounts.ChangesDeps{
 		Guard: guard, Users: users, Access: access, Markers: d.markers, Designations: d.designations,
 		Facts: roleAccounts, Revoker: rev, Removed: removed, Held: held, Fresh: fresh, Lock: lock, Log: d.log,
-		Console: d.console, GroupRoles: groupRoles, Sources: roleAccounts,
+		Console: d.console, GroupRoles: groupRoles, Sources: roleAccounts, GroupApps: groupAppRecord, AppSync: appSync,
 		StepTimeout: accountsStepTimeout,
 	})
 	if err != nil {
@@ -301,7 +317,9 @@ func wireAccounts(ctx context.Context, d accountsDeps) (accountsWiring, error) {
 	// No tile declares its app sign-in yet (Identity 7.5,
 	// geekdojo/geekdojo-brain#1025 and #1029), so no sentence names an app.
 	// Deleting a group reads its members (#1021).
-	acks, err := accounts.NewAcks(accounts.AcksDeps{Facts: roleAccounts, Apps: accounts.NoAppSignIns{}, Groups: users})
+	// Adding an app to a group reads its roles and the record (#1196).
+	acks, err := accounts.NewAcks(accounts.AcksDeps{Facts: roleAccounts, Apps: accounts.NoAppSignIns{}, Groups: users,
+		GroupRoles: users, GroupAppRows: groupAppRecord})
 	if err != nil {
 		return accountsWiring{}, err
 	}
@@ -318,7 +336,7 @@ func wireAccounts(ctx context.Context, d accountsDeps) (accountsWiring, error) {
 	// app can be chosen to receive a claim (#1021).
 	claimApps := accounts.NoClaimApps{}
 	requests, err := accounts.NewRequests(accounts.RequestsDeps{Authorizer: d.kinds, Runner: d.runner, Held: held, Facts: roleAccounts,
-		Credentials: users, Clock: d.clock, Acks: acks, ClaimApps: claimApps, Raises: guard, Log: d.log})
+		Credentials: users, Clock: d.clock, Acks: acks, ClaimApps: claimApps, GroupApps: groupApps, Raises: guard, Log: d.log})
 	if err != nil {
 		return accountsWiring{}, err
 	}
@@ -342,7 +360,7 @@ func wireAccounts(ctx context.Context, d accountsDeps) (accountsWiring, error) {
 	if err != nil {
 		return accountsWiring{}, err
 	}
-	definitions, err := changes.DefinitionWorkflows(users, claimApps)
+	definitions, err := changes.DefinitionWorkflows(users, claimApps, groupApps)
 	if err != nil {
 		return accountsWiring{}, err
 	}
@@ -375,7 +393,7 @@ func wireAccounts(ctx context.Context, d accountsDeps) (accountsWiring, error) {
 		grantWaiting: grantWaiting, lock: lock, facts: facts, checker: checker,
 		repairResets: repairResets, repairReset: repairReset,
 		acks: acks, directory: directory, notifier: accounts.NewNotifier(), claims: claims, policy: accountsPolicy(checker),
-		codes: codes, groupSink: groupSink, integrity: integrity,
+		codes: codes, groupSink: groupSink, integrity: integrity, appSync: appSync,
 		signIn: signInAccounts{firstAdmins: d.firstAdmins, firstAdmin: firstAdmin, setup: mfaSetup, codesSetup: codesSetup,
 			requireMFA: requireMFA, roles: users}}, nil
 }
@@ -410,14 +428,27 @@ func (w accountsWiring) installRequests(srv interface{ SetAccountRequests(apipkg
 // (F-994-01), the accounts notifier to its user and admin sinks
 // (geekdojo/geekdojo-brain#1020), and the group sink and the group-role
 // integrity check to its admin and pass sinks (geekdojo/geekdojo-brain#1195),
+// and the group-app sync to both after them (geekdojo/geekdojo-brain#1196),
 // under keycloak only.
 func (w accountsWiring) drainSinks(sinks convergeSinks) convergeSinks {
 	if w.observer != nil {
 		sinks.user = append(append([]events.UserSink(nil), sinks.user...), w.observer, w.notifier)
-		sinks.admin = append(append([]events.AdminSink(nil), sinks.admin...), w.notifier, w.groupSink, w.integrity)
-		sinks.pass = append(append([]events.PassSink(nil), sinks.pass...), w.groupSink, w.integrity)
+		sinks.admin = append(append([]events.AdminSink(nil), sinks.admin...), w.notifier, w.groupSink, w.integrity, w.appSync)
+		sinks.pass = append(append([]events.PassSink(nil), sinks.pass...), w.groupSink, w.integrity, w.appSync)
 	}
 	return sinks
+}
+
+// groupAppSource is the apps a group can list (geekdojo/geekdojo-brain#1196):
+// Rasputin's console, which takes a role Rasputin computes (rasputin_roles),
+// so choosing it answers why it can't be chosen; and the outside apps,
+// none until Identity 7.6 (geekdojo/geekdojo-brain#1032). No app of the
+// groups shape is listed until the tiles declare theirs (#1205).
+func groupAppSource() accounts.GroupAppSource {
+	return accounts.GroupAppSources{
+		accounts.StaticGroupApps{{ClientID: flows.ConsoleClient, Name: "Rasputin", Shape: accounts.ShapeRole}},
+		accounts.NoOutsideApps{},
+	}
 }
 
 // groupRoleGate is the group-role integrity check's control gate, nil

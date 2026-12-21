@@ -72,6 +72,12 @@ type ChangeUsers interface {
 	SetRequireMFA(ctx context.Context, sub string, on bool) error
 }
 
+// GroupAppSyncer brings every account's group names for its apps up to date
+// (*GroupAppSync); the caller holds the accounts lock.
+type GroupAppSyncer interface {
+	Sync(ctx context.Context) (int, error)
+}
+
 // LockedGranter gives app access to a caller holding the accounts lock
 // (*Access).
 type LockedGranter interface {
@@ -119,6 +125,11 @@ type ChangesDeps struct {
 	Console    auth.RoleSessions
 	GroupRoles GroupRoleRecord
 	Sources    OwnRolesReader
+	// GroupApps is the api's record of the apps each group lists, and
+	// AppSync the sync that gives each member what it implies, run by the
+	// group Jobs' group_apps step (geekdojo/geekdojo-brain#1196).
+	GroupApps GroupAppRecord
+	AppSync   GroupAppSyncer
 	// Lock is the one accounts lock, for the change steps that do not go
 	// through the guard.
 	Lock sync.Locker
@@ -138,7 +149,7 @@ type Changes struct {
 func NewChanges(d ChangesDeps) (*Changes, error) {
 	if d.Guard == nil || d.Users == nil || d.Access == nil || d.Markers == nil || d.Designations == nil ||
 		d.Facts == nil || d.Revoker == nil || d.Removed == nil || d.Held == nil || d.Fresh == nil || d.Lock == nil || d.Log == nil ||
-		d.Console == nil || d.GroupRoles == nil || d.Sources == nil {
+		d.Console == nil || d.GroupRoles == nil || d.Sources == nil || d.GroupApps == nil || d.AppSync == nil {
 		return nil, errors.New("accounts: NewChanges: a collaborator is nil")
 	}
 	if d.StepTimeout <= 0 {
