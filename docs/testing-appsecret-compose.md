@@ -130,3 +130,41 @@ env PATH="$(dirname "$(command -v go)"):/usr/bin:/bin" go test -count=1 -v -run 
 
 Expect exit status 0, `--- SKIP: TestCompose_AcceptsEscapedRefusesRawResolvesDerived`, and a
 skip reason containing `docker not on PATH`.
+
+## Platform values (geekdojo/geekdojo-brain#1026)
+
+`TestPlatformEnvFunctional` in `agent/internal/docker/platformenv_functional_test.go` runs
+the real `ComposeBackend` against real Docker Compose for an app that signs people in with
+the cluster's account. It uses the same switch, `RASPUTIN_APPSECRET_FUNCTIONAL`, and runs in
+the same CI step, "test (remaining modules)". It is a new agent test rather than a case in
+`api/internal/appsecret/compose_functional_test.go`, because that test drives bare
+`docker compose`, and this change is in the agent code that runs it.
+
+**What it proves.** With Compose on the machine running it:
+
+- The cluster CA, passed in Compose's environment and mounted through
+  `configs: {rasputin_ca: {environment: RASPUTIN_PLATFORM_CA_PEM}}`, reaches
+  `/etc/rasputin/ca.pem` in the container byte for byte, and `Status` reads the app as
+  running and current.
+- `Pull` and the volume check (`config --volumes`) pass with no platform values set.
+- A new CA recreates the container that mounts it, and the new container holds the new CA.
+- After `StopApp`, `StartApp` on a new backend over the same state directory (an agent
+  restart between a backup's stop and start) brings the container back with the CA.
+- A new issuer alone recreates the container, with the new value in its environment.
+
+**What it does not prove.**
+
+- The appliance's own Compose version (2.40.3). CI runs whatever Compose its runner has.
+- A restart by dockerd's restart policy after a node reboot, which runs no Compose.
+- The config's `0444` mode, which Compose ignores outside Swarm.
+- That any app signs in. That starts at Identity 7.3.
+
+**How to run it.** From the repo root, with Docker and the Compose plugin running:
+
+```sh
+RASPUTIN_APPSECRET_FUNCTIONAL=required go test -count=1 -v -run TestPlatformEnvFunctional ./agent/internal/docker
+```
+
+Expect `--- PASS: TestPlatformEnvFunctional` and exit status 0. It takes about forty seconds.
+The test starts its containers in a compose project named `rasp_<random id>` and deletes
+them when it ends.

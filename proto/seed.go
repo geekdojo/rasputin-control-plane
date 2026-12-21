@@ -256,8 +256,8 @@ const SeedNodeIDRule = "lowercase letters, digits and hyphens only, at most 63 c
 // every bus subject scoped to it.
 //
 // It mirrors busauth.ValidNodeID (tileschema.ValidDNSLabel) rather than
-// importing it: proto has no dependencies, by design, and it is the module
-// both the api and the provisioning CLI already share. The api module keeps a
+// importing it: proto depends only on tileschema, which depends on nothing,
+// and proto is the module both the api and the provisioning CLI already share. The api module keeps a
 // test that the two agree, so a change to either is a failing build and not a
 // seed the bus refuses.
 func ValidSeedNodeID(id string) bool {

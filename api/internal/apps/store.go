@@ -116,6 +116,10 @@ func (s *Store) Create(ctx context.Context, a *App) error {
 	if err != nil {
 		return err
 	}
+	sso, err := encodeSSO(a.SSO)
+	if err != nil {
+		return err
+	}
 	var ackAt sql.NullInt64
 	ackBy := ""
 	if a.BackupAck != nil {
@@ -126,11 +130,11 @@ func (s *Store) Create(ctx context.Context, a *App) error {
         INSERT INTO apps (id, name, compose_yaml, target_node, published_port,
                           source_tile, deploy_budget_s, expose_lan, web_tls, last_status, created_at, updated_at,
                           backup_ack_at, backup_ack_by, compose_sha256, compose_catalog_version, privilege_tier,
-                          operator_secrets)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                          operator_secrets, sso)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		a.ID, a.Name, a.ComposeYAML, a.TargetNode, a.PublishedPort,
 		a.SourceTile, a.DeployBudgetSeconds, a.ExposeLAN, a.WebTLS, string(a.LastStatus), ms(a.CreatedAt), ms(a.UpdatedAt),
-		ackAt, ackBy, a.ComposeSHA256, a.ComposeCatalogVersion, a.PrivilegeTier, opSecrets)
+		ackAt, ackBy, a.ComposeSHA256, a.ComposeCatalogVersion, a.PrivilegeTier, opSecrets, sso)
 	return err
 }
 
@@ -193,6 +197,8 @@ type ComposeUpgrade struct {
 	// OperatorSecrets are the tile's operator-secret declarations, for the
 	// same reason (#780).
 	OperatorSecrets []tileschema.OperatorSecret
+	// SSO is the tile's sign-in block, for the same reason (#1026).
+	SSO *tileschema.SSO
 }
 
 // ErrComposeChanged is UpgradeCompose refusing because the installed compose
@@ -215,6 +221,10 @@ func (s *Store) UpgradeCompose(ctx context.Context, id, fromHash string, up Comp
 	if err != nil {
 		return err
 	}
+	sso, err := encodeSSO(up.SSO)
+	if err != nil {
+		return err
+	}
 	res, err := s.db.ExecContext(ctx, `
         UPDATE apps SET previous_compose_yaml = compose_yaml,
                         previous_compose_catalog_version = compose_catalog_version,
@@ -222,12 +232,13 @@ func (s *Store) UpgradeCompose(ctx context.Context, id, fromHash string, up Comp
                         previous_deploy_budget_s = deploy_budget_s,
                         previous_privilege_tier = privilege_tier,
                         previous_operator_secrets = operator_secrets,
+                        previous_sso = sso,
                         compose_yaml = ?, compose_sha256 = ?, compose_catalog_version = ?,
                         published_port = ?, web_tls = ?, deploy_budget_s = ?, privilege_tier = ?,
-                        operator_secrets = ?, updated_at = ?
+                        operator_secrets = ?, sso = ?, updated_at = ?
         WHERE id = ? AND compose_sha256 = ?`,
 		up.ComposeYAML, ComposeHash(up.ComposeYAML), up.CatalogVersion,
-		up.PublishedPort, up.WebTLS, up.DeployBudgetSeconds, up.PrivilegeTier, opSecrets, ms(now),
+		up.PublishedPort, up.WebTLS, up.DeployBudgetSeconds, up.PrivilegeTier, opSecrets, sso, ms(now),
 		id, fromHash)
 	if err != nil {
 		return err
@@ -288,10 +299,11 @@ func (s *Store) EditCompose(ctx context.Context, id, fromHash, composeYAML strin
                         previous_deploy_budget_s = deploy_budget_s,
                         previous_privilege_tier = privilege_tier,
                         previous_operator_secrets = operator_secrets,
+                        previous_sso = sso,
                         compose_yaml = ?, compose_sha256 = ?, compose_catalog_version = 0, privilege_tier = '',
                         published_port = CASE WHEN ? > 0 THEN ? ELSE published_port END,
                         web_tls = COALESCE(?, web_tls),
-                        operator_secrets = '', updated_at = ?
+                        operator_secrets = '', sso = '', updated_at = ?
         WHERE id = ? AND compose_sha256 = ? AND source_tile = ''`,
 		composeYAML, ComposeHash(composeYAML), webPort, webPort, webTLS, ms(now), id, fromHash)
 	if err != nil {
@@ -382,6 +394,7 @@ func (s *Store) RevertCompose(ctx context.Context, id, fromHash, previousYAML st
                         deploy_budget_s = previous_deploy_budget_s, previous_deploy_budget_s = deploy_budget_s,
                         privilege_tier = previous_privilege_tier, previous_privilege_tier = privilege_tier,
                         operator_secrets = previous_operator_secrets, previous_operator_secrets = operator_secrets,
+                        sso = previous_sso, previous_sso = sso,
                         updated_at = ?
         WHERE id = ? AND compose_sha256 = ? AND previous_compose_yaml = ?`,
 		ComposeHash(previousYAML), ms(now), id, fromHash, previousYAML)
@@ -543,7 +556,7 @@ func (s *Store) Get(ctx context.Context, id string) (*App, error) {
                compose_sha256, compose_catalog_version, previous_compose_yaml,
                previous_compose_catalog_version, previous_published_port, previous_web_tls, previous_deploy_budget_s,
                privilege_tier, previous_privilege_tier, privilege_ack_at, privilege_ack_by, privilege_ack_what,
-               operator_secrets, previous_operator_secrets
+               operator_secrets, previous_operator_secrets, sso, previous_sso, platform_ca_sha256
         FROM apps WHERE id = ?`, id)
 	return scanApp(row.Scan)
 }
@@ -555,7 +568,7 @@ func (s *Store) GetByName(ctx context.Context, name string) (*App, error) {
                compose_sha256, compose_catalog_version, previous_compose_yaml,
                previous_compose_catalog_version, previous_published_port, previous_web_tls, previous_deploy_budget_s,
                privilege_tier, previous_privilege_tier, privilege_ack_at, privilege_ack_by, privilege_ack_what,
-               operator_secrets, previous_operator_secrets
+               operator_secrets, previous_operator_secrets, sso, previous_sso, platform_ca_sha256
         FROM apps WHERE name = ?`, name)
 	return scanApp(row.Scan)
 }
@@ -567,7 +580,7 @@ func (s *Store) List(ctx context.Context) ([]*App, error) {
                compose_sha256, compose_catalog_version, previous_compose_yaml,
                previous_compose_catalog_version, previous_published_port, previous_web_tls, previous_deploy_budget_s,
                privilege_tier, previous_privilege_tier, privilege_ack_at, privilege_ack_by, privilege_ack_what,
-               operator_secrets, previous_operator_secrets
+               operator_secrets, previous_operator_secrets, sso, previous_sso, platform_ca_sha256
         FROM apps ORDER BY created_at ASC`)
 	if err != nil {
 		return nil, err
@@ -600,6 +613,8 @@ func scanApp(scan func(...any) error) (*App, error) {
 		privAckWhat  string
 		opSecrets    string
 		prevSecrets  string
+		sso          string
+		prevSSO      string
 	)
 	if err := scan(&a.ID, &a.Name, &a.ComposeYAML, &a.TargetNode, &a.PublishedPort,
 		&a.SourceTile, &a.DeployBudgetSeconds, &a.ExposeLAN, &a.WebTLS, &status, &a.LastDetail, &lastDeployed, &lastStopped, &lastStatusAt,
@@ -607,7 +622,7 @@ func scanApp(scan func(...any) error) (*App, error) {
 		&a.ComposeSHA256, &a.ComposeCatalogVersion, &a.PreviousComposeYAML,
 		&a.PreviousComposeCatalogVersion, &a.PreviousPublishedPort, &a.PreviousWebTLS, &a.PreviousDeployBudgetSeconds,
 		&a.PrivilegeTier, &a.PreviousPrivilegeTier, &privAckAt, &privAckBy, &privAckWhat,
-		&opSecrets, &prevSecrets); err != nil {
+		&opSecrets, &prevSecrets, &sso, &prevSSO, &a.PlatformCAFingerprint); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
 		}
@@ -639,19 +654,51 @@ func scanApp(scan func(...any) error) (*App, error) {
 	if a.PreviousOperatorSecrets, err = decodeOperatorSecrets(a.ID, "previous_operator_secrets", prevSecrets); err != nil {
 		return nil, err
 	}
+	if a.SSO, err = decodeJSONColumn[*tileschema.SSO](a.ID, "sso", sso); err != nil {
+		return nil, err
+	}
+	if a.PreviousSSO, err = decodeJSONColumn[*tileschema.SSO](a.ID, "previous_sso", prevSSO); err != nil {
+		return nil, err
+	}
 	return &a, nil
+}
+
+// RecordPlatformCA records the fingerprint of the cluster CA app id's last
+// successful deploy carried, "" when it carried none (#1026). An unknown id is
+// sql.ErrNoRows.
+func (s *Store) RecordPlatformCA(ctx context.Context, id, fingerprint string) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE apps SET platform_ca_sha256 = ? WHERE id = ?`, fingerprint, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
 }
 
 // encodeOperatorSecrets is the operator_secrets column for decls: "" for
 // none, so a row with nothing declared reads exactly like a row from before
 // the column existed, and JSON otherwise.
 func encodeOperatorSecrets(decls []tileschema.OperatorSecret) (string, error) {
-	if len(decls) == 0 {
+	return encodeJSONColumn(decls, len(decls) == 0, "operator secrets")
+}
+
+// encodeSSO is the sso column for block: "" for none, JSON otherwise (#1026).
+func encodeSSO(block *tileschema.SSO) (string, error) {
+	return encodeJSONColumn(block, block == nil, "the sso block")
+}
+
+// encodeJSONColumn is a JSON column for v: "" when none is set, so a row
+// with nothing reads exactly like a row from before the column existed, and
+// JSON otherwise. what names v in the error.
+func encodeJSONColumn(v any, none bool, what string) (string, error) {
+	if none {
 		return "", nil
 	}
-	b, err := json.Marshal(decls)
+	b, err := json.Marshal(v)
 	if err != nil {
-		return "", fmt.Errorf("apps: encoding operator secrets: %w", err)
+		return "", fmt.Errorf("apps: encoding %s: %w", what, err)
 	}
 	return string(b), nil
 }
@@ -669,12 +716,20 @@ func encodeOperatorSecrets(decls []tileschema.OperatorSecret) (string, error) {
 // declared", and the deploy would then derive the owner's secrets. Only
 // encodeOperatorSecrets writes the column, so this is a damaged database.
 func decodeOperatorSecrets(appID, column, raw string) ([]tileschema.OperatorSecret, error) {
+	return decodeJSONColumn[[]tileschema.OperatorSecret](appID, column, raw)
+}
+
+// decodeJSONColumn reads a JSON column written by encodeJSONColumn, under
+// decodeOperatorSecrets' rules: "" is none (the zero T), an unknown field is
+// ignored, and JSON that does not parse fails the row (ERR-CLOSED).
+func decodeJSONColumn[T any](appID, column, raw string) (T, error) {
+	var out T
 	if raw == "" {
-		return nil, nil
+		return out, nil
 	}
-	var out []tileschema.OperatorSecret
 	if err := json.Unmarshal([]byte(raw), &out); err != nil {
-		return nil, fmt.Errorf("apps: app %s: the %s column does not decode: %w", appID, column, err)
+		var zero T
+		return zero, fmt.Errorf("apps: app %s: the %s column does not decode: %w", appID, column, err)
 	}
 	return out, nil
 }

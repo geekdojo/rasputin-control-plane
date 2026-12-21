@@ -193,11 +193,15 @@ func (s *Server) handleInstallCatalogTile(w http.ResponseWriter, r *http.Request
 		// reason as the budget. The deploy gate reads them from this row; a
 		// name missing here would be derived as the owner's key.
 		OperatorSecrets: tile.OperatorSecrets,
-		ExposeLAN:       req.ExposeLAN,
-		LastStatus:      proto.AppStatusStopped,
-		CreatedAt:       now,
-		UpdatedAt:       now,
-		BackupAck:       backupAck,
+		// The sign-in block (#1026), copied for the same reason: the deploy
+		// reads it from this row to decide whether the app gets its platform
+		// values, and the tile can change under a running install.
+		SSO:        tile.SSO,
+		ExposeLAN:  req.ExposeLAN,
+		LastStatus: proto.AppStatusStopped,
+		CreatedAt:  now,
+		UpdatedAt:  now,
+		BackupAck:  backupAck,
 	}
 	if err := s.apps.Create(r.Context(), app); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())

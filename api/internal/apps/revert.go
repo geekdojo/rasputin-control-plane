@@ -165,9 +165,12 @@ func revertSpecAppID(raw json.RawMessage) (string, error) {
 // automatically.
 //
 // It refuses a nil secrets source, returning the zero Workflow.
-func RevertWorkflow(store *Store, inv *inventory.Store, nc *nats.Conn, rotate LeafRotator, secrets SecretSource, identity AppIdentity) (jobs.Workflow, error) {
+func RevertWorkflow(store *Store, inv *inventory.Store, nc *nats.Conn, rotate LeafRotator, secrets SecretSource, identity AppIdentity, platform platformSource) (jobs.Workflow, error) {
 	const kind = RevertKind
 	if err := requireSecretSource(kind, secrets); err != nil {
+		return jobs.Workflow{}, err
+	}
+	if err := requirePlatform(kind, platform); err != nil {
 		return jobs.Workflow{}, err
 	}
 	return jobs.Workflow{
@@ -176,9 +179,9 @@ func RevertWorkflow(store *Store, inv *inventory.Store, nc *nats.Conn, rotate Le
 			{Name: "load", Timeout: 2 * time.Second, Do: revertLoad(store, inv)},
 			// Backstops, as in UpgradeWorkflow; the real deadlines are the
 			// named compose's budget, applied inside each step.
-			{Name: "pull", Timeout: proto.AppDeployRPCFor(int(proto.AppDeployWorkMax.Seconds())), Do: pullStep(store, inv, nc, "re-apply of the previous compose", revertSpecAppID, revertSpecDeleteVolumes, revertPullSource)},
+			{Name: "pull", Timeout: proto.AppDeployRPCFor(int(proto.AppDeployWorkMax.Seconds())), Do: pullStep(store, inv, nc, "re-apply of the previous compose", revertSpecAppID, revertSpecDeleteVolumes, revertPullSource, platform)},
 			{Name: "apply", Timeout: 2 * time.Second, Do: revertApply(store, inv, nc)},
-			{Name: "push", Timeout: proto.AppDeployRPCFor(int(proto.AppDeployWorkMax.Seconds())), Do: pushStep(store, inv, nc, revertSpecAppID, secrets, identity)},
+			{Name: "push", Timeout: proto.AppDeployRPCFor(int(proto.AppDeployWorkMax.Seconds())), Do: pushStep(store, inv, nc, revertSpecAppID, secrets, identity, platform)},
 			{Name: "leaf", Timeout: 15 * time.Second, Do: leafStep(store, inv, nc, rotate, revertSpecAppID)},
 			{Name: "drop_volumes", Timeout: 90 * time.Second, Do: dropVolumesStep(store, inv, nc, revertSpecAppID)},
 		},
@@ -227,9 +230,9 @@ func revertPullSource(sc *jobs.StepCtx, app *App) (pullTarget, error) {
 	case current:
 		// Installed since load looked. apply will deploy what the row holds,
 		// so that is what gets pulled.
-		return pullTarget{ComposeYAML: app.ComposeYAML, DeployBudgetSeconds: app.DeployBudgetSeconds}, nil
+		return pullTarget{ComposeYAML: app.ComposeYAML, DeployBudgetSeconds: app.DeployBudgetSeconds, SSO: app.SSO}, nil
 	}
-	return pullTarget{ComposeYAML: app.PreviousComposeYAML, DeployBudgetSeconds: app.PreviousDeployBudgetSeconds}, nil
+	return pullTarget{ComposeYAML: app.PreviousComposeYAML, DeployBudgetSeconds: app.PreviousDeployBudgetSeconds, SSO: app.PreviousSSO}, nil
 }
 
 // revertApply installs the named previous record. The compose it installs must

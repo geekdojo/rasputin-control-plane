@@ -317,7 +317,11 @@ func TestWebTLS_RowFromThePreviousRelease(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = status.Unsubscribe() })
-	f.runner.Register(apps.ReconcileWorkflow(f.appsStore, f.inv, f.nc, f.rotate))
+	reconcile, err := apps.ReconcileWorkflow(f.appsStore, f.inv, f.nc, f.rotate, testPlatformValues(t), f.runner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.runner.Register(reconcile)
 	if _, err := f.runner.Submit(f.ctx, "apps.reconcile", struct{}{}, "test"); err != nil {
 		t.Fatal(err)
 	}

@@ -1183,7 +1183,14 @@ func main() {
 		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: app relay", "err", err.Error())
 		os.Exit(1)
 	}
-	runner.Register(apps.ReconcileWorkflow(appsStore, invStore, busSrv.Conn(), rotateAppLeaf))
+	// A sign-in app's platform values (#1026): one value for the four push
+	// sagas and the reconcile, which redeploys an app whose CA is stale.
+	platformValues, err := newPlatformValues(doorsOn, doorTable, strings.TrimSpace(os.Getenv("RASPUTIN_CLUSTER_ID")), cpCA)
+	if err != nil {
+		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: platform values", "err", err.Error())
+		os.Exit(1)
+	}
+	runner.Register(must(apps.ReconcileWorkflow(appsStore, invStore, busSrv.Conn(), rotateAppLeaf, platformValues, runner)))
 	runner.Register(apps.RotateLeavesWorkflow(appsStore, invStore, busSrv.Conn(), rotateAppLeaf))
 	// node.update is registered below, after the seal rotation: its copy of
 	// the secret store takes the rotation's capture gate (#800).
@@ -1238,6 +1245,7 @@ func main() {
 	registerAppPushWorkflows(runner.Register, must, appPushDeps{
 		Apps: appsStore, Inventory: invStore, Conn: busSrv.Conn(), Rotate: rotateAppLeaf, Stash: composeStash,
 		Tiles: catalogStore.GetVersioned, Secrets: deploySource, SecretDeps: appSecretDeps, Identity: appIdentity,
+		Platform: platformValues,
 	})
 	// backup.target.claim — the only path in the system that formats a disk
 	// (design/storage.md §4.8). The cluster id is stamped into the on-disk

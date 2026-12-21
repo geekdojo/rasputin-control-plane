@@ -10,6 +10,10 @@ own `go.mod`) that `api/`, `agent/` and `backupxfer/` import through `replace`
 directives. Both sides of every bus message compile against the same Go
 definition, so a field renamed here breaks the build on both ends at once.
 
+proto depends only on tileschema, which depends on nothing. tileschema's own
+test (`tileschema/deps_test.go`) fails the build if it ever resolves a package
+outside the standard library.
+
 It contains:
 
 - **Message types** — plain Go structs with `json:"..."` tags, marshalled with

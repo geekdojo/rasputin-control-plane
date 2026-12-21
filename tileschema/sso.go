@@ -37,15 +37,35 @@ const SSOMaxAccessTokenSeconds = 600
 // (app-sso.md §3.2).
 const PlatformCAPEMKey = "RASPUTIN_PLATFORM_CA_PEM"
 
+// The other six platform values (app-sso.md §3.1). The deploy path fills
+// each by name (geekdojo/geekdojo-brain#1026), so each has its constant here,
+// beside the set they make up.
+const (
+	// PlatformIssuerKey carries the cluster's app sign-in issuer URL.
+	PlatformIssuerKey = "RASPUTIN_PLATFORM_ISSUER"
+	// PlatformDiscoveryURLKey carries the issuer's OpenID discovery document URL.
+	PlatformDiscoveryURLKey = "RASPUTIN_PLATFORM_DISCOVERY_URL"
+	// PlatformClientIDKey carries the app's OIDC client id.
+	PlatformClientIDKey = "RASPUTIN_PLATFORM_CLIENT_ID"
+	// PlatformAppURLKey carries the app's own https address.
+	PlatformAppURLKey = "RASPUTIN_PLATFORM_APP_URL"
+	// PlatformSSOEnabledKey is "true" when the app signs people in through the
+	// cluster.
+	PlatformSSOEnabledKey = "RASPUTIN_PLATFORM_SSO_ENABLED"
+	// PlatformLocalLoginKey is the inverse of PlatformSSOEnabledKey: "true"
+	// when the app keeps its own login.
+	PlatformLocalLoginKey = "RASPUTIN_PLATFORM_LOCAL_LOGIN"
+)
+
 // platformEnvKeys is the closed set of platform values a compose may reference
 // (app-sso.md §3.1). Read it through PlatformEnvKeys.
 var platformEnvKeys = []string{
-	"RASPUTIN_PLATFORM_ISSUER",
-	"RASPUTIN_PLATFORM_DISCOVERY_URL",
-	"RASPUTIN_PLATFORM_CLIENT_ID",
-	"RASPUTIN_PLATFORM_APP_URL",
-	"RASPUTIN_PLATFORM_SSO_ENABLED",
-	"RASPUTIN_PLATFORM_LOCAL_LOGIN",
+	PlatformIssuerKey,
+	PlatformDiscoveryURLKey,
+	PlatformClientIDKey,
+	PlatformAppURLKey,
+	PlatformSSOEnabledKey,
+	PlatformLocalLoginKey,
 	PlatformCAPEMKey,
 }
 

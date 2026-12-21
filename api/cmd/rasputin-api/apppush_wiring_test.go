@@ -8,13 +8,17 @@ import (
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/apps"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/catalog"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/doors"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/inventory"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/jobs"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/mesh"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/secrets"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/tlsca"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/tlsca/tlscatest"
 	"github.com/geekdojo/rasputin-control-plane/logkit/logkittest"
+	"github.com/geekdojo/rasputin-control-plane/proto"
 	"github.com/geekdojo/rasputin-control-plane/secret"
+	"github.com/geekdojo/rasputin-control-plane/tileschema"
 	natsserver "github.com/nats-io/nats-server/v2/test"
 	"github.com/nats-io/nats.go"
 )
@@ -51,6 +55,7 @@ func TestRegisterAppPushWorkflows_RegistersTheFourWithTheSwitchOff(t *testing.T)
 		Stash:      apps.NewComposeStash(),
 		Secrets:    hkdf,
 		SecretDeps: apps.DeleteSecretsDeps{Secrets: noAppSecretDeletes{}, Store: appStoreState{}, Log: log},
+		Platform:   mainPlatformValues(t),
 	})
 
 	slices.Sort(kinds)
@@ -107,6 +112,7 @@ func TestNewAppIdentity_ShippedWiringGrantsNothing(t *testing.T) {
 			}
 			registerAppPushWorkflows(func(jobs.Workflow) {}, must, appPushDeps{
 				Apps: store, Stash: apps.NewComposeStash(), Secrets: hkdf, SecretDeps: deps, Identity: identity,
+				Platform: mainPlatformValues(t),
 			})
 			w := must(apps.DeleteWorkflow(store, inv, nc, nil, deps, identity))
 			if len(w.Steps) != 4 {
@@ -142,3 +148,59 @@ func (noRuntimeSecrets) Decrypt(context.Context, secrets.Actor, secrets.Ref, sec
 	return secret.Value{}, nil
 }
 func (noRuntimeSecrets) DestroyKey(context.Context, secrets.Actor, secrets.Ref) error { return nil }
+
+// mainPlatformValues is main's platform values for cluster c1 with the doors
+// on and a fresh controlplane CA.
+func mainPlatformValues(t *testing.T) *apps.PlatformValues {
+	t.Helper()
+	table, err := doors.New("c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := newPlatformValues(true, table, "c1", tlscatest.Controlplane(t, filepath.Join(t.TempDir(), "trust")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// geekdojo/geekdojo-brain#1026: main's platform values take the app door's
+// issuer while the doors are on and none while they are off, the app's
+// tailnet name even when it is LAN-exposed, and the controlplane CA; without
+// that CA the wiring is refused.
+func TestNewPlatformValues_MainWiring(t *testing.T) {
+	table, err := doors.New("c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ca := tlscatest.Controlplane(t, filepath.Join(t.TempDir(), "trust"))
+	app := &apps.App{ID: "01J9ZK3Q0M8X7Y6W5V4T3S2R1A", Name: "vault", ExposeLAN: true, SSO: &tileschema.SSO{}}
+
+	on, err := newPlatformValues(true, table, "c1", ca)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, err := on.For(app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tailnet, _ := mesh.AppRouteHosts("c1", "vault", true)
+	if env[tileschema.PlatformIssuerKey] != table.App.Issuer || env[tileschema.PlatformAppURLKey] != "https://"+tailnet ||
+		env[tileschema.PlatformCAPEMKey] != string(ca.CertPEM) {
+		t.Errorf("values %v; want the app door's issuer, the tailnet name and the CA", env)
+	}
+	if on.CAFingerprint() != proto.TrustFingerprint(ca.CertPEM) {
+		t.Error("the fingerprint is not the controlplane CA's")
+	}
+
+	off, err := newPlatformValues(false, table, "c1", ca)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := off.For(app); err == nil {
+		t.Error("doors off: a sign-in app got platform values")
+	}
+	if _, err := newPlatformValues(true, table, "c1", nil); err == nil {
+		t.Error("no controlplane CA: the wiring was accepted")
+	}
+}

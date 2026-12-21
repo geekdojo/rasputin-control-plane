@@ -101,6 +101,21 @@ type App struct {
 	// PreviousOperatorSecrets is OperatorSecrets as it was beside
 	// PreviousComposeYAML.
 	PreviousOperatorSecrets []tileschema.OperatorSecret `json:"previousOperatorSecrets,omitempty"`
+	// SSO is the installed compose's tile sign-in block
+	// (geekdojo/geekdojo-brain#1026): nil for an app that does not sign people
+	// in with the cluster's account, and for every custom app. Copied from the
+	// tile by install and by every catalog upgrade, cleared by a custom edit,
+	// and swapped with PreviousSSO by a re-apply, so it always describes
+	// ComposeYAML — the same lifecycle as OperatorSecrets. A row with a block
+	// is deployed with its platform values (PlatformValues).
+	SSO *tileschema.SSO `json:"sso,omitempty"`
+	// PreviousSSO is SSO as it was beside PreviousComposeYAML.
+	PreviousSSO *tileschema.SSO `json:"previousSso,omitempty"`
+	// PlatformCAFingerprint is the fingerprint of the cluster CA the app's
+	// last successful deploy carried (proto.TrustFingerprint), "" when it
+	// carried none. The reconcile redeploys a running sign-in app whose
+	// fingerprint is not the current CA's.
+	PlatformCAFingerprint string `json:"platformCaSha256,omitempty"`
 	// PrivilegeAck is the most recent consent an owner gave to a catalog
 	// upgrade that raises this app's tier: who, when, and exactly what they
 	// accepted. Nil when no upgrade has needed one. Written by PUT

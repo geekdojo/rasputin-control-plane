@@ -310,7 +310,7 @@ func TestStore_RevertComposeRefusals(t *testing.T) {
 }
 
 func TestRevertWorkflowShape(t *testing.T) {
-	w := wf(t)(RevertWorkflow(nil, nil, nil, nil, testSource(t), AppIdentity{}))
+	w := wf(t)(RevertWorkflow(nil, nil, nil, nil, testSource(t), AppIdentity{}, testPlatform(t)))
 	var names []string
 	for _, s := range w.Steps {
 		names = append(names, s.Name)
@@ -539,7 +539,7 @@ func TestPullStep_ATimedOutOrUnreadableReplyChangesNothing(t *testing.T) {
 			sc := newStepCtxNATS(`{"appId":"`+testAppID+`"}`, nc)
 			sc.Ctx = deadline
 
-			_, err := pullStep(store, inv, nc, "upgrade", composeChangeSpecAppID, composeChangeSpecDeleteVolumes, upgradePullSource(lookupOf(tileV3(), 3)))(sc)
+			_, err := pullStep(store, inv, nc, "upgrade", composeChangeSpecAppID, composeChangeSpecDeleteVolumes, upgradePullSource(lookupOf(tileV3(), 3)), testPlatform(t))(sc)
 			if err == nil || !strings.Contains(err.Error(), c.says) {
 				t.Fatalf("err = %v, want one saying %q", err, c.says)
 			}

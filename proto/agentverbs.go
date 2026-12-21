@@ -127,6 +127,21 @@ var verbMinAgentVersion = map[string]string{
 	// below this floor, and the issuer turns that silence into "update the
 	// node" through inventory's ExplainNoResponder.
 	AppRelayVerb: "2026.11.2-dev.221",
+	// docker.deploy_platform (geekdojo/geekdojo-brain#1026): entered when the
+	// verb was authored, before its release existed, as the NEXT release run
+	// after v2026.12.0 (run 250, the newest published control-plane release
+	// at the time, and a STABLE one; `gh run list --workflow release.yml`).
+	// Its base is 2026.12.1 for the reason docker.deploy_secrets' is: a
+	// stable release outranks every -dev of its own base. If a release was
+	// cut between this entry and the one that ships the verb, confirm with
+	// `git tag --contains` once the release exists and correct the floor.
+	//
+	// Load-bearing: the api refuses to deploy an app that signs people in
+	// with the cluster's account to a node below this floor, or one whose
+	// version is unreported or unparseable, before it marks the app
+	// DEPLOYING (api/internal/apps). It is above docker.deploy_secrets'
+	// floor, so that one check also covers a compose with secrets.
+	AppDeployPlatformVerb: "2026.12.1-dev.251",
 }
 
 // RestoreReplayMinAgentVersion is the first agent release whose

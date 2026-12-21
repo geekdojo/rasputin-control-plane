@@ -49,8 +49,16 @@ type SecretSource interface {
 // before the change is persisted; the push step calls it again as the only
 // check on a plain deploy, which has no pull step.
 func refuseAgentWithoutSecrets(ctx context.Context, inv *inventory.Store, app *App) error {
-	floor, _ := proto.VerbMinAgentVersion(proto.AppDeploySecretsVerb)
-	r := &secretsAgentRefusal{node: app.TargetNode, app: app.Name, floor: floor}
+	return refuseAgentBelow(ctx, inv, app, proto.AppDeploySecretsVerb, "an app with ${secret:} values")
+}
+
+// refuseAgentBelow refuses to send app to a node whose agent is below verb's
+// floor, or whose version is unreported or does not parse. need says what
+// the app is, for the sentence: "an app with ${secret:} values". It returns
+// nil at or above the floor.
+func refuseAgentBelow(ctx context.Context, inv *inventory.Store, app *App, verb, need string) error {
+	floor, _ := proto.VerbMinAgentVersion(verb)
+	r := &agentRefusal{node: app.TargetNode, app: app.Name, floor: floor, need: need}
 	node, err := inv.Get(ctx, app.TargetNode)
 	if err != nil {
 		r.lookup = err
@@ -65,16 +73,16 @@ func refuseAgentWithoutSecrets(ctx context.Context, inv *inventory.Store, app *A
 	return r
 }
 
-// secretsAgentRefusal is refuseAgentWithoutSecrets' refusal. A type rather
-// than a format string so the one sentence is built in one place.
-type secretsAgentRefusal struct {
-	node, app, version, floor string
+// agentRefusal is refuseAgentBelow's refusal. A type rather than a format
+// string so the one sentence is built in one place.
+type agentRefusal struct {
+	node, app, version, floor, need string
 	// lookup is why the node's agent version could not be read, if it could
 	// not.
 	lookup error
 }
 
-func (r *secretsAgentRefusal) Error() string {
+func (r *agentRefusal) Error() string {
 	reported := "has not reported its agent version"
 	switch {
 	case r.lookup != nil:
@@ -82,8 +90,8 @@ func (r *secretsAgentRefusal) Error() string {
 	case r.version != "":
 		reported = "runs agent v" + strings.TrimPrefix(r.version, "v")
 	}
-	return fmt.Sprintf("node %s %s, and an app with ${secret:} values needs agent v%s or later, so %q was not sent to it. Update the node.",
-		r.node, reported, r.floor, r.app)
+	return fmt.Sprintf("node %s %s, and %s needs agent v%s or later, so %q was not sent to it. Update the node.",
+		r.node, reported, r.need, r.floor, r.app)
 }
 
 // codedRefusal is a source's refusal that is already the sentence a person

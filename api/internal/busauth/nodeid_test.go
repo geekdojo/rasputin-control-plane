@@ -71,8 +71,9 @@ func TestInvalidNodeIDErrorsAreTyped(t *testing.T) {
 
 // proto.ValidSeedNodeID is the same rule as this one.
 //
-// The seed renderer lives in proto, which has no dependencies by design, so it
-// carries its own copy of the node-id rule rather than importing tileschema.
+// The seed renderer lives in proto, which depends only on tileschema, which
+// depends on nothing. It carries its own copy of the node-id rule rather than
+// importing tileschema's.
 // A seed that named an id the bus refuses would produce a node that boots and
 // never joins, so the two are pinned equal here — the api module is the one
 // place that can see both.
