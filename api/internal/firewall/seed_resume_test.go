@@ -109,7 +109,7 @@ func TestResumeBaselineSeed_TC324_30_LogsThroughLoggerAndFinishes(t *testing.T) 
 		s := newStore(t)
 		h := &captureHistory{refuse: func(audit.Record) error { return errors.New("history unavailable") }}
 		svc := seedService(t, s, h)
-		if _, err := SeedBaselineRules(ctx, s, svc, noOtherFirewalls, discardLog, "node-fw"); err == nil {
+		if _, err := SeedBaselineRules(ctx, s, svc, noOtherFirewalls, unreadHistory{}, discardLog, "node-fw"); err == nil {
 			t.Fatal("opening seed: want an error")
 		}
 		std := stdLog(t)
@@ -156,7 +156,7 @@ func TestResumeBaselineSeed_TC324_30_LogsThroughLoggerAndFinishes(t *testing.T) 
 		s := newStore(t)
 		h := refuseStartedOnce(1)
 		svc := seedService(t, s, h)
-		if n, err := SeedBaselineRules(ctx, s, svc, noOtherFirewalls, discardLog, "node-fw"); err == nil || n != 0 {
+		if n, err := SeedBaselineRules(ctx, s, svc, noOtherFirewalls, unreadHistory{}, discardLog, "node-fw"); err == nil || n != 0 {
 			t.Fatalf("opening seed: n=%d err=%v, want 0 and an error", n, err)
 		}
 		logger, rec := logkittest.New()

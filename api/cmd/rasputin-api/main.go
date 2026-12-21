@@ -1692,7 +1692,7 @@ func main() {
 	invSvc.SetOnNodeAdded(func(hookCtx context.Context, n *proto.Node) {
 		// Firewall-only: seed the stock-equivalent baseline rules.
 		if n.Role == proto.RoleFirewall {
-			if _, err := firewall.SeedBaselineRules(hookCtx, fwStore, fwSvc, invStore, logger, n.ID); err != nil {
+			if _, err := firewall.SeedBaselineRules(hookCtx, fwStore, fwSvc, invStore, auditStore, logger, n.ID); err != nil {
 				log.Printf("rasputin-api: seed baseline firewall rules for %s: %v", n.ID, err)
 			}
 		}

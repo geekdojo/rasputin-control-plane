@@ -116,10 +116,14 @@ var seedMu sync.Mutex
 //
 // A registration on a cluster that predates the seed adopts it: when no seed
 // was ever opened (no cluster marker, no open marker) and the cluster already
-// holds a firewall intent of any kind, or a firewall node other than nodeID is
-// registered in nodes, the cluster marker is set and nothing else is written,
-// so a baseline rule the operator deleted before the seed existed is never
-// created. The adoption is logged through logger at info level.
+// holds an intent of an operator kind (not in systemIntentKinds) with no
+// firewall-intent history in history (one an older release wrote, since every
+// write here records its history), or a firewall
+// node other than nodeID is registered in nodes, the cluster marker is set and
+// nothing else is written, so a baseline rule the operator deleted before the
+// seed existed is never created. The adoption is logged through logger at info
+// level. A history read that fails returns the error and writes nothing, so
+// the next registration checks again.
 //
 // nodeID is the registering node; besides the pre-seed check above it is used
 // only for logging (the guard is cluster-global, not per-node).
@@ -133,14 +137,14 @@ var seedMu sync.Mutex
 // Returns the number of intents created (0 when already seeded). Errors are
 // returned to the caller, which logs them — a seeding failure must never break
 // node registration or api start.
-func SeedBaselineRules(ctx context.Context, store *Store, w IntentWriter, nodes FirewallNodeLister, logger *slog.Logger, nodeID string) (int, error) {
-	return seedBaseline(ctx, store, w, nodes, logger, nodeID, false)
+func SeedBaselineRules(ctx context.Context, store *Store, w IntentWriter, nodes FirewallNodeLister, history IntentHistoryReader, logger *slog.Logger, nodeID string) (int, error) {
+	return seedBaseline(ctx, store, w, nodes, history, logger, nodeID, false)
 }
 
 // seedBaseline is SeedBaselineRules. With resumeOnly set it finishes only a
 // seed that a registration opened (baselineOpenKey set, cluster marker unset)
-// and writes nothing otherwise.
-func seedBaseline(ctx context.Context, store *Store, w IntentWriter, nodes FirewallNodeLister, logger *slog.Logger, nodeID string, resumeOnly bool) (int, error) {
+// and writes nothing otherwise; it never reads history, which may be nil.
+func seedBaseline(ctx context.Context, store *Store, w IntentWriter, nodes FirewallNodeLister, history IntentHistoryReader, logger *slog.Logger, nodeID string, resumeOnly bool) (int, error) {
 	seedMu.Lock()
 	defer seedMu.Unlock()
 
@@ -174,7 +178,7 @@ func seedBaseline(ctx context.Context, store *Store, w IntentWriter, nodes Firew
 	}
 
 	if !resumeOnly {
-		pre, why, err := preSeedCluster(ctx, store, nodes, nodeID)
+		pre, why, err := preSeedCluster(ctx, store, nodes, history, nodeID)
 		if err != nil {
 			return 0, err
 		}
@@ -244,9 +248,11 @@ func seedBaseline(ctx context.Context, store *Store, w IntentWriter, nodes Firew
 
 // preSeedCluster reports whether a registration is on a cluster whose firewall
 // registered before the seed existed, and why: no seed was opened, and the
-// cluster already holds a firewall intent or a firewall node other than nodeID.
-// A seed a registration opened is never pre-seed, so a partial seed finishes.
-func preSeedCluster(ctx context.Context, store *Store, nodes FirewallNodeLister, nodeID string) (bool, string, error) {
+// cluster already holds an intent of an operator kind with no firewall-intent
+// history, or a
+// firewall node other than nodeID. A seed a registration opened is never
+// pre-seed, so a partial seed finishes.
+func preSeedCluster(ctx context.Context, store *Store, nodes FirewallNodeLister, history IntentHistoryReader, nodeID string) (bool, string, error) {
 	open, err := store.BaselineSeeded(ctx, baselineOpenKey)
 	if err != nil {
 		return false, "", fmt.Errorf("baseline open marker: %w", err)
@@ -258,8 +264,17 @@ func preSeedCluster(ctx context.Context, store *Store, nodes FirewallNodeLister,
 	if err != nil {
 		return false, "", fmt.Errorf("baseline list intents: %w", err)
 	}
-	if len(intents) > 0 {
-		return true, "firewall intents exist", nil
+	for _, in := range intents {
+		if systemIntentKinds[proto.FirewallIntentKind(in.Kind)] {
+			continue // the api writes these itself, before any firewall joins.
+		}
+		rows, err := history.Query(ctx, audit.Filter{All: true, TargetKind: string(audit.ClassFirewallIntent), TargetID: in.ID}, 0, 1)
+		if err != nil {
+			return false, "", fmt.Errorf("baseline read intent history: %w", err)
+		}
+		if len(rows) == 0 {
+			return true, "an intent has no history", nil
+		}
 	}
 	fwNodes, err := nodes.ListByRole(ctx, proto.RoleFirewall)
 	if err != nil {
@@ -271,6 +286,22 @@ func preSeedCluster(ctx context.Context, store *Store, nodes FirewallNodeLister,
 		}
 	}
 	return false, "", nil
+}
+
+// systemIntentKinds are the intent kinds the api creates on its own, with no
+// operator acting: dns_forward, which UpsertDNSForward (dnsforward.go) writes
+// from the api's start, before any firewall has joined. An older release
+// wrote it with no history, so neither its presence nor its history says
+// whether the cluster predates the seed. (The seed's own firewall_rule
+// creates always come with a baseline marker, so they never reach the check.)
+var systemIntentKinds = map[proto.FirewallIntentKind]bool{
+	proto.IntentDNSForward: true,
+}
+
+// IntentHistoryReader reads audit records (*audit.Store): up to limit rows
+// matching f, newest first, below seq before when it is positive.
+type IntentHistoryReader interface {
+	Query(ctx context.Context, f audit.Filter, before int64, limit int) ([]audit.Row, error)
 }
 
 // FirewallNodeLister lists the registered nodes of a role. *inventory.Store
@@ -293,7 +324,7 @@ func ResumeBaselineSeed(ctx context.Context, store *Store, w IntentWriter, nodes
 		return
 	}
 	for _, n := range fwNodes {
-		if _, err := seedBaseline(ctx, store, w, nodes, logger, n.ID, true); err != nil {
+		if _, err := seedBaseline(ctx, store, w, nodes, nil, logger, n.ID, true); err != nil {
 			logger.WarnContext(ctx, "baseline firewall seed not finished at start", "node_id", n.ID, "err", err)
 			continue
 		}

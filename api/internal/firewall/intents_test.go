@@ -638,7 +638,7 @@ func TestSeed_TC324_14_Recorded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n, err := SeedBaselineRules(ctx, st, svc, noOtherFirewalls, discardLog, "node-fw"); err != nil || n != 3 {
+	if n, err := SeedBaselineRules(ctx, st, svc, noOtherFirewalls, unreadHistory{}, discardLog, "node-fw"); err != nil || n != 3 {
 		t.Fatalf("seed: %d %v", n, err)
 	}
 	recs := h.all()
@@ -655,7 +655,7 @@ func TestSeed_TC324_14_Recorded(t *testing.T) {
 	if a, all := actionsRows(t, db); a != 6 || all != 6 {
 		t.Errorf("%d of %d rows in actions, want 6 of 6", a, all)
 	}
-	if n, err := SeedBaselineRules(ctx, st, svc, noOtherFirewalls, discardLog, "node-fw"); err != nil || n != 0 {
+	if n, err := SeedBaselineRules(ctx, st, svc, noOtherFirewalls, unreadHistory{}, discardLog, "node-fw"); err != nil || n != 0 {
 		t.Fatalf("second seed: %d %v", n, err)
 	}
 	if n := len(h.all()); n != 6 {
