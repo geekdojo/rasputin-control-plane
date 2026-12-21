@@ -38,6 +38,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/chromedp"
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/api"
@@ -288,8 +289,11 @@ func TestIdentitySystemd_MeshPortlessJoin(t *testing.T) {
 		if r.document && r.url == authURL {
 			doc = &reqs[i]
 		}
-		if !r.document && !strings.HasSuffix(r.url, "/favicon.ico") {
-			t.Errorf("the registration page requested %s %s", r.method, r.url)
+		// Chromium records a load C31 refuses, then fails it with reason
+		// csp: every subresource must have been refused that way.
+		if !r.document && !strings.HasSuffix(r.url, "/favicon.ico") &&
+			(r.status != 0 || !strings.HasSuffix(r.failed, " "+string(network.BlockedReasonCsp))) {
+			t.Errorf("the registration page requested %s %s (status %d, failed %q), want it blocked by the browser with reason csp", r.method, r.url, r.status, r.failed)
 		}
 	}
 	if doc == nil || doc.status != http.StatusOK {
