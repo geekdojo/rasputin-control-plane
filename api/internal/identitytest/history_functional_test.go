@@ -552,10 +552,15 @@ func (h *lc4) signUp(t *testing.T) fixture {
 	t.Cleanup(pw.Destroy)
 	f := fixture{account: account{name: "lc4-signup", pw: pw}, email: "lc4-signup@rules.invalid", first: "Lcfourfirst", last: "Lcfourlast",
 		class: audit.ClassAccountCreated}
-	g := r.fresh(t)
+	// The door admits account creation only from the home network's subnets
+	// (doorNetwork: 127.0.0.0/24, less the tailnet 127.0.0.64/26). fresh's
+	// addresses are 127.0.1.x and later, off the home network, so the sign-up
+	// comes from a home address of its own, as tc07 and tc22 do.
+	const source = "127.0.0.52"
+	g := r.client(t, source)
 	a := g.follow(r.homeAuth(baselineConsole, map[string]string{"prompt": "create"}))
 	if a.pageID() != "login-register" {
-		t.Fatalf("prompt=create opened %q", a.pageID())
+		t.Fatalf("the sign-up from %s at the home door opened %q (%d) %q, want login-register", source, a.pageID(), a.status, a.sentence())
 	}
 	r.post(t, g, a, "kc-register-form", map[string]string{
 		"username": f.name, "email": f.email, "firstName": f.first, "lastName": f.last,
