@@ -36,11 +36,17 @@ const childCreator = "radius"
 // maxWiFiNameBytes is an SSID's limit (IEEE 802.11).
 const maxWiFiNameBytes = 32
 
+// Refusal is a job refusal a person reads on the job: its Error is a whole
+// sentence (ERR-MESSAGE), unlike this package's internal errors.
+type Refusal struct{ Sentence string }
+
+func (e *Refusal) Error() string { return e.Sentence }
+
 // ErrWiFiName is radius.set_wifi_names' refusal.
-var ErrWiFiName = errors.New("Each Wi-Fi name must be 1 to 32 bytes.") //nolint:staticcheck // ST1005: a person reads this sentence on the job
+var ErrWiFiName error = &Refusal{Sentence: "Each Wi-Fi name must be 1 to 32 bytes."}
 
 // ErrSpec is the refusal of a spec that is not the kind's exact shape.
-var ErrSpec = errors.New("This job's settings are not valid.") //nolint:staticcheck // ST1005: a person reads this sentence on the job
+var ErrSpec error = &Refusal{Sentence: "This job's settings are not valid."}
 
 // ChildSubmitter starts a child job; production passes the job runner.
 type ChildSubmitter interface {

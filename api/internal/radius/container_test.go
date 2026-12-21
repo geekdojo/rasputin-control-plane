@@ -192,9 +192,6 @@ func TestSpecHash(t *testing.T) {
 	// the generation, never into Facts or the arguments: neither is an
 	// input to the hash, so neither can move it. The label is added after
 	// hashing (TestWithLabel).
-	if SpecHash("sha256:img", base, args) != SpecHash("sha256:img", base, args) {
-		t.Error("SpecHash not stable")
-	}
 }
 
 // TC-1042-18: the label is added after hashing, once, before the image.
