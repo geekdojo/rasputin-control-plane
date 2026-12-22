@@ -90,7 +90,7 @@ func TestRequireSessionFunc_DelegatesToRequireSession(t *testing.T) {
 func TestNewService_DefaultsAreApplied(t *testing.T) {
 	f := newAuthFixture(t)
 	// Re-create with empty config.
-	svc, err := NewService(f.store, Config{})
+	svc, err := NewService(f.store, Config{}, nopRecorder{})
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}

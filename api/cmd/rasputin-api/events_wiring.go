@@ -16,6 +16,7 @@ import (
 	idclient "github.com/geekdojo/rasputin-control-plane/api/internal/identity/client"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/events"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/flows"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/history"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/markers"
 	"github.com/geekdojo/rasputin-control-plane/secret"
 )
@@ -40,12 +41,18 @@ func newIdentityDirty() *events.Signal { return events.NewSignal(time.Now) }
 // dirtyAdmin is the session's Admin API caller with one addition: a call that
 // is not a GET is recorded open on the drain's signal while it runs, since it
 // can store an admin event, and marks the drain dirty once it has succeeded.
-// The inner answer and error are returned unchanged.
+// With writes set, the call is also noted in the ring of the api's writes
+// from before it is sent, so the audit record joins its admin events to the
+// Job or route that made it (geekdojo/geekdojo-brain#323); a nil writes notes
+// nothing. The inner answer and error are returned unchanged.
 type dirtyAdmin struct {
 	inner idclient.AdminCaller
 	dirty interface {
 		Begin() (end func())
 		MarkDirty()
+	}
+	writes interface {
+		Begin(ctx context.Context, path string) (end func(ok bool))
 	}
 }
 
@@ -55,8 +62,15 @@ func (a dirtyAdmin) Admin(ctx context.Context, token secret.Value, method, path 
 		return a.inner.Admin(ctx, token, method, path, in, out)
 	}
 	end := a.dirty.Begin()
+	var noted func(ok bool)
+	if a.writes != nil {
+		noted = a.writes.Begin(ctx, path)
+	}
 	resp, err := a.inner.Admin(ctx, token, method, path, in, out)
 	end()
+	if noted != nil {
+		noted(err == nil)
+	}
 	if err == nil {
 		a.dirty.MarkDirty()
 	}
@@ -118,7 +132,7 @@ type eventsMarks interface {
 // the doors' resource version, binds them to the monitor's facts, marks both
 // for this start and runs them until ctx ends. It does nothing outside
 // keycloak.
-func (w identityState) startEvents(ctx context.Context, idw identityWiring, marks eventsMarks, table doors.Table, tableErr error, sinks convergeSinks, mw *markers.Writer, log *slog.Logger) {
+func (w identityState) startEvents(ctx context.Context, idw identityWiring, marks eventsMarks, table doors.Table, tableErr error, sinks convergeSinks, mw *markers.Writer, rec history.Recorder, log *slog.Logger) {
 	ev := w.events
 	if ev == nil || idw.mode != identityModeKeycloak || idw.dirty == nil {
 		return
@@ -134,6 +148,7 @@ func (w identityState) startEvents(ctx context.Context, idw identityWiring, mark
 		}
 	}
 	deps, th := eventsDeps(ctx, idw, marks, table, tableErr, sinks, mw, log)
+	deps.Record = historySink(ctx, rec, idw.writes, log)
 	if th != nil {
 		ev.throttle.Store(th)
 	}

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/geekdojo/rasputin-control-plane/api/internal/audit"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/auth"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/doors"
 	idclient "github.com/geekdojo/rasputin-control-plane/api/internal/identity/client"
@@ -101,7 +102,7 @@ func consoleAuth(t *testing.T) (*auth.Service, *auth.ConsoleSessions) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	svc, err := auth.NewService(store, auth.Config{RPID: "ci.local", RPOrigins: []string{"https://ci.local"}, Sessions: sessions})
+	svc, err := auth.NewService(store, auth.Config{RPID: "ci.local", RPOrigins: []string{"https://ci.local"}, Sessions: sessions}, discardRecorder{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -314,3 +315,9 @@ func TestConsoleSignInWiring_TC1023_13_RefusesNilName(t *testing.T) {
 		}
 	}
 }
+
+// discardRecorder takes every audit record and keeps none: the auth service's
+// signout records are not what these tests read.
+type discardRecorder struct{}
+
+func (discardRecorder) Record(context.Context, audit.Record) error { return nil }

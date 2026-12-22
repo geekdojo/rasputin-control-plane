@@ -307,7 +307,7 @@ func TestWireControlGate_TC1195_17_ExtraGates(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	svc, err := auth.NewService(store, auth.Config{RPDisplayName: "R", RPID: "localhost", RPOrigins: []string{"http://localhost"}})
+	svc, err := auth.NewService(store, auth.Config{RPDisplayName: "R", RPID: "localhost", RPOrigins: []string{"http://localhost"}}, discardRecorder{})
 	if err != nil {
 		t.Fatal(err)
 	}

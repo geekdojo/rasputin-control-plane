@@ -10,6 +10,7 @@ import { PageBody, PageHeader, PageShell } from '../kit';
 import { SIGN_IN_SENTENCES, type SignInReturn } from '../SignInLauncher';
 import type { CurrentUser } from '../../lib/auth';
 import type { ProfileClient } from '../../lib/profile';
+import { ActivitySection } from './ActivitySection';
 import { AppearanceSection } from './AppearanceSection';
 import { PROFILE_TITLE } from './copy';
 import type { Watch } from './parts';
@@ -52,6 +53,7 @@ export function ProfileScreen({
       <PageBody>
         <ReturnLine returned={returned} />
         <ProfileSections me={me} reads={reads} client={client} go={go} appDoor={reads.account?.appDoor ?? null} />
+        <ActivitySection />
         <AppearanceSection />
       </PageBody>
     </PageShell>

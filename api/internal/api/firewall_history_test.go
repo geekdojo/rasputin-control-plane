@@ -486,7 +486,7 @@ func TestAuditRead_TC324_24_TargetQuery(t *testing.T) {
 			"account=sub-zed", "x=1", "limit=0", "limit=201", "limit=abc", "before=-1", "before=0", "before=abc", "limit=5&limit=6"} {
 			w := f.do(t, http.MethodGet, route+"?"+q, "", c)
 			if e := coded(t, w); w.Code != http.StatusBadRequest || e.Code != codeAuditQueryInvalid ||
-				e.Error != "The history can be asked for only with a limit from 1 to 200, a positive before, and a targetKind together with its targetId." {
+				e.Error != "The history can be asked for only with a limit from 1 to 200, a positive before, a targetKind together with its targetId, and view=sessions." {
 				t.Errorf("%s?%s: %d %+v", route, q, w.Code, e)
 			}
 		}

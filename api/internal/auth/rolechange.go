@@ -160,12 +160,8 @@ func endSessions(ctx context.Context, s RoleSessions, sub string, rr RoleRefresh
 
 // roleMappingUser is the user id of a users/<id>/role-mappings/... path.
 func roleMappingUser(path string) (string, bool) {
-	rest, ok := strings.CutPrefix(path, "users/")
-	if !ok {
-		return "", false
-	}
-	id, tail, ok := strings.Cut(rest, "/")
-	if !ok || id == "" || !strings.HasPrefix(tail, "role-mappings") {
+	id, tail, ok := events.UserPath(path)
+	if !ok || !strings.HasPrefix(tail, "role-mappings") {
 		return "", false
 	}
 	return id, true

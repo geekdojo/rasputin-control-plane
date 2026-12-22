@@ -92,9 +92,12 @@ type consoleRig struct {
 	// (geekdojo/geekdojo-brain#990).
 	designations *accounts.Designations
 	authSvc      *auth.Service
-	session      *idclient.Session
-	dbPath       string
-	apiRec       *logkittest.Recorder
+	// history is the auth service's audit recorder: it takes nothing until
+	// a case points it at its history's Recorder.
+	history consoleHistory
+	session *idclient.Session
+	dbPath  string
+	apiRec  *logkittest.Recorder
 
 	mu sync.Mutex
 	// backchannel is the URL the console client's back-channel names, set
@@ -593,7 +596,7 @@ func newConsoleRig(t *testing.T, env *Env) *consoleRig {
 		t.Fatal(err)
 	}
 	if r.authSvc, err = auth.NewService(store, auth.Config{RPID: ConsoleHost, RPOrigins: []string{"https://" + ConsoleHost},
-		Sessions: r.sessions}); err != nil {
+		Sessions: r.sessions}, &r.history); err != nil {
 		t.Fatal(err)
 	}
 	verifier, err := idtoken.New(t.Context(), table.Home.Issuer, baselineConsole, client.Forwarding(table.Home.SetForwarded), time.Now)

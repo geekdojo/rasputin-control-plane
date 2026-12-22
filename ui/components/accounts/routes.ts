@@ -14,4 +14,5 @@ export const ACCOUNTS_TABS: PageTab[] = [
   { label: 'GROUPS', href: `${ACCOUNTS}/groups` },
   { label: 'CLAIMS', href: `${ACCOUNTS}/claims` },
   { label: 'SIGN-IN POLICY', href: `${ACCOUNTS}/sign-in` },
+  { label: 'ACTIVITY', href: `${ACCOUNTS}/activity` },
 ];

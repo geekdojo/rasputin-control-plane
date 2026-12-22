@@ -19,10 +19,16 @@ import (
 	"fmt"
 	"net/http"
 	"net/netip"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/accounts"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/audit"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/proctest"
 )
 
@@ -65,6 +71,7 @@ func auditRead(t *testing.T, c consoleClient, path string) []auditEntryView {
 }
 
 func TestIdentitySystemd_AuditRecord_TC322_42(t *testing.T) {
+	started := time.Now()
 	s, ctx, admin := startConsoleStack(t, consoleStackOpts{})
 	if s == nil {
 		return
@@ -168,5 +175,149 @@ func TestIdentitySystemd_AuditRecord_TC322_42(t *testing.T) {
 	if !sawJob {
 		t.Errorf("the person's own read lacks the Job about them: %+v", own)
 	}
+
+	// geekdojo/geekdojo-brain#323 on the same stack.
+	t.Run("TC-323-36 the sign-in and the Job's identity change", func(t *testing.T) {
+		signins := 0
+		awaitSessions(t, s, ctx, adminC, "the administrator's sign-in and the Job's identity-change", func(rs []auditEntryView) bool {
+			signins = 0
+			joined := false
+			for _, e := range rs {
+				if e.Class == string(audit.ClassSignIn) && e.Actor == adminID {
+					signins++
+				}
+				joined = joined || (e.Class == string(audit.ClassIdentityChange) && e.Ref == job && e.Actor == adminID && e.Budget == audit.BudgetActions)
+			}
+			return signins > 0 && joined
+		})
+		if signins != 1 {
+			t.Errorf("%d signin records for the administrator's one sign-in, want 1", signins)
+		}
+	})
+	t.Run("TC-323-37 opening the view drains a direct write", func(t *testing.T) {
+		seen := map[string]bool{}
+		for _, e := range auditRead(t, adminC, "api/audit-records?view=sessions&limit=200") {
+			seen[e.ID] = true
+		}
+		path := "/admin/realms/" + baselineRealm + "/users/" + rolelessID
+		var rep map[string]any
+		if _, err := admin.Admin(ctx, http.MethodGet, path, nil, &rep); err != nil {
+			t.Fatal(err)
+		}
+		attrs, _ := rep["attributes"].(map[string]any)
+		if attrs == nil {
+			attrs = map[string]any{}
+		}
+		attrs["tc323"] = []string{"37"}
+		rep["attributes"] = attrs
+		if _, err := admin.Admin(ctx, http.MethodPut, path, rep, nil); err != nil {
+			t.Fatal(err)
+		}
+		awaitSessions(t, s, ctx, adminC, "the direct write's unattributed identity-change", func(rs []auditEntryView) bool {
+			for _, e := range rs {
+				if !seen[e.ID] && e.Class == string(audit.ClassIdentityChange) && e.Subject == rolelessID && e.Action == "USER.UPDATE" && e.Actor == "" && e.Ref == "" {
+					return true
+				}
+			}
+			return false
+		})
+	})
+	t.Run("TC-323-48 the filtered reads against the real api", func(t *testing.T) {
+		for _, e := range auditRead(t, adminC, "api/audit-records?view=sessions&limit=200") {
+			if !slices.Contains(audit.SessionClasses, audit.Class(e.Class)) {
+				t.Errorf("the administrator's view=sessions holds a %s record: %+v", e.Class, e)
+			}
+		}
+		if _, ok := byID[audit.JobStartedID(job)]; !ok {
+			t.Errorf("the unfiltered read lacks the Job's started record")
+		}
+		about := false
+		for _, e := range auditRead(t, rolelessC, "api/me/audit-records?view=sessions&limit=200") {
+			if !slices.Contains(audit.SessionClasses, audit.Class(e.Class)) {
+				t.Errorf("the person's view=sessions holds a %s record: %+v", e.Class, e)
+			}
+			if e.Actor != rolelessID && e.Subject != rolelessID {
+				t.Errorf("the person's view=sessions holds another's record: %+v", e)
+			}
+			about = about || (e.Class == string(audit.ClassIdentityChange) && e.Ref == job)
+		}
+		if !about {
+			t.Error("the person's view=sessions lacks the Job's identity-change about them")
+		}
+		for _, p := range []string{"api/audit-records?view=bogus", "api/me/audit-records?view=bogus"} {
+			if status, b := adminC.call(t, http.MethodGet, p, ""); status != http.StatusBadRequest {
+				t.Errorf("GET /%s = %d %s, want 400", p, status, b)
+			}
+		}
+	})
+	t.Run("TC-323-38 the leak census", func(t *testing.T) {
+		needles := []string{auditAdmin, auditRoleless, auditAdmin + "@console.invalid", auditRoleless + "@console.invalid",
+			"Console Fixture", string(adminPw.Reveal()), string(rolelessPw.Reveal()), adminSrc.String(), rolelessSrc.String()}
+		texts := s.censusSources(t, ctx, started)
+		lines := 0
+		for _, text := range texts {
+			if text == "" {
+				t.Fatal("a census source read no lines: the scan would prove nothing")
+			}
+			lines += strings.Count(text, "\n")
+		}
+		if len(needles) < 9 || len(texts) < 3 || lines == 0 {
+			t.Fatalf("needles %d, sources %d, lines %d: the scan would prove nothing", len(needles), len(texts), lines)
+		}
+		for where, text := range texts {
+			hits := 0
+			for i, n := range needles {
+				if len(n) < 8 {
+					t.Fatalf("needle %d is %d bytes, too short to scan for", i+1, len(n))
+				}
+				if strings.Contains(text, n) {
+					hits++
+					t.Errorf("%s holds needle %d of %d (%d bytes); the value is not printed", where, i+1, len(needles), len(n))
+				}
+			}
+			t.Logf("TC-323-38: %s: %d lines, %d needle hits", where, strings.Count(text, "\n"), hits)
+		}
+	})
 	t.Logf("TC-322-42: %d records for the administrator, %d in the person's own read", len(all), len(own))
+}
+
+// awaitSessions reads the administrator's view=sessions until done holds,
+// bounded by the test's deadline as the Job's outcome wait is.
+func awaitSessions(t *testing.T, s *consoleStack, ctx context.Context, c consoleClient, what string, done func([]auditEntryView) bool) {
+	t.Helper()
+	err := proctest.Await(ctx, nil, func(context.Context) (bool, string, error) {
+		if err := s.apiAlive(); err != nil {
+			return false, "", &proctest.Final{Err: err}
+		}
+		rs := auditRead(t, c, "api/audit-records?view=sessions&limit=200")
+		if done(rs) {
+			return true, "", nil
+		}
+		return false, fmt.Sprintf("%d session records", len(rs)), nil
+	}, func(last string) { s.cfg.Logger.Info("audit record: waiting for "+what, "last", last) })
+	if err != nil {
+		t.Fatal(errNamed(what+" was recorded", err))
+	}
+}
+
+// censusSources is TC-323-38's sources, each read whole: the api's log, the
+// identity service unit's journal since the stack started, and that unit's
+// own output file. A read error fails the test.
+func (s *consoleStack) censusSources(t *testing.T, ctx context.Context, since time.Time) map[string]string {
+	t.Helper()
+	texts := map[string]string{}
+	for name, path := range map[string]string{"api.log": filepath.Join(s.out, "api.log"), "kc.out": filepath.Join(s.pair.root, "kc.out")} {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read %s for the census: %v", name, err)
+		}
+		texts[name] = string(b)
+	}
+	unit := s.pair.KCUnit
+	out, err := s.cfg.Run(ctx, "journalctl", "--no-pager", "--since", "@"+strconv.FormatInt(since.Unix(), 10), "-u", unit)
+	if err != nil {
+		t.Fatalf("read the %s journal for the census: %v: %s", unit, err, out)
+	}
+	texts["the "+unit+" journal"] = string(out)
+	return texts
 }

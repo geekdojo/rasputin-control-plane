@@ -1042,7 +1042,7 @@ func main() {
 			publicBaseURL, selfNodeID, "rasputin")
 	}
 
-	authSvc, err := auth.NewService(authStore, authCfg)
+	authSvc, err := auth.NewService(authStore, authCfg, auditRec)
 	if err != nil {
 		log.Fatalf("rasputin-api: auth service: %v", err)
 	}
@@ -2093,7 +2093,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("rasputin-api: %v", err)
 	}
-	identityState.startEvents(ctx, identityW, setupStore, doorTable, doorErr, drainSinks, markersW, logger) // the sign-in history drain, marked for this start (#985)
+	identityState.startEvents(ctx, identityW, setupStore, doorTable, doorErr, drainSinks, markersW, auditRec, logger) // the sign-in history drain, marked for this start (#985)
 	defer sched.Stop()
 	// firewall.dns_forward runs the moment the primary LAN address changes, and
 	// once at start for the address this boot came up on. Every control-plane
@@ -2133,7 +2133,7 @@ func main() {
 	// busState is a value, never nil: bustls.Available or bustls.Unavailable.
 	// The correlation id a coded error carries is crypto/rand's Text.
 	srv, err := apipkg.NewServer(jobStore, runner, invStore, invSvc, fwStore, fwSvc, appsStore, metricsStore, updaterStore, verifier, bundleDir, trustDir, meshSvc, bmcSvc, setupSvc, authSvc, obsStatus, busTokenStore, busSrv.Conn(),
-		busState, operatorSecrets, nodeApps, bmcCSR, logger, cryptorand.Text, auditRec, auditRec)
+		busState, operatorSecrets, nodeApps, bmcCSR, logger, cryptorand.Text, auditRec, historyReader(auditRec, identityState.events))
 	if err != nil {
 		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: api server", "err", err.Error())
 		os.Exit(1)

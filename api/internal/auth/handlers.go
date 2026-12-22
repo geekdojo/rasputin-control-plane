@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/netip"
 
+	"github.com/geekdojo/rasputin-control-plane/api/internal/audit"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/authz"
 	"github.com/geekdojo/rasputin-control-plane/secret"
 )
@@ -243,11 +245,16 @@ func (s *Service) handleLogout(w http.ResponseWriter, r *http.Request) {
 	s.logout(w, r, s.consoleSide())
 }
 
-// logout ends d's session, clears its cookie, then ends the identity
-// session it was signed in under.
+// logout ends d's session, clears its cookie, records the sign-out, then
+// ends the identity session it was signed in under. The signout record is
+// written only for a session the end found, and of the account that held it.
 func (s *Service) logout(w http.ResponseWriter, r *http.Request, d side) {
-	sid := ""
+	sid, sub := "", ""
 	if c, err := oneCookie(r, d.cookies.Session); err == nil && d.end != nil {
+		if p, held, outcome, err := d.resolve(r); err == nil && outcome == sessionFound {
+			sub = p.Sub
+			held.Destroy()
+		}
 		cookie := secret.New([]byte(c.Value))
 		sid, err = d.end(r.Context(), cookie)
 		cookie.Destroy()
@@ -257,10 +264,34 @@ func (s *Service) logout(w http.ResponseWriter, r *http.Request, d side) {
 		}
 	}
 	clearCookie(w, d.cookies.Session)
-	if si := d.signin(); si != nil && sid != "" {
+	si := d.signin()
+	if sid != "" && sub != "" {
+		s.recordSignOut(r, si, sid, sub)
+	}
+	if si != nil && sid != "" {
 		si.EndSession(r.Context(), sid)
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+// recordSignOut writes the signout record of sub's sign-out from the
+// session signed in under the identity session sid (geekdojo/geekdojo-brain#323),
+// in the drain's signout shape: the account as actor and subject, the
+// sign-in's client and the request's address. The identity service stores
+// no sign-out event of the account for the session end that follows, only
+// an admin event naming no account, so this is the sign-out's one record.
+// It is best effort (AR §4.4): the sign-out has happened whatever the
+// record does, and the Recorder logs a failure at ERROR with its ref.
+func (s *Service) recordSignOut(r *http.Request, si *SignIn, sid, sub string) {
+	rec := audit.Record{ID: "auth:signout:" + sid, Class: audit.ClassSignOut, Outcome: audit.OutcomeSucceeded,
+		Actor: sub, Subject: sub, Ref: sid}
+	if si != nil {
+		rec.Via = si.d.ClientID
+	}
+	if ap, err := netip.ParseAddrPort(r.RemoteAddr); err == nil {
+		rec.Source = ap.Addr()
+	}
+	_ = s.rec.Record(context.WithoutCancel(r.Context()), rec) // best effort; the Recorder logged a failure
 }
 
 // GET /api/auth/signin — open. Starts a sign-in at the home door, or sends

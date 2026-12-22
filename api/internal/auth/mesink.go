@@ -2,7 +2,6 @@ package auth
 
 import (
 	"context"
-	"strings"
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/events"
 )
@@ -34,12 +33,8 @@ func (s *MeSink) UserEvent(_ context.Context, e events.UserEvent) {
 
 // AdminEvent signals the account whose resource the event changed.
 func (s *MeSink) AdminEvent(_ context.Context, e events.AdminEvent) {
-	rest, ok := strings.CutPrefix(e.ResourcePath, "users/")
+	id, _, ok := events.UserPath(e.ResourcePath)
 	if !ok {
-		return
-	}
-	id, _, _ := strings.Cut(rest, "/")
-	if id == "" {
 		return
 	}
 	s.hub.Changed(id)
