@@ -19,6 +19,7 @@ import (
 	"github.com/geekdojo/rasputin-control-plane/api/internal/auth"
 	idclient "github.com/geekdojo/rasputin-control-plane/api/internal/identity/client"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/converge"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/flows"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/signingkey"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identitystate"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/setup"
@@ -63,6 +64,7 @@ func convergeDeps(t *testing.T, mode string, mon *identityState) identityConverg
 		createArmed: func(string, []byte) error { return nil },
 		stat:        func(string) (fs.FileInfo, error) { return nil, fs.ErrNotExist },
 		firstRun:    func(context.Context) (bool, error) { return true, nil },
+		appBindings: func(context.Context) (map[string]flows.Variant, error) { return nil, nil },
 		clock:       &clockSyncFact{read: readClockSync, log: slog.New(slog.DiscardHandler)},
 		rand:        cryptorand.Reader,
 		now:         time.Now, log: slog.New(slog.DiscardHandler),
@@ -148,7 +150,8 @@ func TestIdentityConvergeWiring(t *testing.T) {
 		"ledger": func(d *identityConvergeDeps) { d.ledger = nil }, "settings": func(d *identityConvergeDeps) { d.settings = nil },
 		"createArmed": func(d *identityConvergeDeps) { d.createArmed = nil }, "stat": func(d *identityConvergeDeps) { d.stat = nil },
 		"now": func(d *identityConvergeDeps) { d.now = nil }, "log": func(d *identityConvergeDeps) { d.log = nil },
-		"rand": func(d *identityConvergeDeps) { d.rand = nil },
+		"rand":        func(d *identityConvergeDeps) { d.rand = nil },
+		"appBindings": func(d *identityConvergeDeps) { d.appBindings = nil },
 	} {
 		d := convergeDeps(t, identityModeKeycloak, &st)
 		mut(&d)

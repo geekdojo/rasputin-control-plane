@@ -163,7 +163,7 @@ func TestGrantedDeploy_DiffersFromTheGoldenOnlyByRelay(t *testing.T) {
 			var agent *nodeAgent
 			build := func(store *apps.Store, inv *inventory.Store, nc *nats.Conn, src apps.SecretSource) (jobs.Workflow, error) {
 				agent = startNodeAgent(t, nc, failNone)
-				return apps.DeployWorkflow(store, inv, nc, nil, src, relayIdentity(t, nc, inv, signer, "minecraft", "karakeep"), apps.TestPlatform(t))
+				return apps.DeployWorkflow(store, inv, nc, nil, src, relayIdentity(t, nc, inv, signer, "minecraft", "karakeep"), apps.TestPlatform(t), ssoFor(store))
 			}
 			got, data := apps.DeployGoldenWire(t, build, name)
 			want, err := os.ReadFile(filepath.Join(apps.DeployGoldenDir, name+".golden"))
@@ -202,7 +202,7 @@ func pushSagas() []pushSaga {
 	return []pushSaga{
 		{"deploy", func(t *testing.T) (*apps.Store, *inventory.Store) { return apps.SeedUpgradeApp(t, apps.TestAppID) },
 			func(t *testing.T, store *apps.Store, inv *inventory.Store, nc *nats.Conn, id apps.AppIdentity) apps.WorkflowRun {
-				w, err := apps.DeployWorkflow(store, inv, nc, nil, apps.TestSource(t), id, apps.TestPlatform(t))
+				w, err := apps.DeployWorkflow(store, inv, nc, nil, apps.TestSource(t), id, apps.TestPlatform(t), ssoFor(store))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -211,7 +211,7 @@ func pushSagas() []pushSaga {
 		{"revert", apps.UpgradedToV2,
 			func(t *testing.T, store *apps.Store, inv *inventory.Store, nc *nats.Conn, id apps.AppIdentity) apps.WorkflowRun {
 				apps.FakePullAgent(t, nc, proto.AppPullAck{OK: true}, nil)
-				w, err := apps.RevertWorkflow(store, inv, nc, nil, apps.TestSource(t), id, apps.TestPlatform(t))
+				w, err := apps.RevertWorkflow(store, inv, nc, nil, apps.TestSource(t), id, apps.TestPlatform(t), ssoFor(store))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -223,7 +223,7 @@ func pushSagas() []pushSaga {
 				if err := stash.Put("job-1081", apps.HeldEdit{ComposeYAML: apps.ComposeV2}); err != nil {
 					t.Fatal(err)
 				}
-				w, err := apps.EditWorkflow(store, inv, nc, nil, stash, apps.TestSource(t), apps.TestSecretDeps(), id, apps.TestPlatform(t))
+				w, err := apps.EditWorkflow(store, inv, nc, nil, stash, apps.TestSource(t), apps.TestSecretDeps(), id, apps.TestPlatform(t), ssoFor(store))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -232,7 +232,7 @@ func pushSagas() []pushSaga {
 		{"upgrade", func(t *testing.T) (*apps.Store, *inventory.Store) { return apps.SeedUpgradeApp(t, apps.TestAppID) },
 			func(t *testing.T, store *apps.Store, inv *inventory.Store, nc *nats.Conn, id apps.AppIdentity) apps.WorkflowRun {
 				apps.FakePullAgent(t, nc, proto.AppPullAck{OK: true}, nil)
-				w, err := apps.UpgradeWorkflow(store, inv, nc, nil, apps.LookupOf(apps.UpgradeTile(apps.ComposeV2), 2), apps.TestSource(t), apps.TestSecretDeps(), id, apps.TestPlatform(t))
+				w, err := apps.UpgradeWorkflow(store, inv, nc, nil, apps.LookupOf(apps.UpgradeTile(apps.ComposeV2), 2), apps.TestSource(t), apps.TestSecretDeps(), id, apps.TestPlatform(t), ssoFor(store))
 				if err != nil {
 					t.Fatal(err)
 				}

@@ -104,13 +104,21 @@ type opSvcRig struct {
 	w    *fakeOpWriter
 	refs *fakeRefStore
 	log  *opLog
+	// remats are the app ids Rematerialize was called for.
+	remats   []string
+	rematErr error
+}
+
+func (r *opSvcRig) remat(_ context.Context, appID string) error {
+	r.remats = append(r.remats, appID)
+	return r.rematErr
 }
 
 func newOpSvcRig(t *testing.T, app *App) *opSvcRig {
 	t.Helper()
 	l := &opLog{}
 	r := &opSvcRig{apps: &fakeAppReader{app: app}, w: &fakeOpWriter{log: l}, refs: &fakeRefStore{log: l}, log: l}
-	svc, err := NewOperatorSecrets(OperatorSecretsDeps{Apps: r.apps, Secrets: r.w, Refs: r.refs, Log: slog.New(slog.DiscardHandler)})
+	svc, err := NewOperatorSecrets(OperatorSecretsDeps{Apps: r.apps, Secrets: r.w, Refs: r.refs, Rematerialize: r.remat, Log: slog.New(slog.DiscardHandler)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -214,12 +222,13 @@ func TestOperatorSecretsSet(t *testing.T) {
 	})
 	t.Run("nil dependencies", func(t *testing.T) {
 		l := &opLog{}
-		full := OperatorSecretsDeps{Apps: &fakeAppReader{}, Secrets: &fakeOpWriter{log: l}, Refs: &fakeRefStore{log: l}, Log: slog.New(slog.DiscardHandler)}
+		full := OperatorSecretsDeps{Apps: &fakeAppReader{}, Secrets: &fakeOpWriter{log: l}, Refs: &fakeRefStore{log: l}, Rematerialize: func(context.Context, string) error { return nil }, Log: slog.New(slog.DiscardHandler)}
 		for name, clear := range map[string]func(*OperatorSecretsDeps){
-			"Apps":    func(d *OperatorSecretsDeps) { d.Apps = nil },
-			"Secrets": func(d *OperatorSecretsDeps) { d.Secrets = nil },
-			"Refs":    func(d *OperatorSecretsDeps) { d.Refs = nil },
-			"Log":     func(d *OperatorSecretsDeps) { d.Log = nil },
+			"Apps":          func(d *OperatorSecretsDeps) { d.Apps = nil },
+			"Secrets":       func(d *OperatorSecretsDeps) { d.Secrets = nil },
+			"Refs":          func(d *OperatorSecretsDeps) { d.Refs = nil },
+			"Rematerialize": func(d *OperatorSecretsDeps) { d.Rematerialize = nil },
+			"Log":           func(d *OperatorSecretsDeps) { d.Log = nil },
 		} {
 			d := full
 			clear(&d)

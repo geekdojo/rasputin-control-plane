@@ -101,6 +101,10 @@ type Converger struct {
 	state      Integrity
 	rulesAlert *proto.Alert
 	bindings   map[string]flows.Variant
+	// seeded is bindings set from the api's records (SeedBindings) or a
+	// reading; until then every client outside flows.OwnClients is paused
+	// (F-987-28).
+	seeded bool
 	// recheckDue is a pass holding an admin event that can change a rule;
 	// recheckDown the once-per-outage WARN flag; generation counts the
 	// Rechecks that found a difference.
@@ -214,6 +218,9 @@ type writes struct {
 	blankEntity bool
 	// rules are the sign-in rules' own writes.
 	rules ruleWrites
+	// absentApps are the bound app clients the realm does not hold: not a
+	// field, as converge cannot write a client back (F-1027-19).
+	absentApps []string
 }
 
 // addClient adds field=value to cl's partial PUT body and names the field.

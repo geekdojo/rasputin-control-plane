@@ -54,7 +54,7 @@ func seedCustomApp(t *testing.T, id string) (*Store, *inventory.Store) {
 
 func runRevert(t *testing.T, store *Store, inv *inventory.Store, nc *nats.Conn, rotate LeafRotator, appID, targetCompose string) (string, error) {
 	t.Helper()
-	r := runWorkflow(t, wf(t)(RevertWorkflow(store, inv, nc, rotate, testSource(t), AppIdentity{}, testPlatform(t))), nc, revertSpec(appID, targetCompose), "job-test")
+	r := runWorkflow(t, wf(t)(RevertWorkflow(store, inv, nc, rotate, testSource(t), AppIdentity{}, testPlatform(t), ssoFor(store))), nc, revertSpec(appID, targetCompose), "job-test")
 	return r.failedAt, r.err
 }
 
@@ -104,13 +104,13 @@ func TestComposeStash(t *testing.T) {
 }
 
 func TestEditWorkflowShape(t *testing.T) {
-	w := wf(t)(EditWorkflow(nil, nil, nil, nil, nil, testSource(t), testSecretDeps(), AppIdentity{}, testPlatform(t)))
+	w := wf(t)(EditWorkflow(nil, nil, nil, nil, nil, testSource(t), testSecretDeps(), AppIdentity{}, testPlatform(t), ssoFor(nil)))
 	var names []string
 	for _, s := range w.Steps {
 		names = append(names, s.Name)
 	}
-	if w.Kind != "app.edit" || strings.Join(names, ",") != "load,pull,persist,push,leaf,drop_volumes,release_secrets" {
-		t.Errorf("workflow = %s %v, want app.edit load,pull,persist,push,leaf,drop_volumes,release_secrets", w.Kind, names)
+	if w.Kind != "app.edit" || strings.Join(names, ",") != "load,pull,persist,sso_client,push,leaf,drop_volumes,release_secrets" {
+		t.Errorf("workflow = %s %v, want app.edit load,pull,persist,sso_client,push,leaf,drop_volumes,release_secrets", w.Kind, names)
 	}
 	if w.OnTerminal == nil {
 		t.Fatal("app.edit must discard the held compose when the job ends")
@@ -137,7 +137,7 @@ func TestEditSaga_DeploysTheSubmittedComposeToTheSameULIDWithoutRecordingIt(t *t
 		t.Fatal(err)
 	}
 
-	run := runWorkflow(t, wf(t)(EditWorkflow(store, inv, nc, nil, stash, testSource(t), testSecretDeps(), AppIdentity{}, testPlatform(t))), nc, `{"appId":"`+id+`"}`, jobID)
+	run := runWorkflow(t, wf(t)(EditWorkflow(store, inv, nc, nil, stash, testSource(t), testSecretDeps(), AppIdentity{}, testPlatform(t), ssoFor(store))), nc, `{"appId":"`+id+`"}`, jobID)
 	if run.err != nil {
 		t.Fatalf("step %s: %v", run.failedAt, run.err)
 	}
@@ -196,7 +196,7 @@ func TestEditSaga_AFailedPullChangesNothing(t *testing.T) {
 	stash := NewComposeStash()
 	_ = stash.Put("j", HeldEdit{ComposeYAML: customV2})
 
-	run := runWorkflow(t, wf(t)(EditWorkflow(store, inv, nc, nil, stash, testSource(t), testSecretDeps(), AppIdentity{}, testPlatform(t))), nc, `{"appId":"`+testAppID+`"}`, "j")
+	run := runWorkflow(t, wf(t)(EditWorkflow(store, inv, nc, nil, stash, testSource(t), testSecretDeps(), AppIdentity{}, testPlatform(t), ssoFor(store))), nc, `{"appId":"`+testAppID+`"}`, "j")
 	if run.failedAt != "pull" || !strings.Contains(run.err.Error(), "manifest unknown") {
 		t.Fatalf("want the pull to fail with the agent's reason, got step=%q err=%v", run.failedAt, run.err)
 	}
@@ -228,7 +228,7 @@ func TestEditSaga_Refusals(t *testing.T) {
 		store, inv := seedCustomApp(t, testAppID)
 		before, _ := store.Get(ctx, testAppID)
 		pulls := fakePullAgent(t, nc, proto.AppPullAck{OK: true}, nil)
-		run := runWorkflow(t, wf(t)(EditWorkflow(store, inv, nc, nil, NewComposeStash(), testSource(t), testSecretDeps(), AppIdentity{}, testPlatform(t))), nc, `{"appId":"`+testAppID+`"}`, "j")
+		run := runWorkflow(t, wf(t)(EditWorkflow(store, inv, nc, nil, NewComposeStash(), testSource(t), testSecretDeps(), AppIdentity{}, testPlatform(t), ssoFor(store))), nc, `{"appId":"`+testAppID+`"}`, "j")
 		if run.failedAt != "pull" || !errors.Is(run.err, errEditComposeNotHeld) {
 			t.Fatalf("got step=%q err=%v", run.failedAt, run.err)
 		}
@@ -247,7 +247,7 @@ func TestEditSaga_Refusals(t *testing.T) {
 		store, inv := seedUpgradeApp(t, testAppID)
 		stash := NewComposeStash()
 		_ = stash.Put("j", HeldEdit{ComposeYAML: customV2})
-		run := runWorkflow(t, wf(t)(EditWorkflow(store, inv, nc, nil, stash, testSource(t), testSecretDeps(), AppIdentity{}, testPlatform(t))), nc, `{"appId":"`+testAppID+`"}`, "j")
+		run := runWorkflow(t, wf(t)(EditWorkflow(store, inv, nc, nil, stash, testSource(t), testSecretDeps(), AppIdentity{}, testPlatform(t), ssoFor(store))), nc, `{"appId":"`+testAppID+`"}`, "j")
 		if run.failedAt != "load" || !errors.Is(run.err, ErrEditCatalogApp) {
 			t.Fatalf("got step=%q err=%v", run.failedAt, run.err)
 		}
@@ -255,7 +255,7 @@ func TestEditSaga_Refusals(t *testing.T) {
 	t.Run("spec carrying a compose", func(t *testing.T) {
 		nc := startNATS(t)
 		store, inv := seedCustomApp(t, testAppID)
-		run := runWorkflow(t, wf(t)(EditWorkflow(store, inv, nc, nil, NewComposeStash(), testSource(t), testSecretDeps(), AppIdentity{}, testPlatform(t))), nc, `{"appId":"`+testAppID+`","composeYaml":"x"}`, "j")
+		run := runWorkflow(t, wf(t)(EditWorkflow(store, inv, nc, nil, NewComposeStash(), testSource(t), testSecretDeps(), AppIdentity{}, testPlatform(t), ssoFor(store))), nc, `{"appId":"`+testAppID+`","composeYaml":"x"}`, "j")
 		if run.failedAt != "load" || run.err == nil {
 			t.Fatalf("a spec with a compose in it must be refused, got step=%q err=%v", run.failedAt, run.err)
 		}
@@ -349,7 +349,7 @@ func TestRevertSaga_ARepeatedReapplyIsANoOpNotABounce(t *testing.T) {
 		t.Fatalf("after the re-apply: compose=%q previous=%q", first.ComposeYAML, first.PreviousComposeYAML)
 	}
 
-	run := runWorkflow(t, wf(t)(RevertWorkflow(store, inv, nc, nil, testSource(t), AppIdentity{}, testPlatform(t))), nc, revertSpec(testAppID, composeV1), "job-2")
+	run := runWorkflow(t, wf(t)(RevertWorkflow(store, inv, nc, nil, testSource(t), AppIdentity{}, testPlatform(t), ssoFor(store))), nc, revertSpec(testAppID, composeV1), "job-2")
 	if run.failedAt != "load" || !errors.Is(run.err, jobs.ErrStopWorkflow) {
 		t.Fatalf("the repeat must end at load as a successful no-op, got step=%q err=%v", run.failedAt, run.err)
 	}

@@ -129,7 +129,7 @@ func TestAppIdentity_ExposesNothingThatCouldGrant(t *testing.T) {
 func TestAppIdentity_NothingGrantedIssuesNothingAndChangesNoBytes(t *testing.T) {
 	issuer := &fakeIssuer{}
 	build := func(store *Store, inv *inventory.Store, nc *nats.Conn, secrets SecretSource) (jobs.Workflow, error) {
-		return DeployWorkflow(store, inv, nc, nil, secrets, AppIdentity{issuer: issuer}, testPlatform(t))
+		return DeployWorkflow(store, inv, nc, nil, secrets, AppIdentity{issuer: issuer}, testPlatform(t), ssoFor(store))
 	}
 	for _, c := range deployGoldenCases() {
 		if c.name != "plain-tile" && c.name != "custom-app" {
@@ -155,7 +155,7 @@ func TestAppIdentity_NothingGrantedIssuesNothingAndChangesNoBytes(t *testing.T) 
 // without reaching the nil issuer.
 func TestAppIdentity_ZeroValuePushesWithoutAnIssuer(t *testing.T) {
 	build := func(store *Store, inv *inventory.Store, nc *nats.Conn, secrets SecretSource) (jobs.Workflow, error) {
-		return DeployWorkflow(store, inv, nc, nil, secrets, AppIdentity{}, testPlatform(t))
+		return DeployWorkflow(store, inv, nc, nil, secrets, AppIdentity{}, testPlatform(t), ssoFor(store))
 	}
 	// deployGoldenWire fails the test if the push returns an error or the
 	// agent never acks; a nil issuer reached would panic.
@@ -178,7 +178,7 @@ func TestAppIdentity_GrantedTileIsIssuedOnceBeforeThePush(t *testing.T) {
 		{"deploy",
 			func(t *testing.T) (*Store, *inventory.Store) { return seedUpgradeApp(t, testAppID) },
 			func(t *testing.T, store *Store, inv *inventory.Store, nc *nats.Conn, identity AppIdentity) (string, error) {
-				return runSteps(t, wf(t)(DeployWorkflow(store, inv, nc, nil, testSource(t), identity, testPlatform(t))), nc, testAppID)
+				return runSteps(t, wf(t)(DeployWorkflow(store, inv, nc, nil, testSource(t), identity, testPlatform(t), ssoFor(store))), nc, testAppID)
 			}},
 		{"revert",
 			func(t *testing.T) (*Store, *inventory.Store) {
@@ -187,14 +187,14 @@ func TestAppIdentity_GrantedTileIsIssuedOnceBeforeThePush(t *testing.T) {
 			},
 			func(t *testing.T, store *Store, inv *inventory.Store, nc *nats.Conn, identity AppIdentity) (string, error) {
 				fakePullAgent(t, nc, proto.AppPullAck{OK: true}, nil)
-				r := runWorkflow(t, wf(t)(RevertWorkflow(store, inv, nc, nil, testSource(t), identity, testPlatform(t))), nc, revertSpec(testAppID, composeV1), "job-test")
+				r := runWorkflow(t, wf(t)(RevertWorkflow(store, inv, nc, nil, testSource(t), identity, testPlatform(t), ssoFor(store))), nc, revertSpec(testAppID, composeV1), "job-test")
 				return r.failedAt, r.err
 			}},
 		{"upgrade",
 			func(t *testing.T) (*Store, *inventory.Store) { return seedUpgradeApp(t, testAppID) },
 			func(t *testing.T, store *Store, inv *inventory.Store, nc *nats.Conn, identity AppIdentity) (string, error) {
 				fakePullAgent(t, nc, proto.AppPullAck{OK: true}, nil)
-				w := wf(t)(UpgradeWorkflow(store, inv, nc, nil, lookupOf(upgradeTile(composeV2), 2), testSource(t), testSecretDeps(), identity, testPlatform(t)))
+				w := wf(t)(UpgradeWorkflow(store, inv, nc, nil, lookupOf(upgradeTile(composeV2), 2), testSource(t), testSecretDeps(), identity, testPlatform(t), ssoFor(store)))
 				return runSteps(t, w, nc, testAppID)
 			}},
 	}
@@ -260,7 +260,7 @@ func TestAppIdentity_EditNeverIssues(t *testing.T) {
 	if err := stash.Put(jobID, HeldEdit{ComposeYAML: customV2}); err != nil {
 		t.Fatal(err)
 	}
-	w := wf(t)(EditWorkflow(store, inv, nc, nil, stash, testSource(t), testSecretDeps(), grant(issuer, "mine"), testPlatform(t)))
+	w := wf(t)(EditWorkflow(store, inv, nc, nil, stash, testSource(t), testSecretDeps(), grant(issuer, "mine"), testPlatform(t), ssoFor(store)))
 	run := runWorkflow(t, w, nc, `{"appId":"`+testAppID+`"}`, jobID)
 	if run.err != nil {
 		t.Fatalf("edit failed at %s: %v", run.failedAt, run.err)
@@ -287,7 +287,7 @@ func TestAppIdentity_CustomAppIsNeverGranted(t *testing.T) {
 	issuer := &fakeIssuer{}
 	identity := grant(issuer, "mine")
 
-	if step, err := runSteps(t, wf(t)(DeployWorkflow(store, inv, nc, nil, testSource(t), identity, testPlatform(t))), nc, testAppID); err != nil {
+	if step, err := runSteps(t, wf(t)(DeployWorkflow(store, inv, nc, nil, testSource(t), identity, testPlatform(t), ssoFor(store))), nc, testAppID); err != nil {
 		t.Fatalf("deploy failed at %s: %v", step, err)
 	}
 	receiveWithin(t, deploys, "the deploy never reached the agent")
@@ -295,7 +295,7 @@ func TestAppIdentity_CustomAppIsNeverGranted(t *testing.T) {
 	if err := store.EditCompose(ctx, testAppID, ComposeHash(customV1), customV2, 0, nil, time.Now().UTC()); err != nil {
 		t.Fatal(err)
 	}
-	r := runWorkflow(t, wf(t)(RevertWorkflow(store, inv, nc, nil, testSource(t), identity, testPlatform(t))), nc, revertSpec(testAppID, customV1), "job-test")
+	r := runWorkflow(t, wf(t)(RevertWorkflow(store, inv, nc, nil, testSource(t), identity, testPlatform(t), ssoFor(store))), nc, revertSpec(testAppID, customV1), "job-test")
 	if r.err != nil {
 		t.Fatalf("re-apply failed at %s: %v", r.failedAt, r.err)
 	}
@@ -316,7 +316,7 @@ func TestAppIdentity_OnlyTheGrantedTileIsIssued(t *testing.T) {
 	store, inv := seedUpgradeApp(t, testAppID) // installed from uptime-kuma
 	fakeDeployAgent(t, nc, proto.AppDeployAck{OK: true, Status: proto.AppStatusRunning})
 	issuer := &fakeIssuer{}
-	if step, err := runSteps(t, wf(t)(DeployWorkflow(store, inv, nc, nil, testSource(t), grant(issuer, "pi-hole"), testPlatform(t))), nc, testAppID); err != nil {
+	if step, err := runSteps(t, wf(t)(DeployWorkflow(store, inv, nc, nil, testSource(t), grant(issuer, "pi-hole"), testPlatform(t), ssoFor(store))), nc, testAppID); err != nil {
 		t.Fatalf("deploy failed at %s: %v", step, err)
 	}
 	if n := issuer.calls(); n != 0 {
@@ -384,7 +384,7 @@ func TestAppIdentity_AFailedIssueRefusesTheDeploy(t *testing.T) {
 		t.Fatal(err)
 	}
 	issuer := &fakeIssuer{err: errIssuerDown}
-	w := wf(t)(DeployWorkflow(store, inv, nc, nil, testSource(t), grant(issuer, "uptime-kuma"), testPlatform(t)))
+	w := wf(t)(DeployWorkflow(store, inv, nc, nil, testSource(t), grant(issuer, "uptime-kuma"), testPlatform(t), ssoFor(store)))
 
 	_, err = workflowStep(t, w, "push")(newStepCtxNATS(`{"appId":"`+testAppID+`"}`, nc))
 	if err == nil {
@@ -420,7 +420,7 @@ func TestAppIdentity_AFailedIssueSendsTheUpgradeNothing(t *testing.T) {
 	fakePullAgent(t, nc, proto.AppPullAck{OK: true}, nil)
 	agent := silentDeployAgent(t, nc)
 	issuer := &fakeIssuer{err: errIssuerDown}
-	w := wf(t)(UpgradeWorkflow(store, inv, nc, nil, lookupOf(upgradeTile(composeV2), 2), testSource(t), testSecretDeps(), grant(issuer, "uptime-kuma"), testPlatform(t)))
+	w := wf(t)(UpgradeWorkflow(store, inv, nc, nil, lookupOf(upgradeTile(composeV2), 2), testSource(t), testSecretDeps(), grant(issuer, "uptime-kuma"), testPlatform(t), ssoFor(store)))
 
 	step, err := runSteps(t, w, nc, testAppID)
 	if step != "push" || !errors.Is(err, errIssuerDown) {

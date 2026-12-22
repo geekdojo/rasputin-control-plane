@@ -310,13 +310,13 @@ func TestStore_RevertComposeRefusals(t *testing.T) {
 }
 
 func TestRevertWorkflowShape(t *testing.T) {
-	w := wf(t)(RevertWorkflow(nil, nil, nil, nil, testSource(t), AppIdentity{}, testPlatform(t)))
+	w := wf(t)(RevertWorkflow(nil, nil, nil, nil, testSource(t), AppIdentity{}, testPlatform(t), ssoFor(nil)))
 	var names []string
 	for _, s := range w.Steps {
 		names = append(names, s.Name)
 	}
-	if w.Kind != "app.revert" || strings.Join(names, ",") != "load,pull,apply,push,leaf,drop_volumes" {
-		t.Errorf("workflow = %s %v, want app.revert load,pull,apply,push,leaf,drop_volumes", w.Kind, names)
+	if w.Kind != "app.revert" || strings.Join(names, ",") != "load,pull,apply,sso_client,push,leaf,drop_volumes" {
+		t.Errorf("workflow = %s %v, want app.revert load,pull,apply,sso_client,push,leaf,drop_volumes", w.Kind, names)
 	}
 }
 

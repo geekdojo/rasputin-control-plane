@@ -558,7 +558,7 @@ func TestAppRelay_ScopeRuleAgainstTheRealStore(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = jst.Close() })
-		w, err := apps.DeleteWorkflow(appStore, inv, srv.Conn(), nil, apps.DeleteSecretsDeps{Secrets: svc, Store: readyStore{}, Log: log}, identity)
+		w, err := apps.DeleteWorkflow(appStore, inv, srv.Conn(), nil, apps.DeleteSecretsDeps{Secrets: svc, Store: readyStore{}, Log: log}, identity, testSSOClients(t, appStore))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -834,7 +834,7 @@ func TestAppRelay_KeysOnAPreviousReleaseStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = jst.Close() })
-	w, err := apps.DeleteWorkflow(rg.appStore, rg.inv, rg.srv.Conn(), nil, apps.DeleteSecretsDeps{Secrets: rg.svc, Store: readyStore{}, Log: rg.log}, rg.identity)
+	w, err := apps.DeleteWorkflow(rg.appStore, rg.inv, rg.srv.Conn(), nil, apps.DeleteSecretsDeps{Secrets: rg.svc, Store: readyStore{}, Log: rg.log}, rg.identity, testSSOClients(t, rg.appStore))
 	if err != nil {
 		t.Fatal(err)
 	}

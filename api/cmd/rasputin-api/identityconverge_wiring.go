@@ -17,6 +17,7 @@ import (
 	idclient "github.com/geekdojo/rasputin-control-plane/api/internal/identity/client"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/converge"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/events"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/flows"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/migrations"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/signingkey"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identitystate"
@@ -75,6 +76,9 @@ type identityConvergeDeps struct {
 	// firstRun is the first-run predicate (authStore.FirstRun, C03): the
 	// recovery-codes default action follows it (#990).
 	firstRun func(ctx context.Context) (bool, error)
+	// appBindings are the app clients' sign-in variants (SSOClients.Bindings,
+	// #1027): every app whose client record is a hash.
+	appBindings func(ctx context.Context) (map[string]flows.Variant, error)
 	// clock is the one clock-sync fact (clockSyncFact), shared with the
 	// console sign-in so an outage has one state and one WARN
 	// (geekdojo/geekdojo-brain#1150).
@@ -92,6 +96,9 @@ type identityConverge struct {
 	workflows []jobs.Workflow
 	entryList []scheduler.Entry
 	converger *converge.Converger
+	// migrations is the realm migrations' runner: its record gates the app
+	// clients' writes (#1027).
+	migrations *migrations.Runner
 	// keeper is the signing key's Check and rotation (#1033).
 	keeper *signingkey.Keeper
 	log    *slog.Logger
@@ -200,7 +207,7 @@ func identityConvergeWiring(d identityConvergeDeps) (identityConverge, error) {
 		return identityConverge{}, nil
 	}
 	if d.session == nil || d.monitor == nil || d.ledger == nil || d.settings == nil || d.createArmed == nil ||
-		d.stat == nil || d.firstRun == nil || d.clock == nil || d.rand == nil || d.now == nil || d.log == nil {
+		d.stat == nil || d.firstRun == nil || d.appBindings == nil || d.clock == nil || d.rand == nil || d.now == nil || d.log == nil {
 		return identityConverge{}, errors.New("identity converge: a collaborator is nil under keycloak")
 	}
 	lock := &sync.Mutex{}
@@ -220,7 +227,7 @@ func identityConvergeWiring(d identityConvergeDeps) (identityConverge, error) {
 		// The console's redirect and back-channel URLs are set only while
 		// the doors are on (geekdojo/geekdojo-brain#989); otherwise both are
 		// empty, the baseline's own state, so it fails closed. AppBindings
-		// is nil until Identity 7.3 registers app clients.
+		// are the recorded app clients (#1027).
 		Inputs: d.inputs(d.clock.Synced),
 		Now:    d.now, Ready: d.monitor.Ready, SigningKey: keeper, Log: d.log,
 	})
@@ -241,9 +248,10 @@ func identityConvergeWiring(d identityConvergeDeps) (identityConverge, error) {
 			converge.ArmWorkflow(armer, identityRealmStepTimeout),
 			signingkey.RotateWorkflow(keeper, d.monitor, identityRealmStepTimeout),
 		},
-		converger: conv,
-		keeper:    keeper,
-		log:       d.log,
+		converger:  conv,
+		migrations: runner,
+		keeper:     keeper,
+		log:        d.log,
 	}
 	for _, t := range []struct {
 		kind  string
@@ -266,14 +274,16 @@ func identityConvergeWiring(d identityConvergeDeps) (identityConverge, error) {
 }
 
 // inputs reads converge's inputs on each check: the install name, the
-// console's URLs, the clock-sync fact, and C03's first-run predicate, whose
-// read error fails the inputs, so nothing is written (#990).
+// console's URLs, the clock-sync fact, C03's first-run predicate and the
+// app clients' bindings, whose read errors fail the inputs, so nothing is
+// written (#990, #1027).
 func (d identityConvergeDeps) inputs(synced func(context.Context) bool) func(context.Context) (converge.Inputs, error) {
 	return func(ctx context.Context) (converge.Inputs, error) {
 		name, err := d.settings.Get(ctx, setup.KeyInstallName)
 		first, ferr := d.firstRun(ctx)
+		apps, aerr := d.appBindings(ctx)
 		return converge.Inputs{InstallName: name, RedirectURIs: d.console.redirectURIs, BackchannelLogoutURLs: d.console.backchannel,
 			ResetHomeURL: d.console.resetHome, ResetAppURL: d.console.resetApp,
-			ClockSynced: synced(ctx), FirstRun: first}, errors.Join(err, ferr)
+			ClockSynced: synced(ctx), FirstRun: first, AppBindings: apps}, errors.Join(err, ferr, aerr)
 	}
 }

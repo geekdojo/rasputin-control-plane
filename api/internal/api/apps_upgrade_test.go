@@ -67,10 +67,10 @@ func upgradeFixtureWith(t *testing.T, extra ...tileschema.BundleTile) (*apiFixtu
 		}
 		return w
 	}
-	f.runner.Register(must(apps.UpgradeWorkflow(f.appsStore, f.inv, f.nc, nil, cat.GetVersioned, src, testAppSecretDeps(), apps.AppIdentity{}, testPlatformValues(t))))
-	f.runner.Register(must(apps.RevertWorkflow(f.appsStore, f.inv, f.nc, nil, src, apps.AppIdentity{}, testPlatformValues(t))))
+	f.runner.Register(must(apps.UpgradeWorkflow(f.appsStore, f.inv, f.nc, nil, cat.GetVersioned, src, testAppSecretDeps(), apps.AppIdentity{}, testPlatformValues(t), testSSOClients(t, f.appsStore))))
+	f.runner.Register(must(apps.RevertWorkflow(f.appsStore, f.inv, f.nc, nil, src, apps.AppIdentity{}, testPlatformValues(t), testSSOClients(t, f.appsStore))))
 	stash := apps.NewComposeStash()
-	f.runner.Register(must(apps.EditWorkflow(f.appsStore, f.inv, f.nc, nil, stash, src, testAppSecretDeps(), apps.AppIdentity{}, testPlatformValues(t))))
+	f.runner.Register(must(apps.EditWorkflow(f.appsStore, f.inv, f.nc, nil, stash, src, testAppSecretDeps(), apps.AppIdentity{}, testPlatformValues(t), testSSOClients(t, f.appsStore))))
 	f.srv.SetComposeStash(stash)
 
 	// The volumes check every compose change's pull step makes first (#412);

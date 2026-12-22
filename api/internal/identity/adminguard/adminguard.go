@@ -141,19 +141,33 @@ func Sentence(err error) string {
 // does not decode is ErrUnreadable. The door reads the client a token call
 // names through it (geekdojo/geekdojo-brain#985).
 func BasicUser(header string) (user string, ok bool, err error) {
+	user, _, ok, err = BasicCredentials(header)
+	return user, ok, err
+}
+
+// BasicCredentials is the user and the password of a Basic Authorization,
+// each base64-decoded strictly and then URL-decoded, as Keycloak's
+// BasicAuthHelper reads them (RFC 6749 §2.3.1). ok is false for no header or
+// another scheme; a credential that does not decode is ErrUnreadable. The
+// door reads the password only to refuse a vault placeholder sent as a
+// client secret (geekdojo/geekdojo-brain#1027), and keeps nothing of it.
+func BasicCredentials(header string) (user, password string, ok bool, err error) {
 	scheme, cred, found := strings.Cut(strings.TrimSpace(header), " ")
 	if !found || !strings.EqualFold(scheme, "Basic") {
-		return "", false, nil
+		return "", "", false, nil
 	}
 	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(cred))
 	if err != nil {
-		return "", false, ErrUnreadable
+		return "", "", false, ErrUnreadable
 	}
-	user, _, _ = strings.Cut(string(raw), ":")
+	user, password, _ = strings.Cut(string(raw), ":")
 	if user, err = url.QueryUnescape(user); err != nil {
-		return "", false, ErrUnreadable
+		return "", "", false, ErrUnreadable
 	}
-	return user, true, nil
+	if password, err = url.QueryUnescape(password); err != nil {
+		return "", "", false, ErrUnreadable
+	}
+	return user, password, true, nil
 }
 
 // names reports whether v, trimmed of control characters and Unicode spaces,

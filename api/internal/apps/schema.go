@@ -36,7 +36,9 @@ CREATE TABLE IF NOT EXISTS apps (
     previous_operator_secrets TEXT NOT NULL DEFAULT '', -- operator_secrets as it was beside previous_compose_yaml
     sso                     TEXT NOT NULL DEFAULT '',  -- JSON tileschema.SSO the compose's tile declares ('' = none) (#1026)
     previous_sso            TEXT NOT NULL DEFAULT '',  -- sso as it was beside previous_compose_yaml
-    platform_ca_sha256      TEXT NOT NULL DEFAULT ''   -- fingerprint of the cluster CA the last successful deploy carried ('' = none)
+    platform_ca_sha256      TEXT NOT NULL DEFAULT '',  -- fingerprint of the cluster CA the last successful deploy carried ('' = none)
+    sso_off                 INTEGER NOT NULL DEFAULT 0, -- 1 = the app keeps its own login though its tile signs in (#1027)
+    sso_client_hash         TEXT NOT NULL DEFAULT ''   -- the sign-in client record: '', pending, removing, or the client's hash (#1027)
 );
 CREATE INDEX IF NOT EXISTS idx_apps_target_node ON apps(target_node);
 CREATE INDEX IF NOT EXISTS idx_apps_status      ON apps(last_status);
@@ -180,4 +182,12 @@ var migrations = []string{
 	`ALTER TABLE apps ADD COLUMN sso TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE apps ADD COLUMN previous_sso TEXT NOT NULL DEFAULT ''`,
 	`ALTER TABLE apps ADD COLUMN platform_ca_sha256 TEXT NOT NULL DEFAULT ''`,
+	// sso_off / sso_client_hash: app sign-in's switch and the record of its
+	// client in the identity service (geekdojo/geekdojo-brain#1027). 0 and ''
+	// are true of every existing row: no build before this one wrote a
+	// client, and no row could carry an sso block (tile.sso is not known).
+	// An upgrade that adds sso to a row without it sets sso_off, so an
+	// older install keeps its own login (UpgradeCompose).
+	`ALTER TABLE apps ADD COLUMN sso_off INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE apps ADD COLUMN sso_client_hash TEXT NOT NULL DEFAULT ''`,
 }

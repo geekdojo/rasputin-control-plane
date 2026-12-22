@@ -235,10 +235,11 @@ func (s *Store) UpgradeCompose(ctx context.Context, id, fromHash string, up Comp
                         previous_sso = sso,
                         compose_yaml = ?, compose_sha256 = ?, compose_catalog_version = ?,
                         published_port = ?, web_tls = ?, deploy_budget_s = ?, privilege_tier = ?,
-                        operator_secrets = ?, sso = ?, updated_at = ?
+                        operator_secrets = ?, sso = ?, updated_at = ?,
+                        sso_off = CASE WHEN sso = '' AND ? <> '' THEN 1 ELSE sso_off END
         WHERE id = ? AND compose_sha256 = ?`,
 		up.ComposeYAML, ComposeHash(up.ComposeYAML), up.CatalogVersion,
-		up.PublishedPort, up.WebTLS, up.DeployBudgetSeconds, up.PrivilegeTier, opSecrets, sso, ms(now),
+		up.PublishedPort, up.WebTLS, up.DeployBudgetSeconds, up.PrivilegeTier, opSecrets, sso, ms(now), sso,
 		id, fromHash)
 	if err != nil {
 		return err
@@ -556,7 +557,7 @@ func (s *Store) Get(ctx context.Context, id string) (*App, error) {
                compose_sha256, compose_catalog_version, previous_compose_yaml,
                previous_compose_catalog_version, previous_published_port, previous_web_tls, previous_deploy_budget_s,
                privilege_tier, previous_privilege_tier, privilege_ack_at, privilege_ack_by, privilege_ack_what,
-               operator_secrets, previous_operator_secrets, sso, previous_sso, platform_ca_sha256
+               operator_secrets, previous_operator_secrets, sso, previous_sso, platform_ca_sha256, sso_off, sso_client_hash
         FROM apps WHERE id = ?`, id)
 	return scanApp(row.Scan)
 }
@@ -568,7 +569,7 @@ func (s *Store) GetByName(ctx context.Context, name string) (*App, error) {
                compose_sha256, compose_catalog_version, previous_compose_yaml,
                previous_compose_catalog_version, previous_published_port, previous_web_tls, previous_deploy_budget_s,
                privilege_tier, previous_privilege_tier, privilege_ack_at, privilege_ack_by, privilege_ack_what,
-               operator_secrets, previous_operator_secrets, sso, previous_sso, platform_ca_sha256
+               operator_secrets, previous_operator_secrets, sso, previous_sso, platform_ca_sha256, sso_off, sso_client_hash
         FROM apps WHERE name = ?`, name)
 	return scanApp(row.Scan)
 }
@@ -580,7 +581,7 @@ func (s *Store) List(ctx context.Context) ([]*App, error) {
                compose_sha256, compose_catalog_version, previous_compose_yaml,
                previous_compose_catalog_version, previous_published_port, previous_web_tls, previous_deploy_budget_s,
                privilege_tier, previous_privilege_tier, privilege_ack_at, privilege_ack_by, privilege_ack_what,
-               operator_secrets, previous_operator_secrets, sso, previous_sso, platform_ca_sha256
+               operator_secrets, previous_operator_secrets, sso, previous_sso, platform_ca_sha256, sso_off, sso_client_hash
         FROM apps ORDER BY created_at ASC`)
 	if err != nil {
 		return nil, err
@@ -622,7 +623,7 @@ func scanApp(scan func(...any) error) (*App, error) {
 		&a.ComposeSHA256, &a.ComposeCatalogVersion, &a.PreviousComposeYAML,
 		&a.PreviousComposeCatalogVersion, &a.PreviousPublishedPort, &a.PreviousWebTLS, &a.PreviousDeployBudgetSeconds,
 		&a.PrivilegeTier, &a.PreviousPrivilegeTier, &privAckAt, &privAckBy, &privAckWhat,
-		&opSecrets, &prevSecrets, &sso, &prevSSO, &a.PlatformCAFingerprint); err != nil {
+		&opSecrets, &prevSecrets, &sso, &prevSSO, &a.PlatformCAFingerprint, &a.SSOOff, &a.SSOClient); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
 		}
@@ -661,6 +662,20 @@ func scanApp(scan func(...any) error) (*App, error) {
 		return nil, err
 	}
 	return &a, nil
+}
+
+// SetSSOClient records app id's sign-in client record
+// (geekdojo/geekdojo-brain#1027): "", SSOClientPending, SSOClientRemoving or
+// the client's hash. An unknown id is sql.ErrNoRows.
+func (s *Store) SetSSOClient(ctx context.Context, id, record string) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE apps SET sso_client_hash = ? WHERE id = ?`, record, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
 }
 
 // RecordPlatformCA records the fingerprint of the cluster CA app id's last

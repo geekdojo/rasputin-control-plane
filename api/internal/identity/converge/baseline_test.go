@@ -31,9 +31,9 @@ const shippedBaselineSHA = "63e70ceedc3cd496f29f3b54c3787a1efba01706790f32804ad9
 var notConverged = map[string]struct{ sha, why string }{
 	"clientScopes": {
 		sha: "c992c6dbe75e0ec743de92d74a4c343518a2639a8c24fc2984d3a044b0dc990f",
-		why: "rasputin-app-email and its confirmed email mapper: no client binds the scope until Identity 7.3 " +
-			"(geekdojo/geekdojo-brain#1027), whose plan must create it on updated realms; " +
-			"TestBaseline_EveryBoundScopeExistsOnAShippedRealm fails the day one does",
+		why: "rasputin-app-email and its confirmed email mapper: migration m0002 (geekdojo/geekdojo-brain#1027) " +
+			"creates them on a realm imported from v2026.11.3's baseline and rewrites the email scope " +
+			"to the same mapper; no client binds rasputin-app-email itself",
 	},
 }
 
@@ -42,6 +42,16 @@ var notConverged = map[string]struct{ sha, why string }{
 // the run (rules.go, "client scope missing"), and a scope is an integrity
 // field, so the failure locks the control gate.
 var convergeCreatesScopes = map[string]bool{}
+
+// migrationScopes are the client scopes a shipped migration creates or
+// rewrites on an updated realm: m0002's (geekdojo/geekdojo-brain#1027).
+var migrationScopes = map[string]bool{"email": true, "rasputin-app-email": true}
+
+// keycloakBuiltinScopes are client scopes Keycloak creates in every realm it
+// imports, which no baseline client binds: offline_access is held by a real
+// imported realm (identitytest/revoke_functional_test.go, the offline
+// session's scope) (F-1027-17).
+var keycloakBuiltinScopes = map[string]bool{"offline_access": true}
 
 // readRealm is the realm representation at path, by top-level key, and its
 // bytes.
@@ -167,6 +177,40 @@ func TestBaseline_EveryBoundScopeExistsOnAShippedRealm(t *testing.T) {
 				t.Errorf("client %s binds scope %s, which a realm imported from v2026.11.3's baseline does not have and converge does not create: converge would fail every updated cluster with \"client scope missing\" and lock the control gate",
 					cl.ClientID, s)
 			}
+		}
+	}
+}
+
+// TC-1027-24 (F-1027-17): every scope an app client can bind exists on a
+// realm imported from v2026.11.3's baseline, is created or rewritten by a
+// shipped migration, or is a named Keycloak built-in.
+func TestBaseline_EveryAppClientScopeExistsOnAShippedRealm(t *testing.T) {
+	old := shippedRealm(t)
+	var realm struct {
+		ClientScopes []struct {
+			Name string `json:"name"`
+		} `json:"clientScopes"`
+		Clients []struct {
+			DefaultClientScopes []string `json:"defaultClientScopes"`
+		} `json:"clients"`
+	}
+	b, _ := json.Marshal(old)
+	if err := json.Unmarshal(b, &realm); err != nil {
+		t.Fatal(err)
+	}
+	exists := map[string]bool{}
+	for _, s := range realm.ClientScopes {
+		exists[s.Name] = true
+	}
+	for _, cl := range realm.Clients {
+		for _, s := range cl.DefaultClientScopes {
+			exists[s] = true
+		}
+	}
+	r := flows.RenderAppClient(flows.AppClient{Scopes: []string{"openid", "email", "profile", "offline_access"}})
+	for _, s := range slices.Concat(r.DefaultScopes, r.OptionalScopes) {
+		if !exists[s] && !migrationScopes[s] && !keycloakBuiltinScopes[s] {
+			t.Errorf("an app client binds scope %s, which an updated realm may not have", s)
 		}
 	}
 }

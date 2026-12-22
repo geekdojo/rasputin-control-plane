@@ -52,7 +52,7 @@ func TestNewAppIdentity_Contract(t *testing.T) {
 
 func deleteSteps(t *testing.T, identity AppIdentity) []string {
 	t.Helper()
-	w, err := DeleteWorkflow(nil, nil, nil, nil, testSecretDeps(), identity)
+	w, err := DeleteWorkflow(nil, nil, nil, nil, testSecretDeps(), identity, ssoFor(nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,10 +66,10 @@ func deleteSteps(t *testing.T, identity AppIdentity) []string {
 // TC-1081-07: with no grant the delete saga keeps its four steps; with any,
 // teardown_relay sits between teardown_leaf and remove.
 func TestDeleteWorkflow_RelayStepOnlyWithAGrant(t *testing.T) {
-	if got, want := deleteSteps(t, AppIdentity{}), []string{"stop", "teardown_leaf", "remove", "destroy_secrets"}; !slices.Equal(got, want) {
+	if got, want := deleteSteps(t, AppIdentity{}), []string{"stop", "teardown_leaf", "teardown_sso_client", "remove", "destroy_secrets"}; !slices.Equal(got, want) {
 		t.Errorf("no grant: steps %v, want %v", got, want)
 	}
-	if got, want := deleteSteps(t, grant(&fakeIssuer{}, "uptime-kuma")), []string{"stop", "teardown_leaf", "teardown_relay", "remove", "destroy_secrets"}; !slices.Equal(got, want) {
+	if got, want := deleteSteps(t, grant(&fakeIssuer{}, "uptime-kuma")), []string{"stop", "teardown_leaf", "teardown_relay", "teardown_sso_client", "remove", "destroy_secrets"}; !slices.Equal(got, want) {
 		t.Errorf("a grant: steps %v, want %v", got, want)
 	}
 }
@@ -95,7 +95,7 @@ func TestDelete_RevokesBestEffort(t *testing.T) {
 			store, inv := seedOnlineApp(t, "n", delAppID, "immich")
 			fakeDeleteAgent(t, nc, "n")
 			issuer := &fakeIssuer{revokeErr: tc.revokeErr}
-			w := wf(t)(DeleteWorkflow(store, inv, nc, nil, testSecretDeps(), grant(issuer, "uptime-kuma")))
+			w := wf(t)(DeleteWorkflow(store, inv, nc, nil, testSecretDeps(), grant(issuer, "uptime-kuma"), ssoFor(store)))
 			if tc.dropNode {
 				if err := inv.Delete(context.Background(), "n"); err != nil {
 					t.Fatal(err)

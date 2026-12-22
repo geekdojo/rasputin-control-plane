@@ -370,3 +370,19 @@ func validatePlatformRefs(t Tile) error {
 	}
 	return nil
 }
+
+// PublicClient reports whether the block declares a public client: one with
+// no secret, which signs in with PKCE alone (geekdojo/geekdojo-brain#1027).
+func (s SSO) PublicClient() bool { return s.Client == ssoClientPublic }
+
+// OwnerSecretClient reports whether the block declares an owner-secret
+// client: the owner types its secret into the app and into the app's
+// secrets, as SSOClientSecretName (geekdojo/geekdojo-brain#1027).
+func (s SSO) OwnerSecretClient() bool { return s.Client == ssoClientOwnerSecret }
+
+// VaultBackedClient reports whether the client has a secret the identity
+// service reads from its vault: a confidential or an owner-secret client.
+// A public client has none (geekdojo/geekdojo-brain#1027).
+func (s SSO) VaultBackedClient() bool {
+	return s.Client == ssoClientConfidential || s.Client == ssoClientOwnerSecret
+}

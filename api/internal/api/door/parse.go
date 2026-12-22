@@ -3,6 +3,7 @@ package door
 import (
 	"net/http"
 	"net/netip"
+	"slices"
 	"strings"
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/api/door/policy"
@@ -76,11 +77,20 @@ func parse(r *http.Request, door Kind, route policy.RouteKind) policy.Request {
 			req.Credential = true
 		}
 	}
-	user, ok, err := adminguard.BasicUser(in.Authorization)
+	user, password, ok, err := adminguard.BasicCredentials(in.Authorization)
 	if err != nil {
 		req.GuardErr = err
 		return req
 	}
 	req.BasicUser, req.HasBasic = user, ok
+	// A client secret that is a vault placeholder, in the form or as the
+	// Basic password, after decoding: only the fact is kept
+	// (geekdojo/geekdojo-brain#1027).
+	req.VaultSecret = vaultPlaceholder(password) || slices.ContainsFunc(in.Form["client_secret"], vaultPlaceholder) ||
+		slices.ContainsFunc(in.Query["client_secret"], vaultPlaceholder)
 	return req
 }
+
+// vaultPlaceholder reports whether a client secret is the identity service's
+// vault reference syntax, which an app never holds.
+func vaultPlaceholder(s string) bool { return strings.HasPrefix(strings.TrimSpace(s), "${vault.") }

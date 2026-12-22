@@ -56,6 +56,7 @@ func TestRegisterAppPushWorkflows_RegistersTheFourWithTheSwitchOff(t *testing.T)
 		Secrets:    hkdf,
 		SecretDeps: apps.DeleteSecretsDeps{Secrets: noAppSecretDeletes{}, Store: appStoreState{}, Log: log},
 		Platform:   mainPlatformValues(t),
+		SSO:        mainSSO(t, identityModeOff, nil).clients,
 	})
 
 	slices.Sort(kinds)
@@ -112,11 +113,13 @@ func TestNewAppIdentity_ShippedWiringGrantsNothing(t *testing.T) {
 			}
 			registerAppPushWorkflows(func(jobs.Workflow) {}, must, appPushDeps{
 				Apps: store, Stash: apps.NewComposeStash(), Secrets: hkdf, SecretDeps: deps, Identity: identity,
-				Platform: mainPlatformValues(t),
+				Platform: mainPlatformValues(t), SSO: mainSSO(t, identityModeOff, store).clients,
 			})
-			w := must(apps.DeleteWorkflow(store, inv, nc, nil, deps, identity))
-			if len(w.Steps) != 4 {
-				t.Errorf("the delete saga has %d steps, want its four", len(w.Steps))
+			w := must(apps.DeleteWorkflow(store, inv, nc, nil, deps, identity, mainSSO(t, identityModeOff, store).clients))
+			// stop, teardown_leaf, teardown_sso_client (#1027), remove,
+			// destroy_secrets: no teardown_relay with no grant.
+			if len(w.Steps) != 5 {
+				t.Errorf("the delete saga has %d steps, want its five", len(w.Steps))
 			}
 			sub, err := wireAppRelay(nc, store, identity, noRuntimeSecrets{}, log, func() string { return "cid" })
 			if err != nil {

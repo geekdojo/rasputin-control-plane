@@ -222,7 +222,7 @@ func TestDelete_TC783_08_ComposeRemovalFailureFailsClosed(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = sub.Unsubscribe() })
 	del := &fakeSecretDeleter{}
-	w, err := DeleteWorkflow(store, inv, nc, nil, DeleteSecretsDeps{Secrets: del, Store: &fakeStoreState{}, Log: discardLog()}, AppIdentity{})
+	w, err := DeleteWorkflow(store, inv, nc, nil, DeleteSecretsDeps{Secrets: del, Store: &fakeStoreState{}, Log: discardLog()}, AppIdentity{}, ssoFor(store))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -516,12 +516,12 @@ func TestDeleteWorkflow_TC783_15_RefusesMissingCollaborators(t *testing.T) {
 		"nil store":   {Secrets: full.Secrets, Log: full.Log},
 		"nil logger":  {Secrets: full.Secrets, Store: full.Store},
 	} {
-		w, err := DeleteWorkflow(nil, nil, nil, nil, d, AppIdentity{})
+		w, err := DeleteWorkflow(nil, nil, nil, nil, d, AppIdentity{}, ssoFor(nil))
 		if err == nil || w.Kind != "" {
 			t.Errorf("%s: DeleteWorkflow = %+v, %v; want an error and no workflow", name, w.Kind, err)
 		}
 	}
-	w, err := DeleteWorkflow(nil, nil, nil, nil, full, AppIdentity{})
+	w, err := DeleteWorkflow(nil, nil, nil, nil, full, AppIdentity{}, ssoFor(nil))
 	if err != nil || w.Kind != "app.delete" || w.Steps[len(w.Steps)-1].Name != "destroy_secrets" {
 		t.Errorf("DeleteWorkflow(full) = %+v, %v", w, err)
 	}

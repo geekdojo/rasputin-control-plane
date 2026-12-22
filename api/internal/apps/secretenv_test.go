@@ -142,12 +142,12 @@ func TestSecretDeployRefusedForAnAgentBelowTheFloor(t *testing.T) {
 	}{
 		{"app.deploy", func(t *testing.T, nc *nats.Conn) (*Store, *inventory.Store, jobs.Workflow, any) {
 			store, inv := seedComposeApp(t, id, secretComposeV1)
-			return store, inv, wf(t)(DeployWorkflow(store, inv, nc, nil, testSource(t), AppIdentity{}, testPlatform(t))), DeploySpec{AppID: id}
+			return store, inv, wf(t)(DeployWorkflow(store, inv, nc, nil, testSource(t), AppIdentity{}, testPlatform(t), ssoFor(store))), DeploySpec{AppID: id}
 		}},
 		{"app.upgrade", func(t *testing.T, nc *nats.Conn) (*Store, *inventory.Store, jobs.Workflow, any) {
 			store, inv := seedUpgradeApp(t, id)
 			tile := strings.Replace(composeV2, "    volumes:", "    environment:\n      DB_PASSWORD: ${secret:db-password}\n    volumes:", 1)
-			return store, inv, wf(t)(UpgradeWorkflow(store, inv, nc, nil, lookupOf(upgradeTile(tile), 2), testSource(t), testSecretDeps(), AppIdentity{}, testPlatform(t))), ComposeChangeSpec{AppID: id}
+			return store, inv, wf(t)(UpgradeWorkflow(store, inv, nc, nil, lookupOf(upgradeTile(tile), 2), testSource(t), testSecretDeps(), AppIdentity{}, testPlatform(t), ssoFor(store))), ComposeChangeSpec{AppID: id}
 		}},
 	}
 	for _, saga := range sagas {

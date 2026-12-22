@@ -238,6 +238,9 @@ var kindTable = func() map[string]rule {
 		"secretstore.audit_rotate", "secretstore.recover", "secretstore.migrate", "secretstore.cert_alias_tune",
 		"store.reference_check", "updates.security_check",
 		"obs.collectors.reconcile", "obs.collectors.deploy_node", "obs.collectors.teardown_node")
+	// The app sign-in clients' sweep, submitted by its trigger on facts
+	// (geekdojo/geekdojo-brain#1027).
+	add(rule{shape: sysOnly}, "apps.sso_converge")
 	// The OS outcome kinds: recorded from what the OS reports.
 	add(rule{shape: never}, "os.seal_key", "os.store_init", "os.store_provision", "os.store_rollback", "os.store_migrate")
 	return t
