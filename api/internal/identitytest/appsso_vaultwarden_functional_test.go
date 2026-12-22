@@ -146,6 +146,10 @@ func (r *rulesRig) startVaultwarden(t *testing.T, clientID string, sec secret.Va
 	// the env file, never in an argument.
 	env := []byte(strings.Join([]string{
 		"DOMAIN=https://" + vaultwardenHost,
+		// The tile's compose gives /data a volume; this container's data is
+		// thrown away with it, and 1.37.4 refuses to start on unmounted
+		// storage unless told that is meant.
+		"I_REALLY_WANT_VOLATILE_STORAGE=true",
 		"ROCKET_ADDRESS=127.0.0.1", "ROCKET_PORT=" + strconv.Itoa(port),
 		"SSO_ENABLED=true", "SSO_ONLY=true", "SIGNUPS_ALLOWED=false",
 		"SSO_AUTHORITY=" + r.sites.Table.App.Issuer, "SSO_CLIENT_ID=" + clientID,
