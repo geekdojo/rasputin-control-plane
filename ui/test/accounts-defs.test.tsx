@@ -18,6 +18,7 @@ import { ApiError } from '../lib/api';
 import type { Claims, RoleTable, SignInPolicy } from '../lib/accounts-defs';
 import { accountsRoute, apiState, KIM, ME, mountWith, person, socket, frames, type ApiState } from './accounts-harness';
 import { UI_ROOT } from './forbidden-list';
+import { assertAbsent } from './dom-assert';
 
 // geekdojo/geekdojo-brain#1021 (Identity 6.3, the Accounts definitions): the
 // DOM halves of the test plan. Every render and click goes through
@@ -172,7 +173,7 @@ describe('SIGN-IN POLICY', () => {
     assert.equal(links[0].textContent, 'REQUIRE A SECOND STEP IN YOUR PROFILE →');
     assert.equal(links[0].textContent, POLICY_PROFILE_LINK);
     assert.equal(links[0].getAttribute('href'), '/profile#require-second-step');
-    assert.equal(r.container.querySelector('[data-policy="SECOND SIGN-IN STEP"] a'), null, 'the row has a link of its own');
+    assertAbsent(r.container.querySelector('[data-policy="SECOND SIGN-IN STEP"] a'), 'the row has a link of its own');
     const first = r.container.querySelector('[data-policy]');
     assert.ok(first, 'no policy rows');
     const notice = Array.from(r.container.querySelectorAll('p')).find((p) => (p.textContent ?? '').includes(POLICY_INFO_ONLY));
@@ -290,7 +291,7 @@ describe('GROUPS', () => {
       assert.deepEqual(posts(m.calls).map(bodyOf), [{ kind: 'accounts.set_groups', spec: { accountId: ME.id, groupIds: c.want } }]);
       assert.deepEqual(went, [next], 'the fresh sign-in was not followed');
       const drawer = dialog('Staff');
-      assert.equal(drawer.querySelector('[role="alert"]'), null, 'a refusal is shown');
+      assertAbsent(drawer.querySelector('[role="alert"]'), 'a refusal is shown');
       assert.ok(!(drawer.textContent ?? '').includes("This can't be done to your own account."));
       // A Hint warn is a paragraph in the warning colour, which this DOM keeps as written.
       const warned = Array.from(drawer.querySelectorAll('p')).filter((p) => ['#facc15', 'rgb(250, 204, 21)'].includes(p.style.color.toLowerCase()));
@@ -409,8 +410,8 @@ describe('the person drawer', () => {
 
     await click(button(m.container, ME.username));
     const mine = dialog(ME.username);
-    assert.equal(mine.querySelector('button[aria-label="EDIT team"]'), null, 'your own claim can be edited');
-    assert.equal(mine.querySelector('[data-person-claim]'), null);
+    assertAbsent(mine.querySelector('button[aria-label="EDIT team"]'), 'your own claim can be edited');
+    assertAbsent(mine.querySelector('[data-person-claim]'));
   });
 });
 

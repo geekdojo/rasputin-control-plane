@@ -12,6 +12,7 @@ import { READ_FAILED } from '../components/accounts/useAccounts';
 import { SideNav } from '../components/SideNav';
 import { MeContext } from '../lib/me-context';
 import { ME_ADMIN } from './me-fixtures';
+import { assertAbsent } from './dom-assert';
 import {
   accountsRoute,
   apiState,
@@ -104,7 +105,7 @@ describe('TC-1020-31 each STATE is a word', () => {
     for (const p of [MAYA, NEWBIE]) {
       const r = row(m, p.id);
       assert.ok(button(r, 'GIVE ACCESS…') && button(r, 'DECLINE…'));
-      assert.equal(r.querySelector('[data-state]'), null, 'a waiting row is not a PEOPLE row');
+      assertAbsent(r.querySelector('[data-state]'), 'a waiting row is not a PEOPLE row');
     }
     // Every state cell holds a word: never a colour or a dot alone.
     for (const r of Array.from(m.container.querySelectorAll('[data-state]'))) assert.match((r.textContent ?? '').trim(), /^[A-Z][A-Z -]+$/);
@@ -238,7 +239,7 @@ describe('TC-1020-33 the 409 round trip in the UI', () => {
     assert.equal(dialog('CONFIRM').textContent?.includes(sentence), true);
     await click(button(dialog('CONFIRM'), 'CANCEL'));
     assert.equal(posts(m.calls).length, 1, 'CANCEL sends nothing more');
-    assert.equal(document.querySelector('[aria-label="CONFIRM"]'), null);
+    assertAbsent(document.querySelector('[aria-label="CONFIRM"]'));
 
     await click(button(d, 'DELETE'));
     await click(button(dialog('CONFIRM'), 'CONFIRM'));

@@ -13,6 +13,7 @@ import {
 } from '../lib/repair';
 import RepairPage from '../app/repair/page';
 import { loginView, type LoginView } from '../lib/login';
+import { assertAbsent } from './dom-assert';
 
 // geekdojo/geekdojo-brain#321: the /login repair link and the /repair page.
 
@@ -218,7 +219,7 @@ describe('TC-321-51 /repair renders the reset', () => {
     await type(r.container.querySelector('#repair-temp-password') as HTMLInputElement, 'a long unlisted passphrase');
     await click(button(r.container, 'CONFIRM'));
     assert.equal(JSON.parse(f.calls.filter((c) => c.method === 'POST').at(-1)?.body ?? '{}').password, 'a long unlisted passphrase');
-    assert.equal(r.container.querySelector('#repair-temp-password'), null, 'the panel closed');
+    assertAbsent(r.container.querySelector('#repair-temp-password'), 'the panel closed');
   });
 
   test('a disabled reset shows its reason', async () => {

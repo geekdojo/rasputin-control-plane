@@ -81,7 +81,7 @@ func (v *GroupsView) Page(ctx context.Context) (GroupsPage, error) {
 		out.Groups = append(out.Groups, GroupRow{ID: g.ID, Name: g.Name, Roles: g.Roles, Clients: counted[g.ID]})
 	}
 	for _, a := range apps {
-		out.Apps = append(out.Apps, GroupAppRow{ClientID: a.ClientID, Name: a.Name, Shape: a.Shape})
+		out.Apps = append(out.Apps, GroupAppRow(a))
 	}
 	slices.SortFunc(out.Apps, func(a, b GroupAppRow) int {
 		return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.ClientID, b.ClientID))
