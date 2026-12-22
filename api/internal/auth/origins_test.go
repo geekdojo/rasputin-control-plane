@@ -151,10 +151,10 @@ func TestNewServiceRefusesMalformedOriginsAndNormalizes(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	if _, err := NewService(store, Config{RPID: "rasputin.local", RPOrigins: []string{"rasputin.local"}}); err == nil {
+	if _, err := NewService(store, Config{RPID: "rasputin.local", RPOrigins: []string{"rasputin.local"}}, nopRecorder{}); err == nil {
 		t.Error("NewService accepted an origin with no scheme")
 	}
-	svc, err := NewService(store, Config{RPID: "rasputin.local", RPOrigins: []string{"https://Rasputin.local:443"}})
+	svc, err := NewService(store, Config{RPID: "rasputin.local", RPOrigins: []string{"https://Rasputin.local:443"}}, nopRecorder{})
 	if err != nil {
 		t.Fatal(err)
 	}

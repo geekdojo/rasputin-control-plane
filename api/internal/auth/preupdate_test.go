@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/accounts"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/audit"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/auth"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/authz"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/move"
@@ -105,7 +106,7 @@ func newPreRig(t *testing.T) *preRig {
 	if r.sessions, err = auth.NewConsoleSessions(r.store, r.clock.Now, rand.Reader); err != nil {
 		t.Fatal(err)
 	}
-	if r.svc, err = auth.NewService(r.store, auth.Config{RPID: "ci.local", RPOrigins: []string{"https://ci.local"}, Sessions: r.sessions}); err != nil {
+	if r.svc, err = auth.NewService(r.store, auth.Config{RPID: "ci.local", RPOrigins: []string{"https://ci.local"}, Sessions: r.sessions}, discardRecorder{}); err != nil {
 		t.Fatal(err)
 	}
 	r.handle = []byte("0123456789abcdef")
@@ -373,3 +374,9 @@ func TestPreUpdate_TC1005_22_RemovalEndsIt(t *testing.T) {
 		t.Errorf("after the removal: %d", code)
 	}
 }
+
+// discardRecorder takes every audit record and keeps none: the auth service's
+// signout records are not what these tests read.
+type discardRecorder struct{}
+
+func (discardRecorder) Record(context.Context, audit.Record) error { return nil }

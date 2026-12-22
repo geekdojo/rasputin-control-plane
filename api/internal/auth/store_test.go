@@ -27,6 +27,9 @@ type authFixture struct {
 	// admins is the first account's row, over the same database and clock
 	// (geekdojo/geekdojo-brain#1167).
 	admins *FirstAdmins
+	// audit is the service's audit recorder: it keeps every record
+	// (geekdojo/geekdojo-brain#323).
+	audit *captureRecorder
 }
 
 func newAuthFixture(t *testing.T) *authFixture {
@@ -51,17 +54,19 @@ func newAuthFixture(t *testing.T) *authFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
+	rec := &captureRecorder{}
 	svc, err := NewService(store, Config{
 		RPDisplayName: "Rasputin Test",
 		RPID:          "localhost",
 		RPOrigins:     []string{"http://localhost:3000"},
 		Sessions:      sessions,
 		Accounts:      accounts,
-	})
+	}, rec)
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}
-	return &authFixture{ctx: ctx, dir: dir, store: store, svc: svc, clock: clock, sessions: sessions, accounts: accounts, admins: admins}
+	return &authFixture{ctx: ctx, dir: dir, store: store, svc: svc, clock: clock, sessions: sessions, accounts: accounts, admins: admins,
+		audit: rec}
 }
 
 // mintUser creates and persists a User with a synthetic 16-byte id. Returns

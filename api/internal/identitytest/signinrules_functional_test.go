@@ -542,7 +542,7 @@ func (r *rulesRig) lockSession(t *testing.T) lockSession {
 		t.Fatal(err)
 	}
 	svc, err := auth.NewService(store, auth.Config{RPDisplayName: "Rasputin", RPID: "localhost", RPOrigins: []string{"https://localhost"},
-		Sessions: sessions})
+		Sessions: sessions}, &consoleHistory{})
 	if err != nil {
 		t.Fatal(err)
 	}

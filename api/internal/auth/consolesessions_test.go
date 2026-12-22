@@ -181,7 +181,7 @@ func TestUpgradeFromPreviousRelease(t *testing.T) {
 	if f.sessions, err = NewConsoleSessions(store, f.clock.Now, rand.Reader); err != nil {
 		t.Fatal(err)
 	}
-	if f.svc, err = NewService(store, Config{RPID: "localhost", RPOrigins: []string{"http://localhost:3000"}, Sessions: f.sessions}); err != nil {
+	if f.svc, err = NewService(store, Config{RPID: "localhost", RPOrigins: []string{"http://localhost:3000"}, Sessions: f.sessions}, nopRecorder{}); err != nil {
 		t.Fatal(err)
 	}
 	if f.countRows(t, "console_sessions") != 0 || f.countRows(t, "users") != 1 || f.countRows(t, "sessions") != 2 {

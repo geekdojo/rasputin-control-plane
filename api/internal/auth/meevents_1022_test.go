@@ -196,7 +196,7 @@ func TestTC1022_21_WatchedSessions(t *testing.T) {
 // without one it refuses with ErrMeEventsUnwired.
 func TestWatchMe_HubOrRefusal(t *testing.T) {
 	hub := NewMeEvents()
-	svc, err := NewService(nil, Config{MeEvents: hub})
+	svc, err := NewService(nil, Config{MeEvents: hub}, nopRecorder{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -211,7 +211,7 @@ func TestWatchMe_HubOrRefusal(t *testing.T) {
 	default:
 		t.Error("the hub's change did not reach WatchMe's channel")
 	}
-	bare, err := NewService(nil, Config{})
+	bare, err := NewService(nil, Config{}, nopRecorder{})
 	if err != nil {
 		t.Fatal(err)
 	}

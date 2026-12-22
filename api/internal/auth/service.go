@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/geekdojo/rasputin-control-plane/api/internal/audit"
 	"github.com/geekdojo/rasputin-control-plane/secret"
 
 	"github.com/go-webauthn/webauthn/protocol"
@@ -39,6 +40,12 @@ type Config struct {
 	MeEvents *MeEvents
 }
 
+// Recorder writes one audit record (*audit.Recorder): the sign-out's
+// signout record (geekdojo/geekdojo-brain#323).
+type Recorder interface {
+	Record(ctx context.Context, r audit.Record) error
+}
+
 // Service is the auth layer: WebAuthn server + session manager + middleware.
 type Service struct {
 	store *Store
@@ -47,6 +54,8 @@ type Service struct {
 	// origins is cfg.RPOrigins normalized: the one browser-origin allowlist
 	// (see OriginAllowlist).
 	origins *OriginAllowlist
+	// rec takes the signout record of each sign-out that ended a session.
+	rec Recorder
 
 	hookMu    sync.RWMutex
 	loginHook LoginHook
@@ -114,8 +123,11 @@ const (
 const SessionLifetime = sessionLifetime
 
 // NewService constructs an auth Service. The store must be opened separately
-// (see OpenStore).
-func NewService(store *Store, cfg Config) (*Service, error) {
+// (see OpenStore). It refuses a nil recorder.
+func NewService(store *Store, cfg Config, rec Recorder) (*Service, error) {
+	if rec == nil {
+		return nil, errors.New("auth: NewService: the recorder is nil")
+	}
 	if cfg.RPDisplayName == "" {
 		cfg.RPDisplayName = "Rasputin"
 	}
@@ -145,6 +157,7 @@ func NewService(store *Store, cfg Config) (*Service, error) {
 	}
 	return &Service{
 		store:    store,
+		rec:      rec,
 		web:      w,
 		cfg:      cfg,
 		origins:  origins,

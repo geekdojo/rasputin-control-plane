@@ -110,7 +110,7 @@ func TestRPIDFromEnv_FailsClosedOnEveryShapeOfInput(t *testing.T) {
 	for _, v := range []string{"https://x.local", "x.local:443", "x.local/", "192.168.1.1"} {
 		t.Run("TC-591-15 malformed "+v, func(t *testing.T) {
 			t.Setenv(env, v)
-			svc, err := auth.NewService(nil, auth.Config{RPID: rpIDFromEnv(), RPOrigins: []string{"https://x.local"}})
+			svc, err := auth.NewService(nil, auth.Config{RPID: rpIDFromEnv(), RPOrigins: []string{"https://x.local"}}, discardRecorder{})
 			if err == nil {
 				t.Errorf("%s=%q: auth.NewService accepted it", env, v)
 			}
@@ -123,7 +123,7 @@ func TestRPIDFromEnv_FailsClosedOnEveryShapeOfInput(t *testing.T) {
 	// are the RP ID's and not the fixture's.
 	t.Run("TC-591-15 well-formed control", func(t *testing.T) {
 		t.Setenv(env, "x.local")
-		if _, err := auth.NewService(nil, auth.Config{RPID: rpIDFromEnv(), RPOrigins: []string{"https://x.local"}}); err != nil {
+		if _, err := auth.NewService(nil, auth.Config{RPID: rpIDFromEnv(), RPOrigins: []string{"https://x.local"}}, discardRecorder{}); err != nil {
 			t.Fatalf("well-formed RP ID refused: %v", err)
 		}
 	})
@@ -184,7 +184,7 @@ func TestRPOriginsFromEnv_FailsClosedOnEveryShapeOfInput(t *testing.T) {
 		for _, rpID := range []string{"x", "x.local"} {
 			t.Run("TC-591-17 malformed "+v+" rp-id "+rpID, func(t *testing.T) {
 				t.Setenv(env, v)
-				if _, err := auth.NewService(nil, auth.Config{RPID: rpID, RPOrigins: firstOf(rpOriginsFromEnv())}); err == nil {
+				if _, err := auth.NewService(nil, auth.Config{RPID: rpID, RPOrigins: firstOf(rpOriginsFromEnv())}, discardRecorder{}); err == nil {
 					t.Errorf("%s=%q with RPID %q: auth.NewService accepted it", env, v, rpID)
 				}
 			})
@@ -194,7 +194,7 @@ func TestRPOriginsFromEnv_FailsClosedOnEveryShapeOfInput(t *testing.T) {
 	// "x.local" refusals above are the origins' and not the fixture's.
 	t.Run("TC-591-17 well-formed control", func(t *testing.T) {
 		t.Setenv(env, "https://x.local")
-		if _, err := auth.NewService(nil, auth.Config{RPID: "x.local", RPOrigins: firstOf(rpOriginsFromEnv())}); err != nil {
+		if _, err := auth.NewService(nil, auth.Config{RPID: "x.local", RPOrigins: firstOf(rpOriginsFromEnv())}, discardRecorder{}); err != nil {
 			t.Fatalf("well-formed origin refused: %v", err)
 		}
 	})
@@ -219,7 +219,7 @@ func TestRPOriginsFromEnv_FailsClosedOnEveryShapeOfInput(t *testing.T) {
 			if !slices.Equal(refused, []string{o}) || !slices.Equal(got, []string{"https://x.local", "https://other.local"}) {
 				t.Errorf("%s mixed with %q: kept %q refused %q", env, o, got, refused)
 			}
-			svc, err := auth.NewService(nil, auth.Config{RPID: "x.local", RPOrigins: got})
+			svc, err := auth.NewService(nil, auth.Config{RPID: "x.local", RPOrigins: got}, discardRecorder{})
 			if err != nil {
 				t.Fatal(err)
 			}

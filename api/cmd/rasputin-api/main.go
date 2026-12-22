@@ -1028,7 +1028,7 @@ func main() {
 			publicBaseURL, selfNodeID, "rasputin")
 	}
 
-	authSvc, err := auth.NewService(authStore, authCfg)
+	authSvc, err := auth.NewService(authStore, authCfg, auditRec)
 	if err != nil {
 		log.Fatalf("rasputin-api: auth service: %v", err)
 	}

@@ -299,7 +299,7 @@ func newAPIFixtureMe(t *testing.T, meEvents *auth.MeEvents) *apiFixture {
 		Sessions:  consoleSessions,
 		Accounts:  accountSessions,
 		MeEvents:  meEvents,
-	})
+	}, discardRecorder{})
 	if err != nil {
 		t.Fatalf("auth NewService: %v", err)
 	}
@@ -2590,3 +2590,9 @@ func TestHandleCreateMeshKey_UnrecordedKeyIsExpired(t *testing.T) {
 		t.Errorf("the error response carries the key: %s", w.Body.String())
 	}
 }
+
+// discardRecorder takes every audit record and keeps none: the auth service's
+// signout records are not what these tests read.
+type discardRecorder struct{}
+
+func (discardRecorder) Record(context.Context, audit.Record) error { return nil }

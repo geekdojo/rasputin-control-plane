@@ -42,7 +42,7 @@ func TestIdentityMoveWiring_TC1004_23(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	svc, err := auth.NewService(ad.moved, auth.Config{RPID: "ci.local", RPOrigins: []string{"https://ci.local"}})
+	svc, err := auth.NewService(ad.moved, auth.Config{RPID: "ci.local", RPOrigins: []string{"https://ci.local"}}, discardRecorder{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +114,7 @@ func TestIdentityMoveWiring_TC1005_24_Bridge(t *testing.T) {
 		t.Fatal(err)
 	}
 	build := func(mode, origin string) (identityMove, *auth.Service, error) {
-		svc, err := auth.NewService(ad.moved, auth.Config{RPID: "ci.local", RPOrigins: []string{"https://ci.local"}})
+		svc, err := auth.NewService(ad.moved, auth.Config{RPID: "ci.local", RPOrigins: []string{"https://ci.local"}}, discardRecorder{})
 		if err != nil {
 			t.Fatal(err)
 		}

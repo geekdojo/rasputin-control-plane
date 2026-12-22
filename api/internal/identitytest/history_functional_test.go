@@ -34,6 +34,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -67,6 +68,31 @@ func (a notedAdmin) Admin(ctx context.Context, token secret.Value, method, path 
 	resp, err := a.inner.Admin(ctx, token, method, path, in, out)
 	end(err == nil)
 	return resp, err
+}
+
+// consoleHistory is the console rig's auth service's audit recorder: it
+// forwards each record to the Recorder a case points it at (to), and takes
+// and keeps nothing until then, so a case without a history records nowhere.
+type consoleHistory struct {
+	mu  sync.Mutex
+	rec auth.Recorder
+}
+
+// to points h at rec.
+func (h *consoleHistory) to(rec auth.Recorder) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.rec = rec
+}
+
+func (h *consoleHistory) Record(ctx context.Context, r audit.Record) error {
+	h.mu.Lock()
+	rec := h.rec
+	h.mu.Unlock()
+	if rec == nil {
+		return nil
+	}
+	return rec.Record(ctx, r)
 }
 
 // historyLog is one life of the history's drain: its Recorder over the
@@ -890,6 +916,7 @@ func TestHistoryConsoleSignOut_AgainstPinnedKeycloak(t *testing.T) {
 		client: productionClient(t, env, leaf)}
 	h.life = h.start(t, true)
 	t.Cleanup(h.life.stop)
+	r.history.to(h.life.rec) // the api's own records go into the history, as main wires them
 	if h.db, err = sql.Open("sqlite", h.path); err != nil {
 		t.Fatal(err)
 	}
@@ -964,15 +991,51 @@ func TestHistoryConsoleSignOut_AgainstPinnedKeycloak(t *testing.T) {
 		}
 	})
 
-	// (3) the history records the sign-out once.
+	// (3) the history records the sign-out once: the api's own signout
+	// record or a drained one, never both.
 	h.life.pass(t)
 	t.Run("the history holds one signout or session-ended record for it", func(t *testing.T) {
 		got, _, _ := h.classes(t, id)
-		if n := got[string(audit.ClassSignOut)] + got[string(audit.ClassSessionEnded)]; n != 1 {
-			t.Errorf("the account holds %d signout and session-ended records, want 1 (%v)", n, got)
+		own := h.apiSignOuts(t, id)
+		if n := got[string(audit.ClassSignOut)] + got[string(audit.ClassSessionEnded)] + len(own); n != 1 {
+			t.Errorf("the account holds %d signout and session-ended records, want 1 (drained %v, the api's own %d)", n, got, len(own))
 			h.shapeOfSignOut(t, r.doorRig, id)
 		}
+		for _, o := range own {
+			if o.actor != id || o.via != baselineConsole || o.sourceClass == "" {
+				t.Errorf("the api's signout record has actor %v, via %q and source class %q; want the account, %q and a class",
+					o.actor == id, o.via, o.sourceClass, baselineConsole)
+			}
+		}
 	})
+}
+
+// apiSignOut is one signout record the api wrote itself: its actor, client
+// and source class.
+type apiSignOut struct{ actor, via, sourceClass string }
+
+// apiSignOuts is the account's signout records the api wrote itself, not
+// drained from the identity service.
+func (h *lc4) apiSignOuts(t *testing.T, id string) []apiSignOut {
+	t.Helper()
+	rs, err := h.db.Query(`SELECT actor, via, source_class FROM audit_records
+		WHERE class = ? AND subject = ? AND id NOT LIKE 'kc:%'`, string(audit.ClassSignOut), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rs.Close()
+	var out []apiSignOut
+	for rs.Next() {
+		var o apiSignOut
+		if err := rs.Scan(&o.actor, &o.via, &o.sourceClass); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, o)
+	}
+	if err := rs.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
 }
 
 // shapeOfSignOut logs what the identity service stored for the account:
