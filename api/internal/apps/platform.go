@@ -96,6 +96,11 @@ func (p *PlatformValues) For(app *App) (proto.AppPlatformEnv, error) {
 // CAFingerprint is the fingerprint of the cluster CA the values carry.
 func (p *PlatformValues) CAFingerprint() string { return proto.TrustFingerprint(p.d.CAPEM) }
 
+// Issuer is the app door's issuer the values carry, "" while the doors are
+// off: what the app drawer shows a manual app's owner
+// (geekdojo/geekdojo-brain#1027).
+func (p *PlatformValues) Issuer() string { return p.d.Issuer }
+
 // platformSource is what the push and pull steps need: an app's platform
 // values (ARCH-ISP). *PlatformValues satisfies it.
 type platformSource interface {

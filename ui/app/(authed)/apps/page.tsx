@@ -48,6 +48,7 @@ import { UninstallAppModal, type UninstallVolumeRow } from '../../../components/
 import { RestoreAppDataModal } from '../../../components/RestoreAppDataModal';
 import { ComposeChangeModal, type ComposeChangeResult } from '../../../components/ComposeChangeModal';
 import { OperatorSecretFields, useOperatorSecrets } from '../../../components/OperatorSecretFields';
+import { AppSignIn } from '../../../components/AppSignIn';
 import { redeployAfterSave, saveNote, saveOperatorSecrets } from '../../../lib/operator-secrets';
 import { ACCENT, MONO } from '../../../components/ui-theme';
 
@@ -704,6 +705,11 @@ function AppDetail({
             <Hint style={{ marginTop: 6 }}>{ssoLanNote({ sso: app.sso, exposeLan })}</Hint>
           )}
         </div>
+
+        {/* An app that signs people in with the cluster's account: its
+            sign-in switch, and for a manual app the values its owner pastes
+            in (geekdojo/geekdojo-brain#1027). */}
+        {app.sso && <AppSignIn appId={app.id} appName={app.name} />}
 
         {/* Every app, every state: the drawer is where "is this backed up?"
             gets a sentence. OVERDUE is red and carries the api's own reason —

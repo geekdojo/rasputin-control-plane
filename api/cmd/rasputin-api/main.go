@@ -2144,6 +2144,9 @@ func main() {
 	// sweep. One rotator, two callers — a second one would differ in exactly
 	// the case that matters, an offline node.
 	srv.SetAppLeafRotator(rotateAppLeaf)
+	// The issuer the app drawer shows a manual sign-in app's owner (#1027):
+	// the same platform values the push sagas deploy with.
+	srv.SetAppSSOIssuer(platformValues)
 	// GET/PUT /api/console/root-password and the Settings "apply to all
 	// nodes" action. The store hands the api the hash on exactly one path,
 	// the push step's dispatch; nothing the server serves can reach it.

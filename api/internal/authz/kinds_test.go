@@ -464,6 +464,9 @@ func TestAuthorize_TC1001_18_Matrix(t *testing.T) {
 		{"move", "identity.move", nil, [9]string{ok, so, so, so, so, so, so, so, np}},
 		// TC-1027-27: the app sign-in sweep is the system's alone.
 		{"apps.sso_converge", "apps.sso_converge", nil, [9]string{ok, so, so, so, so, so, so, so, np}},
+		// TC-1027-37: the sign-in switch is appTier: an apps holder may switch
+		// a routine app's sign-in; nobody without the app's tier may.
+		{"app.sso", "app.sso", []byte(`{"appId":"a1"}`), [9]string{ok, ok, ok, np, np, np, np, np, np}},
 		{"bridge A to A", "accounts.set_first_password", acct("s-A"), [9]string{np, np, np, np, np, np, np, ok, np}},
 		{"bridge A to B", "accounts.set_first_password", acct("s-B"), [9]string{np, np, np, np, np, np, np, nya, np}},
 		{"never", "os.store_init", nil, [9]string{ns, ns, ns, ns, ns, ns, ns, ns, ns}},

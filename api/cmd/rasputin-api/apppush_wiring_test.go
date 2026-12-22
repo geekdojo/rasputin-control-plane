@@ -60,7 +60,7 @@ func TestRegisterAppPushWorkflows_RegistersTheFourWithTheSwitchOff(t *testing.T)
 	})
 
 	slices.Sort(kinds)
-	want := []string{"app.deploy", "app.edit", "app.revert", "app.upgrade"}
+	want := []string{"app.deploy", "app.edit", "app.revert", "app.sso", "app.upgrade"}
 	if !slices.Equal(kinds, want) {
 		t.Fatalf("registered %v, want %v", kinds, want)
 	}

@@ -146,6 +146,8 @@ var wantClass = map[string]string{
 	"POST /api/apps/{id}/restore":            "job:backup.restore_app",
 	"GET /api/apps/{id}/secrets":             "view",
 	"PUT /api/apps/{id}/secrets/{name}":      "control:secrets",
+	"GET /api/apps/{id}/sso":                 "view",
+	"POST /api/apps/{id}/sso":                "job:app.sso",
 	"GET /api/volumes/orphans":               "view",
 	"POST /api/volumes/orphans/reclaim":      "control:apps",
 	"GET /api/catalog":                       "view",
@@ -389,8 +391,8 @@ func TestRouteClasses_TC1002_02_EveryRouteIsClassified(t *testing.T) {
 	if got := classProblems(real, openRoutes, signinSessionRoutes); len(got) != 0 {
 		t.Errorf("routes() class problems:\n%s", strings.Join(got, "\n"))
 	}
-	if n := len(real.rules); n != 142 { // #1020 adds the four Accounts reads, #1022 /ws/me, #1021 the three definitions' reads, #319 Profile's seven, #1033 the signing-key rotation, #322 the audit record's two, #1044 the network credentials' three, geekdojo/geekdojo-brain#1209 the install report
-		t.Errorf("%d rules recorded, want 142", n)
+	if n := len(real.rules); n != 144 { // #1020 adds the four Accounts reads, #1022 /ws/me, #1021 the three definitions' reads, #319 Profile's seven, #1033 the signing-key rotation, #322 the audit record's two, #1044 the network credentials' three, geekdojo/geekdojo-brain#1209 the install report, #1027 the app sign-in read and switch
+		t.Errorf("%d rules recorded, want 144", n)
 	}
 }
 

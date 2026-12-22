@@ -241,6 +241,9 @@ var kindTable = func() map[string]rule {
 	// The app sign-in clients' sweep, submitted by its trigger on facts
 	// (geekdojo/geekdojo-brain#1027).
 	add(rule{shape: sysOnly}, "apps.sso_converge")
+	// The app drawer's sign-in switch, under the app's tier like the other
+	// app sagas (geekdojo/geekdojo-brain#1027).
+	add(rule{shape: appTier}, "app.sso")
 	// The OS outcome kinds: recorded from what the OS reports.
 	add(rule{shape: never}, "os.seal_key", "os.store_init", "os.store_provision", "os.store_rollback", "os.store_migrate")
 	return t
