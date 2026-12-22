@@ -177,6 +177,10 @@ type consoleStackOpts struct {
 	// first starts: the pre-update operators the identity move imports
 	// (geekdojo/geekdojo-brain#321, C9).
 	seedDB func(t *testing.T, dbPath string)
+	// beforeAPI, when set, runs once the api's data directory exists and
+	// before the api first starts: state an earlier release left there
+	// (geekdojo/geekdojo-brain#1039, TC-1039-23).
+	beforeAPI func(t *testing.T, dataDir string)
 }
 
 // startConsoleStack starts the api built from this tree and the pinned
@@ -244,6 +248,12 @@ func startConsoleStack(t *testing.T, opts consoleStackOpts) (*consoleStack, cont
 			t.Fatal(err)
 		}
 		opts.seedDB(t, filepath.Join(s.dataDir, "rasputin.db"))
+	}
+	if opts.beforeAPI != nil {
+		if err := atrest.EnsureSecretDir(s.dataDir); err != nil {
+			t.Fatal(err)
+		}
+		opts.beforeAPI(t, s.dataDir)
 	}
 	holdRunnerListener443(t)
 	s.startAPI(apiBin)

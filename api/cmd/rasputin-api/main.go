@@ -832,6 +832,8 @@ func main() {
 	deviceRenamed := &atomic.Pointer[deviceRenamedFunc]{}
 	meshSvc := mesh.NewService(mesh.Config{
 		LoginServer:       mw.login,
+		NodeLoginServer:   mw.nodeLogin,
+		SelfLoginServer:   mw.selfLogin,
 		DefaultUser:       envOr("RASPUTIN_MESH_DEFAULT_USER", "rasputin-operator"),
 		HeadplaneURL:      os.Getenv("RASPUTIN_HEADPLANE_URL"),
 		ReconcileInterval: meshReconcileEvery,
@@ -1986,7 +1988,7 @@ func main() {
 		ingressServerName := nodeListenerServerName
 		// Every collector presents its node's registered collector key and
 		// trusts the api by chain to the controlplane CA under the cluster name — the name the api's HTTPS leaf
-		// carries by construction (apiLeafSpec). No certificate is pinned, so
+		// carries by construction (fittedAPILeafSpec). No certificate is pinned, so
 		// a renewed leaf needs no redeploy.
 		collectorDeploy := obs.CollectorDeployDeps{
 			Inv:            invStore,
@@ -2475,8 +2477,13 @@ func main() {
 		// Served from memory through GetCertificate rather than from files at
 		// ListenAndServeTLS, so a LAN address change re-mints the leaf's IP SAN
 		// without a restart (#431).
+		// The cluster's own name, from RASPUTIN_CLUSTER_ID rather than the
+		// machine hostname, so the leaf carries <cid>.local whatever the
+		// hostname is (geekdojo/geekdojo-brain#1039). Read once: firstboot
+		// writes it and nothing rewrites it.
+		apiClusterName := clusterHostname()
 		leaf = &apiLeaf{mint: func(lanIP net.IP) (tlsca.LeafPaths, error) {
-			return ensureAPILeaf(cpCA, dataDir, lanIP)
+			return ensureAPILeaf(cpCA, dataDir, apiClusterName, lanIP)
 		}}
 		// The api's own HTTPS leaf joins the sweep. Until now nothing renewed
 		// it: it was minted at start and re-minted only when the primary LAN
@@ -2490,7 +2497,7 @@ func main() {
 			Dir:  filepath.Join(dataDir, "tls", "api"),
 			Spec: func() (tlsca.LeafSpec, error) {
 				hostname, _ := os.Hostname()
-				return fittedAPILeafSpec(cpCA, hostname, lanWatch.PrimaryIP()), nil
+				return fittedAPILeafSpec(cpCA, apiClusterName, hostname, lanWatch.PrimaryIP()), nil
 			},
 			Reload: func(context.Context, tlsca.LeafPaths) error {
 				return leaf.refresh(lanWatch.PrimaryIP())
@@ -2520,7 +2527,14 @@ func main() {
 		if doorM != nil {
 			doorM.setDoors(homeDoor, appDoorH, identityState.events.doorThrottle())
 		}
-		httpsHandler, err := doorSites(handler, doorTable, doorsOn, homeDoor, appDoorH, logger)
+		// The coordinator's sign-in and control paths at the console's own
+		// address (geekdojo/geekdojo-brain#1039); nil off the appliance path.
+		relay, err := meshRelay(mw, consoleHost(), logger)
+		if err != nil {
+			logger.Log(ctx, logkit.LevelFatal, "rasputin-api: https sites", "err", err.Error())
+			os.Exit(1)
+		}
+		httpsHandler, err := doorSites(handler, doorTable, doorsOn, homeDoor, appDoorH, consoleHost(), relay, logger)
 		if err != nil {
 			logger.Log(ctx, logkit.LevelFatal, "rasputin-api: https sites", "err", err.Error())
 			os.Exit(1)
@@ -2783,10 +2797,11 @@ func waitForTrustworthyClock(ctx context.Context, timeout time.Duration) bool {
 // ensureAPILeaf mints (or reuses — MintLeafToDisk is idempotent with
 // SAN-drift and <60d re-mint logic) the api's own HTTPS server leaf under
 // the controlplane CA. Lives at <dataDir>/tls/api/leaf.{pem,key}, parallel to the
-// Headscale leaf at <dataDir>/mesh/headscale/certs/.
-func ensureAPILeaf(cpCA *tlsca.CA, dataDir string, lanIP net.IP) (tlsca.LeafPaths, error) {
+// Headscale leaf at <dataDir>/mesh/headscale/certs/. clusterName is the
+// cluster's <cid>.local (clusterHostname), "" on a dev box.
+func ensureAPILeaf(cpCA *tlsca.CA, dataDir, clusterName string, lanIP net.IP) (tlsca.LeafPaths, error) {
 	hostname, _ := os.Hostname()
-	spec := fittedAPILeafSpec(cpCA, hostname, lanIP)
+	spec := fittedAPILeafSpec(cpCA, clusterName, hostname, lanIP)
 	return cpCA.MintLeafToDisk(filepath.Join(dataDir, "tls", "api"), spec)
 }
 
@@ -2828,13 +2843,27 @@ func apiLeafSpec(hostname string, lanIP net.IP) tlsca.LeafSpec {
 	}
 }
 
-// fittedAPILeafSpec is apiLeafSpec keeping only the names ca may sign for
-// (tlsca.CA.Fit): on a cluster whose CA is limited to its own names it drops
-// localhost, the bare hostname, a public LAN address and another cluster's
-// rasputin.local; under an unconstrained CA it is apiLeafSpec unchanged, so
-// an existing cluster's leaf is not re-minted.
-func fittedAPILeafSpec(ca *tlsca.CA, hostname string, lanIP net.IP) tlsca.LeafSpec {
-	return ca.Fit(apiLeafSpec(hostname, lanIP))
+// fittedAPILeafSpec is apiLeafSpec plus the cluster's own name, keeping only
+// the names ca may sign for (tlsca.CA.Fit).
+//
+// clusterName is <cid>.local from RASPUTIN_CLUSTER_ID (clusterHostname), ""
+// on a dev box. It is added whatever the machine hostname is: whether the
+// hostname always equals the cluster id is not proven (DHCP, a failed
+// hostname unit, the script's "rasputin" fallbacks), and a device joining at
+// https://<cid>.local needs that name on the leaf (geekdojo/geekdojo-brain#1039).
+// The cluster CA permits it by construction. Where the hostname is the cid
+// the name is already there, so such a cluster's leaf is not re-minted;
+// a leaf minted earlier without it is re-minted by the SAN-drift check.
+//
+// On a cluster whose CA is limited to its own names Fit drops localhost, the
+// bare hostname, a public LAN address and another cluster's rasputin.local;
+// under an unconstrained CA nothing is dropped.
+func fittedAPILeafSpec(ca *tlsca.CA, clusterName, hostname string, lanIP net.IP) tlsca.LeafSpec {
+	spec := apiLeafSpec(hostname, lanIP)
+	if name := strings.ToLower(strings.TrimSpace(clusterName)); name != "" && !slices.Contains(spec.DNSNames, name) {
+		spec.DNSNames = append(spec.DNSNames, name)
+	}
+	return ca.Fit(spec)
 }
 
 // reconcileEntries is the fixed part of the api's schedule: the drift
@@ -3378,6 +3407,14 @@ type meshWiring struct {
 	// coordinator data's pre-update copy stops and starts it
 	// (geekdojo/geekdojo-brain#1037).
 	docker *mesh.DockerSupervisor
+	// nodeLogin and selfLogin are where nodes and the control plane enrol
+	// (mesh.Config.NodeLoginServer and SelfLoginServer), and relayUpstream
+	// and relayTLS are Headscale on loopback for the api's :443 relay
+	// (geekdojo/geekdojo-brain#1039). Set on the self-hosted path only; ""
+	// and nil on every other, which mounts no relay.
+	nodeLogin, selfLogin string
+	relayUpstream        string
+	relayTLS             *tls.Config
 }
 
 func wireMesh(stateDir string, cpCA *tlsca.CA, defaultLogin string, md meshDockerDeps) (meshWiring, error) {
@@ -3541,20 +3578,19 @@ func wireSelfHostedMesh(stateDir string, cpCA *tlsca.CA, defaultLogin string, md
 		if err != nil {
 			return nil, fmt.Errorf("bootstrap headscale api key: %w", err)
 		}
-		return mesh.NewRealClient(mesh.RealClientConfig{
-			BaseURL:       url,
-			APIKey:        key,
-			RefreshAPIKey: sup.MintSessionAPIKey,
-			TLSConfig:     tlsCfg,
-		})
+		return mesh.NewRealClient(selfHostedAdminClientConfig(sup, key, sup.MintSessionAPIKey, tlsCfg))
 	}
 	log.Printf("rasputin-api: mesh backend = headscale (self-hosted, url=%s, tls=mesh-ca; bringing up in background)", url)
 	return meshWiring{
-		client:    mesh.NewNotReadyClient("headscale"),
-		sup:       sup,
-		login:     url,
-		bootstrap: bootstrap,
-		docker:    sup,
+		client:        mesh.NewNotReadyClient("headscale"),
+		sup:           sup,
+		login:         url,
+		bootstrap:     bootstrap,
+		docker:        sup,
+		nodeLogin:     sup.NodeURL(),
+		selfLogin:     sup.LoopbackURL(),
+		relayUpstream: sup.LoopbackURL(),
+		relayTLS:      tlsCfg,
 	}, nil
 }
 
@@ -3577,7 +3613,10 @@ func newDockerSupervisor(stateDir string, cpCA *tlsca.CA, md meshDockerDeps) (*m
 		// Its other read (wireMesh) uses the variable's presence to select an
 		// EXTERNAL Headscale, so defaulting it there would make every
 		// self-hosted appliance believe it had external creds.
-		ServerURL:     envOr("RASPUTIN_HEADSCALE_URL", applianceOr(func(h string) string { return "https://" + h + ":18080" }, "")),
+		// Port-less on an appliance (geekdojo/geekdojo-brain#1039, C30):
+		// people add a device at the console's address, which the api's :443
+		// relays to Headscale; nodes keep Headscale's own listener (NodeURL).
+		ServerURL:     envOr("RASPUTIN_HEADSCALE_URL", applianceOr(func(h string) string { return "https://" + h }, "")),
 		ContainerName: os.Getenv("RASPUTIN_HEADSCALE_CONTAINER"),
 		// Bare cluster id → the MagicDNS base domain "<cluster-id>.internal".
 		ClusterID: strings.TrimSpace(os.Getenv("RASPUTIN_CLUSTER_ID")),

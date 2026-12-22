@@ -503,7 +503,7 @@ func TestSecretStore_UpgradeFromThePreviousRelease(t *testing.T) {
 	trustDir := filepath.Join(dataDir, "trust")
 	cp := tlscatest.Controlplane(t, trustDir)
 	store := ensureStoreCA(t, trustDir, tlscatest.Deps())
-	if _, err := ensureAPILeaf(cp, dataDir, net.IPv4(192, 0, 2, 1)); err != nil {
+	if _, err := ensureAPILeaf(cp, dataDir, "", net.IPv4(192, 0, 2, 1)); err != nil {
 		t.Fatal(err)
 	}
 	cpSweeper := tlsca.NewLeafSweeper(cp)

@@ -225,7 +225,7 @@ func newTestSupervisor(t *testing.T, fd *fakeDocker, opts ...func(*DockerSupervi
 	t.Helper()
 	cfg := DockerSupervisorConfig{
 		StateDir:      t.TempDir(),
-		ListenAddr:    "127.0.0.1:0",
+		ListenAddr:    "127.0.0.1:18080", // a real port: Start renders the relay map at it
 		Runner:        fd.run,
 		HealthTimeout: 2 * time.Second,
 	}
@@ -841,14 +841,16 @@ func TestConfig_NoStartupDERPFetch(t *testing.T) {
 }
 
 // With no remote map, the cluster needs its own relay or clients have nothing
-// to bootstrap against.
+// to bootstrap against. Its region comes from the rendered relay file, not
+// the automatic region (geekdojo/geekdojo-brain#1039, H-DERPFILE).
 func TestConfig_EmbeddedDERPEnabled(t *testing.T) {
 	cfg := renderTestConfig(t)
 	for _, want := range []string{
 		"enabled: true",
 		"region_id: 999",
 		"stun_listen_addr",
-		"automatically_add_embedded_derp_region: true",
+		"automatically_add_embedded_derp_region: false",
+		"paths: [/etc/headscale/derp.yaml]",
 	} {
 		if !strings.Contains(cfg, want) {
 			t.Errorf("embedded DERP config missing %q", want)

@@ -36,6 +36,7 @@ import (
 	"github.com/geekdojo/rasputin-control-plane/api/internal/functest"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/jobs"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/mesh"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/mesh/meshstable"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/storage"
 )
 
@@ -44,7 +45,7 @@ import (
 const meshSwitchEnv = "RASPUTIN_MESH_FUNCTIONAL"
 
 // ref028 is the newest stable's (v2026.12.0) Headscale pin.
-const ref028 = "headscale/headscale:0.28.0@sha256:51b1b9182bb6219e97374fa89af6b9320d6f87ecc739e328d5357ea4fa7a5ce3"
+const ref028 = meshstable.Ref028
 
 // pin0297 is this release's Headscale pin, from mesh-images.json.
 func pin0297(t *testing.T) string {
@@ -196,12 +197,7 @@ func (e *fnEnv) supervisor(image string) *mesh.DockerSupervisor {
 // stableConfig writes the config v2026.12.0 renders, at this test's URL.
 func (e *fnEnv) stableConfig() {
 	e.t.Helper()
-	b, err := os.ReadFile("testdata/headscale-config-v2026.12.0.golden")
-	if err != nil {
-		e.t.Fatal(err)
-	}
-	cfg := strings.Replace(string(b), "server_url: http://192.0.2.1:8080", "server_url: "+e.url, 1)
-	if err := os.WriteFile(filepath.Join(e.state, "config", "config.yaml"), []byte(cfg), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(e.state, "config", "config.yaml"), meshstable.Config(e.url, false), 0o644); err != nil {
 		e.t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(e.state, "config", "extra_records.json"), []byte("[]\n"), 0o644); err != nil {
@@ -214,14 +210,7 @@ func (e *fnEnv) stableConfig() {
 func (e *fnEnv) stableRun(image string, restart bool) {
 	e.t.Helper()
 	e.mustDocker("pull", image)
-	args := []string{"run", "-d", "--name", e.name}
-	if restart {
-		args = append(args, "--restart", "unless-stopped")
-	}
-	args = append(args, "-p", e.listen+":8080", "-p", "127.0.0.1:3478:3478/udp",
-		"-v", filepath.Join(e.state, "config")+":/etc/headscale:ro",
-		"-v", e.data+":/var/lib/headscale", image, "serve")
-	e.mustDocker(args...)
+	e.mustDocker(meshstable.RunArgs(e.name, e.listen, filepath.Join(e.state, "config"), e.data, "", image, restart)...)
 }
 
 // awaitHealth waits for /health to answer 200 pass.
