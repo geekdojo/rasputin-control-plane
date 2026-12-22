@@ -97,8 +97,9 @@ func AppKey(appID, name string) (Ref, error) {
 }
 
 // DeviceSecret is the reference to device secret name of kind. Both must be
-// DNS-1123 labels. The service refuses every operation on it for now: no
-// consumer exists yet, and the first one adds its actor and its rule.
+// DNS-1123 labels. Only that kind's device registry reaches it: RADIUS's,
+// DeviceActor("radius"), for devices/radius/<device id>
+// (geekdojo/geekdojo-brain#1045). The service refuses every other actor.
 func DeviceSecret(kind, name string) (Ref, error) {
 	if !tileschema.ValidDNSLabel(kind) {
 		return Ref{}, fmt.Errorf("%w: the device kind is not a DNS-1123 label", ErrInvalidRef)

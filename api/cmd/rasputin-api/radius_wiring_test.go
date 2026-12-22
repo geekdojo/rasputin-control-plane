@@ -8,6 +8,7 @@ import (
 	"errors"
 	"log/slog"
 	"net"
+	"net/netip"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	apipkg "github.com/geekdojo/rasputin-control-plane/api/internal/api"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/authz"
 	idclient "github.com/geekdojo/rasputin-control-plane/api/internal/identity/client"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/inventory"
 	"github.com/geekdojo/rasputin-control-plane/secret"
@@ -22,6 +24,8 @@ import (
 	"github.com/geekdojo/rasputin-control-plane/api/internal/jobs"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/lanaddr"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/radius"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/secrets"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/secretstore"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/tlsca"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/tlsca/tlscatest"
 	"github.com/geekdojo/rasputin-control-plane/proto"
@@ -38,6 +42,35 @@ func (r *radiusFakeRunner) Register(w jobs.Workflow) { r.workflows = append(r.wo
 func (r *radiusFakeRunner) Submit(_ context.Context, kind string, _ any, _ string) (*jobs.Job, error) {
 	r.submitted = append(r.submitted, kind)
 	return &jobs.Job{}, nil
+}
+
+func (r *radiusFakeRunner) SubmitFor(_ context.Context, _ authz.Submitter, kind string, _ any, _ func(string) error) (*jobs.Job, error) {
+	r.submitted = append(r.submitted, kind)
+	return &jobs.Job{}, nil
+}
+
+// radiusFakeSecrets is the secrets service holding nothing.
+type radiusFakeSecrets struct{}
+
+func (radiusFakeSecrets) Read(context.Context, secrets.Actor, secrets.Ref) (secrets.Secret, error) {
+	return secrets.Secret{}, secretstore.ErrNotFound
+}
+
+func (radiusFakeSecrets) Create(context.Context, secrets.Actor, secrets.Ref, secret.Value) (int, error) {
+	return 1, nil
+}
+
+func (radiusFakeSecrets) Replace(context.Context, secrets.Actor, secrets.Ref, secret.Value) (int, error) {
+	return 2, nil
+}
+
+func (radiusFakeSecrets) Delete(context.Context, secrets.Actor, secrets.Ref) error { return nil }
+
+// radiusFakeReady records the function OnFirstReady is given.
+type radiusFakeReady struct{ fns []func(context.Context) }
+
+func (r *radiusFakeReady) OnFirstReady(_ context.Context, fn func(context.Context)) {
+	r.fns = append(r.fns, fn)
 }
 
 func (r *radiusFakeRunner) SubmitChild(_ context.Context, kind string, _ any, _, _ string) (*jobs.Job, error) {
@@ -80,9 +113,10 @@ func radiusSnap(ips ...string) lanaddr.Snapshot {
 	return lanaddr.Select(addrs)
 }
 
-// TC-1042-19: the five workflows (converge alone System), the radius leaf
-// consumer, the alert source, and a converge at subscribe and on each
-// LinkIPs change only.
+// TC-1042-19, TC-1045-22: the eight workflows (converge alone System), the
+// radius leaf consumer, the alert source, the device registry on the
+// routes, a converge at subscribe and on each LinkIPs change only, and one
+// more on the secret store's first ready reading.
 func TestWireRadius(t *testing.T) {
 	dir := t.TempDir()
 	cp := tlscatest.Controlplane(t, filepath.Join(dir, "cp"))
@@ -90,9 +124,12 @@ func TestWireRadius(t *testing.T) {
 	runner := &radiusFakeRunner{}
 	lan := &radiusFakeLAN{cur: radiusSnap("192.168.1.10")}
 	al := &radiusFakeAlerts{}
+	srv := &radiusFakeSrv{}
+	ready := &radiusFakeReady{}
 	w := radiusWiringDefaults(radiusWiring{
 		dbPath: filepath.Join(dir, "rasputin.db"), dataDir: dir, trustDir: filepath.Join(dir, "trust"), clusterID: "home1",
 		runner: runner, lan: lan, cpCA: cp, sweeper: sweeper, alerts: al, caDeps: tlscatest.Deps(),
+		srv: srv, secrets: radiusFakeSecrets{}, listDir: filepath.Join(dir, "lists"), storeReady: ready,
 		run: func(context.Context, string, ...string) ([]byte, error) {
 			return nil, errors.New("no docker in this test")
 		},
@@ -109,7 +146,8 @@ func TestWireRadius(t *testing.T) {
 		kinds[wf.Kind] = wf.System
 	}
 	want := map[string]bool{radius.KindEnable: false, radius.KindDisable: false, radius.KindSetPasswordWiFi: false,
-		radius.KindSetWiFiNames: false, radius.KindConverge: true}
+		radius.KindSetWiFiNames: false, radius.KindConverge: true,
+		radius.KindDeviceAdd: false, radius.KindDeviceEdit: false, radius.KindDeviceRemove: false}
 	if len(kinds) != len(want) {
 		t.Errorf("workflows %v", kinds)
 	}
@@ -117,6 +155,9 @@ func TestWireRadius(t *testing.T) {
 		if got, ok := kinds[k]; !ok || got != sys {
 			t.Errorf("%s registered %v System %v, want System %v", k, ok, got, sys)
 		}
+	}
+	if _, ok := srv.devices.(*radius.Registry); !ok {
+		t.Errorf("the routes' devices are %T, want the registry", srv.devices)
 	}
 	if err := verifyLeafConsumers(sweeper.RegisteredNames(), []string{radius.LeafConsumerName}); err != nil {
 		t.Errorf("startup check: %v", err)
@@ -138,12 +179,38 @@ func TestWireRadius(t *testing.T) {
 	if count() != 2 {
 		t.Errorf("a LinkIPs change: %d converges, want 2", count())
 	}
+	if len(ready.fns) != 1 {
+		t.Fatalf("OnFirstReady called %d times, want 1", len(ready.fns))
+	}
+	ready.fns[0](t.Context())
+	if count() != 3 {
+		t.Errorf("the first ready reading: %d converges, want 3", count())
+	}
+
+	// No store to wait for: OnFirstReady has nobody to call, and a missing
+	// secrets service is refused.
+	w2, _ := radiusTestWiring(t, identityModeOff, &radiusFakeSrv{}, nil)
+	if w2.storeReady != nil {
+		t.Fatal("the test wiring carries a monitor")
+	}
+	if err := wireRadius(t.Context(), w2); err != nil {
+		t.Errorf("no monitor: %v", err)
+	}
+	w2.secrets = nil
+	if err := wireRadius(t.Context(), w2); err == nil {
+		t.Error("no secrets service was accepted")
+	}
 }
 
-// radiusFakeSrv records the bridge the wiring sets.
-type radiusFakeSrv struct{ bridge apipkg.RadiusBridge }
+// radiusFakeSrv records the bridge and the device registry the wiring sets.
+type radiusFakeSrv struct {
+	bridge  apipkg.RadiusBridge
+	devices apipkg.RadiusDevices
+}
 
 func (s *radiusFakeSrv) SetRadiusBridge(b apipkg.RadiusBridge) { s.bridge = b }
+
+func (s *radiusFakeSrv) SetRadiusDevices(d apipkg.RadiusDevices) { s.devices = d }
 
 // radiusFakeNodeKeys records SetNodeKeys.
 type radiusFakeNodeKeys struct {
@@ -187,6 +254,7 @@ func radiusTestWiring(t *testing.T, mode string, srv *radiusFakeSrv, admin radiu
 		stream: radius.ExecStream, rand: rand.Reader, log: slog.New(slog.DiscardHandler),
 		nodeKeys: &radiusFakeNodeKeys{}, selfNodeID: "cp1", bridgeURL: "https://home1.local:8443", bridgeHost: "home1.local",
 		identityMode: mode, admin: admin, clearer: radiusFakeClearer{}, srv: srv,
+		secrets: radiusFakeSecrets{}, listDir: filepath.Join(dir, "lists"),
 	}), al
 }
 
@@ -221,7 +289,11 @@ func TestWireRadius_Decider_TC1043_38(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer store.Close()
-	deps, err := radiusDeciderDeps(w, store)
+	reg, ok := srv.devices.(*radius.Registry)
+	if !ok {
+		t.Fatalf("the routes' devices are %T, want the registry", srv.devices)
+	}
+	deps, err := radiusDeciderDeps(w, store, reg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -231,22 +303,31 @@ func TestWireRadius_Decider_TC1043_38(t *testing.T) {
 	if reflect.ValueOf(deps.Now).Pointer() != reflect.ValueOf(time.Now).Pointer() {
 		t.Error("Now is not time.Now")
 	}
-	if _, ok := deps.Devices.(radius.NoDevices); !ok || deps.Cap != radius.CheckCap || deps.SelfNodeID != "cp1" ||
+	if deps.Devices != reg || deps.Cap != radius.CheckCap || deps.SelfNodeID != "cp1" ||
 		deps.Accounts == nil || deps.Clearer == nil || deps.Failures == nil || deps.State == nil || deps.Rand == nil || deps.Log == nil {
 		t.Errorf("deps %+v", deps)
 	}
-	if _, err := radiusDeciderDeps(radiusWiring{}, store); err == nil {
+	if _, err := radiusDeciderDeps(radiusWiring{}, store, reg); err == nil {
 		t.Error("no identity Admin was accepted")
 	}
 	self := radius.Caller{NodeID: "cp1"}
+	const gear = "00000000000000a1"
 	ask := func(pw string) radius.Decision {
 		name, _ := radius.ParseUsername("alice")
-		return srv.bridge.DecidePassword(t.Context(), self, radius.PasswordRequest{Device: "gear-1", Username: name, Password: secret.New([]byte(pw))})
+		return srv.bridge.DecidePassword(t.Context(), self, radius.PasswordRequest{Device: gear, Username: name, Password: secret.New([]byte(pw))})
 	}
-	// NoDevices: no device is registered yet, so every request is refused
-	// after one dummy check, whatever the password.
+	// TC-1045-22: the decider looks devices up in the registry over this
+	// store. Unregistered, the device is refused whatever the password;
+	// registered, the right password is accepted.
 	if d := ask("right-password"); d.Outcome != radius.OutcomeRefuse {
 		t.Errorf("with no devices registered: %+v, want a refusal", d.Answer)
+	}
+	if err := store.InsertDevice(t.Context(), radius.DeviceRow{ID: gear, Name: "sw", Address: netip.MustParsePrefix("192.168.1.5/32"),
+		Uses: radius.Uses{Gear: true}, Transport: radius.TransportUDP}); err != nil {
+		t.Fatal(err)
+	}
+	if d := ask("right-password"); d.Outcome != radius.OutcomeAccept {
+		t.Errorf("a registered gear device: %+v, want accept", d.Answer)
 	}
 	if a := al.fn(t.Context(), time.Now()); len(a) != 0 {
 		t.Errorf("alerts %v", a)

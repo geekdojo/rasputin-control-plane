@@ -67,18 +67,27 @@ func withBridge(in RenderInput) RenderInput {
 
 var (
 	oneDevice = []Client{{Device: Device{ID: "switch-1", Uses: Uses{Gear: true, Access: true}},
-		Addr: netip.MustParseAddr("192.168.1.20"), Secret: secret.New([]byte("device-shared-secret-1"))}}
+		Addr: netip.MustParsePrefix("192.168.1.20/32"), Secret: secret.New([]byte("device-shared-secret-1"))}}
 	renderSets = map[string]Facts{
 		"tls-only": {Enabled: true, LANIPs: []netip.Addr{netip.MustParseAddr("192.168.1.10")}, Devices: oneDevice},
 		"ttls-on":  {Enabled: true, PasswordWiFi: true, LANIPs: []netip.Addr{netip.MustParseAddr("192.168.1.10")}, Devices: oneDevice},
 		"two-lan": {Enabled: true, LANIPs: []netip.Addr{netip.MustParseAddr("192.168.1.10"), netip.MustParseAddr("10.0.0.5")},
 			Devices: oneDevice},
 		"radsec": {Enabled: true, LANIPs: []netip.Addr{netip.MustParseAddr("192.168.1.10")}, Devices: oneDevice, RadSec: true},
+		// TC-1045-17 (UDP): a /32 renders bare, a /24 as its range, and a
+		// RadSec device is no clients.conf client.
+		"registry": {Enabled: true, LANIPs: []netip.Addr{netip.MustParseAddr("192.168.1.10")}, Devices: []Client{
+			oneDevice[0],
+			{Device: Device{ID: "a1b2c3d4e5f60718", Uses: Uses{Gear: true}}, Addr: netip.MustParsePrefix("192.168.2.0/24"),
+				Secret: secret.New([]byte("device-shared-secret-2"))},
+			{Device: Device{ID: "0f1e2d3c4b5a6978", Uses: Uses{Access: true}}, Addr: netip.MustParsePrefix("192.168.1.30/32"),
+				Transport: TransportRadSec},
+		}},
 	}
 )
 
-// TC-1042-01, TC-1042-02: the four fact sets diff clean against their
-// goldens, and each named property holds.
+// TC-1042-01, TC-1042-02, TC-1045-17 (UDP): the fact sets diff clean
+// against their goldens, and each named property holds.
 func TestRender_Goldens(t *testing.T) {
 	for name, f := range renderSets {
 		t.Run(name, func(t *testing.T) {
@@ -182,8 +191,14 @@ func checkRendered(t *testing.T, f Facts, g Generation) {
 	if strings.Contains(clients, "require_message_authenticator") {
 		t.Error("a client entry carries require_message_authenticator")
 	}
-	if n := strings.Count(clients, "client "); n != len(f.Devices) {
-		t.Errorf("%d clients, want %d", n, len(f.Devices))
+	udp := 0
+	for _, d := range f.Devices {
+		if !d.IsRadSec() {
+			udp++
+		}
+	}
+	if n := strings.Count(clients, "client "); n != udp {
+		t.Errorf("%d clients, want %d", n, udp)
 	}
 	eap := string(g.Files[fileEAP])
 	block(t, eap, "tls")
@@ -268,7 +283,7 @@ func fixedCASubject(t *testing.T, g Generation) pkix.Name {
 func TestRender_RefusesBadSecret(t *testing.T) {
 	for _, s := range []string{"tiny1", `has"quote-in-it`, "has\nnewline-in-it", `back\slash-in-it`, "dollar$sign-in-it"} {
 		_, err := Render(withBridge(RenderInput{
-			Facts: Facts{Devices: []Client{{Device: Device{ID: "switch-1"}, Addr: netip.MustParseAddr("192.168.1.20"),
+			Facts: Facts{Devices: []Client{{Device: Device{ID: "switch-1"}, Addr: netip.MustParsePrefix("192.168.1.20/32"),
 				Secret: secret.New([]byte(s))}}},
 			ServerCert: []byte("x"), ServerKey: secret.New([]byte("k")), NetworkCA: fixedCA(t),
 		}), zeroRand{})

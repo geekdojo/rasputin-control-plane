@@ -172,6 +172,36 @@ func (f *fakeAccounts) ClearNetworkVerifier(_ context.Context, id string) error 
 type fakeDeviceLookup struct {
 	devices map[string]Device
 	err     error
+	// seen records each Seen call; its err fails them.
+	seen *seenRecorder
+}
+
+// seenRecorder is the Seen calls a fakeDeviceLookup received.
+type seenRecorder struct {
+	mu    sync.Mutex
+	calls []seenCall
+	err   error
+}
+
+type seenCall struct {
+	id string
+	at time.Time
+}
+
+func (f fakeDeviceLookup) Seen(_ context.Context, id string, at time.Time) error {
+	if f.seen == nil {
+		return nil
+	}
+	f.seen.mu.Lock()
+	defer f.seen.mu.Unlock()
+	f.seen.calls = append(f.seen.calls, seenCall{id: id, at: at})
+	return f.seen.err
+}
+
+func (r *seenRecorder) all() []seenCall {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]seenCall(nil), r.calls...)
 }
 
 func (f fakeDeviceLookup) DeviceInfo(_ context.Context, id string) (Device, error) {
@@ -263,7 +293,7 @@ func newDrig(t *testing.T) *drig {
 			"custom": {ID: "custom", Uses: Uses{Gear: true, Access: true}, Profile: Profile{Custom: map[Level][]Attr{
 				LevelGearRead: {{Name: "Reply-Message", Value: "%{User-Password}"}, {Name: "Filter-Id", Value: "readers"}},
 			}}},
-		}},
+		}, seen: &seenRecorder{}},
 		state:   &fakeState{st: State{Enabled: true}},
 		checker: &countingChecker{right: map[string]bool{rightPassword: true}},
 		log:     &recLog{},

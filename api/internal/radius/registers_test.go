@@ -142,3 +142,30 @@ func TestRegisterRows_TC1043_35(t *testing.T) {
 		}
 	}
 }
+
+// TC-1045-32 (Part A): the UDP device row is canonical in its reserved
+// range, a decision citing PolicyException #1199, and anchored to the
+// shared secret's check.
+func TestRegisterRows_TC1045_32(t *testing.T) {
+	var udp map[string]string
+	for _, r := range registerRows(t, "auth-register.tsv") {
+		if r["cell"] == "network device to RADIUS server, client auth, RADIUS over UDP" {
+			if udp != nil {
+				t.Fatal("two rows for the UDP device cell")
+			}
+			udp = r
+		}
+	}
+	if udp == nil {
+		t.Fatal("auth-register.tsv has no row for the UDP device cell")
+	}
+	if udp["id"] < "C100" || udp["id"] > "C104" || len(udp["id"]) != 4 || udp["kind"] != "canonical" || udp["status"] != "decision" ||
+		udp["cite"] != "geekdojo/geekdojo-brain#1199" || udp["anchor"] != "go:api/internal/radius/registry.go#CheckSharedSecret" {
+		t.Errorf("the UDP device row = %v", udp)
+	}
+	for _, want := range []string{"devices/radius/<id>", "16 to 128", "deny list", "Message-Authenticator", "PolicyException geekdojo/geekdojo-brain#1199"} {
+		if !strings.Contains(udp["method"], want) {
+			t.Errorf("the UDP device method lacks %q", want)
+		}
+	}
+}

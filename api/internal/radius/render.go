@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/netip"
 	"strings"
 	"text/template"
 	"time"
@@ -171,11 +172,16 @@ func Render(in RenderInput, rand io.Reader) (Generation, error) {
 			return Generation{}, fmt.Errorf("radius: render: device %d (%s) repeats device id %s", i, c.Addr, c.ID)
 		}
 		seen[c.ID] = true
-		if !c.Addr.Is4() || c.Addr.IsUnspecified() {
-			return Generation{}, fmt.Errorf("radius: render: device %d has no usable IPv4 source address (%s)", i, c.Addr)
+		if !usableClientPrefix(c.Addr) {
+			return Generation{}, fmt.Errorf("radius: render: device %d has no usable IPv4 source address or range (%s)", i, c.Addr)
 		}
 		if !ValidDeviceID(c.ID) {
 			return Generation{}, fmt.Errorf("radius: render: device %d (%s) has no valid device id", i, c.Addr)
+		}
+		if c.IsRadSec() {
+			// A RadSec client is the TLS listener's, never clients.conf's,
+			// and has no shared secret of its own (Part B).
+			continue
 		}
 		// The client is named by the device's id: its shortname, which every
 		// bridge call sends as the device.
@@ -185,7 +191,7 @@ func Render(in RenderInput, rand io.Reader) (Generation, error) {
 			return Generation{}, fmt.Errorf("radius: render: device %d (%s): %w", i, c.Addr, err)
 		}
 		g.Secrets["secrets/"+name] = line
-		data.Clients = append(data.Clients, tmplClient{Name: name, IP: c.Addr.String()})
+		data.Clients = append(data.Clients, tmplClient{Name: name, IP: clientIPAddr(c.Addr)})
 	}
 	raw := make([]byte, statusSecretBytes)
 	if _, err := io.ReadFull(rand, raw); err != nil {
@@ -226,6 +232,34 @@ func (in RenderInput) NetworkCAPEM() []byte {
 	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: in.NetworkCA.Raw})
 }
 
+// usableClientPrefix reports whether p can be a client's ipaddr: an IPv4
+// address, or a range of up to 256 written as its masked prefix, /24 to
+// /32, and never unspecified (geekdojo/geekdojo-brain#1045).
+func usableClientPrefix(p netip.Prefix) bool {
+	a := p.Addr()
+	return p.IsValid() && a.Is4() && !a.IsUnspecified() && p.Bits() >= minClientPrefixBits && p == p.Masked()
+}
+
+// minClientPrefixBits is the widest client range: a /24, 256 addresses.
+const minClientPrefixBits = 24
+
+// clientIPAddr is a client's ipaddr: the bare address for a /32, which
+// keeps the one-address goldens, and the prefix for a range, which
+// FreeRADIUS reads as CIDR (raddb/clients.conf).
+func clientIPAddr(p netip.Prefix) string {
+	if p.IsSingleIP() {
+		return p.Addr().String()
+	}
+	return p.String()
+}
+
+// sharedSecretByte reports whether a quoted configuration string carries b
+// as it is: printable ASCII other than space, '"', '\\', '$' and '%'. It is
+// the one character rule both secretLine and CheckSharedSecret apply.
+func sharedSecretByte(b byte) bool {
+	return b >= 0x21 && b <= 0x7e && b != '"' && b != '\\' && b != '$' && b != '%'
+}
+
 // secretLine is a client section's secret line holding v. A secret that a
 // quoted configuration string cannot hold as it is, or one shorter than
 // FreeRADIUS's 12-byte floor, is refused rather than rewritten.
@@ -235,7 +269,7 @@ func secretLine(v secret.Value) (secret.Value, error) {
 		return secret.Value{}, errors.New("the shared secret is shorter than 12 bytes")
 	}
 	for _, c := range b {
-		if c < 0x21 || c > 0x7e || c == '"' || c == '\\' || c == '$' || c == '%' {
+		if !sharedSecretByte(c) {
 			return secret.Value{}, errors.New("the shared secret holds a character a configuration string cannot carry")
 		}
 	}

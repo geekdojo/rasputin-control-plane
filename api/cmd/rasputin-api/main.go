@@ -2384,6 +2384,8 @@ func main() {
 		// The decider's clear after 100 failures takes the one accounts lock
 		// (F-1044-06).
 		identityMode: identityW.mode, admin: identityW.session, clearer: radius.LockedClearer{Users: acct.users, Lock: accountsLock}, srv: srv,
+		// The device registry (#1045).
+		secrets: secretsSvc, listDir: identityDenylists, storeReady: storeFirst,
 	})); err != nil {
 		log.Fatalf("rasputin-api: %v", err)
 	}

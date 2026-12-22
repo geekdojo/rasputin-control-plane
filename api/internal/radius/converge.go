@@ -26,6 +26,7 @@ type stateStore interface {
 	Get(ctx context.Context) (State, error)
 	SetEnabled(ctx context.Context, on bool) error
 	RecordOutcome(ctx context.Context, hash, outcome, reason string) error
+	RebindLAN(ctx context.Context, lan []netip.Addr) (LANRebind, error)
 }
 
 // containerRuntime is the slice of Docker the converger uses.
@@ -104,6 +105,9 @@ const (
 	// reasonNoNodeListener is an api with no node listener: RADIUS would
 	// have nobody to ask for a decision.
 	reasonNoNodeListener = "no_node_listener"
+	// reasonStoreUnavailable is a kept generation: the secret store did not
+	// answer, so the running container keeps serving (F-1045-08).
+	reasonStoreUnavailable = "store_unavailable"
 )
 
 // Converge makes the container match the state. Disabled: the container and
@@ -183,11 +187,16 @@ func (c *Converger) converge(ctx context.Context, st State) error {
 	if err != nil {
 		return fail(OutcomeFailed, "image", "", err)
 	}
-	gen, devices, radsec, err := c.d.Devices.Devices(ctx)
-	if err != nil {
-		return fail(OutcomeFailed, "devices", "", err)
+	gen, devices, radsec, devErr := c.d.Devices.Devices(ctx)
+	// Every returned secret is destroyed when the converge ends, on every
+	// path: the generation holds its own copies.
+	defer destroyClients(devices)
+	storeDown := errors.Is(devErr, ErrStoreUnavailable)
+	if devErr != nil && !storeDown {
+		return fail(OutcomeFailed, "devices", "", devErr)
 	}
 	lan := linkIPv4s(c.d.LAN())
+	c.rebindLAN(ctx, lan)
 	facts := Facts{
 		Enabled: true, PasswordWiFi: st.PasswordWiFi, LANIPs: lan,
 		CAFingerprint: fingerprint(netCA.Cert.Raw), LeafFingerprint: pemFingerprint(leafCert),
@@ -211,6 +220,12 @@ func (c *Converger) converge(ctx context.Context, st State) error {
 	if cur.Running && cur.Label == hash {
 		c.d.Log.DebugContext(ctx, "radius converge", "outcome", "unchanged", "generation", genName)
 		return c.d.Store.RecordOutcome(ctx, hash, OutcomeOK, "")
+	}
+	if storeDown && cur.Running {
+		// The devices it could not read would be dropped: keep the running
+		// container serving the generation it was built from (radius.md
+		// §6), before anything is removed.
+		return c.keep(ctx, cur.Label, devErr)
 	}
 	if err := c.renderGeneration(facts, netCA, leafPaths, leafCert, bridge, genName); err != nil {
 		return fail(OutcomeFailed, "render", hash, err, "generation", genName)
@@ -246,6 +261,43 @@ func (c *Converger) converge(ctx context.Context, st State) error {
 	c.d.Log.InfoContext(ctx, "radius converge", "outcome", "recreated", "generation", genName,
 		"image", imageID, "ports", strings.Join(addrStrings(lan), ","))
 	return nil
+}
+
+// keep records the running container's generation as kept, with its
+// label as the hash, logs one WARN and returns err (F-1045-08).
+func (c *Converger) keep(ctx context.Context, label string, err error) error {
+	gen := label
+	if len(gen) > 16 {
+		gen = gen[:16]
+	}
+	if rerr := c.d.Store.RecordOutcome(ctx, label, OutcomeKept, reasonStoreUnavailable); rerr != nil {
+		err = errors.Join(err, rerr)
+	}
+	c.d.Log.WarnContext(ctx, "radius converge: kept the running generation: the secret store is unavailable",
+		"generation", gen, "err", err.Error())
+	return err
+}
+
+// rebindLAN records the LAN addresses and, when one the devices may point
+// at is gone, says so once. A record that fails is a WARN: the warnings it
+// feeds are late, and the converge goes on.
+func (c *Converger) rebindLAN(ctx context.Context, lan []netip.Addr) {
+	rb, err := c.d.Store.RebindLAN(ctx, lan)
+	if err != nil {
+		c.d.Log.WarnContext(ctx, "radius converge: record the LAN addresses", "err", err.Error())
+		return
+	}
+	if rb.Moved {
+		c.d.Log.InfoContext(ctx, "radius: the LAN address changed", "old", strings.Join(addrStrings(rb.Old), ","),
+			"new", strings.Join(addrStrings(lan), ","), "devices_warned", rb.Warned)
+	}
+}
+
+// destroyClients destroys every client's secret.
+func destroyClients(cs []Client) {
+	for _, c := range cs {
+		c.Secret.Destroy()
+	}
 }
 
 // renderGeneration renders the generation and writes it as genName.

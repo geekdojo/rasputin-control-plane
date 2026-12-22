@@ -19,6 +19,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
+	"slices"
+	"strings"
+	"time"
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/dbutil"
 )
@@ -26,9 +30,12 @@ import (
 // schema is one row, id 1, created with RADIUS off, and the RADIUS password
 // failure records (geekdojo/geekdojo-brain#1043): each account's consecutive
 // failures against its current verifier, with the time of the last, and the
-// accounts whose network password 100 failures turned off. Every statement
-// is idempotent, so a database from an earlier release gains what it lacks
-// on its first open and keeps it on every later one.
+// accounts whose network password 100 failures turned off. The registered
+// network devices and the registry's one row, its generation and the LAN
+// addresses it last recorded, are Identity 9.4's
+// (geekdojo/geekdojo-brain#1045); no device's secret is ever in a row. Every
+// statement is idempotent, so a database from an earlier release gains what
+// it lacks on its first open and keeps it on every later one.
 const schema = `
 CREATE TABLE IF NOT EXISTS radius_state (
     id            INTEGER PRIMARY KEY CHECK (id = 1),
@@ -50,6 +57,24 @@ CREATE TABLE IF NOT EXISTS radius_cleared (
     account_id TEXT PRIMARY KEY,
     username   TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS radius_devices (
+    id              TEXT PRIMARY KEY,
+    name            TEXT NOT NULL,
+    address         TEXT NOT NULL UNIQUE,
+    gear            INTEGER NOT NULL DEFAULT 0,
+    access          INTEGER NOT NULL DEFAULT 0,
+    transport       TEXT NOT NULL DEFAULT 'udp',
+    profile         TEXT NOT NULL DEFAULT '{}',
+    disconnect_port INTEGER NOT NULL DEFAULT 3799,
+    last_seen_ms    INTEGER NOT NULL DEFAULT 0,
+    moved           INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS radius_registry (
+    id         INTEGER PRIMARY KEY CHECK (id = 1),
+    generation INTEGER NOT NULL DEFAULT 0,
+    lan_ips    TEXT NOT NULL DEFAULT '[]'
+);
+INSERT OR IGNORE INTO radius_registry (id) VALUES (1);
 `
 
 // The recorded outcomes of a converge.
@@ -62,6 +87,11 @@ const (
 	// OutcomeRefused is a converge that would not start a container: the
 	// network-access CA is absent, or there is no usable LAN IPv4.
 	OutcomeRefused = "refused"
+	// OutcomeKept is a converge that could not read every device's secret
+	// because the secret store was unavailable, and so left the running
+	// container serving the generation it was built from (F-1045-08). The
+	// recorded hash is that container's label.
+	OutcomeKept = "kept"
 )
 
 // State is the radius_state row.
@@ -153,6 +183,329 @@ func (s *Store) exec(ctx context.Context, what, q string, args ...any) error {
 	}
 	if n, err := res.RowsAffected(); err != nil || n != 1 {
 		return fmt.Errorf("radius: write %s: radius_state has no row (%d, %v)", what, n, err)
+	}
+	return nil
+}
+
+// DefaultDisconnectPort is a device's Disconnect port when none is given
+// (RFC 5176); 0 is off.
+const DefaultDisconnectPort = 3799
+
+// DeviceRow is one registered network device, as the registry keeps it.
+type DeviceRow struct {
+	ID, Name string
+	// Address is the canonical /24 to /32 IPv4 prefix its requests come
+	// from; no two devices share one.
+	Address   netip.Prefix
+	Uses      Uses
+	Transport Transport
+	Profile   Profile
+	// DisconnectPort is where Disconnect-Messages go; 0 is off.
+	DisconnectPort int
+	// LastSeen is when the device was last heard from; zero before.
+	LastSeen time.Time
+	// Moved is a device that may still point at an address the control
+	// plane no longer has (RebindLAN); its first request clears it.
+	Moved bool
+}
+
+// Device is the row as the decider reads it.
+func (r DeviceRow) Device() Device { return Device{ID: r.ID, Uses: r.Uses, Profile: r.Profile} }
+
+// The registry's store errors.
+var (
+	// ErrDuplicateAddress is a device whose address another device holds.
+	ErrDuplicateAddress = errors.New("radius: another device already uses this address")
+)
+
+// profileJSON is a Profile as the row stores it: {"<level>": [{"name",
+// "value"}]}.
+type profileJSON map[Level][]attrJSON
+
+type attrJSON struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
+func encodeProfile(p Profile) (string, error) {
+	out := profileJSON{}
+	for lvl, attrs := range p.Custom {
+		for _, a := range attrs {
+			out[lvl] = append(out[lvl], attrJSON(a))
+		}
+	}
+	b, err := json.Marshal(out)
+	if err != nil {
+		return "", fmt.Errorf("radius: encode a device profile: %w", err)
+	}
+	return string(b), nil
+}
+
+func decodeProfile(s string) (Profile, error) {
+	var in profileJSON
+	if err := json.Unmarshal([]byte(s), &in); err != nil {
+		return Profile{}, fmt.Errorf("radius: read a device profile: %w", err)
+	}
+	if len(in) == 0 {
+		return Profile{}, nil
+	}
+	p := Profile{Custom: map[Level][]Attr{}}
+	for lvl, attrs := range in {
+		for _, a := range attrs {
+			p.Custom[lvl] = append(p.Custom[lvl], Attr(a))
+		}
+	}
+	return p, nil
+}
+
+const deviceColumns = `id, name, address, gear, access, transport, profile, disconnect_port, last_seen_ms, moved`
+
+type rowScanner interface{ Scan(dest ...any) error }
+
+func scanDevice(sc rowScanner) (DeviceRow, error) {
+	var (
+		r                DeviceRow
+		addr, transport  string
+		profile          string
+		lastSeen         int64
+		gear, access, mv bool
+	)
+	if err := sc.Scan(&r.ID, &r.Name, &addr, &gear, &access, &transport, &profile, &r.DisconnectPort, &lastSeen, &mv); err != nil {
+		return DeviceRow{}, err
+	}
+	pfx, err := netip.ParsePrefix(addr)
+	if err != nil {
+		return DeviceRow{}, fmt.Errorf("radius: device %s: its address: %w", r.ID, err)
+	}
+	if r.Profile, err = decodeProfile(profile); err != nil {
+		return DeviceRow{}, fmt.Errorf("radius: device %s: %w", r.ID, err)
+	}
+	r.Address, r.Uses, r.Transport, r.Moved = pfx, Uses{Gear: gear, Access: access}, Transport(transport), mv
+	if lastSeen != 0 {
+		r.LastSeen = time.UnixMilli(lastSeen)
+	}
+	return r, nil
+}
+
+// ListDevices reads the registry's generation and every device, in id
+// order, in one read transaction.
+func (s *Store) ListDevices(ctx context.Context) (int64, []DeviceRow, error) {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return 0, nil, fmt.Errorf("radius: list devices: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }() // a read-only transaction: nothing to keep
+	var gen int64
+	if err := tx.QueryRowContext(ctx, `SELECT generation FROM radius_registry WHERE id = 1`).Scan(&gen); err != nil {
+		return 0, nil, fmt.Errorf("radius: read the device generation: %w", err)
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT `+deviceColumns+` FROM radius_devices ORDER BY id`)
+	if err != nil {
+		return 0, nil, fmt.Errorf("radius: list devices: %w", err)
+	}
+	defer rows.Close()
+	var out []DeviceRow
+	for rows.Next() {
+		r, err := scanDevice(rows)
+		if err != nil {
+			return 0, nil, fmt.Errorf("radius: list devices: %w", err)
+		}
+		out = append(out, r)
+	}
+	if err := rows.Err(); err != nil {
+		return 0, nil, fmt.Errorf("radius: list devices: %w", err)
+	}
+	return gen, out, nil
+}
+
+// GetDevice reads one device; ErrDeviceNotFound when there is none.
+func (s *Store) GetDevice(ctx context.Context, id string) (DeviceRow, error) {
+	r, err := scanDevice(s.db.QueryRowContext(ctx, `SELECT `+deviceColumns+` FROM radius_devices WHERE id = ?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return DeviceRow{}, ErrDeviceNotFound
+	}
+	if err != nil {
+		return DeviceRow{}, fmt.Errorf("radius: read device %s: %w", id, err)
+	}
+	return r, nil
+}
+
+// AddressTaken reports whether a device other than exceptID holds addr.
+func (s *Store) AddressTaken(ctx context.Context, addr netip.Prefix, exceptID string) (bool, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM radius_devices WHERE address = ? AND id != ?`, addr.String(), exceptID).Scan(&n)
+	if err != nil {
+		return false, fmt.Errorf("radius: check a device address: %w", err)
+	}
+	return n > 0, nil
+}
+
+// asDuplicateAddress turns the address's unique-index violation into
+// ErrDuplicateAddress. SQLite names the column: "UNIQUE constraint failed:
+// radius_devices.address".
+func asDuplicateAddress(err error) error {
+	if err != nil && strings.Contains(err.Error(), "radius_devices.address") {
+		return ErrDuplicateAddress
+	}
+	return err
+}
+
+// bumpGeneration moves the registry's generation in tx.
+func bumpGeneration(ctx context.Context, tx *sql.Tx) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE radius_registry SET generation = generation + 1 WHERE id = 1`); err != nil {
+		return fmt.Errorf("radius: move the device generation: %w", err)
+	}
+	return nil
+}
+
+// InsertDevice adds r and moves the generation, in one transaction. A
+// device whose address another holds is ErrDuplicateAddress: the address is
+// checked inside the transaction, and the unique index is the backstop.
+func (s *Store) InsertDevice(ctx context.Context, r DeviceRow) error {
+	profile, err := encodeProfile(r.Profile)
+	if err != nil {
+		return err
+	}
+	return s.inTx(ctx, "add a device", func(tx *sql.Tx) error {
+		var n int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM radius_devices WHERE address = ?`, r.Address.String()).Scan(&n); err != nil {
+			return err
+		}
+		if n > 0 {
+			return ErrDuplicateAddress
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO radius_devices (id, name, address, gear, access, transport, profile, disconnect_port)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			r.ID, r.Name, r.Address.String(), r.Uses.Gear, r.Uses.Access, string(r.Transport), profile, r.DisconnectPort)
+		if err != nil {
+			return asDuplicateAddress(err)
+		}
+		return bumpGeneration(ctx, tx)
+	})
+}
+
+// UpdateDevice replaces r's name, address, uses, profile and Disconnect
+// port and moves the generation, in one transaction; its transport, last
+// seen and moved flag are kept. An absent device is ErrDeviceNotFound, and
+// an address another device holds is ErrDuplicateAddress.
+func (s *Store) UpdateDevice(ctx context.Context, r DeviceRow) error {
+	profile, err := encodeProfile(r.Profile)
+	if err != nil {
+		return err
+	}
+	return s.inTx(ctx, "edit a device", func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `UPDATE radius_devices SET name = ?, address = ?, gear = ?, access = ?, profile = ?, disconnect_port = ?
+			WHERE id = ?`, r.Name, r.Address.String(), r.Uses.Gear, r.Uses.Access, profile, r.DisconnectPort, r.ID)
+		if err != nil {
+			return asDuplicateAddress(err)
+		}
+		if n, err := res.RowsAffected(); err != nil || n != 1 {
+			return errors.Join(ErrDeviceNotFound, err)
+		}
+		return bumpGeneration(ctx, tx)
+	})
+}
+
+// DeleteDevice removes id and moves the generation, in one transaction. An
+// absent device is success and moves nothing: the end state holds.
+func (s *Store) DeleteDevice(ctx context.Context, id string) error {
+	return s.inTx(ctx, "remove a device", func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `DELETE FROM radius_devices WHERE id = ?`, id)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil || n == 0 {
+			return err
+		}
+		return bumpGeneration(ctx, tx)
+	})
+}
+
+// LANRebind is what RebindLAN found.
+type LANRebind struct {
+	// Old is the set recorded before.
+	Old []netip.Addr
+	// Moved is true when an address in Old is gone from the new set: every
+	// device was then marked moved. Warned is how many were.
+	Moved  bool
+	Warned int
+}
+
+// RebindLAN records lan, the control plane's LAN IPv4 addresses, and marks
+// every device moved when an address recorded before is gone from it, in
+// one transaction (geekdojo/geekdojo-brain#1045). The first record, an
+// unchanged set and an added address mark nothing. An empty lan records
+// nothing and marks nothing (F-1045-02): a link blip is no move, so
+// {A} → {} → {A} warns nobody. It moves no generation: the label hash
+// already follows the LAN addresses.
+func (s *Store) RebindLAN(ctx context.Context, lan []netip.Addr) (LANRebind, error) {
+	if len(lan) == 0 {
+		return LANRebind{}, nil
+	}
+	var out LANRebind
+	err := s.inTx(ctx, "record the LAN addresses", func(tx *sql.Tx) error {
+		var raw string
+		if err := tx.QueryRowContext(ctx, `SELECT lan_ips FROM radius_registry WHERE id = 1`).Scan(&raw); err != nil {
+			return err
+		}
+		if err := json.Unmarshal([]byte(raw), &out.Old); err != nil {
+			return fmt.Errorf("lan_ips: %w", err)
+		}
+		for _, a := range out.Old {
+			if !slices.Contains(lan, a) {
+				out.Moved = true
+				break
+			}
+		}
+		if out.Moved {
+			res, err := tx.ExecContext(ctx, `UPDATE radius_devices SET moved = 1`)
+			if err != nil {
+				return err
+			}
+			n, err := res.RowsAffected()
+			if err != nil {
+				return err
+			}
+			out.Warned = int(n)
+		}
+		b, err := json.Marshal(lan)
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE radius_registry SET lan_ips = ? WHERE id = 1`, string(b))
+		return err
+	})
+	if err != nil {
+		return LANRebind{}, err
+	}
+	return out, nil
+}
+
+// DeviceSeen records that device id was heard from at at, and clears its
+// moved flag. An unknown id changes nothing and is nil. It moves no
+// generation.
+func (s *Store) DeviceSeen(ctx context.Context, id string, at time.Time) error {
+	if _, err := s.db.ExecContext(ctx, `UPDATE radius_devices SET last_seen_ms = ?, moved = 0 WHERE id = ?`, at.UnixMilli(), id); err != nil {
+		return fmt.Errorf("radius: record that device %s was heard from: %w", id, err)
+	}
+	return nil
+}
+
+// inTx runs fn in one write transaction, committing only when it returns
+// nil. Every error is wrapped with the operation's name and nothing else, so
+// a sentinel fn returns (ErrDuplicateAddress, ErrDeviceNotFound) still
+// matches errors.Is.
+func (s *Store) inTx(ctx context.Context, what string, fn func(tx *sql.Tx) error) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("radius: %s: %w", what, err)
+	}
+	if err := fn(tx); err != nil {
+		_ = tx.Rollback() // the failure is the one returned
+		return fmt.Errorf("radius: %s: %w", what, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("radius: %s: %w", what, err)
 	}
 	return nil
 }

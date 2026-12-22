@@ -173,8 +173,12 @@ type checker interface {
 	Dummy(v Verifier, pw secret.Value)
 }
 
+// deviceLookup is the device registry as the decider reads it: a device's
+// uses and profile, and the fact that a device was heard from, which clears
+// its LAN-move warning (geekdojo/geekdojo-brain#1045).
 type deviceLookup interface {
 	DeviceInfo(ctx context.Context, id string) (Device, error)
+	Seen(ctx context.Context, id string, at time.Time) error
 }
 
 type failureStore interface {
@@ -293,6 +297,19 @@ func (dc *Decider) busyDecision(ctx context.Context, c Caller) Decision {
 	return Decision{Answer: Answer{Outcome: OutcomeBusy}}
 }
 
+// seen records that device id was heard from, whatever the request's
+// outcome. A failed record is one WARN and changes no decision. The id comes
+// from a device on the network, so it is one line (CodeQL go/log-injection).
+func (dc *Decider) seen(ctx context.Context, id string) {
+	if id == "" {
+		return
+	}
+	if err := dc.d.Devices.Seen(ctx, id, dc.d.Now()); err != nil {
+		dc.d.Log.WarnContext(ctx, "radius: record that a device was heard from",
+			"device_id", audit.OneLine(id), "err", audit.OneLine(err.Error()))
+	}
+}
+
 // device is the registered device with id; found false when there is none.
 func (dc *Decider) device(ctx context.Context, id string) (Device, bool, error) {
 	dev, err := dc.d.Devices.DeviceInfo(ctx, id)
@@ -311,6 +328,7 @@ func (dc *Decider) DecidePassword(ctx context.Context, c Caller, req PasswordReq
 	if c.NodeID != dc.d.SelfNodeID || c.NodeID == "" {
 		return Decision{Answer: Answer{Outcome: OutcomeForbidden}}
 	}
+	dc.seen(ctx, req.Device)
 	dev, found, err := dc.device(ctx, req.Device)
 	if err != nil {
 		return dc.unavailable(ctx, c, "radius: read the device", err, "device_id", req.Device)
@@ -469,6 +487,7 @@ func (dc *Decider) DecideCertificate(ctx context.Context, c Caller, req Certific
 	if c.NodeID != dc.d.SelfNodeID || c.NodeID == "" {
 		return Decision{Answer: Answer{Outcome: OutcomeForbidden}}
 	}
+	dc.seen(ctx, req.Device)
 	dev, found, err := dc.device(ctx, req.Device)
 	if err != nil {
 		return dc.unavailable(ctx, c, "radius: read the device", err, "device_id", req.Device)
@@ -508,10 +527,11 @@ func (dc *Decider) DecideCertificate(ctx context.Context, c Caller, req Certific
 
 // Account answers an Accounting-Request: recorded, until Identity 9.5 keeps
 // the sessions.
-func (dc *Decider) Account(_ context.Context, c Caller, _ AccountingRequest) Decision {
+func (dc *Decider) Account(ctx context.Context, c Caller, req AccountingRequest) Decision {
 	if c.NodeID != dc.d.SelfNodeID || c.NodeID == "" {
 		return Decision{Answer: Answer{Outcome: OutcomeForbidden}}
 	}
+	dc.seen(ctx, req.Device)
 	return Decision{Answer: Answer{Outcome: OutcomeAccept}}
 }
 
