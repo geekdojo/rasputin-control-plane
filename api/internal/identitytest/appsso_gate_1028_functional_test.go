@@ -193,6 +193,9 @@ func (r *rulesRig) wantRulesAlert(t *testing.T, want bool) {
 
 // register creates an account through the home door's console
 // registration, posting extra beside the form's own fields, and returns it.
+// It posts from 127.0.0.62, inside the rig's home subnet: the door admits
+// account creation only from there, and fresh's sources leave it once the
+// rig has handed out 250 of them.
 func (r *rulesRig) register(t *testing.T, name string, extra map[string]string) account {
 	t.Helper()
 	pw, err := randomSecret(r.env.h.cfg.Rand)
@@ -200,7 +203,7 @@ func (r *rulesRig) register(t *testing.T, name string, extra map[string]string) 
 		t.Fatal(err)
 	}
 	t.Cleanup(pw.Destroy)
-	g := r.fresh(t)
+	g := r.client(t, "127.0.0.62")
 	a := g.follow(r.homeAuth(baselineConsole, map[string]string{"prompt": "create"}))
 	fields := map[string]string{"username": name, "email": name + "@rules.invalid", "firstName": "New",
 		"password": string(pw.Reveal()), "password-confirm": string(pw.Reveal())}
