@@ -149,7 +149,7 @@ describe('TC-1209-27 no outbound request from the dialog flow (F-1209-01)', () =
       }
       for (const c of api.calls) {
         assert.equal(new URL(c.url, 'http://localhost').origin, 'http://localhost', `cross-origin fetch ${c.url}`);
-        assert.ok(!c.url.includes('rasputin.geekdojo.com'), `fetch to the site: ${c.url}`);
+        assert.ok(new URL(c.url, 'http://localhost').host !== 'rasputin.geekdojo.com', `fetch to the site: ${c.url}`);
       }
       const added = [...new Set(api.calls.map(pathOf))].filter((p) => !before.has(p));
       assert.deepEqual(added, [REPORT_PATH]);

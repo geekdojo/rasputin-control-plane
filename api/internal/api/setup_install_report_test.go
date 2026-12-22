@@ -1,6 +1,8 @@
 package api
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -263,27 +265,59 @@ func TestInstallReport_TC_1209_17_RouteFloor(t *testing.T) {
 
 // TC-1209-18: a store failure answers a safe 500; the cause is only in the log.
 func TestInstallReport_TC_1209_18_StoreFailureIsSafe(t *testing.T) {
-	f, c := pendingCluster(t)
-	setuptest.UnreadableKey(t, filepath.Join(f.dir, "setup.db"), setup.KeyInstallReport)
-	w := f.do(t, http.MethodPost, installReportPath, `{"choice":"report","source":"search"}`, c)
-	if w.Code != http.StatusInternalServerError {
-		t.Fatalf("%d %s, want 500", w.Code, w.Body.String())
+	cases := []struct {
+		name       string
+		breakStore func(t *testing.T, dbPath string)
+	}{
+		// The decision is written, then the state read after it fails.
+		{"state read fails", func(t *testing.T, dbPath string) {
+			setuptest.UnreadableKey(t, dbPath, setup.KeyInstallReport)
+		}},
+		// The decision write itself fails (F-1209-14).
+		{"decision write fails", refuseInstallReportWrites},
 	}
-	e := coded(t, w)
-	if e.Code != "install_report_unavailable" || e.Error != "Rasputin couldn't save your choice. Try again." || e.CorrelationID == "" {
-		t.Errorf("body %+v", e)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f, c := pendingCluster(t)
+			tc.breakStore(t, filepath.Join(f.dir, "setup.db"))
+			w := f.do(t, http.MethodPost, installReportPath, `{"choice":"report","source":"search"}`, c)
+			if w.Code != http.StatusInternalServerError {
+				t.Fatalf("%d %s, want 500", w.Code, w.Body.String())
+			}
+			e := coded(t, w)
+			if e.Code != "install_report_unavailable" || e.Error != "Rasputin couldn't save your choice. Try again." || e.CorrelationID == "" {
+				t.Errorf("body %+v", e)
+			}
+			if strings.Contains(strings.ToLower(w.Body.String()), "sql") || strings.Contains(w.Body.String(), setup.KeyInstallReport) {
+				t.Errorf("the body carries the cause: %s", w.Body.String())
+			}
+			var cause string
+			for _, r := range f.logs.withAttr("correlation_id", e.CorrelationID) {
+				if r.Level == slog.LevelWarn {
+					cause = attrs(r)["cause"]
+				}
+			}
+			if !strings.Contains(cause, setup.KeyInstallReport) {
+				t.Errorf("WARN cause %q does not carry the store error", cause)
+			}
+		})
 	}
-	if strings.Contains(strings.ToLower(w.Body.String()), "sql") || strings.Contains(w.Body.String(), setup.KeyInstallReport) {
-		t.Errorf("the body carries the cause: %s", w.Body.String())
+}
+
+// refuseInstallReportWrites makes every UPDATE of the install-report row
+// fail, so the store's CompareAndSet returns an error.
+func refuseInstallReportWrites(t *testing.T, dbPath string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", dbPath+"?_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatalf("open %s: %v", dbPath, err)
 	}
-	var cause string
-	for _, r := range f.logs.withAttr("correlation_id", e.CorrelationID) {
-		if r.Level == slog.LevelWarn {
-			cause = attrs(r)["cause"]
-		}
-	}
-	if !strings.Contains(cause, setup.KeyInstallReport) {
-		t.Errorf("WARN cause %q does not carry the store error", cause)
+	defer func() { _ = db.Close() }()
+	const stmt = `CREATE TRIGGER refuse_install_report BEFORE UPDATE ON settings
+		WHEN OLD.key = '` + setup.KeyInstallReport + `'
+		BEGIN SELECT RAISE(ABORT, 'write refused by the test'); END`
+	if _, err := db.ExecContext(context.Background(), stmt); err != nil {
+		t.Fatalf("%s: %v", stmt, err)
 	}
 }
 
