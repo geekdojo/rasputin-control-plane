@@ -1175,6 +1175,29 @@ export interface SetupState {
   clusterHostname: string;
   // The bare cluster id ("home1") — seeds carry it as RASPUTIN_CLUSTER_ID.
   clusterId: string;
+  // Whether Nodes offers the first-install report prompt
+  // (geekdojo/geekdojo-brain#1209): true from the first Finish until an
+  // administrator reports or skips. Only the boolean; never the choice.
+  installReportPending: boolean;
+}
+
+// Where an administrator first heard about Rasputin: the slug the install
+// report page's URL carries. Mirrors api/internal/setup/installreport.go's
+// ReportSources (geekdojo/geekdojo-brain#1209).
+export type InstallReportSource =
+  | 'search'
+  | 'youtube'
+  | 'reddit-forum'
+  | 'social'
+  | 'directory'
+  | 'friend'
+  | 'other'
+  | 'unknown';
+
+// The body of POST /api/setup/install-report. A skip carries no source.
+export interface InstallReportDecision {
+  choice: 'report' | 'skip';
+  source?: InstallReportSource;
 }
 
 // DNS forwarding (AA-11 / ADR-0004 §10) — the control plane can answer DNS for

@@ -13,6 +13,9 @@
 //   - `install_name` (operator-chosen label for this Rasputin instance)
 //   - `wizard_completed_at` (set when the operator clicks Finish; gates
 //     the "Finish setup" banner on other pages)
+//   - `install_report` (the first-install report prompt: "pending" from the
+//     first Finish until an administrator reports or skips; see
+//     installreport.go)
 //
-// Both live in a small key/value `settings` table; this package owns it.
+// All live in a small key/value `settings` table; this package owns it.
 package setup

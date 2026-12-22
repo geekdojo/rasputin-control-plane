@@ -54,3 +54,11 @@ const (
 	// would be worth more to an attacker than the unlock ever was.
 	KeyBMCTuringPiPass = "bmc.turingpi_pass"
 )
+
+// KeyInstallReport is the first-install report prompt
+// (geekdojo/geekdojo-brain#1209): "pending" once the wizard first goes from
+// incomplete to complete, then "skipped" or "reported:<source>" once an
+// administrator chooses. Unset means the prompt was never offered: a cluster
+// that completed setup before this key existed, a restore of such a
+// cluster's backup, and a fresh cluster that has not finished setup.
+const KeyInstallReport = "setup.install_report"

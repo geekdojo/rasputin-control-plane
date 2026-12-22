@@ -193,6 +193,7 @@ var wantClass = map[string]string{
 	"POST /api/setup/mode":                   "control:firewall",
 	"POST /api/setup/mesh":                   "job:mesh.enroll_node",
 	"POST /api/setup/complete":               "control:system",
+	"POST /api/setup/install-report":         "control:system",
 	"GET /api/settings/dns-forwarding":       "view",
 	"POST /api/settings/dns-forwarding":      "control:system",
 	"GET /api/enroll/operator-key":           "view",
@@ -388,8 +389,8 @@ func TestRouteClasses_TC1002_02_EveryRouteIsClassified(t *testing.T) {
 	if got := classProblems(real, openRoutes, signinSessionRoutes); len(got) != 0 {
 		t.Errorf("routes() class problems:\n%s", strings.Join(got, "\n"))
 	}
-	if n := len(real.rules); n != 141 { // #1020 adds the four Accounts reads, #1022 /ws/me, #1021 the three definitions' reads, #319 Profile's seven, #1033 the signing-key rotation, #322 the audit record's two, #1044 the network credentials' three
-		t.Errorf("%d rules recorded, want 141", n)
+	if n := len(real.rules); n != 142 { // #1020 adds the four Accounts reads, #1022 /ws/me, #1021 the three definitions' reads, #319 Profile's seven, #1033 the signing-key rotation, #322 the audit record's two, #1044 the network credentials' three, geekdojo/geekdojo-brain#1209 the install report
+		t.Errorf("%d rules recorded, want 142", n)
 	}
 }
 

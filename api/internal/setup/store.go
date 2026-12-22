@@ -116,3 +116,34 @@ func (s *Store) Set(ctx context.Context, key, value string) error {
 func (s *Store) SetTime(ctx context.Context, key string, t time.Time) error {
 	return s.Set(ctx, key, fmt.Sprintf("%d", ms(t)))
 }
+
+// InsertIfAbsent stores value at key only when key has no row, and reports
+// whether this call wrote it. SQLite makes the insert atomic across every
+// handle on the file, so of concurrent callers exactly one gets true.
+func (s *Store) InsertIfAbsent(ctx context.Context, key, value string) (bool, error) {
+	res, err := s.db.ExecContext(ctx, `
+        INSERT INTO settings (key, value, updated_at)
+        VALUES (?, ?, ?)
+        ON CONFLICT(key) DO NOTHING`,
+		key, value, ms(time.Now().UTC()))
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
+// CompareAndSet replaces key's value with value only while it is old, and
+// reports whether this call replaced it. Of concurrent callers expecting the
+// same old value, exactly one gets true.
+func (s *Store) CompareAndSet(ctx context.Context, key, old, value string) (bool, error) {
+	res, err := s.db.ExecContext(ctx, `
+        UPDATE settings SET value = ?, updated_at = ?
+        WHERE key = ? AND value = ?`,
+		value, ms(time.Now().UTC()), key, old)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}

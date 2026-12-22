@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { getSetupState, listApps, listBusTokens, listNodes, getMetrics, openInventoryWS, revokeBusToken } from '../../lib/api';
+import { decideInstallReport, getSetupState, listApps, listBusTokens, listNodes, getMetrics, openInventoryWS, revokeBusToken } from '../../lib/api';
 import type { App, BusTokenInfo, DeploymentMode, InventoryChangeEvent, Node, NodeRole } from '../../lib/types';
 import { NodeGrid, sortNodeViews, type NodeView, type PendingView } from '../../components/NodeGrid';
 import { pendingEnrollments } from '../../lib/bus-tokens';
@@ -12,6 +12,9 @@ import { ConfirmModal } from '../../components/ConfirmModal';
 import { clusterPrefixOf } from '../../lib/enroll';
 import { bmcNodeCaps } from '../../lib/bmc';
 import { presenceView } from '../../lib/node-presence';
+import { FirstInstallDialog } from '../../components/FirstInstallDialog';
+import { has } from '../../lib/access';
+import { useMe } from '../../lib/me-context';
 
 interface Util {
   cpu: number | null;
@@ -46,6 +49,10 @@ export default function NodesPage() {
   // falls back to the dev name in both cases.
   const [clusterHostname, setClusterHostname] = useState('');
   const [clusterId, setClusterId] = useState('');
+  // The first-install report prompt (geekdojo/geekdojo-brain#1209): offered
+  // while the cluster is pending, to a person holding system only.
+  const [reportOffered, setReportOffered] = useState(false);
+  const me = useMe();
 
   // Deployment mode drives the idle-firewall note in the controls panel.
   useEffect(() => {
@@ -54,6 +61,7 @@ export default function NodesPage() {
         setDeploymentMode(s.mode);
         setClusterHostname(s.clusterHostname ?? '');
         setClusterId(s.clusterId ?? '');
+        setReportOffered(s.installReportPending === true);
       })
       .catch(() => {});
   }, []);
@@ -231,6 +239,10 @@ export default function NodesPage() {
             ]);
           }}
         />
+      )}
+
+      {reportOffered && has(me, 'system') && (
+        <FirstInstallDialog onDecide={decideInstallReport} onClose={() => setReportOffered(false)} />
       )}
 
       {cancelTarget && (

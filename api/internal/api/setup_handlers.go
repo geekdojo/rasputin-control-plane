@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"log/slog"
 	"net/http"
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/firewall"
@@ -142,5 +143,61 @@ func (s *Server) handleSetupComplete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	state, _ = s.setup.GetState(r.Context())
+	writeJSON(w, http.StatusOK, state)
+}
+
+// The install-report endpoint's code and sentences
+// (geekdojo/geekdojo-brain#1209). codeInvalidRequest is shared.
+const (
+	codeInstallReportUnavailable = "install_report_unavailable"
+	msgInstallReportInvalid      = "Rasputin didn't recognise that answer. Choose an option from the list, or none."
+	msgInstallReportUnavailable  = "Rasputin couldn't save your choice. Try again."
+)
+
+// POST /api/setup/install-report
+// Body: { "choice": "report" | "skip", "source": "<slug>" | "" }
+// Records the administrator's answer to the first-install report prompt
+// (geekdojo/geekdojo-brain#1209), once per cluster: the first answer wins,
+// and a repeat or a lost race answers 200 with installReportPending false.
+// It only records the choice. The console opens the report page itself, and
+// nothing here makes an outbound request.
+func (s *Server) handleSetupInstallReport(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Choice string `json:"choice"`
+		Source string `json:"source"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		s.writeCodedError(w, r, http.StatusBadRequest, codeInvalidRequest, msgInstallReportInvalid,
+			slog.String("cause", err.Error()))
+		return
+	}
+	d, err := setup.ParseInstallReportDecision(req.Choice, req.Source)
+	if err != nil {
+		s.writeCodedError(w, r, http.StatusBadRequest, codeInvalidRequest, msgInstallReportInvalid,
+			slog.String("cause", err.Error()))
+		return
+	}
+	recorded, err := s.setup.DecideInstallReport(r.Context(), submitter(r), d)
+	switch {
+	case errors.Is(err, setup.ErrInstallReportNotPermitted):
+		s.writeCodedError(w, r, http.StatusForbidden, codeRouteNotPermitted, codeRouteNotPermittedMsg)
+		return
+	case err != nil:
+		s.writeCodedError(w, r, http.StatusInternalServerError, codeInstallReportUnavailable, msgInstallReportUnavailable,
+			slog.String("cause", err.Error()))
+		return
+	}
+	if recorded {
+		s.log.LogAttrs(r.Context(), slog.LevelInfo, "setup.install_report.decided",
+			slog.String("choice", string(d.Choice())),
+			slog.String("source", string(d.Source())),
+			slog.String("correlation_id", s.correlationID(r)))
+	}
+	state, err := s.setup.GetState(r.Context())
+	if err != nil {
+		s.writeCodedError(w, r, http.StatusInternalServerError, codeInstallReportUnavailable, msgInstallReportUnavailable,
+			slog.String("cause", err.Error()))
+		return
+	}
 	writeJSON(w, http.StatusOK, state)
 }

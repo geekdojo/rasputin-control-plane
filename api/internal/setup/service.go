@@ -2,8 +2,11 @@ package setup
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
+
+	"github.com/geekdojo/rasputin-control-plane/api/internal/authz"
 )
 
 // StepAdminAccount is the administrator account's step: the first account
@@ -55,6 +58,11 @@ type State struct {
 	// env var, and re-deriving one from the other is the kind of implicit
 	// coupling that produced the bug this field exists to fix.
 	ClusterID string `json:"clusterId"`
+	// InstallReportPending reports whether Nodes should offer the
+	// first-install report prompt (geekdojo/geekdojo-brain#1209). Only the
+	// boolean: this read is unauthenticated, so the choice and the source
+	// are never served.
+	InstallReportPending bool `json:"installReportPending"`
 }
 
 // Probes is the small set of cross-subsystem queries the service uses to
@@ -134,6 +142,10 @@ func (s *Service) GetState(ctx context.Context) (*State, error) {
 		return nil, err
 	}
 	completedAt, _ := s.store.GetTime(ctx, KeyWizardCompletedAt)
+	installReport, err := s.store.Get(ctx, KeyInstallReport)
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", KeyInstallReport, err)
+	}
 
 	var hasUsers bool
 	if s.probes.HasUsers != nil {
@@ -224,6 +236,8 @@ func (s *Service) GetState(ctx context.Context) (*State, error) {
 		ConsoleRootSet:  consoleRootSet,
 		ClusterHostname: s.clusterHostname,
 		ClusterID:       s.clusterID,
+
+		InstallReportPending: installReport == installReportPending,
 	}, nil
 }
 
@@ -268,8 +282,51 @@ func (s *Service) SetInstallName(ctx context.Context, name string) error {
 // MarkCompleted records the wizard-completed timestamp. Callers should
 // guard against pre-completion state by checking GetState first; this
 // method writes unconditionally.
+//
+// The first completion ever, the one that inserts the timestamp, also makes
+// the cluster eligible for the first-install report prompt
+// (geekdojo/geekdojo-brain#1209). A repeat Finish rewrites the timestamp and
+// never re-arms the prompt, and a cluster already complete before the
+// prompt existed never gets it. The completion is written first, so a crash
+// between the two writes loses the prompt rather than offering it for a
+// setup that did not complete.
 func (s *Service) MarkCompleted(ctx context.Context) error {
-	return s.store.SetTime(ctx, KeyWizardCompletedAt, time.Now().UTC())
+	now := time.Now().UTC()
+	first, err := s.store.InsertIfAbsent(ctx, KeyWizardCompletedAt, fmt.Sprintf("%d", ms(now)))
+	if err != nil {
+		return fmt.Errorf("write %s: %w", KeyWizardCompletedAt, err)
+	}
+	if !first {
+		if err := s.store.SetTime(ctx, KeyWizardCompletedAt, now); err != nil {
+			return fmt.Errorf("write %s: %w", KeyWizardCompletedAt, err)
+		}
+		return nil
+	}
+	if _, err := s.store.InsertIfAbsent(ctx, KeyInstallReport, installReportPending); err != nil {
+		return fmt.Errorf("write %s: %w", KeyInstallReport, err)
+	}
+	return nil
+}
+
+// DecideInstallReport records an administrator's answer to the first-install
+// report prompt, and reports whether this call recorded it. by must hold
+// control under System, or the call returns ErrInstallReportNotPermitted and
+// writes nothing; the zero decision returns ErrInvalidInstallReport. The first decision wins: a cluster that is not pending
+// (never eligible, or already decided) gets false and no write.
+func (s *Service) DecideInstallReport(ctx context.Context, by authz.Submitter, d InstallReportDecision) (bool, error) {
+	if !by.Capabilities().Permits(authz.NeedControl(authz.System)) {
+		return false, ErrInstallReportNotPermitted
+	}
+	if d.choice == "" {
+		// The zero decision, which only a caller that skipped
+		// ParseInstallReportDecision holds.
+		return false, ErrInvalidInstallReport
+	}
+	recorded, err := s.store.CompareAndSet(ctx, KeyInstallReport, installReportPending, d.stored())
+	if err != nil {
+		return false, fmt.Errorf("write %s: %w", KeyInstallReport, err)
+	}
+	return recorded, nil
 }
 
 // SelfNodeID returns the configured self-node id so handlers can pass it
