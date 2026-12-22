@@ -1,5 +1,6 @@
 // The DOM must exist before react-dom loads: keep this import first.
 import { button, click, json, render, stubFetch, type Call, type Rendered } from './dom';
+import { assertAbsent } from './dom-assert';
 import assert from 'node:assert/strict';
 import { afterEach, describe, test } from 'node:test';
 import type { ReactElement } from 'react';
@@ -85,8 +86,8 @@ describe('Apps drawer SIGN-IN (TC-1027-35)', () => {
     const r = await mount(<AppSignIn appId={APP_ID} appName="notes" />, f);
     assert.ok(r.container.textContent?.includes('SIGN-IN'));
     button(r.container, 'Sign-in with Rasputin accounts for notes');
-    assert.equal(field('ISSUER'), null);
-    assert.equal(field('CLIENT ID'), null);
+    assertAbsent(field('ISSUER'), 'an env app shows an issuer');
+    assertAbsent(field('CLIENT ID'), 'an env app shows a client ID');
     assert.equal(r.container.querySelectorAll('input').length, 0);
   });
 
@@ -101,7 +102,7 @@ describe('Apps drawer SIGN-IN (TC-1027-35)', () => {
     await click(button(document.body, 'TURN ON'));
     const posts = f.calls.filter((c) => c.method === 'POST').map((c) => JSON.parse(c.body ?? '{}'));
     assert.deepEqual(posts, [{ on: true }, { on: true, stateToken: TOKEN }]);
-    assert.equal(document.querySelector('[aria-label="TURN ON SIGN-IN"]'), null);
+    assertAbsent(document.querySelector('[aria-label="TURN ON SIGN-IN"]'), 'the confirmation stayed open');
     assert.ok(r.container.textContent?.includes('Signs in with Rasputin accounts'));
     assert.ok(r.container.querySelector(`a[href="/tasks?id=${JOB_ID}"]`), 'no link to the task');
   });
@@ -119,7 +120,7 @@ describe('Apps drawer SIGN-IN (TC-1027-35)', () => {
     const f = fakeApi(state({ on: true }));
     const r = await mount(<AppSignIn appId={APP_ID} appName="notes" />, f);
     await click(button(r.container, 'Sign-in with Rasputin accounts for notes'));
-    assert.equal(document.querySelector('[aria-label="TURN ON SIGN-IN"]'), null);
+    assertAbsent(document.querySelector('[aria-label="TURN ON SIGN-IN"]'), 'the confirmation stayed open');
     assert.deepEqual(
       f.calls.filter((c) => c.method === 'POST').map((c) => JSON.parse(c.body ?? '{}')),
       [{ on: false }],
