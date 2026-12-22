@@ -918,7 +918,12 @@ func TestHistoryConsoleSignOut_AgainstPinnedKeycloak(t *testing.T) {
 	silent := func(a doorAnswer) bool {
 		return a.loc != nil && a.loc.Path == callbackPath && a.loc.Query().Get("code") != ""
 	}
-	home, app := g.follow(r.homeAuth(baselineConsole, nil)), g.follow(r.appAuth(doorTestApp, nil))
+	// The home door's authorization starts at the console's own sign-in
+	// route, as the launcher's does: the console client takes only the
+	// console's callback. A code given silently would land on that callback,
+	// never on the sign-in page.
+	homeStart := "https://" + ConsoleHost + "/api/auth/signin"
+	home, app := g.follow(homeStart), g.follow(r.appAuth(doorTestApp, nil))
 	t.Logf("before the sign-out, the jar's new authorizations: home door page %q code %v, app door page %q code %v",
 		home.pageID(), silent(home), app.pageID(), silent(app))
 
@@ -950,7 +955,7 @@ func TestHistoryConsoleSignOut_AgainstPinnedKeycloak(t *testing.T) {
 	// (2) the same jar signs in afresh at either door, and is given no code
 	// without one.
 	t.Run("the same jar is asked to sign in at the home and app doors", func(t *testing.T) {
-		for door, target := range map[string]string{"home": r.homeAuth(baselineConsole, nil), "app": r.appAuth(doorTestApp, nil)} {
+		for door, target := range map[string]string{"home": homeStart, "app": r.appAuth(doorTestApp, nil)} {
 			a := g.follow(target)
 			if silent(a) || a.pageID() != "login-login" {
 				t.Errorf("the %s door after the console sign-out: page %q (%d), code given %v; want the sign-in page and no code",
