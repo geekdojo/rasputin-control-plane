@@ -210,6 +210,7 @@ func TestAppSSO_AgainstPinnedKeycloak(t *testing.T) {
 	t.Run("TC-1028-14 AS-4 K-ATTR the gate without its declaration", func(t *testing.T) { r.tc1028kattr(t) })
 	t.Run("TC-1028-15 AS-4 no flow-skipping grant or reset at an app client", func(t *testing.T) { r.tc1028closures(t, value) })
 	t.Run("TC-1028-16 IA-F6 TS-20 the claim set, declared and default role", func(t *testing.T) { r.tc1028claims(t, ac, value) })
+	t.Run("TC-1205-24 to -28 the tile claim shape", func(t *testing.T) { r.tc1205(t, ac, value) })
 
 	// F-1027-19: the rig's converge binds this client, as Bindings does for
 	// an app whose record is a hash. Deleted out of band, the realm reads

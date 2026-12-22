@@ -322,7 +322,7 @@ func TestBundle_EnvelopeStaysReadableByMajorOneReaders(t *testing.T) {
 	b.SchemaMinor = ContractMinor
 	raw := mustJSON(t, b)
 
-	for _, want := range []string{`"schemaVersion":1,`, `"schemaMinor":7,`} {
+	for _, want := range []string{`"schemaVersion":1,`, `"schemaMinor":8,`} {
 		if !strings.Contains(string(raw), want) {
 			t.Errorf("marshalled envelope lacks %s: %s", want, raw)
 		}
@@ -402,7 +402,7 @@ func TestParseFetchedBundle_UnknownCapabilityReasonIsASentence(t *testing.T) {
 	if len(got.Tiles) != 1 || got.Tiles[0].Tile.ID != okBundleTile().Tile.ID {
 		t.Fatalf("want only the other tile kept, got %+v", got.Tiles)
 	}
-	want := `Requires unknown capability "tile.future", which this control plane (contract 1.7) does not know: refusing this tile rather than loading it without it.`
+	want := `Requires unknown capability "tile.future", which this control plane (contract 1.8) does not know: refusing this tile rather than loading it without it.`
 	if len(rejected) != 1 || rejected[0].ID != "from-the-future" || rejected[0].Reason != want {
 		t.Fatalf("want one rejection with Reason\n%q\ngot %+v", want, rejected)
 	}

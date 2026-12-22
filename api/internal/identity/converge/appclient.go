@@ -53,9 +53,10 @@ type appMapperRead struct {
 	ID string `json:"id"`
 }
 
-// EnsureAppClient creates or updates a's client, sets its scopes and its
-// role mapper, and reads it all back. A difference left after the writes is
-// an error.
+// EnsureAppClient creates or updates a's client, sets its scopes and its one
+// claim mapper (the role mapper, or the rasputin groups mapper for a
+// groups-shaped app; any other mapper is deleted), and reads it all back. A
+// difference left after the writes is an error.
 func (c *Converger) EnsureAppClient(ctx context.Context, a flows.AppClient) (AppClientOutcome, error) {
 	c.d.Lock.Lock()
 	defer c.d.Lock.Unlock()

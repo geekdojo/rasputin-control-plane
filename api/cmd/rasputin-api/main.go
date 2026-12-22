@@ -1398,7 +1398,7 @@ func main() {
 	acct, err := wireAccounts(ctx, accountsDeps{mode: identityW.mode, admin: identityW.session, dbPath: dbPath, mac: mac,
 		console: me.console, moved: authStore, kinds: kindPolicy, runner: runner, listDir: identityDenylists,
 		designations: designations, markers: markersW, firstAdmins: firstAdmins, clock: clockFact, lock: accountsLock,
-		networkHook: networkHookFor(identityW.session, cryptorand.Reader, accountsLock), log: logger})
+		networkHook: networkHookFor(identityW.session, cryptorand.Reader, accountsLock), tiles: appSSOW.clients, log: logger})
 	if err != nil {
 		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: accounts", "err", err.Error())
 		os.Exit(1)
@@ -1466,6 +1466,13 @@ func main() {
 	// apps.sso_converge, under keycloak only (#1027).
 	ssoSweep, ssoSweepEntry, err := appSSOW.bindIdentity(identityConv, identityState.monitor, jobStore, logger)
 	if err != nil {
+		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: app sign-in", "err", err.Error())
+		os.Exit(1)
+	}
+	// The groups' side of the app clients: an app's delete removes its
+	// group-app rows, and a groups client created makes the sync due
+	// (#1205). Bound before runner.Recover, like the identity side.
+	if err := appSSOW.bindGroupApps(acct.groupApps, acct.appSync, identityState.events); err != nil {
 		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: app sign-in", "err", err.Error())
 		os.Exit(1)
 	}

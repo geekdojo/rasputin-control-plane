@@ -78,7 +78,8 @@ func accountsFixture(t *testing.T, dbPath string) (accountsDeps, *logkittest.Rec
 	}
 	return accountsDeps{mode: identityModeKeycloak, admin: refusingAdmin{}, dbPath: dbPath, mac: mac,
 		console: nullConsole{}, moved: store, kinds: kinds, runner: refusingRunner{}, listDir: t.TempDir(),
-		designations: designations, markers: mw, firstAdmins: firstAdmins, clock: syncedClock{}, lock: lock, log: log}, rec
+		designations: designations, markers: mw, firstAdmins: firstAdmins, clock: syncedClock{}, lock: lock,
+		tiles: fakeShapedApps{}, log: log}, rec
 }
 
 // waitingSink counts SetWaiting calls.
@@ -185,9 +186,23 @@ func TestWireAccounts_ByMode(t *testing.T) {
 		t.Error("no accounts lock was accepted under keycloak")
 	}
 	d.lock = lock
+	designations := d.designations
 	d.designations = nil
 	if _, err := wireAccounts(t.Context(), d); err == nil {
 		t.Error("no designations was accepted under keycloak")
+	}
+	// TC-1205-21: no catalog lister under keycloak is refused; outside
+	// keycloak a nil one is accepted.
+	d.designations = designations
+	d.tiles = nil
+	if _, err := wireAccounts(t.Context(), d); err == nil || !strings.Contains(err.Error(), "a collaborator is nil under keycloak") {
+		t.Errorf("TC-1205-21: no tiles under keycloak: %v, want the nil-collaborator error", err)
+	}
+	d.tiles = fakeShapedApps{}
+	for _, mode := range []string{identityModeOff, identityModeMock} {
+		if _, err := wireAccounts(t.Context(), accountsDeps{mode: mode}); err != nil {
+			t.Errorf("TC-1205-21: a nil tiles in mode %s: %v", mode, err)
+		}
 	}
 	off, _ := wireAccounts(t.Context(), accountsDeps{mode: identityModeOff})
 	if off.actions() != nil {
