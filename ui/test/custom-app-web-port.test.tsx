@@ -7,6 +7,7 @@ import type { App, Node } from '../lib/types';
 import { CREATE_APP_FAILED } from '../lib/api';
 import AppCatalogPage from '../app/(authed)/app-catalog/page';
 import { ComposeChangeModal } from '../components/ComposeChangeModal';
+import { assertAbsent } from './dom-assert';
 
 // geekdojo/geekdojo-brain#1090 on the real catalog page and the real EDIT
 // COMPOSE modal: the WEB PORT field on both custom-app forms, what each sends
@@ -284,7 +285,7 @@ describe('the upgrade and revert confirms', () => {
       await openModal(app, kind);
       const dialog = document.querySelector('[role="dialog"]');
       assert.ok(dialog, 'no dialog');
-      assert.equal(dialog.querySelector('[aria-label="Web port"]'), null);
+      assertAbsent(dialog.querySelector('[aria-label="Web port"]'));
       assert.ok(!Array.from(dialog.querySelectorAll('label')).some((l) => (l.textContent ?? '').includes('WEB PORT')));
       assert.ok(!(dialog.textContent ?? '').includes('WEB PORT'));
     });

@@ -1,6 +1,7 @@
 'use client';
 
-// PEOPLE (ui.md §2.1): every account with access, its role, apps and devices,
+// PEOPLE (ui.md §2.1): every account with access, every role it holds (its
+// own and its groups', D30, geekdojo/geekdojo-brain#1197), apps and devices,
 // sign-in methods, last sign-in and STATE, a word. The filter runs in the
 // browser: no name or email ever enters a URL. UNLOCK shows on a LOCKED row
 // and ENABLE on a TURNED OFF one.
@@ -10,7 +11,8 @@ import { Btn, Input, SectionLabel, srOnly, tdStyle, thStyle } from '../kit';
 import { ACCENT, MONO } from '../ui-theme';
 import { SECTION } from '../settings/routes';
 import { requestChange, type PersonRow } from '../../lib/accounts';
-import { appsWord, lastSignInWords, personState, roleWord, signInWords } from './state';
+import { rolesWords } from './roleSets';
+import { appsWord, lastSignInWords, personState, signInWords } from './state';
 import type { AccountChange } from './useAccountChange';
 
 function matches(p: PersonRow, q: string): boolean {
@@ -73,7 +75,9 @@ export function PeopleTable({
                   </button>{' '}
                   {p.displayName}
                 </td>
-                <td style={tdStyle}>{roleWord(p.role)}</td>
+                <td style={tdStyle} data-role>
+                  {rolesWords(p.effectiveRoles ?? [])}
+                </td>
                 <td style={tdStyle}>{appsWord(p.appAccess)}</td>
                 <td style={tdStyle}>{signInWords(p.signIn)}</td>
                 <td style={tdStyle}>{lastSignInWords(p.lastSignIn)}</td>

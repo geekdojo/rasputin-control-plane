@@ -27,9 +27,11 @@ type AccountsDirectory interface {
 	List(ctx context.Context) ([]accounts.PersonRow, error)
 }
 
-// AccountGroups lists the realm's groups (*accounts.Users).
+// AccountGroups is the groups read: each group with its roles and apps, and
+// the apps a group can list (*accounts.GroupsView,
+// geekdojo/geekdojo-brain#1197).
 type AccountGroups interface {
-	Groups(ctx context.Context) ([]accounts.Group, error)
+	Page(ctx context.Context) (accounts.GroupsPage, error)
 }
 
 // SetAccountsDirectory installs the people list and the groups, under
@@ -109,21 +111,33 @@ func (s *Server) handleAccountsList(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string][]accounts.PersonRow{"people": rows})
 }
 
-// GET /api/accounts/groups — {"groups": [{id, name}...]}.
+// GET /api/accounts/groups — {"groups": [{id, name, roles?, clients?}...],
+// "apps": [{clientId, name, shape}...]}. A failed read answers 503
+// accounts_unavailable with its fixed cause, never a page with empty
+// clients.
 func (s *Server) handleAccountsGroups(w http.ResponseWriter, r *http.Request) {
 	if s.accountGroups == nil {
 		s.writeCodedError(w, r, http.StatusServiceUnavailable, codeIdentityNotReady, msgAccountsReadNotReady, slog.String("cause", "unwired"))
 		return
 	}
-	gs, err := s.accountGroups.Groups(r.Context())
+	page, err := s.accountGroups.Page(r.Context())
 	if err != nil {
-		s.writeCodedError(w, r, http.StatusServiceUnavailable, codeAccountsUnavailable, msgAccountsUnavailable, slog.String("cause", "groups"))
+		cause := "groups"
+		var re *accounts.ReadError
+		if errors.As(err, &re) {
+			cause = re.Cause
+		}
+		// Only the fixed cause is logged, never a group or a client.
+		s.writeCodedError(w, r, http.StatusServiceUnavailable, codeAccountsUnavailable, msgAccountsUnavailable, slog.String("cause", cause))
 		return
 	}
-	if gs == nil {
-		gs = []accounts.Group{}
+	if page.Groups == nil {
+		page.Groups = []accounts.GroupRow{}
 	}
-	writeJSON(w, http.StatusOK, map[string][]accounts.Group{"groups": gs})
+	if page.Apps == nil {
+		page.Apps = []accounts.GroupAppRow{}
+	}
+	writeJSON(w, http.StatusOK, page)
 }
 
 // GET /api/accounts/status — the identity service's state, each door's host

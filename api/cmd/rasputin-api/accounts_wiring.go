@@ -139,7 +139,9 @@ type accountsWiring struct {
 	// (geekdojo/geekdojo-brain#1020).
 	acks      *accounts.Acks
 	directory *accounts.Directory
-	notifier  *accounts.Notifier
+	// groups is the groups read, each group's roles and apps (#1197).
+	groups   *accounts.GroupsView
+	notifier *accounts.Notifier
 	// claims is the CLAIMS tab's read and policy the SIGN-IN POLICY tab's
 	// rules (geekdojo/geekdojo-brain#1021).
 	claims *accounts.ClaimsReader
@@ -327,6 +329,12 @@ func wireAccounts(ctx context.Context, d accountsDeps) (accountsWiring, error) {
 	if err != nil {
 		return accountsWiring{}, err
 	}
+	// The groups read: the directory's groups, which carry their roles, the
+	// record and the one source of each app's shape (#1197).
+	groupsView, err := accounts.NewGroupsView(accounts.GroupsViewDeps{Groups: directory, Record: groupAppRecord, Apps: groupApps})
+	if err != nil {
+		return accountsWiring{}, err
+	}
 	codes, err := accounts.NewCodesWatch(users)
 	if err != nil {
 		return accountsWiring{}, err
@@ -392,7 +400,7 @@ func wireAccounts(ctx context.Context, d accountsDeps) (accountsWiring, error) {
 		requests: requests, freshAction: freshAction, changes: changes, definitions: definitions,
 		grantWaiting: grantWaiting, lock: lock, facts: facts, checker: checker,
 		repairResets: repairResets, repairReset: repairReset,
-		acks: acks, directory: directory, notifier: accounts.NewNotifier(), claims: claims, policy: accountsPolicy(checker),
+		acks: acks, directory: directory, groups: groupsView, notifier: accounts.NewNotifier(), claims: claims, policy: accountsPolicy(checker),
 		codes: codes, groupSink: groupSink, integrity: integrity, appSync: appSync,
 		signIn: signInAccounts{firstAdmins: d.firstAdmins, firstAdmin: firstAdmin, setup: mfaSetup, codesSetup: codesSetup,
 			requireMFA: requireMFA, roles: users}}, nil
@@ -470,13 +478,14 @@ type accountsPage interface {
 }
 
 // installAccountsPage gives the api the reset's acknowledgement, the people
-// list, the groups with their roles (the directory's, #1195), the notifier,
+// list, the groups read (each group's roles, the directory's, #1195, and
+// its apps, #1197), the notifier,
 // and the definitions' reads (#1021), under keycloak only; until then their
 // routes answer 503 identity_not_ready.
 func (w accountsWiring) installAccountsPage(srv accountsPage) {
 	if w.directory != nil {
 		srv.SetResetAcks(w.acks)
-		srv.SetAccountsDirectory(w.directory, w.directory)
+		srv.SetAccountsDirectory(w.directory, w.groups)
 		srv.SetAccountsNotifier(w.notifier)
 		srv.SetAccountsDefinitions(apipkg.AccountsDefsDeps{Claims: w.claims, Policy: w.policy})
 	}

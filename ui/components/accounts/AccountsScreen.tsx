@@ -4,13 +4,16 @@
 // §2.1-2.2): the status strip, WAITING FOR ACCESS, PEOPLE and the person
 // drawer on ?id=<opaque id>. A refused read shows the api's sentence and no
 // rows. go is how a fresh sign-in's {next} leaves the page (a whole-page
-// navigation, since next is an api route); tests pass a recorder.
+// navigation, since next is an api route); tests pass a recorder. The groups
+// are read once the people are and again whenever they are (a fact, never a
+// timer), for the person drawer's GROUPS (geekdojo/geekdojo-brain#1197).
 
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useEffect, useMemo, useState } from 'react';
 import { Hint, PageBody } from '../kit';
 import { getMe } from '../../lib/auth';
-import type { PersonRow } from '../../lib/accounts';
+import { readGroups, type GroupsRead, type PersonRow } from '../../lib/accounts';
+import { useRead } from '../../lib/accounts-defs';
 import { go as goTo } from '../profile/PreUpdateSignIn';
 import { AccountsStrip } from './AccountsStrip';
 import { ChangeOutcome } from './ChangeOutcome';
@@ -18,16 +21,29 @@ import { GiveAccessDialog } from './GiveAccessDialog';
 import { PeopleTable } from './PeopleTable';
 import { PersonDrawer } from './PersonDrawer';
 import { useAccountChange } from './useAccountChange';
-import { useAccounts } from './useAccounts';
+import { READ_FAILED, useAccounts } from './useAccounts';
 import { WaitingList } from './WaitingList';
 
-export function AccountsScreen({ go = goTo }: { go?: (next: string) => void }) {
+export interface AccountsScreenDeps {
+  readGroups: () => Promise<GroupsRead>;
+}
+
+const DEFAULT_DEPS: AccountsScreenDeps = { readGroups };
+
+/** A read that never answers: the groups wait until the people are read. */
+const notYet = () => new Promise<GroupsRead>(() => {});
+
+export function AccountsScreen({ go = goTo, deps: screenDeps = DEFAULT_DEPS }: { go?: (next: string) => void; deps?: AccountsScreenDeps }) {
   const router = useRouter();
   const pathname = usePathname() ?? '';
   const search = useSearchParams();
   const { people, status, waiting, error, follow } = useAccounts();
   const deps = useMemo(() => ({ follow, go }), [follow, go]);
   const change = useAccountChange(deps);
+  const peopleRead = people !== null;
+  const readGroupsNow = useMemo(() => (peopleRead ? screenDeps.readGroups : notYet), [peopleRead, screenDeps.readGroups]);
+  const groupsRead = useRead(readGroupsNow, people, READ_FAILED);
+  const groups = useMemo(() => ({ data: groupsRead.data?.groups ?? null, error: groupsRead.error }), [groupsRead]);
   const [me, setMe] = useState<string | null>(null);
   // The drawer follows ?id=: opening pushes it, and when the URL changes
   // under the page (browser Back or Forward), the open person follows the URL
@@ -78,7 +94,7 @@ export function AccountsScreen({ go = goTo }: { go?: (next: string) => void }) {
       {giving && (
         <GiveAccessDialog person={giving} emailApps={status?.emailApps ?? []} onClose={() => setGiving(null)} deps={deps} />
       )}
-      {drawn && <PersonDrawer person={drawn} me={me} deps={deps} onClose={close} />}
+      {drawn && people && <PersonDrawer person={drawn} people={people} groups={groups} me={me} deps={deps} onClose={close} />}
     </>
   );
 }
