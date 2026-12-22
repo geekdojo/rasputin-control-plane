@@ -122,6 +122,11 @@ type App struct {
 	// delete, and the client's hash after a successful write. It alone
 	// decides whether the app depends on the identity service.
 	SSOClient string `json:"-"`
+	// SSOFirstExchange is the app door having seen the app's client's first
+	// successful code exchange (geekdojo/geekdojo-brain#1028): it closes the
+	// administrators-first window of an app whose tile makes its first user
+	// its administrator.
+	SSOFirstExchange bool `json:"-"`
 	// PlatformCAFingerprint is the fingerprint of the cluster CA the app's
 	// last successful deploy carried (proto.TrustFingerprint), "" when it
 	// carried none. The reconcile redeploys a running sign-in app whose

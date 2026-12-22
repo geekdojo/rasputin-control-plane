@@ -79,6 +79,11 @@ type doorMountDeps struct {
 	// geekdojo/geekdojo-brain#1027): only an app whose client record is a
 	// hash.
 	appClients policy.AppClients
+	// exchanges records an app client's successful code exchange
+	// (SSOClients, geekdojo/geekdojo-brain#1028), which closes an
+	// administrators-first window; nil records nothing, so every window
+	// stays open.
+	exchanges policy.Exchanges
 	// removed is the removed-name list registration checks (#991): the
 	// accounts wiring's store, or Unavailable; nil outside keycloak.
 	removed policy.RemovedNames
@@ -190,7 +195,7 @@ func doorPolicyDeps(d doorMountDeps) policy.Deps {
 		Table: d.table, Readiness: d.readiness, Throttle: d.throttle,
 		AppClients: d.appClients, Actions: d.actions,
 		Network: d.network, Waiting: d.waiting, Emails: d.emails,
-		Removed: d.removed, Now: d.now, Bindings: d.bindings,
+		Removed: d.removed, Now: d.now, Bindings: d.bindings, Exchanges: d.exchanges,
 	}
 }
 

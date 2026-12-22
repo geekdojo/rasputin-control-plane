@@ -45,6 +45,8 @@ type ssoRig struct {
 	storeState *fakeStoreState
 	// failRecord fails the record write of this value.
 	failRecord string
+	// failFact fails every first-sign-in fact write.
+	failFact bool
 }
 
 func (r *ssoRig) log(call string) {
@@ -77,6 +79,14 @@ func (s rigStore) SetSSOClient(ctx context.Context, id, record string) error {
 	s.r.records = append(s.r.records, shown)
 	s.r.mu.Unlock()
 	return s.r.store.SetSSOClient(ctx, id, record)
+}
+
+func (s rigStore) SetSSOFirstExchange(ctx context.Context, id string, seen bool) (bool, error) {
+	s.r.log(fmt.Sprintf("fact %t", seen))
+	if s.r.failFact {
+		return false, errors.New("disk full")
+	}
+	return s.r.store.SetSSOFirstExchange(ctx, id, seen)
 }
 
 type logVault struct {
@@ -121,8 +131,11 @@ func (s *logSecrets) ResolveCompose(_ context.Context, appID, compose string) (s
 }
 
 type logClients struct {
-	r         *ssoRig
-	ensured   []flows.AppClient
+	r       *ssoRig
+	ensured []flows.AppClient
+	// factSeen is each Ensure's app's first-sign-in fact as the store held
+	// it at the call (TC-1028-07).
+	factSeen  []bool
 	ensureErr error
 	removeErr error
 	gen       uint64
@@ -131,6 +144,9 @@ type logClients struct {
 func (c *logClients) EnsureAppClient(_ context.Context, a flows.AppClient) (converge.AppClientOutcome, error) {
 	c.r.log("ensure")
 	c.ensured = append(c.ensured, a)
+	if app, err := c.r.store.Get(context.Background(), a.AppID); err == nil && app != nil {
+		c.factSeen = append(c.factSeen, app.SSOFirstExchange)
+	}
 	return converge.AppClientOutcome{}, c.ensureErr
 }
 func (c *logClients) RemoveAppClient(_ context.Context, id string) error {

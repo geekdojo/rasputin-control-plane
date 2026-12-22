@@ -155,3 +155,54 @@ describe('Apps drawer wiring (TC-1027-35)', () => {
     });
   }
 });
+
+// TC-1028-12: the administrators-first window in the drawer
+// (geekdojo/geekdojo-brain#1028). Open shows its line; closed shows the
+// reopen button and its line, and clicking it submits app.sso_reopen_window
+// for the app once; an app with no window shows neither.
+describe('Apps drawer administrators first (TC-1028-12)', () => {
+  const OPEN_LINE = 'Sign in to it first: until an app administrator has signed in once, only app administrators can.';
+  const REOPEN = 'REOPEN FOR ADMINISTRATORS FIRST';
+  const REOPEN_LINE = "Use this if the app didn't make its first administrator.";
+  function withJobs(s: AppSSOState) {
+    return fakeApi(s, (c) => {
+      if (c.method === 'POST' && c.url === '/api/jobs') return json(202, { id: JOB_ID, kind: 'app.sso_reopen_window', status: 'queued' });
+      return undefined;
+    });
+  }
+  function reopenButton(root: HTMLElement): HTMLButtonElement | undefined {
+    return Array.from(root.querySelectorAll('button')).find((b) => b.textContent?.trim() === REOPEN);
+  }
+
+  test('an open window shows its line and no reopen button', async () => {
+    const f = withJobs(state({ adminsFirst: 'open' }));
+    const r = await mount(<AppSignIn appId={APP_ID} appName="notes" />, f);
+    const text = r.container.textContent ?? '';
+    assert.ok(text.includes(OPEN_LINE), `open reads ${text}`);
+    assertAbsent(reopenButton(r.container), 'an open window offers a reopen');
+    assert.ok(!text.includes(REOPEN_LINE));
+  });
+
+  test('a closed window offers the reopen, which submits the job once', async () => {
+    const f = withJobs(state({ adminsFirst: 'closed' }));
+    const r = await mount(<AppSignIn appId={APP_ID} appName="notes" />, f);
+    const text = r.container.textContent ?? '';
+    assert.ok(text.includes(REOPEN_LINE), `closed reads ${text}`);
+    assert.ok(!text.includes(OPEN_LINE));
+    const b = reopenButton(r.container);
+    assert.ok(b, 'no reopen button');
+    await click(b);
+    const jobs = f.calls.filter((c) => c.method === 'POST' && c.url === '/api/jobs').map((c) => JSON.parse(c.body ?? '{}'));
+    assert.deepEqual(jobs, [{ kind: 'app.sso_reopen_window', spec: { appId: APP_ID } }]);
+    assert.ok(r.container.textContent?.includes(OPEN_LINE), 'the drawer did not turn to open');
+    assert.ok(r.container.querySelector(`a[href="/tasks?id=${JOB_ID}"]`), 'no link to the task');
+  });
+
+  test('an app with no window shows neither', async () => {
+    const f = withJobs(state({}));
+    const r = await mount(<AppSignIn appId={APP_ID} appName="notes" />, f);
+    const text = r.container.textContent ?? '';
+    assert.ok(!text.includes(OPEN_LINE) && !text.includes(REOPEN_LINE), `no window reads ${text}`);
+    assertAbsent(reopenButton(r.container), 'an app with no window offers a reopen');
+  });
+});

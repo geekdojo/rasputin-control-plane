@@ -171,7 +171,7 @@ func TestAppSSO_TS33_StoreStopped(t *testing.T) {
 		t.Fatal(err)
 	}
 	sso := newSSO(newVault())
-	sites := r.ts33Door(t, sso)
+	sites := r.ts33Door(t, sso, nil)
 	person := r.account(t, "ts33-person", map[string][]string{"rasputin_app_role": {"user"}})
 	appAuth := "https://" + sites.Table.App.Host + "/realms/rasputin/protocol/openid-connect/auth?" +
 		doorAuthQuery(clientID, AppSiteHost, map[string]string{"scope": "openid email profile"})
@@ -360,16 +360,17 @@ func (a ts33Apps) OperatorSecrets(ctx context.Context, appID string) ([]tilesche
 
 // ts33Door serves a second pair of sign-in doors over the rig's realm,
 // throttle, drainer and converger, whose app clients are looked up through
-// lookup, as main's doorPolicyDeps wires SSOClients. Its sites close with the
-// Env.
-func (r *rulesRig) ts33Door(t *testing.T, lookup policy.AppClients) *DoorSites {
+// lookup, as main's doorPolicyDeps wires SSOClients, and whose app clients'
+// code exchanges are reported to exchanges (nil reports none). Its sites
+// close with the Env.
+func (r *rulesRig) ts33Door(t *testing.T, lookup policy.AppClients, exchanges policy.Exchanges) *DoorSites {
 	t.Helper()
 	table, err := doors.New(DoorClusterID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	pol, err := policy.New(policy.Deps{Table: table, Readiness: doorReady{}, Throttle: r.th, AppClients: lookup,
-		Actions: r.actions, Network: doorNetwork{}, Waiting: doorWaiting{}, Removed: noRemovedNames{}, Emails: noEmails{}, Now: time.Now, Bindings: r.conv})
+		Actions: r.actions, Network: doorNetwork{}, Waiting: doorWaiting{}, Removed: noRemovedNames{}, Emails: noEmails{}, Now: time.Now, Bindings: r.conv, Exchanges: exchanges})
 	if err != nil {
 		t.Fatal(err)
 	}

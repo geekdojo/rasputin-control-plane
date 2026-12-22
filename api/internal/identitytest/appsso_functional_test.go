@@ -205,6 +205,12 @@ func TestAppSSO_AgainstPinnedKeycloak(t *testing.T) {
 		}
 	})
 
+	// Identity 7.4's AS-4 and IA-F6 at this client (geekdojo/geekdojo-brain#1028).
+	t.Run("TC-1028-13 AS-4 the gate by password and by cookie", func(t *testing.T) { r.tc1028gate(t) })
+	t.Run("TC-1028-14 AS-4 K-ATTR the gate without its declaration", func(t *testing.T) { r.tc1028kattr(t) })
+	t.Run("TC-1028-15 AS-4 no flow-skipping grant or reset at an app client", func(t *testing.T) { r.tc1028closures(t, value) })
+	t.Run("TC-1028-16 IA-F6 TS-20 the claim set, declared and default role", func(t *testing.T) { r.tc1028claims(t, ac, value) })
+
 	// F-1027-19: the rig's converge binds this client, as Bindings does for
 	// an app whose record is a hash. Deleted out of band, the realm reads
 	// intact and administrator tools stay open; the sweep's Ensure writes it

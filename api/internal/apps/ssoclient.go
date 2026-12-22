@@ -81,6 +81,7 @@ type ssoStore interface {
 	Get(ctx context.Context, id string) (*App, error)
 	List(ctx context.Context) ([]*App, error)
 	SetSSOClient(ctx context.Context, id, record string) error
+	SetSSOFirstExchange(ctx context.Context, id string, seen bool) (changed bool, err error)
 }
 
 // SSODeps are SSOClients' collaborators. NewSSOClients refuses a nil one.
@@ -159,11 +160,19 @@ func signInOn(app *App) bool { return app.SSO != nil && !app.SSOOff }
 // vaultBacked is an app whose client reads its secret from the vault.
 func vaultBacked(app *App) bool { return app.SSO != nil && app.SSO.VaultBackedClient() }
 
+// adminsFirst is an app whose administrators-first window is open: its tile
+// makes its first user its administrator and the app door has not seen its
+// client's first successful code exchange (geekdojo/geekdojo-brain#1028).
+func adminsFirst(app *App) bool {
+	return app.SSO != nil && app.SSO.FirstUserIsAdmin && !app.SSOFirstExchange
+}
+
 // appClient is what the api knows about app's client.
 func (s *SSOClients) appClient(app *App) flows.AppClient {
 	sso := app.SSO
 	a := flows.AppClient{ClientID: flows.AppClientID(app.ID), AppID: app.ID, PKCE: sso.PKCE,
-		NativeRedirects: sso.NativeRedirects, Scopes: sso.Scopes, AccessTokenSeconds: sso.MinAccessTokenSeconds}
+		NativeRedirects: sso.NativeRedirects, Scopes: sso.Scopes, AccessTokenSeconds: sso.MinAccessTokenSeconds,
+		AdminsFirst: adminsFirst(app)}
 	switch {
 	case sso.PublicClient():
 		a.Kind = flows.KindPublic
@@ -542,7 +551,8 @@ func (s *SSOClients) AppClient(ctx context.Context, clientID string) (policy.App
 }
 
 // Bindings are the app clients' sign-in variants for converge: every app
-// whose record is a hash, bound to the gated app-client flow.
+// whose record is a hash, bound as its client renders (binding). A read
+// error is returned, which converge reads as no new state.
 func (s *SSOClients) Bindings(ctx context.Context) (map[string]flows.Variant, error) {
 	all, err := s.d.Store.List(ctx)
 	if err != nil {
@@ -551,10 +561,53 @@ func (s *SSOClients) Bindings(ctx context.Context) (map[string]flows.Variant, er
 	out := map[string]flows.Variant{}
 	for _, app := range all {
 		if clientHash(app.SSOClient) {
-			out[flows.AppClientID(app.ID)] = flows.AppClients
+			out[flows.AppClientID(app.ID)] = s.binding(app)
 		}
 	}
 	return out, nil
+}
+
+// binding is app's client's browser flow: the one its render names, so the
+// binding has one source (F-1028-01). An app whose sso block is gone beside
+// a hash record (a revert or upgrade that dropped it while the identity
+// service was down, teardown pending) gets the gated app-client flow and is
+// never dereferenced.
+func (s *SSOClients) binding(app *App) flows.Variant {
+	if app.SSO == nil {
+		return flows.AppClients
+	}
+	return flows.RenderAppClient(s.appClient(app)).Binding
+}
+
+// FirstExchange records that the app door saw clientID's first successful
+// code exchange (policy.Exchanges), for every app client whether or not its
+// tile makes its first user its administrator. The recording is what closes
+// an open window: the sweep's key and the converger's bindings both read it.
+// A client id that is not an app's, and an unknown app, record nothing and
+// return nil; a store error is returned. admins_first in the INFO record is
+// whether this recording closed an open window.
+func (s *SSOClients) FirstExchange(ctx context.Context, clientID string) error {
+	appID, ok := flows.AppIDOf(clientID)
+	if !ok || !proto.ValidAppID(appID) {
+		return nil
+	}
+	app, err := s.d.Store.Get(ctx, appID)
+	if err != nil {
+		return fmt.Errorf("apps: read the app of %s to record its first sign-in: %w", clientID, err)
+	}
+	if app == nil {
+		return nil
+	}
+	changed, err := s.d.Store.SetSSOFirstExchange(ctx, appID, true)
+	if err != nil {
+		return fmt.Errorf("apps: record the first sign-in of %s: %w", clientID, err)
+	}
+	if changed {
+		s.log.LogAttrs(ctx, slog.LevelInfo, "An app's first sign-in was recorded.",
+			slog.String("event", "apps.sso_first_exchange"), slog.String("app_id", appID), slog.String("client_id", clientID),
+			slog.Bool("admins_first", adminsFirst(app)))
+	}
+	return nil
 }
 
 // PausedFact is the identity state's apps-paused fact: some app whose record

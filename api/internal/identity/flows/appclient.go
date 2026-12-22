@@ -49,6 +49,11 @@ const AppRoleAttribute = "rasputin_app_role"
 // AppRoleMapperName is the app client's one protocol mapper's name.
 const AppRoleMapperName = "rasputin app role"
 
+// DefaultRoleClaim is the claim a tile that declares no role gets: the app
+// role as a string under its attribute's own name, so every app client's
+// token carries the app role claim (IA-F6; geekdojo/geekdojo-brain#1028).
+const DefaultRoleClaim = AppRoleAttribute
+
 // AppClient is what the api knows about one app's sign-in client.
 type AppClient struct {
 	ClientID, AppID string
@@ -67,6 +72,11 @@ type AppClient struct {
 	// AccessTokenSeconds is the tile's minAccessTokenSeconds; 0 keeps the
 	// realm's.
 	AccessTokenSeconds int
+	// AdminsFirst binds the client to the administrators-first flow instead
+	// of the app-client flow: its tile makes its first user its
+	// administrator and no first sign-in has been recorded
+	// (geekdojo/geekdojo-brain#1028).
+	AdminsFirst bool
 }
 
 // AppMapper is one protocol mapper as the Admin API represents it.
@@ -90,8 +100,8 @@ type AppClientRules struct {
 	Attributes     map[string]string `json:"attributes"`
 	DefaultScopes  []string          `json:"defaultScopes"`
 	OptionalScopes []string          `json:"optionalScopes"`
-	// Mappers are the client's own protocol mappers: none, or the role
-	// mapper.
+	// Mappers are the client's own protocol mappers: exactly the one role
+	// mapper (claimMapper).
 	Mappers []AppMapper `json:"mappers"`
 	// Binding is the browser flow the client signs in by.
 	Binding Variant `json:"binding"`
@@ -129,8 +139,11 @@ func RenderAppClient(a AppClient) AppClientRules {
 		},
 		DefaultScopes:  []string{"basic"},
 		OptionalScopes: []string{},
-		Mappers:        []AppMapper{},
+		Mappers:        []AppMapper{claimMapper(a)},
 		Binding:        AppClients,
+	}
+	if a.AdminsFirst {
+		r.Binding = AdminsFirst
 	}
 	if !public {
 		r.Secret = SecretRef(a.AppID)
@@ -150,18 +163,27 @@ func RenderAppClient(a AppClient) AppClientRules {
 		}
 	}
 	r.DefaultScopes, r.OptionalScopes = sortedUnique(r.DefaultScopes), sortedUnique(r.OptionalScopes)
-	if a.RoleClaim != "" {
-		r.Mappers = append(r.Mappers, AppMapper{
-			Name: AppRoleMapperName, Protocol: "openid-connect", ProtocolMapper: "oidc-usermodel-attribute-mapper",
-			Config: map[string]string{
-				"user.attribute": AppRoleAttribute, "claim.name": a.RoleClaim, "jsonType.label": "String",
-				"multivalued":    strconv.FormatBool(a.RoleShape == "list"),
-				"id.token.claim": "true", "access.token.claim": "true", "userinfo.token.claim": "true",
-				"introspection.token.claim": "true",
-			},
-		})
-	}
 	return r
+}
+
+// claimMapper is the client's one claim mapper: each app gets exactly one
+// claim shape (Bryce, 2026-12-21). A tile that declares a role keeps its
+// claim and shape; one that declares none gets DefaultRoleClaim as a string.
+// The groups shape is geekdojo/geekdojo-brain#1205's branch here.
+func claimMapper(a AppClient) AppMapper {
+	claim, list := DefaultRoleClaim, false
+	if a.RoleClaim != "" {
+		claim, list = a.RoleClaim, a.RoleShape == "list"
+	}
+	return AppMapper{
+		Name: AppRoleMapperName, Protocol: "openid-connect", ProtocolMapper: "oidc-usermodel-attribute-mapper",
+		Config: map[string]string{
+			"user.attribute": AppRoleAttribute, "claim.name": claim, "jsonType.label": "String",
+			"multivalued":    strconv.FormatBool(list),
+			"id.token.claim": "true", "access.token.claim": "true", "userinfo.token.claim": "true",
+			"introspection.token.claim": "true",
+		},
+	}
 }
 
 // Hash is the sha256 of r's JSON, in hex: it changes exactly when an owned

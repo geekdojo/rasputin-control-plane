@@ -1190,6 +1190,9 @@ func main() {
 		os.Exit(1)
 	}
 	runner.Register(must(apps.DeleteWorkflow(appsStore, invStore, busSrv.Conn(), removeAppLeaf, appSecretDeps, appIdentity, appSSOW.clients)))
+	// app.sso_reopen_window (#1028): reopen an app's administrators-first
+	// window.
+	appSSOW.register(runner)
 	// An app's calls on its relay socket, carried by its agent. Subscribed
 	// here, before admitAgents below, like every subscriber of agent
 	// subjects (geekdojo/geekdojo-brain#623). The correlation id a reply
@@ -2543,7 +2546,7 @@ func main() {
 		homeDoor, appDoorH := mountDoors(ctx, doorMountDeps{
 			mode: identityW.mode, table: doorTable, doorsOn: doorsOn, readiness: doorReady,
 			throttle: identityState.events.doorThrottle(), version: identityState.events.doorVersion(),
-			bindings: identityConv.doorBindings(), appClients: appSSOW.clients,
+			bindings: identityConv.doorBindings(), appClients: appSSOW.clients, exchanges: appSSOW.clients,
 			identityCA: identityCAPEM(identityCA), dataDir: dataDir, upstream: identityW.upstream, themeDir: identityTheme,
 			consoleOrigin: "https://" + consoleHost(),
 			installName:   func(ctx context.Context) (string, error) { return setupStore.Get(ctx, setup.KeyInstallName) },

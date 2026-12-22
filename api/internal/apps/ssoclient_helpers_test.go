@@ -54,6 +54,9 @@ type emptyStore struct{}
 func (emptyStore) Get(context.Context, string) (*App, error)          { return nil, nil }
 func (emptyStore) List(context.Context) ([]*App, error)               { return nil, nil }
 func (emptyStore) SetSSOClient(context.Context, string, string) error { return errors.New("no app") }
+func (emptyStore) SetSSOFirstExchange(context.Context, string, bool) (bool, error) {
+	return false, nil
+}
 
 // refusingSecrets refuses every resolve.
 type refusingSecrets struct{}

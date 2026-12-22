@@ -92,8 +92,15 @@ type Bindings interface {
 	ClientPaused(clientID string) bool
 }
 
+// Exchanges records that the app door relayed an app client's successful
+// code exchange (*apps.SSOClients, geekdojo/geekdojo-brain#1028): the fact
+// that closes an administrators-first app's window.
+type Exchanges interface {
+	FirstExchange(ctx context.Context, clientID string) error
+}
+
 // Deps are the service's collaborators. New refuses a missing one; Bindings
-// is optional.
+// and Exchanges are optional.
 type Deps struct {
 	Table      doors.Table
 	Readiness  Readiness
@@ -112,6 +119,10 @@ type Deps struct {
 	// the rules differ. Nil fails closed: every client outside the door
 	// table is paused (ERR-CLOSED).
 	Bindings Bindings
+	// Exchanges records an app client's successful code exchange. Nil
+	// records nothing, which leaves every administrators-first window open
+	// (ERR-CLOSED).
+	Exchanges Exchanges
 }
 
 // Service is the door policy.
@@ -183,6 +194,15 @@ func newPauseAppClients(t doors.Table) pauseAppClients {
 
 func (own pauseAppClients) ClientPaused(clientID string) bool { return !own[clientID] }
 
+// Exchanged reports that the app door relayed a 200 answer to the code
+// exchange a Decision named in Exchange.
+func (s *Service) Exchanged(ctx context.Context, clientID string) error {
+	if s.d.Exchanges == nil {
+		return nil
+	}
+	return s.d.Exchanges.FirstExchange(ctx, clientID)
+}
+
 // Decision is Check's answer.
 type Decision struct {
 	Allow bool
@@ -206,6 +226,11 @@ type Decision struct {
 	// registration slot; the door releases it (ReleaseRegistration) once
 	// the request is done.
 	RegistrationHeld bool
+	// Exchange is the client of an admitted app-door code exchange
+	// (grant_type=authorization_code) by an app client, not one of the door
+	// table's: the door reports it through Exchanged once the identity
+	// service answered 200 (geekdojo/geekdojo-brain#1028). "" otherwise.
+	Exchange string
 }
 
 // The log reasons that are WARN rather than INFO.
@@ -322,7 +347,17 @@ func (s *Service) Check(ctx context.Context, r Request) Decision {
 	case held:
 		s.ReleaseRegistration()
 	}
+	if d.Allow && s.appCodeExchange(r, client) {
+		d.Exchange = client
+	}
 	return d
+}
+
+// appCodeExchange is an app-door token request exchanging a code for an app
+// client: the request whose 200 answer means the app received tokens.
+func (s *Service) appCodeExchange(r Request, client string) bool {
+	return r.Door == App && r.Route == RouteToken && r.param("grant_type") == "authorization_code" &&
+		client != "" && !slices.Contains(s.d.Table.App.Clients, client)
 }
 
 // appSecret refuses a vault placeholder sent as a client secret, whatever
