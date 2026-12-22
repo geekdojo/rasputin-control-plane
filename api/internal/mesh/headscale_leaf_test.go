@@ -84,6 +84,52 @@ func TestHeadscaleLeafConsumer_RestartsOnlyARunningContainer(t *testing.T) {
 	}
 }
 
+// TC-369-15: the leaf reload restarts through the one restart path: one
+// restart, the config files not rewritten (derp.yaml here differs from the
+// render, so a re-render would show), the stale record refreshed to the
+// inputs' digest, and one record with reason "renewed TLS leaf". A stopped
+// container is TestHeadscaleLeafConsumer_RestartsOnlyARunningContainer's.
+func TestHeadscaleLeafConsumer_TC369_15_SharesTheRestartPath(t *testing.T) {
+	r := newRCRig(t)
+	if err := os.WriteFile(r.recordPath(), []byte("stale\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const onDisk = "regions: {}\n"
+	if err := os.WriteFile(r.relayPath(), []byte(onDisk), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	unchanged := mtimes(t, r.configPath(), r.relayPath())
+	defer func() {
+		if got := readFile(t, r.relayPath()); got != onDisk {
+			t.Errorf("the leaf reload re-rendered derp.yaml:\n%s", got)
+		}
+	}()
+	r.reset()
+	c := r.s.LeafConsumer()
+	if err := r.keep(c.Reload(t.Context(), tlsca.LeafPathsIn(c.Dir))); err != nil {
+		t.Fatalf("Reload: %v", err)
+	}
+	if n := r.count("restart"); n != 1 {
+		t.Errorf("%d restarts, want 1; calls %v", n, r.fd.cmdNames())
+	}
+	unchanged()
+	r.recordIsDigest()
+	r.logs.mu.Lock()
+	defer r.logs.mu.Unlock()
+	n := 0
+	for _, rec := range r.logs.recs {
+		if rec["event"] == "mesh.config_restart" {
+			n++
+			if rec["reason"] != "renewed TLS leaf" {
+				t.Errorf("reason %q, want renewed TLS leaf", rec["reason"])
+			}
+		}
+	}
+	if n != 1 {
+		t.Errorf("%d restart records, want 1: %v", n, r.logs.recs)
+	}
+}
+
 // The spec the sweep checks against is the one Start mints with, so a leaf
 // Start is happy with is not re-minted on every sweep.
 func TestHeadscaleLeafConsumer_SpecMatchesWhatStartMints(t *testing.T) {

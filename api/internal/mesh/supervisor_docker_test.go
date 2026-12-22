@@ -2,10 +2,16 @@ package mesh
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -14,6 +20,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/geekdojo/rasputin-control-plane/api/internal/mesh/meshstable"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/tlsca"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/tlsca/tlscatest"
 )
@@ -48,6 +55,12 @@ type fakeDocker struct {
 	// what `image inspect --format {{.Id}}` answers, "sha256:abc" when unset.
 	label   string
 	imageID string
+	// onRestart, when set, runs inside `restart` after the container is
+	// running again: a write landing during the restart window.
+	onRestart func()
+	// beforeCmd, when set, runs before each call takes the fake's lock, so a
+	// test can hold one caller between two docker calls.
+	beforeCmd func(args []string)
 }
 
 func (f *fakeDocker) imageIDValue() string {
@@ -89,6 +102,9 @@ func (f *fakeDocker) cmdNames() []string {
 }
 
 func (f *fakeDocker) run(ctx context.Context, name string, args ...string) ([]byte, error) {
+	if f.beforeCmd != nil {
+		f.beforeCmd(args)
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.record(args)
@@ -172,6 +188,9 @@ func (f *fakeDocker) run(ctx context.Context, name string, args ...string) ([]by
 			return nil, errors.New("no such container")
 		}
 		f.containerState = "running"
+		if f.onRestart != nil {
+			f.onRestart()
+		}
 		return []byte("rasputin-headscale\n"), nil
 	case "exec":
 		// args: exec <container> headscale apikeys create --expiration <dur>
@@ -669,7 +688,7 @@ func TestDockerSupervisor_RenderConfig_IncludesKeyFields(t *testing.T) {
 // Surprise-net: if the operator stops and restarts Rasputin while the
 // container is still running externally, Start must NOT touch it
 // destructively. We rely on writeConfig being safe to re-execute (atomic
-// rename) and on inspect short-circuiting to no-op.
+// replace) and on the data living outside the container.
 func TestDockerSupervisor_Start_DoesNotDestroyExistingState(t *testing.T) {
 	fd := newFakeDocker()
 	fd.imagePresent = true
@@ -814,7 +833,7 @@ func renderTestConfig(t *testing.T) string {
 	if err := os.MkdirAll(filepath.Join(s.cfg.StateDir, "config"), 0o755); err != nil {
 		t.Fatalf("mkdir config: %v", err)
 	}
-	if err := s.writeConfig(); err != nil {
+	if _, err := s.writeConfig(); err != nil {
 		t.Fatalf("writeConfig: %v", err)
 	}
 	b, err := os.ReadFile(filepath.Join(s.cfg.StateDir, "config", "config.yaml"))
@@ -904,4 +923,907 @@ func TestRenderConfig_MetricsOffAndDERPVerifiesClients(t *testing.T) {
 	if v := cfg.DERP.Server.VerifyClients; v == nil || !*v {
 		t.Errorf("derp.server.verify_clients must be written as true, got %v", v)
 	}
+}
+
+// ============================================================================
+// Configuration reconcile (geekdojo/geekdojo-brain#369)
+// ============================================================================
+
+// rcRig is a supervisor over fakeDocker in TC-369-01's state: a running
+// container whose spec label matches, config.yaml and derp.yaml equal to the
+// render, and a record equal to their digest. Its logger keeps every record,
+// and its cleanup checks that no record and no error it was handed carries a
+// digest (TC-369-16).
+type rcRig struct {
+	t       *testing.T
+	fd      *fakeDocker
+	s       *DockerSupervisor
+	logs    *captureHandler
+	gate    *recordingGate
+	errs    []error
+	digests []string
+}
+
+func newRCRig(t *testing.T) *rcRig {
+	t.Helper()
+	r := &rcRig{t: t, fd: newFakeDocker(), logs: &captureHandler{}, gate: &recordingGate{}}
+	r.fd.imagePresent = true
+	r.s = newTestSupervisor(t, r.fd, func(c *DockerSupervisorConfig) {
+		c.Log, c.DataGate = slog.New(r.logs), r.gate
+	})
+	spec := wantSpec(t, r.s, r.fd)
+	r.s.runImage, r.s.imageID = "", ""
+	r.fd.containerExists, r.fd.containerState, r.fd.label = true, "running", spec
+	markApplied(t, r.s)
+	t.Cleanup(r.leakCheck)
+	return r
+}
+
+// markApplied writes the supervisor's render and records it as applied.
+func markApplied(t *testing.T, s *DockerSupervisor) {
+	t.Helper()
+	if err := s.prepareHostDirs(); err != nil {
+		t.Fatal(err)
+	}
+	d, _, err := s.reconcileConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.writeApplied(d); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// other is a second supervisor over the rig's state directory and docker,
+// rendering a different server_url: a changed render.
+func (r *rcRig) other(opts ...func(*DockerSupervisorConfig)) *DockerSupervisor {
+	r.t.Helper()
+	return newTestSupervisor(r.t, r.fd, append([]func(*DockerSupervisorConfig){func(c *DockerSupervisorConfig) {
+		c.StateDir, c.ServerURL = r.s.cfg.StateDir, "http://other.example:18080"
+		c.Log, c.DataGate = slog.New(r.logs), r.gate
+	}}, opts...)...)
+}
+
+func (r *rcRig) configPath() string { return filepath.Join(r.s.cfg.StateDir, "config", "config.yaml") }
+func (r *rcRig) relayPath() string  { return filepath.Join(r.s.cfg.StateDir, "config", "derp.yaml") }
+func (r *rcRig) recordPath() string { return filepath.Join(r.s.cfg.StateDir, "config.applied") }
+
+// digest is the sha256 over config.yaml then derp.yaml as they are on disk,
+// computed here from the record format's description rather than by the
+// supervisor: each path, a NUL, then 0x00 for an absent file or 0x01, the
+// length as eight big-endian bytes and the bytes.
+func (r *rcRig) digest() string {
+	r.t.Helper()
+	h := sha256.New()
+	for _, p := range []string{r.configPath(), r.relayPath()} {
+		h.Write([]byte(p))
+		h.Write([]byte{0})
+		b, err := os.ReadFile(p)
+		if errors.Is(err, os.ErrNotExist) {
+			h.Write([]byte{0})
+			continue
+		}
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		var n [8]byte
+		binary.BigEndian.PutUint64(n[:], uint64(len(b)))
+		h.Write([]byte{1})
+		h.Write(n[:])
+		h.Write(b)
+	}
+	d := hex.EncodeToString(h.Sum(nil))
+	r.digests = append(r.digests, d)
+	return d
+}
+
+// record is the record file's content; "" when absent.
+func (r *rcRig) record() string {
+	r.t.Helper()
+	b, err := os.ReadFile(r.recordPath())
+	if errors.Is(err, os.ErrNotExist) {
+		return ""
+	}
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	if d := strings.TrimSpace(string(b)); len(d) == 64 {
+		r.digests = append(r.digests, d)
+	}
+	return string(b)
+}
+
+// recordIsDigest fails unless the record holds the inputs' current digest.
+func (r *rcRig) recordIsDigest() {
+	r.t.Helper()
+	if got, want := r.record(), r.digest()+"\n"; got != want {
+		r.t.Errorf("record %q, want the inputs' digest %q", got, want)
+	}
+}
+
+// keep notes err for the leak check and returns it.
+func (r *rcRig) keep(err error) error {
+	if err != nil {
+		r.errs = append(r.errs, err)
+	}
+	return err
+}
+
+// count is how many calls with verb the fake saw since the last reset.
+func (r *rcRig) count(verb string) int {
+	n := 0
+	for _, v := range r.fd.cmdNames() {
+		if v == verb {
+			n++
+		}
+	}
+	return n
+}
+
+func (r *rcRig) reset() {
+	r.fd.mu.Lock()
+	r.fd.calls = nil
+	r.fd.mu.Unlock()
+}
+
+// noLifecycle fails on any restart, stop, rm or run since the last reset.
+func (r *rcRig) noLifecycle() {
+	r.t.Helper()
+	for _, v := range []string{"restart", "stop", "rm", "run"} {
+		if n := r.count(v); n != 0 {
+			r.t.Errorf("%d %s calls, want none; calls %v", n, v, r.fd.cmdNames())
+		}
+	}
+}
+
+// leakCheck is TC-369-16's second half: no log record and no returned error
+// carries a digest the test saw.
+func (r *rcRig) leakCheck() {
+	if b, err := os.ReadFile(r.recordPath()); err == nil && len(strings.TrimSpace(string(b))) == 64 {
+		r.digests = append(r.digests, strings.TrimSpace(string(b)))
+	}
+	r.logs.mu.Lock()
+	defer r.logs.mu.Unlock()
+	for _, d := range r.digests {
+		for _, rec := range r.logs.recs {
+			for k, v := range rec {
+				if strings.Contains(v, d) {
+					r.t.Errorf("log record field %s carries the digest: %v", k, rec)
+				}
+			}
+		}
+		for _, err := range r.errs {
+			if strings.Contains(err.Error(), d) {
+				r.t.Errorf("an error carries the digest: %v", err)
+			}
+		}
+	}
+}
+
+// mtimes sets the files' times an hour back and returns a check that they
+// were not written since.
+func mtimes(t *testing.T, paths ...string) func() {
+	t.Helper()
+	old := time.Now().Add(-time.Hour).Truncate(time.Second)
+	for _, p := range paths {
+		if err := os.Chtimes(p, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return func() {
+		t.Helper()
+		for _, p := range paths {
+			fi, err := os.Stat(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !fi.ModTime().Equal(old) {
+				t.Errorf("%s was written (mtime %v, want %v)", p, fi.ModTime(), old)
+			}
+		}
+	}
+}
+
+// TC-369-01: an unchanged render with a matching record is a no-op for
+// ReconcileConfig and for Start: no lifecycle call, no file written.
+func TestReconcileConfig_TC369_01_UnchangedIsNoop(t *testing.T) {
+	r := newRCRig(t)
+	before := r.record()
+	unchanged := mtimes(t, r.configPath(), r.relayPath(), r.recordPath())
+	if err := r.keep(r.s.ReconcileConfig(t.Context())); err != nil {
+		t.Fatalf("ReconcileConfig: %v", err)
+	}
+	if err := r.keep(r.s.Start(t.Context())); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	for _, v := range r.fd.cmdNames() {
+		if v != "inspect" && v != "image" {
+			t.Errorf("a %s call; want only inspect and image inspect: %v", v, r.fd.cmdNames())
+		}
+	}
+	unchanged()
+	if r.record() != before {
+		t.Error("the record changed")
+	}
+}
+
+// tc02 is TC-369-02's scenario: a supervisor with a different server_url
+// calls ReconcileConfig on TC-369-01's state.
+func tc02(t *testing.T) (*rcRig, *DockerSupervisor) {
+	t.Helper()
+	r := newRCRig(t)
+	b := r.other()
+	r.reset()
+	if err := r.keep(b.ReconcileConfig(t.Context())); err != nil {
+		t.Fatalf("ReconcileConfig: %v", err)
+	}
+	return r, b
+}
+
+// TC-369-02: a changed render via ReconcileConfig is applied by exactly one
+// in-place restart; the files hold the new render and the record its digest;
+// a second call restarts nothing.
+func TestReconcileConfig_TC369_02_ChangedRestartsInPlace(t *testing.T) {
+	r, b := tc02(t)
+	if n := r.count("restart"); n != 1 {
+		t.Errorf("%d restarts, want 1; calls %v", n, r.fd.cmdNames())
+	}
+	for _, v := range []string{"stop", "rm", "run"} {
+		if r.count(v) != 0 {
+			t.Errorf("a %s call: %v", v, r.fd.cmdNames())
+		}
+	}
+	wantConfig, err := b.renderConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantRelay, err := renderRelayFile("other.example", 18080, relaySTUNPort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := readFile(t, r.configPath()); got != string(wantConfig) {
+		t.Errorf("config.yaml is not the new render:\n%s", got)
+	}
+	if got := readFile(t, r.relayPath()); got != string(wantRelay) {
+		t.Errorf("derp.yaml is not the new render:\n%s", got)
+	}
+	r.recordIsDigest()
+	r.reset()
+	if err := r.keep(b.ReconcileConfig(t.Context())); err != nil {
+		t.Fatal(err)
+	}
+	if r.count("restart") != 0 {
+		t.Errorf("a second ReconcileConfig restarted: %v", r.fd.cmdNames())
+	}
+}
+
+// TC-369-03: Start's new row, running with a matching label and a changed
+// render: one restart, no stop, rm or run, no data gate, the health probe
+// consulted; the next Start restarts nothing.
+func TestStart_TC369_03_ChangedRestartsInPlace(t *testing.T) {
+	r := newRCRig(t)
+	var probes atomic.Int32
+	b := r.other()
+	b.probe = func(context.Context) error { probes.Add(1); return nil }
+	r.reset()
+	if err := r.keep(b.Start(t.Context())); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if n := r.count("restart"); n != 1 {
+		t.Errorf("%d restarts, want 1; calls %v", n, r.fd.cmdNames())
+	}
+	for _, v := range []string{"stop", "rm", "run"} {
+		if r.count(v) != 0 {
+			t.Errorf("a %s call: %v", v, r.fd.cmdNames())
+		}
+	}
+	if n := r.gate.calls(); n != 0 {
+		t.Errorf("the data gate ran %d times for an in-place restart", n)
+	}
+	if probes.Load() == 0 {
+		t.Error("the health probe was not consulted after the restart")
+	}
+	r.recordIsDigest()
+	r.reset()
+	if err := r.keep(b.Start(t.Context())); err != nil {
+		t.Fatal(err)
+	}
+	if r.count("restart") != 0 {
+		t.Errorf("the following Start restarted: %v", r.fd.cmdNames())
+	}
+}
+
+// TC-369-04: a failed restart is never recorded as applied, and the next
+// call, with the files already current, restarts once and records.
+func TestReconcileConfig_TC369_04_FailedRestartIsRetried(t *testing.T) {
+	r := newRCRig(t)
+	before := r.record()
+	injected := errors.New("daemon refused the restart")
+	r.fd.errOnCmd["restart"] = injected
+	b := r.other()
+	err := r.keep(b.ReconcileConfig(t.Context()))
+	if err == nil || !errors.Is(err, injected) || !strings.Contains(err.Error(), "docker restart rasputin-headscale") {
+		t.Fatalf("ReconcileConfig = %v, want docker restart rasputin-headscale wrapping the cause", err)
+	}
+	if r.record() != before {
+		t.Error("a failed restart changed the record")
+	}
+	if want, _ := b.renderConfig(); readFile(t, r.configPath()) != string(want) {
+		t.Error("the new config is not on disk")
+	}
+	delete(r.fd.errOnCmd, "restart")
+	r.reset()
+	if err := r.keep(b.ReconcileConfig(t.Context())); err != nil {
+		t.Fatal(err)
+	}
+	if n := r.count("restart"); n != 1 {
+		t.Errorf("%d restarts on the retry, want 1", n)
+	}
+	r.recordIsDigest()
+}
+
+// TC-369-05: a stopped or missing container is not restarted and the record
+// is unchanged; the next Start gates, re-creates and records, and a
+// following ReconcileConfig restarts nothing.
+func TestReconcileConfig_TC369_05_StoppedOrMissing(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		exists bool
+		want   []string
+	}{
+		{"stopped", true, []string{"image", "inspect", "gate", "rm", "run"}},
+		{"missing", false, []string{"image", "inspect", "gate", "run"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRCRig(t)
+			r.fd.containerExists, r.fd.containerState = tc.exists, "exited"
+			before := r.record()
+			b := r.other()
+			r.gate.onCall = func() {
+				r.fd.mu.Lock()
+				r.fd.calls = append(r.fd.calls, dockerCall{Name: "gate", Args: []string{"gate"}})
+				r.fd.mu.Unlock()
+			}
+			r.reset()
+			if err := r.keep(b.ReconcileConfig(t.Context())); err != nil {
+				t.Fatalf("ReconcileConfig: %v", err)
+			}
+			if r.count("restart") != 0 {
+				t.Errorf("restarted a %s container", tc.name)
+			}
+			if want, _ := b.renderConfig(); readFile(t, r.configPath()) != string(want) {
+				t.Error("the files were not written")
+			}
+			if r.record() != before {
+				t.Error("the record changed with no restart")
+			}
+			r.reset()
+			if err := r.keep(b.Start(t.Context())); err != nil {
+				t.Fatalf("Start: %v", err)
+			}
+			if got := verbs(r.fd); !slices.Equal(got, tc.want) {
+				t.Errorf("Start calls %v, want %v", got, tc.want)
+			}
+			r.recordIsDigest()
+			r.reset()
+			if err := r.keep(b.ReconcileConfig(t.Context())); err != nil {
+				t.Fatal(err)
+			}
+			if r.count("restart") != 0 {
+				t.Errorf("ReconcileConfig after the Start restarted: %v", r.fd.cmdNames())
+			}
+		})
+	}
+}
+
+// TC-369-06: a missing record counts as not applied (F-369-01): Start
+// restarts once and writes it; a second Start restarts nothing.
+func TestStart_TC369_06_MissingRecordRestartsOnce(t *testing.T) {
+	r := newRCRig(t)
+	if err := os.Remove(r.recordPath()); err != nil {
+		t.Fatal(err)
+	}
+	r.reset()
+	if err := r.keep(r.s.Start(t.Context())); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if n := r.count("restart"); n != 1 {
+		t.Errorf("%d restarts, want 1", n)
+	}
+	r.recordIsDigest()
+	r.reset()
+	if err := r.keep(r.s.Start(t.Context())); err != nil {
+		t.Fatal(err)
+	}
+	if r.count("restart") != 0 {
+		t.Errorf("the second Start restarted: %v", r.fd.cmdNames())
+	}
+}
+
+// TC-369-07: after the fallback path an older release's config is on disk
+// while the record names this render (F-369-02): Start rewrites it and
+// restarts once, although the record equals the rewritten inputs' digest.
+func TestStart_TC369_07_FallbackRewriteRestarts(t *testing.T) {
+	r := newRCRig(t)
+	before := r.record()
+	if err := os.WriteFile(r.configPath(), meshstable.Config(r.s.cfg.ServerURL, false), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r.reset()
+	if err := r.keep(r.s.Start(t.Context())); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if n := r.count("restart"); n != 1 {
+		t.Errorf("%d restarts, want 1", n)
+	}
+	if want, _ := r.s.renderConfig(); readFile(t, r.configPath()) != string(want) {
+		t.Error("config.yaml was not rewritten to the render")
+	}
+	if after := r.record(); after != before || after != r.digest()+"\n" {
+		t.Errorf("record before %q after %q, want both the rewritten inputs' digest", before, after)
+	}
+}
+
+// TC-369-08: an empty, truncated or non-hex record restarts once and is
+// replaced by the digest; a record that cannot be read is an error naming
+// it, with no restart.
+func TestReconcileConfig_TC369_08_MalformedAndUnreadableRecords(t *testing.T) {
+	r := newRCRig(t)
+	d := r.digest()
+	for name, body := range map[string]string{"empty": "", "truncated": d[:20], "non-hex": "not a digest at all\n"} {
+		t.Run(name, func(t *testing.T) {
+			if err := os.WriteFile(r.recordPath(), []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			r.reset()
+			if err := r.keep(r.s.ReconcileConfig(t.Context())); err != nil {
+				t.Fatalf("ReconcileConfig: %v", err)
+			}
+			if n := r.count("restart"); n != 1 {
+				t.Errorf("%d restarts, want 1", n)
+			}
+			r.recordIsDigest()
+		})
+	}
+	t.Run("unreadable", func(t *testing.T) {
+		if err := os.Remove(r.recordPath()); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(r.recordPath(), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		r.reset()
+		err := r.keep(r.s.ReconcileConfig(t.Context()))
+		if err == nil || !strings.Contains(err.Error(), r.recordPath()) {
+			t.Fatalf("ReconcileConfig = %v, want an error naming %s", err, r.recordPath())
+		}
+		if r.count("restart") != 0 {
+			t.Error("restarted on an unreadable record")
+		}
+	})
+}
+
+// TC-369-09: the record write fails after a successful restart while the
+// record still reads as absent: the error names the record, and the next
+// call restarts once more and records. The state directory is made
+// read-only, which root ignores, so the case needs a non-root uid; CI's
+// backend job runs the package unprivileged.
+func TestReconcileConfig_TC369_09_RecordWriteFailure(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("a read-only directory does not stop root's write; the backend job runs this unprivileged")
+	}
+	r := newRCRig(t)
+	if err := os.Remove(r.recordPath()); err != nil {
+		t.Fatal(err)
+	}
+	b := r.other()
+	state := r.s.cfg.StateDir
+	if err := os.Chmod(state, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(state, 0o755) })
+	r.reset()
+	err := r.keep(b.ReconcileConfig(t.Context()))
+	if err == nil || !strings.Contains(err.Error(), r.recordPath()) {
+		t.Fatalf("ReconcileConfig = %v, want an error naming %s", err, r.recordPath())
+	}
+	if n := r.count("restart"); n != 1 {
+		t.Errorf("%d restarts, want 1", n)
+	}
+	if err := os.Chmod(state, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r.reset()
+	if err := r.keep(b.ReconcileConfig(t.Context())); err != nil {
+		t.Fatal(err)
+	}
+	if n := r.count("restart"); n != 1 {
+		t.Errorf("%d restarts once writable, want 1", n)
+	}
+	r.recordIsDigest()
+}
+
+// TC-369-10: a health failure after the restart is returned and the record
+// stands, because the process did read the inputs; once healthy, the next
+// call restarts nothing.
+func TestReconcileConfig_TC369_10_HealthFailureKeepsRecord(t *testing.T) {
+	r := newRCRig(t)
+	b := r.other(func(c *DockerSupervisorConfig) { c.HealthTimeout = 200 * time.Millisecond })
+	b.probe = alwaysUnhealthy()
+	r.reset()
+	err := r.keep(b.ReconcileConfig(t.Context()))
+	if err == nil || !strings.Contains(err.Error(), "not healthy after 200ms") {
+		t.Fatalf("ReconcileConfig = %v, want the health time-out", err)
+	}
+	if n := r.count("restart"); n != 1 {
+		t.Errorf("%d restarts, want 1", n)
+	}
+	r.recordIsDigest()
+	b.probe = alwaysHealthy()
+	r.reset()
+	if err := r.keep(b.ReconcileConfig(t.Context())); err != nil {
+		t.Fatal(err)
+	}
+	if r.count("restart") != 0 {
+		t.Errorf("restarted again once healthy: %v", r.fd.cmdNames())
+	}
+}
+
+// TC-369-11: a config.yaml that cannot be replaced is an error naming it, for
+// ReconcileConfig and for Start, with no lifecycle call and the record
+// unchanged.
+func TestReconcileConfig_TC369_11_WriteFailureTouchesNoContainer(t *testing.T) {
+	r := newRCRig(t)
+	before := r.record()
+	if err := os.Remove(r.configPath()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(r.configPath(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r.reset()
+	for name, call := range map[string]func(context.Context) error{"ReconcileConfig": r.s.ReconcileConfig, "Start": r.s.Start} {
+		err := r.keep(call(t.Context()))
+		if err == nil || !strings.Contains(err.Error(), r.configPath()) {
+			t.Errorf("%s = %v, want an error naming %s", name, err, r.configPath())
+		}
+	}
+	r.noLifecycle()
+	if r.record() != before {
+		t.Error("the record changed")
+	}
+}
+
+// TC-369-12: with the docker daemon down, a changed render returns the
+// inspect error, restarts nothing and leaves the record.
+func TestReconcileConfig_TC369_12_DaemonDown(t *testing.T) {
+	r := newRCRig(t)
+	before := r.record()
+	r.fd.errOnCmd["inspect"] = errors.New("Cannot connect to the Docker daemon")
+	b := r.other()
+	r.reset()
+	err := r.keep(b.ReconcileConfig(t.Context()))
+	if err == nil || !strings.Contains(err.Error(), "docker inspect rasputin-headscale") {
+		t.Fatalf("ReconcileConfig = %v, want the docker inspect error", err)
+	}
+	if r.count("restart") != 0 {
+		t.Error("restarted with the daemon down")
+	}
+	if r.record() != before {
+		t.Error("the record changed")
+	}
+}
+
+// TC-369-13: a new app-record projection, which Headscale watches, never
+// restarts it.
+func TestReconcileConfig_TC369_13_AppRecordsNeverRestart(t *testing.T) {
+	r := newRCRig(t)
+	before := r.record()
+	if err := r.s.ReconcileAppRecords(map[string]string{"jellyfin.rasputin.internal": "100.64.0.7"}); err != nil {
+		t.Fatal(err)
+	}
+	r.reset()
+	if err := r.keep(r.s.ReconcileConfig(t.Context())); err != nil {
+		t.Fatal(err)
+	}
+	if r.count("restart") != 0 {
+		t.Errorf("a new projection restarted Headscale: %v", r.fd.cmdNames())
+	}
+	if r.record() != before {
+		t.Error("the record changed")
+	}
+	if !strings.Contains(readFile(t, r.s.extraRecordsHostPath()), "100.64.0.7") {
+		t.Error("extra_records.json does not hold the new projection")
+	}
+}
+
+// TC-369-14: derp.yaml is a start-read input: different bytes on disk with
+// config.yaml unchanged are rewritten at 0600 and restart once.
+func TestReconcileConfig_TC369_14_RelayFileIsAnInput(t *testing.T) {
+	r := newRCRig(t)
+	want := readFile(t, r.relayPath())
+	if err := os.WriteFile(r.relayPath(), []byte("regions: {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(r.relayPath(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r.reset()
+	if err := r.keep(r.s.ReconcileConfig(t.Context())); err != nil {
+		t.Fatal(err)
+	}
+	if got := readFile(t, r.relayPath()); got != want {
+		t.Errorf("derp.yaml was not rewritten to the render:\n%s", got)
+	}
+	if fi, err := os.Stat(r.relayPath()); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Errorf("derp.yaml mode %v (%v), want 0600", fi.Mode().Perm(), err)
+	}
+	if n := r.count("restart"); n != 1 {
+		t.Errorf("%d restarts, want 1", n)
+	}
+}
+
+// TC-369-16: the restart writes exactly one Info record through the injected
+// logger, with its event fields; the rig's cleanup checks that no record or
+// error in TC-369-02 to TC-369-12 carries a digest.
+func TestReconcileConfig_TC369_16_RestartRecord(t *testing.T) {
+	r, _ := tc02(t)
+	r.logs.mu.Lock()
+	defer r.logs.mu.Unlock()
+	var got []map[string]string
+	for _, rec := range r.logs.recs {
+		if rec["event"] == "mesh.config_restart" {
+			got = append(got, rec)
+		}
+	}
+	if len(got) != 1 {
+		t.Fatalf("%d mesh.config_restart records, want 1: %v", len(got), r.logs.recs)
+	}
+	want := map[string]string{
+		"msg":       "restarting the private network's coordinator to read its changed configuration",
+		"level":     "INFO",
+		"component": "mesh",
+		"event":     "mesh.config_restart",
+		"container": "rasputin-headscale",
+		"reason":    "configuration changed",
+	}
+	for k, v := range want {
+		if got[0][k] != v {
+			t.Errorf("record %s = %q, want %q", k, got[0][k], v)
+		}
+	}
+	if len(got[0]) != len(want) {
+		t.Errorf("record has fields beyond the named ones: %v", got[0])
+	}
+}
+
+// TC-369-17: the record lives at <StateDir>/config.applied, outside the
+// mounted config directory, at 0600, holding 64 lowercase hex characters and
+// a newline.
+func TestReconcileConfig_TC369_17_RecordLocationModeFormat(t *testing.T) {
+	r, _ := tc02(t)
+	p := filepath.Join(r.s.cfg.StateDir, "config.applied")
+	fi, err := os.Stat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm() != 0o600 {
+		t.Errorf("mode %v, want 0600", fi.Mode().Perm())
+	}
+	if rel, _ := filepath.Rel(filepath.Join(r.s.cfg.StateDir, "config"), p); !strings.HasPrefix(rel, "..") {
+		t.Errorf("the record %s is under the mounted config directory", p)
+	}
+	if b := r.record(); !regexp.MustCompile(`^[0-9a-f]{64}\n?$`).MatchString(b) {
+		t.Errorf("record %q is not one lowercase sha256", b)
+	}
+}
+
+// stopRunWindows fails when a restart falls between a stop and the run
+// that follows it in calls.
+func stopRunWindows(t *testing.T, calls []string) {
+	t.Helper()
+	inWindow := false
+	for _, v := range calls {
+		switch v {
+		case "stop":
+			inWindow = true
+		case "run":
+			inWindow = false
+		case "restart":
+			if inWindow {
+				t.Errorf("a restart between a stop and its run: %v", calls)
+				return
+			}
+		}
+	}
+}
+
+// TC-369-18: Start and ReconcileConfig, run together many times under
+// -race, both succeed and no restart falls between a stop and its run.
+func TestReconcileConfig_TC369_18_SerialisedWithStart(t *testing.T) {
+	r := newRCRig(t)
+	for i := 0; i < 40; i++ {
+		r.fd.mu.Lock()
+		r.fd.calls, r.fd.containerExists, r.fd.containerState, r.fd.label = nil, true, "running", "0ld"
+		r.fd.mu.Unlock()
+		if err := os.Remove(r.recordPath()); err != nil {
+			t.Fatal(err)
+		}
+		var wg sync.WaitGroup
+		errs := make([]error, 2)
+		for j, call := range []func(context.Context) error{r.s.Start, r.s.ReconcileConfig} {
+			wg.Add(1)
+			go func() { defer wg.Done(); errs[j] = call(t.Context()) }()
+		}
+		wg.Wait()
+		for _, err := range errs {
+			if r.keep(err) != nil {
+				t.Fatalf("iteration %d: %v", i, err)
+			}
+		}
+		stopRunWindows(t, r.fd.cmdNames())
+	}
+}
+
+// TC-369-19: Stop and ReconcileConfig, run together many times: once the
+// stop is in the log no restart follows it, and the container ends stopped
+// (F-369-03, the pre-update cold copy).
+func TestReconcileConfig_TC369_19_NoRestartAfterStop(t *testing.T) {
+	r := newRCRig(t)
+	// First the interleaving the lock exists for: ReconcileConfig has seen
+	// the container running and is about to restart it when Stop arrives.
+	// Stop must wait for the restart, never slip in before it.
+	if err := os.Remove(r.recordPath()); err != nil {
+		t.Fatal(err)
+	}
+	paused := make(chan struct{})
+	var once sync.Once
+	r.fd.beforeCmd = func(args []string) {
+		if args[0] == "restart" {
+			once.Do(func() { close(paused); time.Sleep(50 * time.Millisecond) })
+		}
+	}
+	r.reset()
+	done := make(chan error, 1)
+	go func() { done <- r.s.ReconcileConfig(t.Context()) }()
+	<-paused
+	if err := r.keep(r.s.Stop(t.Context())); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	if err := r.keep(<-done); err != nil {
+		t.Fatalf("ReconcileConfig: %v", err)
+	}
+	if calls := r.fd.cmdNames(); !slices.Equal(calls, []string{"inspect", "restart", "inspect", "stop"}) || r.fd.containerState != "exited" {
+		t.Errorf("calls %v, container %s; want the restart before the stop and the container stopped", calls, r.fd.containerState)
+	}
+	r.fd.beforeCmd = nil
+	for i := 0; i < 40; i++ {
+		r.fd.mu.Lock()
+		r.fd.calls, r.fd.containerExists, r.fd.containerState = nil, true, "running"
+		r.fd.mu.Unlock()
+		if err := os.Remove(r.recordPath()); err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+		var wg sync.WaitGroup
+		errs := make([]error, 2)
+		for j, call := range []func(context.Context) error{r.s.Stop, r.s.ReconcileConfig} {
+			wg.Add(1)
+			go func() { defer wg.Done(); errs[j] = call(t.Context()) }()
+		}
+		wg.Wait()
+		for _, err := range errs {
+			if r.keep(err) != nil {
+				t.Fatalf("iteration %d: %v", i, err)
+			}
+		}
+		calls := r.fd.cmdNames()
+		if k := slices.Index(calls, "stop"); k < 0 {
+			t.Fatalf("iteration %d: no stop: %v", i, calls)
+		} else if slices.Contains(calls[k:], "restart") {
+			t.Errorf("iteration %d: a restart after the stop: %v", i, calls)
+		}
+		if r.fd.containerState != "exited" {
+			t.Errorf("iteration %d: the container ends %s, want exited", i, r.fd.containerState)
+		}
+	}
+}
+
+// TC-369-20: the upgrade from v2026.12.0, an unlabelled running container
+// and no record: stop, gate, rm and run once each, no restart, and the record
+// written; a second Start restarts and re-creates nothing.
+func TestStart_TC369_20_UnlabelledStableContainer(t *testing.T) {
+	r := newRCRig(t)
+	r.fd.label = ""
+	if err := os.Remove(r.recordPath()); err != nil {
+		t.Fatal(err)
+	}
+	r.gate.onCall = func() {
+		r.fd.mu.Lock()
+		r.fd.calls = append(r.fd.calls, dockerCall{Name: "gate", Args: []string{"gate"}})
+		r.fd.mu.Unlock()
+	}
+	r.reset()
+	if err := r.keep(r.s.Start(t.Context())); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if got, want := verbs(r.fd), []string{"image", "inspect", "label", "stop", "gate", "rm", "run"}; !slices.Equal(got, want) {
+		t.Errorf("calls %v, want %v", got, want)
+	}
+	r.recordIsDigest()
+	r.reset()
+	if err := r.keep(r.s.Start(t.Context())); err != nil {
+		t.Fatal(err)
+	}
+	r.noLifecycle()
+}
+
+// TC-369-23: the digest recorded is the one taken before the restart
+// (F-369-04): a write landing during the restart is not recorded as read,
+// so the next call rewrites the file and restarts once more.
+func TestReconcileConfig_TC369_23_DigestTakenBeforeRestart(t *testing.T) {
+	r := newRCRig(t)
+	b := r.other()
+	var before string
+	r.fd.onRestart = func() {
+		before = r.digest()
+		if err := os.WriteFile(r.relayPath(), []byte("regions: {}\n"), 0o600); err != nil {
+			t.Error(err)
+		}
+	}
+	r.reset()
+	if err := r.keep(b.ReconcileConfig(t.Context())); err != nil {
+		t.Fatal(err)
+	}
+	if n := r.count("restart"); n != 1 {
+		t.Errorf("%d restarts, want 1", n)
+	}
+	if got := r.record(); got != before+"\n" {
+		t.Errorf("record %q, want the digest before the restart %q", got, before)
+	}
+	r.fd.onRestart = nil
+	r.reset()
+	if err := r.keep(b.ReconcileConfig(t.Context())); err != nil {
+		t.Fatal(err)
+	}
+	if want, _ := renderRelayFile("other.example", 18080, relaySTUNPort); readFile(t, r.relayPath()) != string(want) {
+		t.Error("derp.yaml was not rewritten to the render")
+	}
+	if n := r.count("restart"); n != 1 {
+		t.Errorf("%d restarts on the next call, want 1", n)
+	}
+}
+
+// TC-369-22: the restart decision rests on capability row T360, which
+// go test ./api/internal/gatereg/ holds to the pinned version; here, that the
+// row says what the decision needs: Headscale at the pin, derp.paths read
+// only at start while auto-update is off, and verified by TC-369-21.
+func TestCapabilityRow_TC369_22_T360(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("..", "..", "..", ".github", "third-party-capabilities.tsv"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		f := strings.Split(line, "\t")
+		if f[0] != "T360" {
+			continue
+		}
+		if len(f) != 7 {
+			t.Fatalf("T360 has %d columns, want 7", len(f))
+		}
+		if f[1] != "Headscale" || f[2] != ImageVersion(defaultImage) || f[5] != "json-image:api/internal/mesh/mesh-images.json#headscale" {
+			t.Errorf("T360 vendor %q version %q pin %q, want Headscale at the pin %s", f[1], f[2], f[5], ImageVersion(defaultImage))
+		}
+		for _, want := range []string{"config.yaml", "client_secret_path", "derp.paths only at start while derp.auto_update_enabled: false", "extra_records_path"} {
+			if !strings.Contains(f[3], want) {
+				t.Errorf("T360's capability does not say %q", want)
+			}
+		}
+		for _, want := range []string{"v0.29.7", "TestMeshUpgrade_ConfigChangeRestartsInPlace", "TC-369-21"} {
+			if !strings.Contains(f[4], want) {
+				t.Errorf("T360's verified does not cite %q", want)
+			}
+		}
+		return
+	}
+	t.Fatal("no row T360 in .github/third-party-capabilities.tsv")
 }

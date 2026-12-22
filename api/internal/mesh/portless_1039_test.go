@@ -113,13 +113,14 @@ func TestStart_TC1039_16_RelayFile(t *testing.T) {
 	t.Run("unwritable", func(t *testing.T) {
 		fd := newFakeDocker()
 		s := newTestSupervisor(t, fd, func(c *DockerSupervisorConfig) { c.ServerURL = "https://ci.local" })
-		// The temporary file's path is a directory, so the write fails even
-		// as root, where a read-only directory would not.
-		if err := os.MkdirAll(filepath.Join(s.cfg.StateDir, "config", "derp.yaml.tmp"), 0o755); err != nil {
+		// The relay file's path is a directory, so it can be neither read nor
+		// replaced, even as root, where a read-only directory would not stop
+		// the write.
+		if err := os.MkdirAll(filepath.Join(s.cfg.StateDir, "config", "derp.yaml"), 0o755); err != nil {
 			t.Fatal(err)
 		}
 		err := s.Start(t.Context())
-		if err == nil || !strings.Contains(err.Error(), "derp.yaml.tmp") {
+		if err == nil || !strings.Contains(err.Error(), filepath.Join("config", "derp.yaml")) {
 			t.Fatalf("Start = %v, want the relay file's write error", err)
 		}
 		if calls := fd.snapshot(); len(calls) != 0 {
