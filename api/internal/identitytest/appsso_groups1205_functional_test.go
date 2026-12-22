@@ -153,9 +153,13 @@ func (r *rulesRig) tc1205(t *testing.T, ac flows.AppClient, sec secret.Value) {
 		return
 	}
 
+	// The account is made here, on the parent's t, not inside TC-1205-26:
+	// accountWith destroys the password at its t's cleanup, and TC-1205-27
+	// signs the same account in again after TC-1205-26 has ended.
+	a := r.account(t, "tc1205-groups", map[string][]string{"rasputin_app_role": {"user"}, attr: {"Family"}})
+	user = &a
+
 	if !t.Run("TC-1205-26 a groups app's tokens carry only group names", func(t *testing.T) {
-		a := r.account(t, "tc1205-groups", map[string][]string{"rasputin_app_role": {"user"}, attr: {"Family"}})
-		user = &a
 		idt, access, info := r.appTokens(t, rulesOtherApp, a, string(sec.Reveal()))
 		for where, claims := range map[string]map[string]any{"id token": idt, "access token": access, "userinfo": info} {
 			if b, _ := json.Marshal(claims["groups"]); string(b) != `["Family"]` {
@@ -179,7 +183,7 @@ func (r *rulesRig) tc1205(t *testing.T, ac flows.AppClient, sec secret.Value) {
 		if len(ms) != 1 || ms[0].Name != flows.AppRoleMapperName {
 			t.Fatalf("the client's mappers are %+v, want exactly the role mapper", ms)
 		}
-		idt, access, info := r.appTokens(t, rulesOtherApp, *user, string(sec.Reveal()))
+		idt, access, info := r.appTokens(t, rulesOtherApp, a, string(sec.Reveal()))
 		for where, claims := range map[string]map[string]any{"id token": idt, "access token": access, "userinfo": info} {
 			if claims[ac.RoleClaim] != "user" {
 				t.Errorf("%s: %s = %v, want user", where, ac.RoleClaim, claims[ac.RoleClaim])
