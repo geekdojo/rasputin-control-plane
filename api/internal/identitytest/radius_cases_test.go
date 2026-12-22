@@ -1048,7 +1048,8 @@ func tc1045_29(ctx context.Context, b *bridgeRig, s *RenderedServer) error {
 			return err
 		}
 		v, out, err := radsecEapol(ctx, s, person, radsecClient{ca: gear.ca, cert: leaf.CertPath, key: leaf.KeyPath})
-		if err == nil || !strings.Contains(out, "RADIUS: TLS handshake failed") {
+		refusal := handshakeRefusal(out)
+		if !errors.Is(err, ErrEapolTimedOut) || refusal == "" {
 			return fmt.Errorf("a foreign CA's nas.%s certificate: eapol_test %v, %v; want the TLS handshake to fail: %s", id, v, err, tail([]byte(out), 30))
 		}
 		after, err := s.Stats(ctx)
@@ -1058,9 +1059,28 @@ func tc1045_29(ctx context.Context, b *bridgeRig, s *RenderedServer) error {
 		if after[requests] != before[requests] {
 			return fmt.Errorf("a foreign CA's certificate: %s moved from %d to %d; want no packet processed", requests, before[requests], after[requests])
 		}
-		s.rig.log.Info("TC-1045-29 handshake refused", "line", "RADIUS: TLS handshake failed")
+		s.rig.log.Info("TC-1045-29 handshake refused", "line", refusal)
 		return nil
 	})
+}
+
+// handshakeRefusal is the line of eapol_test's RadSec client log that shows
+// the server refused the TLS handshake, or "" when it shows none or the
+// handshake completed. hostapd's radius_client.c logs "RADIUS: TLS
+// handshake failed" when it reads the server's alert, and "RADIUS: No TCP
+// data available" when the server closes the connection; a handshake that
+// completes logs "RADIUS: TLS connection established" first, so a close
+// after that is not a refusal.
+func handshakeRefusal(out string) string {
+	if strings.Contains(out, "RADIUS: TLS connection established") {
+		return ""
+	}
+	for _, line := range []string{"RADIUS: TLS handshake failed", "RADIUS: No TCP data available"} {
+		if strings.Contains(out, line) {
+			return line
+		}
+	}
+	return ""
 }
 
 // tc1045_30 is TC-1045-30 (CI-R12 5): after the first TLS connection
