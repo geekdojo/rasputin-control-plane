@@ -14,6 +14,7 @@ import (
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/flows"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/markers"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/removednames"
+	"github.com/geekdojo/rasputin-control-plane/secret"
 )
 
 // AttrAppRole is the account attribute that holds a person's app access:
@@ -220,6 +221,57 @@ func (u *Users) RemoveAppRole(ctx context.Context, sub string) error {
 // after 100 wrong attempts in a row. Every other attribute goes back as read.
 func (u *Users) ClearNetworkVerifier(ctx context.Context, sub string) error {
 	return u.write(ctx, sub, func(_, attrs map[string]any) { delete(attrs, flows.AttrNetworkVerifier) })
+}
+
+// SetNetworkVerifier writes v as the account's one network password
+// verifier and reads it back: an account that does not then hold exactly v
+// is ErrNotKept (geekdojo/geekdojo-brain#1044). The caller holds the
+// accounts lock. Every other attribute goes back as read.
+func (u *Users) SetNetworkVerifier(ctx context.Context, sub string, v secret.Value) error {
+	phc := string(v.Reveal())
+	if err := u.write(ctx, sub, func(_, attrs map[string]any) { attrs[flows.AttrNetworkVerifier] = []any{phc} }); err != nil {
+		return err
+	}
+	rep, err := u.raw(ctx, sub)
+	if err != nil {
+		return fmt.Errorf("accounts: read the change back: %w", err)
+	}
+	if got := attrValues(rep, flows.AttrNetworkVerifier); len(got) != 1 || got[0] != phc {
+		return ErrNotKept
+	}
+	return nil
+}
+
+// EditNetworkDevices replaces the account's device certificate records
+// with edit's result over them as read, and reads them back: an account
+// that does not then hold exactly that list is ErrNotKept. An empty result
+// removes the attribute (geekdojo/geekdojo-brain#1044). The caller holds
+// the accounts lock.
+func (u *Users) EditNetworkDevices(ctx context.Context, sub string, edit func([]string) []string) error {
+	var want []string
+	err := u.write(ctx, sub, func(_, attrs map[string]any) {
+		want = edit(attrValues(map[string]any{"attributes": attrs}, flows.AttrNetworkDevices))
+		if len(want) == 0 {
+			delete(attrs, flows.AttrNetworkDevices)
+			return
+		}
+		vs := make([]any, 0, len(want))
+		for _, d := range want {
+			vs = append(vs, d)
+		}
+		attrs[flows.AttrNetworkDevices] = vs
+	})
+	if err != nil {
+		return err
+	}
+	rep, err := u.raw(ctx, sub)
+	if err != nil {
+		return fmt.Errorf("accounts: read the change back: %w", err)
+	}
+	if !sameSet(attrValues(rep, flows.AttrNetworkDevices), want) {
+		return ErrNotKept
+	}
+	return nil
 }
 
 // realmRoles is the account's realm role mappings, by name.

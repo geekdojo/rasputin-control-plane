@@ -1391,14 +1391,36 @@ func main() {
 	// console sign-in's (#1150) and the require-a-second-step request's
 	// (#1167) read the same outage state.
 	clockFact := &clockSyncFact{read: readClockSync, log: logger}
+	// The one RADIUS store (geekdojo/geekdojo-brain#1042), opened once: the
+	// network credentials and wireRadius share it (#1044).
+	radiusStore, err := radius.OpenStore(ctx, dbPath)
+	if err != nil {
+		log.Fatalf("rasputin-api: radius: %v", err)
+	}
+	// The network-access CA's leaves are dated and logged as the RADIUS
+	// server's are.
+	radiusCADeps := tlsca.Deps{Now: time.Now, Rand: cryptorand.Reader, LeafClock: clockGate.ok, Log: logger}
 	acct, err := wireAccounts(ctx, accountsDeps{mode: identityW.mode, admin: identityW.session, dbPath: dbPath, mac: mac,
 		console: me.console, moved: authStore, kinds: kindPolicy, runner: runner, listDir: identityDenylists,
-		designations: designations, markers: markersW, firstAdmins: firstAdmins, clock: clockFact, lock: accountsLock, log: logger})
+		designations: designations, markers: markersW, firstAdmins: firstAdmins, clock: clockFact, lock: accountsLock,
+		networkHook: networkHookFor(identityW.session, cryptorand.Reader, accountsLock), log: logger})
 	if err != nil {
 		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: accounts", "err", err.Error())
 		os.Exit(1)
 	}
 	acct.register(runner)
+	// A person's network password and device certificates (#1044), under
+	// keycloak only: their workflows, and their two fresh-sign-in actions
+	// beside the accounts'.
+	netCreds, err := wireNetworkCredentials(ctx, networkCredentialDeps{mode: identityW.mode, admin: identityW.session,
+		users: acct.users, fresh: acct.fresh, lock: accountsLock, store: radiusStore, listDir: identityDenylists,
+		trustDir: trustDir, clusterID: strings.TrimSpace(os.Getenv("RASPUTIN_CLUSTER_ID")), caDeps: radiusCADeps, cpCA: cpCA,
+		runner: runner, rand: cryptorand.Reader, now: time.Now, log: logger})
+	if err != nil {
+		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: network credentials", "err", err.Error())
+		os.Exit(1)
+	}
+	acct.more = netCreds.actions()
 	// The identity service's state, its identity:<state> alert and
 	// identity.recover, the pair's restart after a full disk
 	// (geekdojo/geekdojo-brain#979), under keycloak only. Nothing on the
@@ -2131,6 +2153,7 @@ func main() {
 	}
 	acct.installWaiting(srv)                                   // how many people wait for access (#990), under keycloak only
 	acct.installRequests(srv)                                  // every account change (#994), under keycloak only
+	netCreds.install(srv)                                      // a person's network credentials (#1044), under keycloak only
 	acct.installAccountsPage(srv)                              // the Accounts page's reads, socket and reset acknowledgement (#1020), under keycloak only
 	identityConv.installSigningKey(srv)                        // the signing key's compromise rotation (#1033), under keycloak only
 	if acct.directory != nil && identityState.monitor != nil { // the Accounts page's status strip (#1020)
@@ -2347,12 +2370,14 @@ func main() {
 	// workflows, server leaf, alert and LAN-change converge, and the decider
 	// behind the node listener's RADIUS routes (geekdojo/geekdojo-brain#1043).
 	if err := wireRadius(ctx, radiusWiringDefaults(radiusWiring{
-		dbPath: dbPath, dataDir: dataDir, trustDir: trustDir, clusterID: strings.TrimSpace(os.Getenv("RASPUTIN_CLUSTER_ID")),
+		dbPath: dbPath, store: radiusStore, dataDir: dataDir, trustDir: trustDir, clusterID: strings.TrimSpace(os.Getenv("RASPUTIN_CLUSTER_ID")),
 		runner: runner, lan: lanWatch, cpCA: cpCA, sweeper: leafSweeper, alerts: alertsSvc,
-		caDeps: tlsca.Deps{Now: time.Now, Rand: cryptorand.Reader, LeafClock: clockGate.ok, Log: logger},
+		caDeps: radiusCADeps,
 		run:    execrun.CombinedOutput, stream: radius.ExecStream, rand: cryptorand.Reader, log: logger,
 		nodeKeys: invStore, selfNodeID: selfNodeID, bridgeURL: nodeListenerBase, bridgeHost: nodeListenerServerName,
-		identityMode: identityW.mode, admin: identityW.session, clearer: acct.users, srv: srv,
+		// The decider's clear after 100 failures takes the one accounts lock
+		// (F-1044-06).
+		identityMode: identityW.mode, admin: identityW.session, clearer: radius.LockedClearer{Users: acct.users, Lock: accountsLock}, srv: srv,
 	})); err != nil {
 		log.Fatalf("rasputin-api: %v", err)
 	}

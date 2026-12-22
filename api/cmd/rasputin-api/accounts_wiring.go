@@ -79,7 +79,10 @@ type accountsDeps struct {
 	// lock is the one accounts lock, main's, which the marker writer's drain
 	// sink holds too (#994).
 	lock sync.Locker
-	log  *slog.Logger
+	// networkHook builds the revoker's network step over the accounts'
+	// Users (geekdojo/geekdojo-brain#1044); nil is NoHook, as before.
+	networkHook func(*accounts.Users) (accounts.Hook, error)
+	log         *slog.Logger
 }
 
 // accountsRunner is the job runner as the accounts submit to it
@@ -116,6 +119,14 @@ type accountsWiring struct {
 	requests    *accounts.Requests
 	freshAction *accounts.FreshAction
 	changes     *accounts.Changes
+	// fresh is the one set of fresh sign-in marks, which the network
+	// credentials' jobs take too; network is the revoker's network step
+	// (geekdojo/geekdojo-brain#1044).
+	fresh   *accounts.Fresh
+	network accounts.Hook
+	// more are fresh-sign-in actions another package owns, which actions
+	// adds: the network credentials' (geekdojo/geekdojo-brain#1044).
+	more map[string]auth.Action
 	// definitions are the groups' and claims' workflows (#994 PR 2).
 	definitions []jobs.Workflow
 	// grantWaiting is the one-action grant of a waiting entry; lock is the
@@ -226,11 +237,18 @@ func wireAccounts(ctx context.Context, d accountsDeps) (accountsWiring, error) {
 		return accountsWiring{}, err
 	}
 	ender := sessions.Ender{Admin: d.admin}
+	// Identity 9.3 replaces the network step (geekdojo/geekdojo-brain#1044).
+	var network accounts.Hook = accounts.NoHook{What: "network"}
+	if d.networkHook != nil {
+		if network, err = d.networkHook(users); err != nil {
+			return accountsWiring{}, err
+		}
+	}
 	rev, err := accounts.NewRevoker(accounts.RevokerDeps{
 		Sessions: ender, Users: users, Guard: guard, Lock: lock, Console: d.console, Moved: d.moved,
 		Removed: removed, Facts: facts,
-		// Identity 8.2, 7.5 and 9.5 each replace one of these.
-		Devices: accounts.NoHook{What: "devices"}, Apps: accounts.NoHook{What: "apps"}, Network: accounts.NoHook{What: "network"},
+		// Identity 8.2 and 7.5 each replace one of these.
+		Devices: accounts.NoHook{What: "devices"}, Apps: accounts.NoHook{What: "apps"}, Network: network,
 		Log: d.log, StepTimeout: accountsStepTimeout,
 	})
 	if err != nil {
@@ -397,7 +415,7 @@ func wireAccounts(ctx context.Context, d accountsDeps) (accountsWiring, error) {
 	return accountsWiring{revoker: rev, access: access, removed: removed, sessions: ender,
 		resetter: resetter, resetAction: action, reset: reset,
 		users: users, first: first, waiting: waiting, observer: observer, granter: granter,
-		requests: requests, freshAction: freshAction, changes: changes, definitions: definitions,
+		requests: requests, freshAction: freshAction, changes: changes, definitions: definitions, fresh: fresh, network: network,
 		grantWaiting: grantWaiting, lock: lock, facts: facts, checker: checker,
 		repairResets: repairResets, repairReset: repairReset,
 		acks: acks, directory: directory, groups: groupsView, notifier: accounts.NewNotifier(), claims: claims, policy: accountsPolicy(checker),
@@ -524,6 +542,9 @@ func (w accountsWiring) actions() map[string]auth.Action {
 	out := map[string]auth.Action{accounts.ResetKind: w.resetAction}
 	for _, k := range accounts.FreshKinds {
 		out[k] = w.freshAction
+	}
+	for k, a := range w.more {
+		out[k] = a
 	}
 	return out
 }
