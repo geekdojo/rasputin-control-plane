@@ -3,7 +3,7 @@ package radius
 import (
 	"bytes"
 	"crypto/ecdsa"
-	"crypto/sha1" // #nosec G505 -- a name-based (version 5) UUID, RFC 4122 §4.3; not a security use.
+	"crypto/sha1"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
@@ -51,8 +51,8 @@ func ParsePlatform(s string) (Platform, bool) {
 }
 
 // deviceP12Iterations is the PBKDF2 iteration count of every device file's
-// MAC and both bags (F-1044-05, the plan's pick until Bryce rules; one
-// constant).
+// MAC and both bags (F-1044-05, ruled by Bryce on 2026-12-21: 600,000
+// iterations; one constant).
 const deviceP12Iterations = 600000
 
 // deviceP12Encoder encodes every device file: pkcs12.Modern2023 named
@@ -143,7 +143,7 @@ func profileIdentifier(clusterID, accountID string) string {
 // api, which imports it; F-1044-09). The same inputs give the same UUID,
 // which is how a device replaces an installed payload.
 func stableUUID(prefix string, parts ...string) string {
-	h := sha1.New() // #nosec G401 -- a name-based UUID, not a security use.
+	h := sha1.New()
 	h.Write([]byte(prefix))
 	for _, p := range parts {
 		h.Write([]byte(p))

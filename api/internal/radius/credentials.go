@@ -28,8 +28,8 @@ import (
 // and the job decides again under the accounts lock (credjobs.go).
 
 // importPasswordMinChars is the shortest import password a device file is
-// encrypted under (F-1044-05, the plan's pick until Bryce rules; one
-// constant).
+// encrypted under (F-1044-05, ruled by Bryce on 2026-12-21: 8 characters;
+// one constant).
 const importPasswordMinChars = 8
 
 // maxDeviceNameChars is the longest device name.

@@ -10,9 +10,9 @@ import (
 // keyed by the issue job's id alone (F-1044-07: two devices issued at once
 // each keep their own file), with its owner and the console session that
 // asked for it. A file is fetched once, only by its owner from that session.
-// A file never fetched stays until the api restarts (F-1044-08, the plan's
-// pick until Bryce rules): no timer drops it (ARCH-FACTS). It is safe for
-// concurrent use.
+// A file never fetched stays until the api restarts (F-1044-08, ruled by
+// Bryce on 2026-12-21: kept until fetched or restart): no timer drops it
+// (ARCH-FACTS). It is safe for concurrent use.
 type Downloads struct {
 	mu sync.Mutex
 	m  map[string]heldFile
