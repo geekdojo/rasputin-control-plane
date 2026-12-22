@@ -1,0 +1,203 @@
+package flows
+
+// The app clients (geekdojo/geekdojo-brain#1027, Identity 7.3; app-sso.md
+// §4.2): the client every app whose tile signs people in gets, rendered from
+// what the api knows about the app. It is pure, like the own clients' rules
+// beside it; converge's EnsureAppClient applies what it renders and reads it
+// back.
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+// ClientKind is an app client's kind, as its tile's sso.client names it.
+type ClientKind string
+
+// The three kinds (tileschema's sso.client).
+const (
+	KindConfidential ClientKind = "confidential"
+	KindPublic       ClientKind = "public"
+	KindOwnerSecret  ClientKind = "owner-secret"
+)
+
+// The attributes an app client carries for the door and the theme
+// (signin-origin.md §5.2).
+const (
+	AttrDoor     = "rasputin.door"
+	AttrApp      = "rasputin.app"
+	attrPKCE     = "pkce.code.challenge.method"
+	attrLogout   = "post.logout.redirect.uris"
+	attrLifespan = "access.token.lifespan"
+)
+
+// appClientPrefix starts every app client's id: app-<appID>.
+const appClientPrefix = "app-"
+
+// claimScopePrefix starts the name of a custom claim's client scope, which
+// accounts attaches to app clients itself (accounts/users_definitions.go,
+// claimScopePrefix). An app client never owns one (F-1027-16).
+const claimScopePrefix = "claim-"
+
+// AppRoleAttribute is the user attribute the app role is read from.
+const AppRoleAttribute = "rasputin_app_role"
+
+// AppRoleMapperName is the app client's one protocol mapper's name.
+const AppRoleMapperName = "rasputin app role"
+
+// AppClient is what the api knows about one app's sign-in client.
+type AppClient struct {
+	ClientID, AppID string
+	Kind            ClientKind
+	PKCE            bool
+	// RedirectURIs are the route-host expansions of the tile's redirect
+	// paths; NativeRedirects the tile's custom-scheme URIs, verbatim; and
+	// PostLogoutURIs the route-host expansions of its post-logout paths.
+	RedirectURIs, NativeRedirects, PostLogoutURIs []string
+	// Scopes are the tile's scopes: a subset of openid, email, profile and
+	// offline_access.
+	Scopes []string
+	// RoleClaim and RoleShape are the tile's role claim and its shape (list
+	// or string); "" for a tile with no role.
+	RoleClaim, RoleShape string
+	// AccessTokenSeconds is the tile's minAccessTokenSeconds; 0 keeps the
+	// realm's.
+	AccessTokenSeconds int
+}
+
+// AppMapper is one protocol mapper as the Admin API represents it.
+type AppMapper struct {
+	Name           string            `json:"name"`
+	Protocol       string            `json:"protocol"`
+	ProtocolMapper string            `json:"protocolMapper"`
+	Config         map[string]string `json:"config"`
+}
+
+// AppClientRules is everything an app client's representation owns.
+type AppClientRules struct {
+	ClientID string `json:"clientId"`
+	// Switches are the client's boolean fields, by name.
+	Switches map[string]bool `json:"switches"`
+	// Secret is the client's vault reference, "" for a public client.
+	Secret       string   `json:"secret"`
+	RedirectURIs []string `json:"redirectUris"`
+	WebOrigins   []string `json:"webOrigins"`
+	// Attributes are the owned attributes; "" holds one absent.
+	Attributes     map[string]string `json:"attributes"`
+	DefaultScopes  []string          `json:"defaultScopes"`
+	OptionalScopes []string          `json:"optionalScopes"`
+	// Mappers are the client's own protocol mappers: none, or the role
+	// mapper.
+	Mappers []AppMapper `json:"mappers"`
+	// Binding is the browser flow the client signs in by.
+	Binding Variant `json:"binding"`
+}
+
+// appClientSwitches are the boolean fields an app client owns, off but for
+// enabled and the standard flow; publicClient follows the kind.
+func appClientSwitches(public bool) map[string]bool {
+	return map[string]bool{
+		"enabled": true, "standardFlowEnabled": true, "implicitFlowEnabled": false,
+		"directAccessGrantsEnabled": false, "serviceAccountsEnabled": false, "publicClient": public,
+		"consentRequired": false, "fullScopeAllowed": false, "frontchannelLogout": false, "bearerOnly": false,
+	}
+}
+
+// AppClientSwitches are the owned switch names, in a fixed order.
+func AppClientSwitches() []string { return sortedKeys(appClientSwitches(false)) }
+
+// RenderAppClient is the client a renders to (app-sso.md §4.2).
+func RenderAppClient(a AppClient) AppClientRules {
+	public := a.Kind == KindPublic
+	r := AppClientRules{
+		ClientID:     a.ClientID,
+		Switches:     appClientSwitches(public),
+		RedirectURIs: sortedUnique(slices.Concat(a.RedirectURIs, a.NativeRedirects)),
+		WebOrigins:   []string{},
+		Attributes: map[string]string{
+			AttrDoor: string(DoorApp), AttrApp: a.AppID,
+			"oauth2.device.authorization.grant.enabled": "false",
+			"oidc.ciba.grant.enabled":                   "false",
+			"standard.token.exchange.enabled":           "false",
+			attrPKCE:                                    "",
+			attrLogout:                                  strings.Join(sortedUnique(a.PostLogoutURIs), "##"),
+			attrLifespan:                                "",
+		},
+		DefaultScopes:  []string{"basic"},
+		OptionalScopes: []string{},
+		Mappers:        []AppMapper{},
+		Binding:        AppClients,
+	}
+	if !public {
+		r.Secret = SecretRef(a.AppID)
+	}
+	if a.PKCE || public {
+		r.Attributes[attrPKCE] = "S256"
+	}
+	if a.AccessTokenSeconds > 0 {
+		r.Attributes[attrLifespan] = strconv.Itoa(a.AccessTokenSeconds)
+	}
+	for _, s := range a.Scopes {
+		switch s {
+		case "email", "profile":
+			r.DefaultScopes = append(r.DefaultScopes, s)
+		case "offline_access":
+			r.OptionalScopes = append(r.OptionalScopes, s)
+		}
+	}
+	r.DefaultScopes, r.OptionalScopes = sortedUnique(r.DefaultScopes), sortedUnique(r.OptionalScopes)
+	if a.RoleClaim != "" {
+		r.Mappers = append(r.Mappers, AppMapper{
+			Name: AppRoleMapperName, Protocol: "openid-connect", ProtocolMapper: "oidc-usermodel-attribute-mapper",
+			Config: map[string]string{
+				"user.attribute": AppRoleAttribute, "claim.name": a.RoleClaim, "jsonType.label": "String",
+				"multivalued":    strconv.FormatBool(a.RoleShape == "list"),
+				"id.token.claim": "true", "access.token.claim": "true", "userinfo.token.claim": "true",
+				"introspection.token.claim": "true",
+			},
+		})
+	}
+	return r
+}
+
+// Hash is the sha256 of r's JSON, in hex: it changes exactly when an owned
+// field does.
+func (r AppClientRules) Hash() string {
+	// The rules hold strings, bools, ints, and slices and maps of them,
+	// which always encode; maps encode in key order.
+	b, _ := json.Marshal(r)
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+// AppClientID is appID's client id.
+func AppClientID(appID string) string { return appClientPrefix + appID }
+
+// AppIDOf is the app id a client id names, and whether it is an app
+// client's id at all. The id is not checked to be an app id's shape.
+func AppIDOf(clientID string) (string, bool) {
+	id, ok := strings.CutPrefix(clientID, appClientPrefix)
+	return id, ok && id != ""
+}
+
+// VaultKey is appID's client secret's key in the identity service's file
+// vault.
+func VaultKey(appID string) string { return appClientPrefix + appID + "-oidc" }
+
+// SecretRef is the vault reference an app client's secret field holds.
+func SecretRef(appID string) string { return "${vault." + VaultKey(appID) + "}" }
+
+// OwnedScope reports whether an app client owns the client scope name: every
+// scope but a custom claim's, which accounts attaches (F-1027-16).
+func OwnedScope(name string) bool { return !strings.HasPrefix(name, claimScopePrefix) }
+
+// sortedUnique is a sorted copy of s without repeats, never nil.
+func sortedUnique(s []string) []string {
+	out := append([]string{}, s...)
+	slices.Sort(out)
+	return slices.Compact(out)
+}

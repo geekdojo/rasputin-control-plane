@@ -41,6 +41,26 @@ func (groupsAdmin) Admin(_ context.Context, method, path string, _, out any) (id
 	return idclient.Response{Status: http.StatusOK}, json.Unmarshal(b, out)
 }
 
+// roleGroupsAdmin is groupsAdmin whose g1 ("Family") carries the console
+// role operator: it also answers the console client lookup and g1's console
+// role mapping (geekdojo/geekdojo-brain#1197, TC-1197-29).
+type roleGroupsAdmin struct{ groupsAdmin }
+
+func (a roleGroupsAdmin) Admin(ctx context.Context, method, path string, body, out any) (idclient.Response, error) {
+	rel := strings.TrimPrefix(path, "/admin/realms/"+identityRealm)
+	var v any
+	switch {
+	case method == http.MethodGet && rel == "/clients?clientId="+flows.ConsoleClient:
+		v = []map[string]string{{"id": "console-uuid"}}
+	case method == http.MethodGet && rel == "/groups/g1/role-mappings/clients/console-uuid":
+		v = []map[string]string{{"name": "operator"}}
+	default:
+		return a.groupsAdmin.Admin(ctx, method, path, body, out)
+	}
+	b, _ := json.Marshal(v)
+	return idclient.Response{Status: http.StatusOK}, json.Unmarshal(b, out)
+}
+
 // TC-1196-03: production wiring lists exactly Rasputin's console, as
 // role-shaped; choosing it is refused at request time and in the step with
 // the shared takes-role sentence naming Rasputin, and nothing is submitted;

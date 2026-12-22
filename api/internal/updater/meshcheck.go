@@ -65,10 +65,16 @@ func (c *SelfMeshCheck) Pass(ctx, window context.Context, nodeID, jobID string, 
 				"reason", refusal)
 			return false, refusal, nil
 		}
-		if errors.Is(ctx.Err(), context.Canceled) {
-			return false, "", ctx.Err()
+		// window is read before ctx, and ctx once: a cancel of ctx is set on
+		// ctx before it reaches the window derived from it, so a window
+		// cancelled by ctx always finds ctxErr set, and a cancel landing
+		// after the ctx read is caught on the next wake.
+		windowErr := window.Err()
+		ctxErr := ctx.Err()
+		if errors.Is(ctxErr, context.Canceled) {
+			return false, "", ctxErr
 		}
-		if window.Err() != nil || ctx.Err() != nil {
+		if windowErr != nil || ctxErr != nil {
 			c.log.WarnContext(ctx, "private network did not start in the self-update window; marking the self-update bad",
 				"component", "updater", "event", "updater.self_update_mesh_not_started", "node_id", nodeID, "job_id", jobID)
 			return false, selfMeshNotStarted, nil

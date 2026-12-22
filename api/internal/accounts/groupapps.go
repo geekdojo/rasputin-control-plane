@@ -140,28 +140,49 @@ func groupAppRefusal(clients []string, apps map[string]GroupApp) *authz.Refusal 
 // names of the person's groups that list it.
 func groupsAttr(clientID string) string { return flows.GroupsAttrPrefix + clientID }
 
+// countedGroupApps is the one rule of which record rows count, which the
+// sync (wantGroupsAttrs) and the groups read (GroupsView) share
+// (geekdojo/geekdojo-brain#1197): a row (group, client) counts when its
+// group is one of groups and apps lists its client as groups-shaped. Rows of
+// a gone group, of a client no longer listed, or of one listed as
+// role-shaped count for nothing (ERR-CLOSED). It is each such group's
+// clients, by group id, sorted with no repeat; a group with none is absent.
+func countedGroupApps(groups []Group, rows map[string][]string, apps map[string]GroupApp) map[string][]string {
+	exists := map[string]bool{}
+	for _, g := range groups {
+		exists[g.ID] = true
+	}
+	out := map[string][]string{}
+	for gid, clients := range rows {
+		if !exists[gid] {
+			continue
+		}
+		for _, c := range clients {
+			if a, ok := apps[c]; ok && a.Shape == ShapeGroups {
+				out[gid] = append(out[gid], c)
+			}
+		}
+	}
+	for gid, cs := range out {
+		out[gid] = slices.Compact(slices.Sorted(slices.Values(cs)))
+	}
+	return out
+}
+
 // wantGroupsAttrs is what each account's rasputin_groups_* attributes must
-// hold: for each row (group, client) of a group that exists, whose client
-// apps lists as groups-shaped, the group's name in each of its members'
-// attribute for that client, sorted. Rows of a gone group, of a client no
-// longer listed, or of one listed as role-shaped add nothing, so an app that
-// leaves the groups shape stops receiving them (ERR-CLOSED). members is each
-// group's direct members, by group id.
+// hold: for each row (group, client) that counts (countedGroupApps), the
+// group's name in each of its members' attribute for that client, sorted,
+// so an app that leaves the groups shape stops receiving them (ERR-CLOSED).
+// members is each group's direct members, by group id.
 func wantGroupsAttrs(groups []Group, members map[string][]string, rows map[string][]string, apps map[string]GroupApp) map[string]map[string][]string {
 	names := map[string]string{}
 	for _, g := range groups {
 		names[g.ID] = g.Name
 	}
 	out := map[string]map[string][]string{}
-	for gid, clients := range rows {
-		name, ok := names[gid]
-		if !ok {
-			continue
-		}
+	for gid, clients := range countedGroupApps(groups, rows, apps) {
+		name := names[gid]
 		for _, c := range clients {
-			if a, ok := apps[c]; !ok || a.Shape != ShapeGroups {
-				continue
-			}
 			attr := groupsAttr(c)
 			for _, sub := range members[gid] {
 				if out[sub] == nil {

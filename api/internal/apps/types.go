@@ -111,6 +111,17 @@ type App struct {
 	SSO *tileschema.SSO `json:"sso,omitempty"`
 	// PreviousSSO is SSO as it was beside PreviousComposeYAML.
 	PreviousSSO *tileschema.SSO `json:"previousSso,omitempty"`
+	// SSOOff is an app that keeps its own login though its tile signs people
+	// in: set when an upgrade first brings an sso block to an installed app,
+	// so an older install is never switched over unasked
+	// (geekdojo/geekdojo-brain#1027).
+	SSOOff bool `json:"-"`
+	// SSOClient is the record of the app's sign-in client in the identity
+	// service (geekdojo/geekdojo-brain#1027): "" for none ever written,
+	// SSOClientPending before the first write, SSOClientRemoving before the
+	// delete, and the client's hash after a successful write. It alone
+	// decides whether the app depends on the identity service.
+	SSOClient string `json:"-"`
 	// PlatformCAFingerprint is the fingerprint of the cluster CA the app's
 	// last successful deploy carried (proto.TrustFingerprint), "" when it
 	// carried none. The reconcile redeploys a running sign-in app whose

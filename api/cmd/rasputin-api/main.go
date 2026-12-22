@@ -746,7 +746,19 @@ func main() {
 	}
 	// The operator secret service behind GET/PUT /api/apps/{id}/secrets
 	// (geekdojo/geekdojo-brain#604).
-	operatorSecrets, err := apps.NewOperatorSecrets(apps.OperatorSecretsDeps{Apps: appsStore, Secrets: secretsSvc, Refs: appsStore, Log: logger})
+	// App sign-in's clients and their vault (geekdojo/geekdojo-brain#1027):
+	// the app sagas' sso_client and teardown steps, the door's lookup, the
+	// converger's bindings and the identity state's apps-paused fact. Its
+	// identity side is bound once the converger is built, below.
+	appSSOW, err := appSSOWiring(appSSODeps{mode: identityW.mode, dir: identityVaultDir, store: appsStore, secrets: deploySource,
+		clusterID: strings.TrimSpace(os.Getenv("RASPUTIN_CLUSTER_ID")), write: atrest.WriteOwnedSecretFile, remove: os.Remove, log: logger,
+		storeState: appStoreState{monitor: readiness.monitor}})
+	if err != nil {
+		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: app sign-in", "err", err.Error())
+		os.Exit(1)
+	}
+	operatorSecrets, err := apps.NewOperatorSecrets(apps.OperatorSecretsDeps{Apps: appsStore, Secrets: secretsSvc, Refs: appsStore,
+		Rematerialize: appSSOW.clients.Materialize, Log: logger})
 	if err != nil {
 		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: operator secrets", "err", err.Error())
 		os.Exit(1)
@@ -1175,7 +1187,7 @@ func main() {
 		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: app identity", "err", err.Error())
 		os.Exit(1)
 	}
-	runner.Register(must(apps.DeleteWorkflow(appsStore, invStore, busSrv.Conn(), removeAppLeaf, appSecretDeps, appIdentity)))
+	runner.Register(must(apps.DeleteWorkflow(appsStore, invStore, busSrv.Conn(), removeAppLeaf, appSecretDeps, appIdentity, appSSOW.clients)))
 	// An app's calls on its relay socket, carried by its agent. Subscribed
 	// here, before admitAgents below, like every subscriber of agent
 	// subjects (geekdojo/geekdojo-brain#623). The correlation id a reply
@@ -1246,7 +1258,7 @@ func main() {
 	registerAppPushWorkflows(runner.Register, must, appPushDeps{
 		Apps: appsStore, Inventory: invStore, Conn: busSrv.Conn(), Rotate: rotateAppLeaf, Stash: composeStash,
 		Tiles: catalogStore.GetVersioned, Secrets: deploySource, SecretDeps: appSecretDeps, Identity: appIdentity,
-		Platform: platformValues,
+		Platform: platformValues, SSO: appSSOW.clients,
 	})
 	// backup.target.claim — the only path in the system that formats a disk
 	// (design/storage.md §4.8). The cluster id is stamped into the on-disk
@@ -1394,7 +1406,8 @@ func main() {
 		outcomes: outcomes, jobRunning: jobRunning(jobStore), run: execrun.CombinedOutput,
 		fsys: os.DirFS("/"), remove: os.Remove, free: storage.FreeBytes, dataDir: dataDir,
 		restores: restoreSessions, features: identityFeatures(identityW.mode, identityW.session, logger),
-		session: identityW.session, firstAdmins: firstAdmins, blankMarker: blankMarker, now: time.Now, log: logger,
+		session: identityW.session, firstAdmins: firstAdmins, blankMarker: blankMarker, appsPaused: appSSOW.clients.PausedFact,
+		now: time.Now, log: logger,
 	})
 	if err != nil {
 		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: identity state", "err", err.Error())
@@ -1414,12 +1427,39 @@ func main() {
 	// identity.converge, identity.migrate and identity.arm (#981), under keycloak only.
 	identityConv, err := identityConvergeWiring(identityConvergeDeps{mode: identityW.mode, session: identityW.session, monitor: identityState.monitor,
 		ledger: jobStore, settings: setupStore, createArmed: atrest.CreateSecretFile, stat: os.Stat,
-		console: consoleConvergeInputs(doorsOn, consoleHost(), doorTable), firstRun: authStore.FirstRun, clock: clockFact, rand: cryptorand.Reader, now: time.Now, log: logger})
+		console: consoleConvergeInputs(doorsOn, consoleHost(), doorTable), firstRun: authStore.FirstRun, appBindings: appSSOW.clients.Bindings,
+		clock: clockFact, rand: cryptorand.Reader, now: time.Now, log: logger})
 	if err != nil {
 		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: identity converge", "err", err.Error())
 		os.Exit(1)
 	}
 	identityConv.register(runner)
+	// The converger's client bindings from the api's own records, before
+	// the doors mount, so no client is judged on an empty record
+	// (F-987-28, geekdojo/geekdojo-brain#1027).
+	if identityConv.converger != nil {
+		if err := identityConv.converger.SeedBindings(ctx); err != nil {
+			logger.Log(ctx, logkit.LevelFatal, "rasputin-api: identity bindings", "err", err.Error())
+			os.Exit(1)
+		}
+	}
+	// The app sign-in clients' identity side and their sweep,
+	// apps.sso_converge, under keycloak only (#1027).
+	ssoSweep, ssoSweepEntry, err := appSSOW.bindIdentity(identityConv, identityState.monitor, jobStore, logger)
+	if err != nil {
+		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: app sign-in", "err", err.Error())
+		os.Exit(1)
+	}
+	if ssoSweep != nil {
+		runner.Register(*ssoSweep)
+	}
+	// Every recorded app client's vault entry, on the store's first ready
+	// reading, or once now with no store (F-1027-03).
+	var storeFirst firstReader
+	if readiness.monitor != nil {
+		storeFirst = readiness.monitor
+	}
+	appSSOW.materializeOnStoreReady(ctx, storeFirst)
 	// identity.move (#1004), under keycloak only: a System job its trigger
 	// submits, and a repair session's re-run in C9's state.
 	// The move's bridge (#1005) sends its person on to the home door, so it
@@ -2020,7 +2060,7 @@ func main() {
 			storage.DueFunc(backupStore, setupStore, true),
 		),
 		secWatch.entry,
-	}...), append(append(append(obsCollectorEntries, storeAud.entries()...), storeRecov.entries()...), append(append(append(identityState.entries(), entriesOf(adminEntry)...), identityConv.entries()...), append(entriesOf(identityMv.entry), entriesOf(identityRefs.entry)...)...)...)...))
+	}...), append(append(append(obsCollectorEntries, storeAud.entries()...), storeRecov.entries()...), append(append(append(identityState.entries(), entriesOf(adminEntry)...), identityConv.entries()...), append(append(entriesOf(identityMv.entry), entriesOf(identityRefs.entry)...), entriesOf(ssoSweepEntry)...)...)...)...))
 	sched.Start(ctx)
 	// The recoveries' readings on the fact of this start (F-874-02).
 	storeRecov.start(ctx)
@@ -2468,7 +2508,7 @@ func main() {
 		homeDoor, appDoorH := mountDoors(ctx, doorMountDeps{
 			mode: identityW.mode, table: doorTable, doorsOn: doorsOn, readiness: doorReady,
 			throttle: identityState.events.doorThrottle(), version: identityState.events.doorVersion(),
-			bindings:   identityConv.doorBindings(),
+			bindings: identityConv.doorBindings(), appClients: appSSOW.clients,
 			identityCA: identityCAPEM(identityCA), dataDir: dataDir, upstream: identityW.upstream, themeDir: identityTheme,
 			consoleOrigin: "https://" + consoleHost(),
 			installName:   func(ctx context.Context) (string, error) { return setupStore.Get(ctx, setup.KeyInstallName) },

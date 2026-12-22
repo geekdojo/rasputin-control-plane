@@ -166,7 +166,10 @@ func ResolveUpgrade(app *App, lookup TileLookup) (UpgradeTarget, error) {
 //
 // It refuses a nil secrets source or a DeleteSecretsDeps with a nil field,
 // returning the zero Workflow.
-func UpgradeWorkflow(store *Store, inv *inventory.Store, nc *nats.Conn, rotate LeafRotator, lookup TileLookup, secrets SecretSource, d DeleteSecretsDeps, identity AppIdentity, platform platformSource) (jobs.Workflow, error) {
+func UpgradeWorkflow(store *Store, inv *inventory.Store, nc *nats.Conn, rotate LeafRotator, lookup TileLookup, secrets SecretSource, d DeleteSecretsDeps, identity AppIdentity, platform platformSource, sso *SSOClients) (jobs.Workflow, error) {
+	if err := requireSSO("app.upgrade", sso); err != nil {
+		return jobs.Workflow{}, err
+	}
 	const kind = UpgradeKind
 	if err := requireSecretSource(kind, secrets); err != nil {
 		return jobs.Workflow{}, err
@@ -185,6 +188,7 @@ func UpgradeWorkflow(store *Store, inv *inventory.Store, nc *nats.Conn, rotate L
 			// applied inside the step once the tile is resolved.
 			{Name: "pull", Timeout: proto.AppDeployRPCFor(int(proto.AppDeployWorkMax.Seconds())), Do: pullStep(store, inv, nc, "upgrade", composeChangeSpecAppID, composeChangeSpecDeleteVolumes, upgradePullSource(lookup), platform)},
 			{Name: "persist", Timeout: 2 * time.Second, Do: upgradePersist(store, inv, nc, lookup)},
+			sso.ssoClientStep(composeChangeSpecAppID),
 			// Same backstop as DeployWorkflow's push, for the same reason: the
 			// real deadline is the app's own budget, applied inside the push,
 			// and here that is the budget persist just re-copied from the tile.

@@ -233,7 +233,7 @@ func TestRestore_PreSwitchArchive(t *testing.T) {
 		t.Fatalf("source is %T, want the Gate", src)
 	}
 
-	ops, err := apps.NewOperatorSecrets(apps.OperatorSecretsDeps{Apps: as, Secrets: svc, Refs: as, Log: log})
+	ops, err := apps.NewOperatorSecrets(apps.OperatorSecretsDeps{Apps: as, Secrets: svc, Refs: as, Rematerialize: func(context.Context, string) error { return nil }, Log: log})
 	if err != nil {
 		t.Fatal(err)
 	}

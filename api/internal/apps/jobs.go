@@ -62,9 +62,12 @@ type DeleteSpec struct {
 // It refuses a nil secrets source or a nil platform source, returning the
 // zero Workflow. identity is the app-identity switch the push step consults
 // (AppIdentity); platform builds a sign-in app's platform values (#1026).
-func DeployWorkflow(store *Store, inv *inventory.Store, nc *nats.Conn, rotate LeafRotator, secrets SecretSource, identity AppIdentity, platform platformSource) (jobs.Workflow, error) {
+func DeployWorkflow(store *Store, inv *inventory.Store, nc *nats.Conn, rotate LeafRotator, secrets SecretSource, identity AppIdentity, platform platformSource, sso *SSOClients) (jobs.Workflow, error) {
 	const kind = "app.deploy"
 	if err := requireSecretSource(kind, secrets); err != nil {
+		return jobs.Workflow{}, err
+	}
+	if err := requireSSO(kind, sso); err != nil {
 		return jobs.Workflow{}, err
 	}
 	if err := requirePlatform(kind, platform); err != nil {
@@ -74,6 +77,9 @@ func DeployWorkflow(store *Store, inv *inventory.Store, nc *nats.Conn, rotate Le
 		Kind: kind,
 		Steps: []jobs.WorkflowStep{
 			{Name: "load", Timeout: 2 * time.Second, Do: deployLoad(store, inv)},
+			// The app's sign-in client, before anything is pushed
+			// (geekdojo/geekdojo-brain#1027).
+			sso.ssoClientStep(deploySpecAppID),
 			// This is a BACKSTOP, not the deploy deadline. The real deadline is
 			// per-app and lives inside deployPush, because the budget comes from
 			// the app's catalog tile and a workflow's steps are declared once at
@@ -346,8 +352,11 @@ func StopWorkflow(store *Store, inv *inventory.Store, nc *nats.Conn) jobs.Workfl
 // saga's steps are the four above.
 //
 // It refuses a DeleteSecretsDeps with a nil field.
-func DeleteWorkflow(store *Store, inv *inventory.Store, nc *nats.Conn, removeLeaf LeafRemover, d DeleteSecretsDeps, identity AppIdentity) (jobs.Workflow, error) {
+func DeleteWorkflow(store *Store, inv *inventory.Store, nc *nats.Conn, removeLeaf LeafRemover, d DeleteSecretsDeps, identity AppIdentity, sso *SSOClients) (jobs.Workflow, error) {
 	if err := d.check("DeleteWorkflow"); err != nil {
+		return jobs.Workflow{}, err
+	}
+	if err := requireSSO("app.delete", sso); err != nil {
 		return jobs.Workflow{}, err
 	}
 	steps := []jobs.WorkflowStep{
@@ -361,6 +370,9 @@ func DeleteWorkflow(store *Store, inv *inventory.Store, nc *nats.Conn, removeLea
 		steps = append(steps, jobs.WorkflowStep{Name: "teardown_relay", Timeout: 10 * time.Second, Do: deleteRelay(store, inv, identity)})
 	}
 	steps = append(steps,
+		// The sign-in client and its vault entry go before the row, whose
+		// record keys them (geekdojo/geekdojo-brain#1027).
+		sso.teardownStep(),
 		jobs.WorkflowStep{Name: "remove", Timeout: 2 * time.Second, Do: deleteRemove(store, nc)},
 		// One store call per entry. Never retried: a retry would be a
 		// timer-driven re-attempt, and a failure names what is left.

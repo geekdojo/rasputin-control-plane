@@ -16,6 +16,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"path/filepath"
@@ -24,6 +25,7 @@ import (
 	"time"
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/converge"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/migrations"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identitytest/signin"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/tlsca"
 )
@@ -157,5 +159,61 @@ func TestIdentity_UpgradeFromStableTheme(t *testing.T) {
 	}
 	if n := rig.admin.writeCount() - writes; n != 0 {
 		t.Errorf("second run made %d writes, want none", n)
+	}
+
+	// TC-1027-24: the shipped migrations on the v2026.11.3 realm. m0002
+	// leaves the email scope with exactly the confirmed-email mapper,
+	// creates rasputin-app-email with it, advances the ledger to 2, writes
+	// nothing a second time, and the console sign-in page still serves.
+	runner := rig.runner(t, env, migrations.All)
+	if _, err := runner.Run(t.Context()); err != nil {
+		t.Fatalf("migrations: %v", err)
+	}
+	if applied, want, err := runner.Lagging(t.Context()); err != nil || applied != 2 || want != 2 {
+		t.Errorf("ledger %d of %d (%v), want 2 of 2", applied, want, err)
+	}
+	checkConfirmedEmail(t, env)
+	writes = rig.admin.writeCount()
+	if _, err := runner.Run(t.Context()); err != nil {
+		t.Fatalf("migrations again: %v", err)
+	}
+	if n := rig.admin.writeCount() - writes; n != 0 {
+		t.Errorf("the second migrations run made %d writes, want none", n)
+	}
+	if pg := page(t); pg.ID != "login-login" || pg.Theme != rasputinTheme {
+		t.Errorf("after m0002: page %s theme %q, want login-login with theme %q", pg.ID, pg.Theme, rasputinTheme)
+	}
+}
+
+// checkConfirmedEmail fails unless the realm's email scope and
+// rasputin-app-email each hold exactly one mapper, the confirmed email
+// (migrations.ConfirmedEmailMapper), as m0002 leaves them.
+func checkConfirmedEmail(t *testing.T, env *Env) {
+	t.Helper()
+	api, _ := baselineAdmin(t, env)
+	_, out := api.must(http.StatusOK, http.MethodGet, "/client-scopes", nil)
+	var scopes []struct{ ID, Name string }
+	if err := json.Unmarshal(out, &scopes); err != nil {
+		t.Fatal(err)
+	}
+	want := migrations.ConfirmedEmailMapper()
+	seen := 0
+	for _, sc := range scopes {
+		if sc.Name != "email" && sc.Name != "rasputin-app-email" {
+			continue
+		}
+		seen++
+		_, out := api.must(http.StatusOK, http.MethodGet, "/client-scopes/"+sc.ID+"/protocol-mappers/models", nil)
+		var mappers []migrations.ScopeMapper
+		if err := json.Unmarshal(out, &mappers); err != nil {
+			t.Fatal(err)
+		}
+		if len(mappers) != 1 || mappers[0].Name != want.Name || mappers[0].ProtocolMapper != want.ProtocolMapper ||
+			!maps.Equal(mappers[0].Config, want.Config) {
+			t.Errorf("scope %s mappers %+v, want exactly %+v", sc.Name, mappers, want)
+		}
+	}
+	if seen != 2 {
+		t.Errorf("found %d of the email and rasputin-app-email scopes", seen)
 	}
 }

@@ -306,6 +306,11 @@ func (e *Env) Issuer() string { return e.issuer }
 // as its host.
 func (e *Env) FrontURL() string { return e.frontURL }
 
+// VaultDir is the identity service's file vault directory, the one its
+// keycloak.conf names as vault-dir: an app client's secret is written here
+// as <realm>_app-<id>-oidc (geekdojo/geekdojo-brain#1027).
+func (e *Env) VaultDir() string { return filepath.Join(e.root, "vault") }
+
 // FrontRefusals is how many requests the front's admin-account guard has
 // refused, each answered 400 and forwarded nowhere.
 func (e *Env) FrontRefusals() int64 { return e.refusals.Load() }

@@ -165,7 +165,10 @@ func revertSpecAppID(raw json.RawMessage) (string, error) {
 // automatically.
 //
 // It refuses a nil secrets source, returning the zero Workflow.
-func RevertWorkflow(store *Store, inv *inventory.Store, nc *nats.Conn, rotate LeafRotator, secrets SecretSource, identity AppIdentity, platform platformSource) (jobs.Workflow, error) {
+func RevertWorkflow(store *Store, inv *inventory.Store, nc *nats.Conn, rotate LeafRotator, secrets SecretSource, identity AppIdentity, platform platformSource, sso *SSOClients) (jobs.Workflow, error) {
+	if err := requireSSO("app.revert", sso); err != nil {
+		return jobs.Workflow{}, err
+	}
 	const kind = RevertKind
 	if err := requireSecretSource(kind, secrets); err != nil {
 		return jobs.Workflow{}, err
@@ -181,6 +184,7 @@ func RevertWorkflow(store *Store, inv *inventory.Store, nc *nats.Conn, rotate Le
 			// named compose's budget, applied inside each step.
 			{Name: "pull", Timeout: proto.AppDeployRPCFor(int(proto.AppDeployWorkMax.Seconds())), Do: pullStep(store, inv, nc, "re-apply of the previous compose", revertSpecAppID, revertSpecDeleteVolumes, revertPullSource, platform)},
 			{Name: "apply", Timeout: 2 * time.Second, Do: revertApply(store, inv, nc)},
+			sso.ssoClientStep(revertSpecAppID),
 			{Name: "push", Timeout: proto.AppDeployRPCFor(int(proto.AppDeployWorkMax.Seconds())), Do: pushStep(store, inv, nc, revertSpecAppID, secrets, identity, platform)},
 			{Name: "leaf", Timeout: 15 * time.Second, Do: leafStep(store, inv, nc, rotate, revertSpecAppID)},
 			{Name: "drop_volumes", Timeout: 90 * time.Second, Do: dropVolumesStep(store, inv, nc, revertSpecAppID)},

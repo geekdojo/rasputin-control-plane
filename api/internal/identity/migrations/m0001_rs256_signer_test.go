@@ -190,7 +190,7 @@ func TestSigningKey_TC1033_07_FailurePaths(t *testing.T) {
 // TC-1033-08: All holds m0001 as ID 1 (TestLock checks its line), and Apply
 // receives an Env carrying the runner's Rand and Now.
 func TestSigningKey_TC1033_08_EnvReachesApply(t *testing.T) {
-	if len(All) != 1 || All[0].ID != 1 || All[0].Name != "signing-key" {
+	if len(All) < 1 || All[0].ID != 1 || All[0].Name != "signing-key" {
 		t.Fatalf("All = %+v, want m0001 as ID 1", All)
 	}
 	if got := applyFile(All[0].Apply); got != "m0001_rs256_signer.go" {

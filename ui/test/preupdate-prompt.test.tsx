@@ -8,6 +8,7 @@ import { PRE_UPDATE_PROMPT } from '../lib/bridge';
 import { MeContext } from '../lib/me-context';
 import { spyNavigation, stubPasskey } from './passkey-stub';
 import { ME_PROFILE, profileRoute } from './profile-fixtures';
+import { assertAbsent } from './dom-assert';
 
 // TC-1005-28 (geekdojo/geekdojo-brain#1005): the pre-update session's prompt,
 // on the real Profile page, its home since geekdojo/geekdojo-brain#319 moved
@@ -40,8 +41,8 @@ describe('TC-1005-28 / TC-319-33 the pre-update prompt on Profile', () => {
     const { r, text } = await mountProfile({ ...ME_PROFILE, preUpdate: { needsPassword: true } });
     assert.ok(text().includes(PRE_UPDATE_PROMPT), 'the prompt');
     assert.ok(hasButton(r.container, 'SET YOUR PASSWORD'));
-    assert.equal(r.container.querySelector('#sign-in-methods'), null, 'SIGN-IN METHODS rendered');
-    assert.equal(r.container.querySelector('#require-second-step'), null, 'REQUIRE A SECOND STEP rendered');
+    assertAbsent(r.container.querySelector('#sign-in-methods'), 'SIGN-IN METHODS rendered');
+    assertAbsent(r.container.querySelector('#require-second-step'), 'REQUIRE A SECOND STEP rendered');
     for (const b of ['SIGN OUT EVERYWHERE ELSE', 'EDIT NAME', 'TURN ON', 'ADD A PASSKEY', 'CHANGE PASSWORD']) {
       assert.ok(!hasButton(r.container, b), `${b} shown`);
     }

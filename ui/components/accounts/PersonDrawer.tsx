@@ -4,16 +4,20 @@
 // facts, change access, CONFIRM EMAIL, CHANGE EMAIL, RESET PASSWORD, REMOVE
 // SECOND STEPS, UNLOCK, SIGN OUT EVERYWHERE, DISABLE or ENABLE, and DELETE.
 // Each is a Job, or a fresh sign-in first; the destructive ones answer 409
-// with a consequence sentence to confirm. Your own role can't be changed here,
-// and the api refuses it too.
+// with a consequence sentence to confirm. The role row is the person's own
+// role, open on an administrator's own account too; under it the drawer says
+// which roles their groups give them, and refuses up front an own role that
+// would leave no enabled administrator. GROUPS lists their groups with each
+// group's roles (geekdojo/geekdojo-brain#1197).
 
 import { useState, type ReactNode } from 'react';
-import { Btn, DIM, Drawer, FG, Input } from '../kit';
+import { Btn, DIM, Drawer, FG, Hint, Input, tdStyle } from '../kit';
 import { MONO } from '../ui-theme';
-import { requestChange, requestChanges, resetPassword, type Change, type PersonRow } from '../../lib/accounts';
+import { requestChange, requestChanges, resetPassword, type Change, type Group, type PersonRow } from '../../lib/accounts';
 import { AccessChoices, rowLabel } from './AccessChoices';
 import { ChangeOutcome } from './ChangeOutcome';
 import { PersonClaims } from './PersonClaims';
+import { groupsGiveLine, LAST_ADMIN, leavesNoAdmin, ownRoleAfter, rolesWords } from './roleSets';
 import { appsWord, lastSignInWords, personState, roleWord, signInWords } from './state';
 import { useAccountChange, type AccountChange, type ChangeDeps } from './useAccountChange';
 
@@ -27,7 +31,7 @@ export function accessChanges(p: PersonRow, apps: string, role: string): Change[
         : { kind: 'accounts.revoke_access', spec: { accountId: p.id } },
     );
   }
-  if (role !== p.role) out.push({ kind: 'accounts.set_roles', spec: { accountId: p.id, role } });
+  if (role !== p.ownRole) out.push({ kind: 'accounts.set_roles', spec: { accountId: p.id, role } });
   return out;
 }
 
@@ -42,18 +46,36 @@ export function Fact({ label, children }: { label: string; children: ReactNode }
   );
 }
 
-function AccessBlock({ person, own, change }: { person: PersonRow; own: boolean; change: AccountChange }) {
+const noteStyle = { color: DIM, fontSize: 10, fontFamily: MONO, lineHeight: 1.5, margin: '0 0 12px' } as const;
+
+function AccessBlock({ person, people, change }: { person: PersonRow; people: readonly PersonRow[]; change: AccountChange }) {
   const [apps, setApps] = useState(person.appAccess);
-  const [role, setRole] = useState(person.role);
-  const changes = accessChanges(person, apps, own ? person.role : role);
+  const [role, setRole] = useState(person.ownRole);
+  const changes = accessChanges(person, apps, role);
+  const noAdmin = role !== person.ownRole && leavesNoAdmin(people, new Map([[person.id, ownRoleAfter(person, role)]]));
+  const fromGroups = groupsGiveLine(person.roleFrom);
+  const note = (
+    <>
+      {fromGroups && (
+        <p style={noteStyle} data-role-from>
+          {fromGroups}
+        </p>
+      )}
+      {noAdmin && (
+        <Hint warn style={{ margin: '0 0 12px' }}>
+          {LAST_ADMIN}
+        </Hint>
+      )}
+    </>
+  );
   return (
     <section style={{ margin: '16px 0' }}>
       <p style={rowLabel}>ACCESS</p>
-      <AccessChoices person={person} apps={apps} role={role} onApps={setApps} onRole={setRole} roleLocked={own} />
+      <AccessChoices person={person} apps={apps} role={role} onApps={setApps} onRole={setRole} roleNote={note} />
       <Btn
         variant="primary"
         small
-        disabled={change.busy || changes.length === 0}
+        disabled={change.busy || changes.length === 0 || noAdmin}
         onClick={() => change.run((token) => requestChanges(changes, token))}
       >
         SAVE ACCESS
@@ -62,13 +84,52 @@ function AccessBlock({ person, own, change }: { person: PersonRow; own: boolean;
   );
 }
 
+/** GROUPS: the person's groups, each with its roles, or the groups read's sentence. */
+function PersonGroups({ person, groups }: { person: PersonRow; groups: { data: Group[] | null; error: string | null } }) {
+  const ids = person.groupIds ?? [];
+  return (
+    <section style={{ margin: '16px 0' }} data-person-groups>
+      <p style={rowLabel}>GROUPS</p>
+      {groups.error ? (
+        <Hint warn>{groups.error}</Hint>
+      ) : ids.length === 0 ? (
+        <Hint>Not in any group.</Hint>
+      ) : (
+        groups.data && (
+          <table style={{ borderCollapse: 'collapse', width: '100%' }}>
+            <tbody>
+              {ids.map((id) => {
+                const g = groups.data?.find((x) => x.id === id);
+                return (
+                  g && (
+                    <tr key={id} data-person-group={id}>
+                      <td style={tdStyle}>{g.name}</td>
+                      <td style={tdStyle}>{rolesWords(g.roles ?? [])}</td>
+                    </tr>
+                  )
+                );
+              })}
+            </tbody>
+          </table>
+        )
+      )}
+    </section>
+  );
+}
+
 export function PersonDrawer({
   person,
+  people,
+  groups,
   me,
   deps,
   onClose,
 }: {
   person: PersonRow;
+  /** Every person: whether a change leaves an administrator is read from them. */
+  people: readonly PersonRow[];
+  /** The groups read, for GROUPS. */
+  groups: { data: Group[] | null; error: string | null };
   /** The signed-in person's account id. */
   me: string | null;
   deps: ChangeDeps;
@@ -108,7 +169,8 @@ export function PersonDrawer({
         )}
         <Fact label="LAST SIGN-IN">{lastSignInWords(person.lastSignIn)}</Fact>
 
-        <AccessBlock key={`${person.appAccess}/${person.role}`} person={person} own={own} change={change} />
+        <AccessBlock key={`${person.appAccess}/${person.ownRole}`} person={person} people={people} change={change} />
+        <PersonGroups person={person} groups={groups} />
         <PersonClaims person={person} own={own} deps={deps} />
 
         <section style={{ margin: '16px 0' }}>

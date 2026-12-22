@@ -58,7 +58,10 @@ type OperatorSecretsDeps struct {
 	Secrets operatorSecretWriter
 	// Refs records each value stored, and answers which are set.
 	Refs secretRefStore
-	Log  *slog.Logger
+	// Rematerialize rewrites an app's sign-in secret into the identity
+	// service's vault (SSOClients.Materialize, geekdojo/geekdojo-brain#1027).
+	Rematerialize func(ctx context.Context, appID string) error
+	Log           *slog.Logger
 }
 
 // OperatorSecrets is the business service behind the operator secret
@@ -69,6 +72,7 @@ type OperatorSecrets struct {
 	apps    appReader
 	secrets operatorSecretWriter
 	refs    secretRefStore
+	remat   func(ctx context.Context, appID string) error
 	log     *slog.Logger
 }
 
@@ -81,10 +85,12 @@ func NewOperatorSecrets(d OperatorSecretsDeps) (*OperatorSecrets, error) {
 		return nil, errors.New("apps: NewOperatorSecrets: Deps.Secrets is nil")
 	case d.Refs == nil:
 		return nil, errors.New("apps: NewOperatorSecrets: Deps.Refs is nil")
+	case d.Rematerialize == nil:
+		return nil, errors.New("apps: NewOperatorSecrets: Deps.Rematerialize is nil")
 	case d.Log == nil:
 		return nil, errors.New("apps: NewOperatorSecrets: Deps.Log is nil")
 	}
-	return &OperatorSecrets{apps: d.Apps, secrets: d.Secrets, refs: d.Refs, log: d.Log}, nil
+	return &OperatorSecrets{apps: d.Apps, secrets: d.Secrets, refs: d.Refs, remat: d.Rematerialize, log: d.Log}, nil
 }
 
 // Status lists the app's declared operator secrets in declaration order, each
@@ -158,7 +164,24 @@ func (o *OperatorSecrets) Set(ctx context.Context, user, appID, name string, val
 			slog.String("err", err.Error()))
 		return fmt.Errorf("apps: recording %s: %w", ref, err)
 	}
+	o.rematerialize(ctx, app, name)
 	return nil
+}
+
+// rematerialize rewrites the vault entry of an owner-secret client whose
+// record is a hash after its secret changed, so the identity service checks
+// the new value with no redeploy (F-1027-08). A failure is logged and the
+// write still succeeds: the value is stored, and the next deploy or start
+// writes the entry.
+func (o *OperatorSecrets) rematerialize(ctx context.Context, app *App, name string) {
+	if name != tileschema.SSOClientSecretName || app.SSO == nil || !app.SSO.OwnerSecretClient() || !clientHash(app.SSOClient) {
+		return
+	}
+	if err := o.remat(ctx, app.ID); err != nil {
+		o.log.LogAttrs(ctx, slog.LevelWarn, "An app's sign-in secret changed but its vault entry could not be rewritten.",
+			slog.String("component", "apps"), slog.String("event", "apps.vault_materialize_failed"),
+			slog.String("app_id", app.ID), slog.String("code", refusalCode(err)))
+	}
 }
 
 // app reads appID's row; an absent one is ErrAppNotFound.

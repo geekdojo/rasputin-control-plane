@@ -16,16 +16,16 @@ func TestDeployFamilyConstructorsRequireASecretSource(t *testing.T) {
 		build func(SecretSource) (jobs.Workflow, error)
 	}{
 		{"app.deploy", func(s SecretSource) (jobs.Workflow, error) {
-			return DeployWorkflow(nil, nil, nil, nil, s, AppIdentity{}, testPlatform(t))
+			return DeployWorkflow(nil, nil, nil, nil, s, AppIdentity{}, testPlatform(t), ssoFor(nil))
 		}},
 		{"app.revert", func(s SecretSource) (jobs.Workflow, error) {
-			return RevertWorkflow(nil, nil, nil, nil, s, AppIdentity{}, testPlatform(t))
+			return RevertWorkflow(nil, nil, nil, nil, s, AppIdentity{}, testPlatform(t), ssoFor(nil))
 		}},
 		{"app.edit", func(s SecretSource) (jobs.Workflow, error) {
-			return EditWorkflow(nil, nil, nil, nil, NewComposeStash(), s, testSecretDeps(), AppIdentity{}, testPlatform(t))
+			return EditWorkflow(nil, nil, nil, nil, NewComposeStash(), s, testSecretDeps(), AppIdentity{}, testPlatform(t), ssoFor(nil))
 		}},
 		{"app.upgrade", func(s SecretSource) (jobs.Workflow, error) {
-			return UpgradeWorkflow(nil, nil, nil, nil, nil, s, testSecretDeps(), AppIdentity{}, testPlatform(t))
+			return UpgradeWorkflow(nil, nil, nil, nil, nil, s, testSecretDeps(), AppIdentity{}, testPlatform(t), ssoFor(nil))
 		}},
 	} {
 		t.Run(tc.kind+"/nil source", func(t *testing.T) {

@@ -12,6 +12,7 @@ import { READ_FAILED } from '../components/accounts/useAccounts';
 import { SideNav } from '../components/SideNav';
 import { MeContext } from '../lib/me-context';
 import { ME_ADMIN } from './me-fixtures';
+import { assertAbsent } from './dom-assert';
 import {
   accountsRoute,
   apiState,
@@ -104,7 +105,7 @@ describe('TC-1020-31 each STATE is a word', () => {
     for (const p of [MAYA, NEWBIE]) {
       const r = row(m, p.id);
       assert.ok(button(r, 'GIVE ACCESS…') && button(r, 'DECLINE…'));
-      assert.equal(r.querySelector('[data-state]'), null, 'a waiting row is not a PEOPLE row');
+      assertAbsent(r.querySelector('[data-state]'), 'a waiting row is not a PEOPLE row');
     }
     // Every state cell holds a word: never a colour or a dot alone.
     for (const r of Array.from(m.container.querySelectorAll('[data-state]'))) assert.match((r.textContent ?? '').trim(), /^[A-Z][A-Z -]+$/);
@@ -198,33 +199,22 @@ describe('TC-1020-28 designation copy', () => {
   });
 });
 
-// The group of the given accessible name (aria-labelledby), as a sighted
-// person and a screen reader both find it.
-function group(root: ParentNode, name: string): HTMLElement {
-  const g = Array.from(root.querySelectorAll('[role="group"]')).find((el) => {
-    const by = el.getAttribute('aria-labelledby');
-    return (by ? document.getElementById(by)?.textContent : el.getAttribute('aria-label'))?.trim() === name;
-  });
-  assert.ok(g, `no group ${name}`);
-  return g as HTMLElement;
-}
-
-describe('TC-1020-02 own-role guard (DOM half)', () => {
-  test("your own drawer shows your role as text, not a control, and shows the api's refusal as given", async () => {
+// TC-1020-02's own-role half and TC-1020-38 are rewritten on purpose by
+// TC-1197-17 (geekdojo/geekdojo-brain#1197): an administrator's own role row
+// is open, and the last-administrator refusal (TC-1197-18) is what stops the
+// change that would leave no administrator.
+describe('TC-1020-02 own account (DOM half, rewritten for TC-1197-17)', () => {
+  test("your own drawer's choices are open, and the api's refusal shows as given", async () => {
     const own = "This can't be done to your own account.";
     const s = apiState({ post: () => json(403, { error: own, code: 'job_own_account' }) });
     const m = await mount(s);
     const d = await openDrawer(m, ME.username);
-    assert.equal(d.querySelector('input[aria-label^="RASPUTIN ROLE: "]'), null, 'no role input in your own drawer');
-    const held = group(d, 'RASPUTIN ROLE').textContent ?? '';
-    assert.ok(held.includes('Admin'), held);
-    assert.ok(held.includes("You can't change your own role."), held);
     for (const a of ['None', 'User', 'Administrator']) assert.equal(radio(d, `APPS & DEVICES: ${a}`).disabled, false);
     assert.ok(!radio(d, 'APPS & DEVICES: User').closest('fieldset')?.hasAttribute('disabled'));
     await click(radio(d, 'APPS & DEVICES: User'));
     await click(button(d, 'SAVE ACCESS'));
     assert.equal(posts(m.calls).length, 1);
-    assert.deepEqual(kinds(posts(m.calls)[0]), ['accounts.grant_access'], 'no set_roles for your own account');
+    assert.deepEqual(kinds(posts(m.calls)[0]), ['accounts.grant_access'], 'only what changed is sent');
     assert.ok((d.textContent ?? '').includes(own));
   });
 
@@ -234,36 +224,6 @@ describe('TC-1020-02 own-role guard (DOM half)', () => {
     const admin = radio(d, 'RASPUTIN ROLE: Admin');
     assert.equal(admin.disabled, false);
     assert.ok(!admin.closest('fieldset')?.hasAttribute('disabled'));
-  });
-});
-
-describe('TC-1020-38 the held role as a sighted person sees it', () => {
-  function assertShown(el: HTMLElement) {
-    for (let n: HTMLElement | null = el; n; n = n.parentElement) {
-      assert.ok(!n.hasAttribute('hidden'), `hidden on ${n.tagName}`);
-      assert.notEqual(n.getAttribute('aria-hidden'), 'true', `aria-hidden on ${n.tagName}`);
-    }
-  }
-
-  test('role admin: the group reads Admin, its note and the reason, with no input, and nothing hides it', async () => {
-    const m = await mount();
-    const g = group(await openDrawer(m, ME.username), 'RASPUTIN ROLE');
-    assert.equal(g.querySelectorAll('input').length, 0);
-    const t = g.textContent ?? '';
-    for (const want of ['Admin', 'Changes anything, including accounts.', "You can't change your own role."]) assert.ok(t.includes(want), t);
-    assertShown(g);
-  });
-
-  test('role operator: the group reads Operator from person.role, not fixed text', async () => {
-    const people = apiState().people.map((p) => (p.id === ME.id ? { ...p, role: 'operator' } : p));
-    const m = await mount(apiState({ people }));
-    const g = group(await openDrawer(m, ME.username), 'RASPUTIN ROLE');
-    assert.equal(g.querySelectorAll('input').length, 0);
-    const t = g.textContent ?? '';
-    assert.ok(t.includes('Operator'), t);
-    assert.ok(t.includes('Deploys and updates catalog apps, sets their secrets and runs system updates; sees the rest.'), t);
-    assert.ok(!t.includes('Admin') && !t.includes('Changes anything'), t);
-    assertShown(g);
   });
 });
 
@@ -279,7 +239,7 @@ describe('TC-1020-33 the 409 round trip in the UI', () => {
     assert.equal(dialog('CONFIRM').textContent?.includes(sentence), true);
     await click(button(dialog('CONFIRM'), 'CANCEL'));
     assert.equal(posts(m.calls).length, 1, 'CANCEL sends nothing more');
-    assert.equal(document.querySelector('[aria-label="CONFIRM"]'), null);
+    assertAbsent(document.querySelector('[aria-label="CONFIRM"]'));
 
     await click(button(d, 'DELETE'));
     await click(button(dialog('CONFIRM'), 'CONFIRM'));

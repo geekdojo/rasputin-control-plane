@@ -1,38 +1,54 @@
 'use client';
 
 // GROUPS (geekdojo/geekdojo-brain#1021, ui.md §2.3): the flat groups, each
-// with how many people are in it (from the people's group ids), ADD GROUP
+// with its roles, the apps that receive it (geekdojo/geekdojo-brain#1197) and
+// how many people are in it (from the people's group ids), ADD GROUP
 // (accounts.define_group), and the group's drawer on ?id=<group id>. The
 // groups are read again whenever the people are, which useAccounts does on
 // every /ws/accounts frame, on reconnect and when a followed Job ends. A
-// line under the header says what groups do in this release.
+// line under the header says what a group's roles and apps do.
 
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useMemo, useState } from 'react';
 import { Btn, Hint, Input, PageBody, SectionLabel, tdStyle, thStyle } from '../kit';
-import { listGroups, requestChange, type Group } from '../../lib/accounts';
+import { readGroups, requestChange, type Group, type GroupApp, type GroupsRead } from '../../lib/accounts';
 import { useRead } from '../../lib/accounts-defs';
 import { go as goTo } from '../profile/PreUpdateSignIn';
 import { ChangeOutcome } from './ChangeOutcome';
 import { GroupDrawer } from './GroupDrawer';
+import { rolesWords } from './roleSets';
 import { READ_FAILED, useAccounts } from './useAccounts';
 import { useAccountChange } from './useAccountChange';
 
 export interface GroupsDeps {
-  listGroups: () => Promise<Group[]>;
+  readGroups: () => Promise<GroupsRead>;
   go: (next: string) => void;
 }
 
-const DEFAULT_DEPS: GroupsDeps = { listGroups, go: goTo };
+const DEFAULT_DEPS: GroupsDeps = { readGroups, go: goTo };
 
-export const GROUPS_LINE = 'No app receives groups in this release. They give no Rasputin role and no access to catalog apps.';
+export const GROUPS_LINE =
+  'A group with roles and no apps works only in Rasputin. A group with apps and no roles is sent only to those apps. A group with both does both. A new group has neither.';
+
+/** A group's ROLES cell: its roles in words, or "—" when it carries none. */
+export function groupRolesCell(g: Group): string {
+  return (g.roles ?? []).length ? rolesWords(g.roles ?? []) : '—';
+}
+
+/** A group's APPS cell: the names of the apps that receive it, or "None". */
+export function groupAppsCell(g: Group, apps: readonly GroupApp[]): string {
+  const names = (g.clients ?? []).map((c) => apps.find((a) => a.clientId === c)?.name ?? c);
+  return names.length ? names.join(', ') : 'None';
+}
 
 export function GroupsTab({ deps = DEFAULT_DEPS }: { deps?: GroupsDeps }) {
   const router = useRouter();
   const pathname = usePathname() ?? '';
   const openId = useSearchParams().get('id');
   const { people, follow, error: peopleError } = useAccounts();
-  const groups = useRead(deps.listGroups, people, READ_FAILED);
+  const read = useRead(deps.readGroups, people, READ_FAILED);
+  const groups = { data: read.data?.groups ?? null, error: read.error };
+  const apps = read.data?.apps ?? [];
   const changeDeps = useMemo(() => ({ follow, go: deps.go }), [follow, deps.go]);
   const change = useAccountChange(changeDeps);
   const [name, setName] = useState('');
@@ -64,6 +80,8 @@ export function GroupsTab({ deps = DEFAULT_DEPS }: { deps?: GroupsDeps }) {
           <thead>
             <tr>
               <th style={thStyle}>GROUP</th>
+              <th style={thStyle}>ROLES</th>
+              <th style={thStyle}>APPS</th>
               <th style={thStyle}>MEMBERS</th>
             </tr>
           </thead>
@@ -75,6 +93,12 @@ export function GroupsTab({ deps = DEFAULT_DEPS }: { deps?: GroupsDeps }) {
                     {g.name}
                   </Btn>
                 </td>
+                <td style={tdStyle} data-roles>
+                  {groupRolesCell(g)}
+                </td>
+                <td style={tdStyle} data-apps>
+                  {groupAppsCell(g, apps)}
+                </td>
                 <td style={tdStyle} data-members>
                   {members(g.id).length}
                 </td>
@@ -83,7 +107,9 @@ export function GroupsTab({ deps = DEFAULT_DEPS }: { deps?: GroupsDeps }) {
           </tbody>
         </table>
       )}
-      {drawn && people && <GroupDrawer group={drawn} people={people} deps={changeDeps} onClose={close} />}
+      {drawn && people && groups.data && (
+        <GroupDrawer group={drawn} groups={groups.data} apps={apps} people={people} deps={changeDeps} onClose={close} />
+      )}
     </PageBody>
   );
 }

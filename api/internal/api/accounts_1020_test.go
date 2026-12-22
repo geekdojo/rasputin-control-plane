@@ -391,11 +391,16 @@ func (d fakeDirectory) List(context.Context) ([]accounts.PersonRow, error) {
 }
 
 type fakeGroups struct {
-	gs  []accounts.Group
-	err error
+	page accounts.GroupsPage
+	err  error
 }
 
-func (g fakeGroups) Groups(context.Context) ([]accounts.Group, error) { return g.gs, g.err }
+func (g fakeGroups) Page(context.Context) (accounts.GroupsPage, error) { return g.page, g.err }
+
+// oneGroup is a groups read holding one group.
+func oneGroup(id, name string) fakeGroups {
+	return fakeGroups{page: accounts.GroupsPage{Groups: []accounts.GroupRow{{ID: id, Name: name}}}}
+}
 
 // TC-1020-16 (the route's part): a failed read answers 503
 // accounts_unavailable with the sentence and one record with its fixed
@@ -474,13 +479,15 @@ func TestAccounts_TC1020_18_Groups(t *testing.T) {
 	if w := f.do(t, http.MethodGet, "/api/accounts/groups", "", admin); w.Code != http.StatusServiceUnavailable {
 		t.Errorf("unwired: %d", w.Code)
 	}
-	f.srv.SetAccountsDirectory(fakeDirectory{}, fakeGroups{gs: []accounts.Group{{ID: "g1", Name: "Family"}}})
+	// Both goldens rewritten on purpose for geekdojo/geekdojo-brain#1197:
+	// the body now carries "apps" too.
+	f.srv.SetAccountsDirectory(fakeDirectory{}, oneGroup("g1", "Family"))
 	w := f.do(t, http.MethodGet, "/api/accounts/groups", "", admin)
-	if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != `{"groups":[{"id":"g1","name":"Family"}]}` {
+	if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != `{"groups":[{"id":"g1","name":"Family"}],"apps":[]}` {
 		t.Errorf("groups: %d %s", w.Code, w.Body.String())
 	}
 	f.srv.SetAccountsDirectory(fakeDirectory{}, fakeGroups{})
-	if w := f.do(t, http.MethodGet, "/api/accounts/groups", "", admin); strings.TrimSpace(w.Body.String()) != `{"groups":[]}` {
+	if w := f.do(t, http.MethodGet, "/api/accounts/groups", "", admin); strings.TrimSpace(w.Body.String()) != `{"groups":[],"apps":[]}` {
 		t.Errorf("no groups: %s", w.Body.String())
 	}
 	f.srv.SetAccountsDirectory(fakeDirectory{}, fakeGroups{err: errors.New("down")})
@@ -496,7 +503,7 @@ func TestAccounts_TC1020_18_Groups(t *testing.T) {
 func TestAccounts_TC1020_19_PerRole(t *testing.T) {
 	f := newAPIFixture(t)
 	f.srv.SetAccountsDirectory(fakeDirectory{rows: []accounts.PersonRow{{ID: "p1", Username: "secret-name"}}},
-		fakeGroups{gs: []accounts.Group{{ID: "g1", Name: "secret-group"}}})
+		oneGroup("g1", "secret-group"))
 	f.srv.SetAccountsStatus(AccountsStatusDeps{Identity: fakeIdentityState{st: identitystate.Ready}, Doors: fakeDoors{},
 		Apps: accounts.NoAppSignIns{}, HomeHost: "secret-host"})
 	f.srv.SetAccountsNotifier(accounts.NewNotifier())
@@ -511,5 +518,126 @@ func TestAccounts_TC1020_19_PerRole(t *testing.T) {
 	}
 	if w := f.do(t, http.MethodGet, "/api/accounts", "", f.authenticateAs(t, "sub-a", "a", "admin")); w.Code != http.StatusOK {
 		t.Errorf("an administrator: %d", w.Code)
+	}
+}
+
+// viewLister, viewRecord and viewSource are the groups view's reads, for
+// serving the real accounts.GroupsView (geekdojo/geekdojo-brain#1197).
+type viewLister struct {
+	gs  []accounts.Group
+	err error
+}
+
+func (v viewLister) Groups(context.Context) ([]accounts.Group, error) { return v.gs, v.err }
+
+type viewRecord struct {
+	rows map[string][]string
+	err  error
+}
+
+func (v viewRecord) All(context.Context) (map[string][]string, error) { return v.rows, v.err }
+
+type viewSource struct {
+	apps []accounts.GroupApp
+	err  error
+}
+
+func (v viewSource) GroupApps(context.Context) ([]accounts.GroupApp, error) { return v.apps, v.err }
+
+func groupsViewOf(t *testing.T, d accounts.GroupsViewDeps) *accounts.GroupsView {
+	t.Helper()
+	v, err := accounts.NewGroupsView(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
+// viewDeps is TC-1197-22's given.
+func viewDeps() accounts.GroupsViewDeps {
+	return accounts.GroupsViewDeps{
+		Groups: viewLister{gs: []accounts.Group{{ID: "g1", Name: "Family", Roles: []string{"operator"}}, {ID: "g2", Name: "Kids"},
+			{ID: "g3", Name: "Staff"}}},
+		Record: viewRecord{rows: map[string][]string{"g1": {"app-a", "app-gone", "rasputin-console"}, "gone-group": {"app-a"}}},
+		Apps: viewSource{apps: []accounts.GroupApp{{ClientID: "app-a", Name: "Mealie", Shape: accounts.ShapeGroups},
+			{ClientID: "rasputin-console", Name: "Rasputin", Shape: accounts.ShapeRole}}},
+	}
+}
+
+// TC-1197-22 (over HTTP): the groups read carries each group's counted
+// apps and every app the source lists, sorted; never null.
+func TestAccounts_TC1197_22_GroupsCarryApps(t *testing.T) {
+	f := newAPIFixture(t)
+	admin := f.authenticateAs(t, "sub-alice", "alice", "admin")
+	f.srv.SetAccountsDirectory(fakeDirectory{}, groupsViewOf(t, viewDeps()))
+	w := f.do(t, http.MethodGet, "/api/accounts/groups", "", admin)
+	const want = `{"groups":[{"id":"g1","name":"Family","roles":["operator"],"clients":["app-a"]},{"id":"g2","name":"Kids"},` +
+		`{"id":"g3","name":"Staff"}],"apps":[{"clientId":"app-a","name":"Mealie","shape":"groups"},` +
+		`{"clientId":"rasputin-console","name":"Rasputin","shape":"role"}]}`
+	if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != want {
+		t.Errorf("TC-1197-22: %d %s", w.Code, w.Body.String())
+	}
+	f.srv.SetAccountsDirectory(fakeDirectory{}, groupsViewOf(t, accounts.GroupsViewDeps{Groups: viewLister{}, Record: viewRecord{}, Apps: viewSource{}}))
+	if w := f.do(t, http.MethodGet, "/api/accounts/groups", "", admin); w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != `{"groups":[],"apps":[]}` {
+		t.Errorf("TC-1197-22 empty: %d %s", w.Code, w.Body.String())
+	}
+}
+
+// TC-1197-23 (over HTTP): each failed read answers 503 accounts_unavailable
+// with the sentence and no groups or apps, and logs its cause with no group
+// name or client id; never 200 with empty clients. Unwired is
+// identity_not_ready.
+func TestAccounts_TC1197_23_GroupsFailClosed(t *testing.T) {
+	f := newAPIFixture(t)
+	admin := f.authenticateAs(t, "sub-alice", "alice", "admin")
+	if w := f.do(t, http.MethodGet, "/api/accounts/groups", "", admin); w.Code != http.StatusServiceUnavailable || coded(t, w).Code != "identity_not_ready" {
+		t.Errorf("TC-1197-23 unwired: %d %s", w.Code, w.Body.String())
+	}
+	cases := []struct {
+		cause string
+		edit  func(*accounts.GroupsViewDeps)
+	}{
+		{"groups", func(d *accounts.GroupsViewDeps) { d.Groups = viewLister{err: errors.New("down Family")} }},
+		{"group_apps", func(d *accounts.GroupsViewDeps) { d.Record = viewRecord{err: errors.New("down app-a")} }},
+		{"group_app_source", func(d *accounts.GroupsViewDeps) { d.Apps = viewSource{err: errors.New("down app-a")} }},
+		{"group_app_source", func(d *accounts.GroupsViewDeps) {
+			d.Apps = viewSource{apps: []accounts.GroupApp{{ClientID: "app-a", Name: "A", Shape: accounts.ShapeGroups},
+				{ClientID: "app-a", Name: "A", Shape: accounts.ShapeGroups}}}
+		}},
+		{"group_app_source", func(d *accounts.GroupsViewDeps) {
+			d.Apps = viewSource{apps: []accounts.GroupApp{{ClientID: "app-a", Shape: accounts.ShapeGroups}}}
+		}},
+		{"group_app_source", func(d *accounts.GroupsViewDeps) {
+			d.Apps = viewSource{apps: []accounts.GroupApp{{ClientID: "app-a", Name: "A", Shape: "claims"}}}
+		}},
+	}
+	for i, c := range cases {
+		d := viewDeps()
+		c.edit(&d)
+		f.srv.SetAccountsDirectory(fakeDirectory{}, groupsViewOf(t, d))
+		before := len(f.logs.withAttr("cause", c.cause))
+		w := f.do(t, http.MethodGet, "/api/accounts/groups", "", admin)
+		e := coded(t, w)
+		body := w.Body.String()
+		if w.Code != http.StatusServiceUnavailable || e.Code != "accounts_unavailable" ||
+			e.Error != "Rasputin can't read the accounts right now. Try again." ||
+			strings.Contains(body, `"groups"`) || strings.Contains(body, `"apps"`) {
+			t.Errorf("TC-1197-23 case %d (%s): %d %s", i, c.cause, w.Code, body)
+		}
+		recs := f.logs.withAttr("cause", c.cause)
+		if len(recs) != before+1 {
+			t.Errorf("TC-1197-23 case %d: %d records with cause %s, want one more than %d", i, len(recs), c.cause, before)
+			continue
+		}
+		rec := recs[len(recs)-1]
+		if strings.Contains(rec.Message, "Family") || strings.Contains(rec.Message, "app-a") {
+			t.Errorf("TC-1197-23 case %d: the record's message names a group or client: %s", i, rec.Message)
+		}
+		rec.Attrs(func(a slog.Attr) bool {
+			if v := a.Value.String(); strings.Contains(v, "Family") || strings.Contains(v, "app-a") {
+				t.Errorf("TC-1197-23 case %d: the record names a group or client: %s=%s", i, a.Key, v)
+			}
+			return true
+		})
 	}
 }

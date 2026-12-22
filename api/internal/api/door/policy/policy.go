@@ -31,6 +31,11 @@ type Readiness interface {
 type AppClient struct {
 	FormPost       bool
 	RequestObjects bool
+	// SecretPaused is a vault-backed client whose vault entry this process
+	// has not written: its sign-in and token requests are paused, because
+	// the identity service would accept the placeholder as its secret
+	// (geekdojo/geekdojo-brain#1027).
+	SecretPaused bool
 }
 
 // AppClients are the app clients the api registered (Identity 7.3).
@@ -246,6 +251,15 @@ const (
 // ReasonClientPaused is a paused client's refusal reason.
 const ReasonClientPaused = "client_paused"
 
+// The app client refusals (geekdojo/geekdojo-brain#1027). ReasonVaultPlaceholder
+// is WARN; ReasonAppsPaused is INFO.
+const (
+	ReasonVaultPlaceholder = "vault_placeholder"
+	ReasonAppsPaused       = "apps_paused"
+	sentenceVaultSecret    = "This app sent a placeholder instead of its sign-in secret, so it was refused."
+	sentenceAppsPaused     = "Signing in to this app is paused while the cluster's secret store is unavailable."
+)
+
 func refuse(status int, reason, sentence string) Decision {
 	return Decision{Status: status, Reason: reason, Sentence: sentence}
 }
@@ -273,6 +287,9 @@ func (s *Service) Check(ctx context.Context, r Request) Decision {
 	}
 	client, d, ok := s.client(ctx, r)
 	if !ok {
+		return d
+	}
+	if d, ok := s.appSecret(ctx, r, client); !ok {
 		return d
 	}
 	if r.Route == RouteAuth && s.d.Bindings.ClientPaused(client) {
@@ -306,6 +323,25 @@ func (s *Service) Check(ctx context.Context, r Request) Decision {
 		s.ReleaseRegistration()
 	}
 	return d
+}
+
+// appSecret refuses a vault placeholder sent as a client secret, whatever
+// the client, and pauses an app client's sign-in and token requests while
+// its vault entry is not written. A lookup that fails pauses too
+// (ERR-CLOSED).
+func (s *Service) appSecret(ctx context.Context, r Request, client string) (Decision, bool) {
+	if r.VaultSecret {
+		return badRequest(ReasonVaultPlaceholder, sentenceVaultSecret), false
+	}
+	if r.Door != App || client == "" || (r.Route != RouteAuth && r.Route != RouteToken) ||
+		slices.Contains(s.d.Table.App.Clients, client) {
+		return Decision{}, true
+	}
+	app, ok, err := s.d.AppClients.AppClient(ctx, client)
+	if err != nil || (ok && app.SecretPaused) {
+		return refuse(http.StatusServiceUnavailable, ReasonAppsPaused, sentenceAppsPaused), false
+	}
+	return Decision{}, true
 }
 
 // throttle is Check's last rule: a credential post is admitted one at a

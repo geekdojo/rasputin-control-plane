@@ -108,6 +108,10 @@ type Request struct {
 	Credential bool
 	// Peer is the TCP peer's address; the zero Addr when it did not parse.
 	Peer netip.Addr
+	// VaultSecret is a client_secret, in the query or the form, or a Basic
+	// password, that begins ${vault.: a vault placeholder no app holds
+	// (geekdojo/geekdojo-brain#1027). The value itself is never kept.
+	VaultSecret bool
 	// Guard is the request as adminguard reads it, and GuardErr what its
 	// FromRequest returned.
 	Guard    adminguard.Input

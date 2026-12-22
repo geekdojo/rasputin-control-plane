@@ -37,7 +37,16 @@ function setupState(adminDone: boolean) {
   };
 }
 
-function person(username: string, role: string, signIn: string[]) {
+// TC-1023-15's fixture carries ownRole, effectiveRoles and roleFrom
+// (rewritten on purpose for geekdojo/geekdojo-brain#1197); effectiveRoles
+// defaults to the own role alone.
+function person(
+  username: string,
+  ownRole: string,
+  signIn: string[],
+  effectiveRoles: string[] = ownRole ? [ownRole] : [],
+  roleFrom?: Record<string, string[]>,
+) {
   return {
     id: `id-${username}`,
     username,
@@ -45,7 +54,9 @@ function person(username: string, role: string, signIn: string[]) {
     email: `${username}@x.invalid`,
     emailConfirmed: true,
     enabled: true,
-    role,
+    ownRole,
+    effectiveRoles,
+    ...(roleFrom ? { roleFrom } : {}),
     appAccess: '',
     groupIds: null,
     waiting: false,
@@ -101,6 +112,24 @@ describe('TC-1023-15 the administrator card (F-1167-53)', () => {
     assert.ok(!card.includes('ann'), 'a row for a non-administrator');
     assert.ok(!s.text().includes('passkey is registered'));
     assert.ok(!s.text().includes('Register a passkey'));
+  });
+});
+
+// TC-1197-24: the list counts an administrator who holds the role only
+// through a group, and not a person without it.
+describe('TC-1197-24 the administrator card counts roles from groups', () => {
+  test('Alice (own admin) and Bob (admin through a group) are listed; Carol (viewer) is not', async () => {
+    const s = await renderSetup(() =>
+      json(200, {
+        people: [
+          person('alice', 'admin', ['password', 'passkey']),
+          person('bob', '', ['password'], ['admin'], { admin: ['Household admins'] }),
+          person('carol', 'viewer', ['password']),
+        ],
+      }),
+    );
+    const items = Array.from(s.card().querySelectorAll('li')).map((li) => (li.textContent ?? '').trim());
+    assert.deepEqual(items, ['alice: PASSWORD+PASSKEY', 'bob: PASSWORD']);
   });
 });
 

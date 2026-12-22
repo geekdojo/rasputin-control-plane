@@ -215,3 +215,32 @@ func syncDir(dir string) {
 		_ = d.Close()
 	}
 }
+
+// WriteOwnedSecretFile atomically replaces path with data at mode, owned by
+// uid:gid: the file another service reads under its own uid, such as the
+// identity service's vault entries (geekdojo/geekdojo-brain#1027). It stages
+// the file as replace does, sets the staged file's owner with lchown, then
+// renames it over path, so no file under path is ever visible with another
+// owner, another mode or partial content, and a symlink at path is replaced
+// rather than written through. The parent directory must exist: its owner and
+// mode are the other service's, never decided here.
+func WriteOwnedSecretFile(path string, data []byte, mode fs.FileMode, uid, gid int) error {
+	return writeOwned(path, data, mode, uid, gid, os.Rename)
+}
+
+// writeOwned is WriteOwnedSecretFile with its rename given.
+func writeOwned(path string, data []byte, mode fs.FileMode, uid, gid int, rename func(oldpath, newpath string) error) error {
+	tmp, err := stage(path, data, mode)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(tmp) }() // a no-op once renamed
+	if err := os.Lchown(tmp, uid, gid); err != nil {
+		return fmt.Errorf("atrest: chown %s: %w", path, err)
+	}
+	if err := rename(tmp, path); err != nil {
+		return fmt.Errorf("atrest: rename onto %s: %w", path, err)
+	}
+	syncDir(filepath.Dir(path))
+	return nil
+}

@@ -75,6 +75,10 @@ type doorMountDeps struct {
 	// (identityConverge.doorBindings, geekdojo/geekdojo-brain#987); nil
 	// pauses every client outside the door table.
 	bindings policy.Bindings
+	// appClients is the door's lookup of an app client (SSOClients,
+	// geekdojo/geekdojo-brain#1027): only an app whose client record is a
+	// hash.
+	appClients policy.AppClients
 	// removed is the removed-name list registration checks (#991): the
 	// accounts wiring's store, or Unavailable; nil outside keycloak.
 	removed policy.RemovedNames
@@ -184,8 +188,7 @@ func buildDoors(d doorMountDeps) (home, app *door.Handler, err error) {
 func doorPolicyDeps(d doorMountDeps) policy.Deps {
 	return policy.Deps{
 		Table: d.table, Readiness: d.readiness, Throttle: d.throttle,
-		// The fail-closed stand-in until Identity 7.3 wires app clients.
-		AppClients: policy.NoAppClients{}, Actions: d.actions,
+		AppClients: d.appClients, Actions: d.actions,
 		Network: d.network, Waiting: d.waiting, Emails: d.emails,
 		Removed: d.removed, Now: d.now, Bindings: d.bindings,
 	}

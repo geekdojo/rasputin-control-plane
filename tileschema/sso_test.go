@@ -774,3 +774,23 @@ func TestShippedSSOShapes(t *testing.T) {
 		})
 	}
 }
+
+// TC-1027-04 (the client kinds RenderAppClient reads): each of the three
+// kinds answers exactly one of its two questions as a vault-backed client.
+func TestSSO_ClientKinds(t *testing.T) {
+	for _, c := range []struct {
+		client                     string
+		public, owner, vaultBacked bool
+	}{
+		{ssoClientConfidential, false, false, true},
+		{ssoClientPublic, true, false, false},
+		{ssoClientOwnerSecret, false, true, true},
+		{"", false, false, false},
+	} {
+		s := SSO{Client: c.client}
+		if s.PublicClient() != c.public || s.OwnerSecretClient() != c.owner || s.VaultBackedClient() != c.vaultBacked {
+			t.Errorf("client %q: public %t owner %t vault %t, want %t %t %t", c.client,
+				s.PublicClient(), s.OwnerSecretClient(), s.VaultBackedClient(), c.public, c.owner, c.vaultBacked)
+		}
+	}
+}

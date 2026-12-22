@@ -40,6 +40,7 @@ import { forbiddenList, UI_ROOT } from './forbidden-list';
 import { ME_ADMIN, ME_NONE } from './me-fixtures';
 import { spyNavigation } from './passkey-stub';
 import { ACCOUNT, APP_DOOR, APP_KEY, CODES, CREDENTIALS, HOME_KEY, ME_PROFILE, OLD_KEY, PASSWORD, pathOf, profileRoute, UNREAD_KEY } from './profile-fixtures';
+import { assertAbsent } from './dom-assert';
 
 // Profile at /profile (geekdojo/geekdojo-brain#319, PR 2): TC-319-27 to
 // TC-319-32, TC-319-34 and TC-319-35; PR 4's TC-319-51. TC-319-26 is in shells.test.tsx and
@@ -230,7 +231,7 @@ describe('TC-319-28 YOUR ACCOUNT', () => {
     assert.equal(sent[0].url, '/api/me', 'the name is not in the URL');
     assert.deepEqual(JSON.parse(sent[0].body ?? ''), { displayName: 'Maya Q' });
     assert.ok((r.container.textContent ?? '').includes(CHANGE_SENT));
-    assert.equal(r.container.querySelector('a[href^="/tasks"]'), null, 'a Tasks link');
+    assertAbsent(r.container.querySelector('a[href^="/tasks"]'), 'a Tasks link');
   });
 });
 
@@ -433,7 +434,7 @@ describe('TC-319-32 the return sentences at /profile', () => {
       const { r, api } = await mountProfile(profileRoute(), ME_PROFILE, `/profile?signin=${key}`);
       assert.ok((r.container.textContent ?? '').includes(SIGN_IN_SENTENCES[key]), 'the sentence');
       assert.equal(reads(api.calls, '/api/me/credentials'), 1, 'the list is read on mount');
-      assert.equal(r.container.querySelector('a[href^="/tasks"]'), null, 'a Tasks link');
+      assertAbsent(r.container.querySelector('a[href^="/tasks"]'), 'a Tasks link');
     });
   }
 
@@ -503,7 +504,7 @@ describe('TC-319-35 SESSIONS and live re-reads', () => {
     creds = CREDENTIALS.filter((c) => c.id !== HOME_KEY.id);
     await sock.message({ type: 'me.changed' });
     assert.deepEqual([reads(api.calls, '/api/me'), reads(api.calls, '/api/me/credentials')], [before[0] + 1, before[1] + 1]);
-    assert.equal(r.container.querySelector(`[data-credential="${HOME_KEY.id}"]`), null, 'the removed passkey is gone');
+    assertAbsent(r.container.querySelector(`[data-credential="${HOME_KEY.id}"]`), 'the removed passkey is gone');
   });
 });
 

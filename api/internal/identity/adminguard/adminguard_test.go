@@ -175,3 +175,19 @@ func TestFromRequest_FailsClosedAndForwardsTheBodyIntact(t *testing.T) {
 		}
 	}
 }
+
+// TC-1027-03: BasicCredentials decodes the password as Keycloak does (base64,
+// then URL-decoding), and refuses one that does not decode.
+func TestBasicCredentials_TC1027_03(t *testing.T) {
+	enc := func(s string) string { return "Basic " + base64.StdEncoding.EncodeToString([]byte(s)) }
+	u, p, ok, err := BasicCredentials(enc("app-x:%24%7Bvault.k%7D"))
+	if err != nil || !ok || u != "app-x" || p != "${vault.k}" {
+		t.Errorf("= %q %q %t %v", u, p, ok, err)
+	}
+	if _, _, ok, err := BasicCredentials("Bearer x"); ok || err != nil {
+		t.Errorf("another scheme: %t %v", ok, err)
+	}
+	if _, _, _, err := BasicCredentials(enc("app-x:%zz")); err != ErrUnreadable {
+		t.Errorf("bad escape in the password: %v", err)
+	}
+}

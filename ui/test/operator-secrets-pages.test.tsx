@@ -6,6 +6,7 @@ import type { ReactElement } from 'react';
 import type { App, AppStatus, CatalogTile, Node, OperatorSecretStatus } from '../lib/types';
 import AppsPage from '../app/(authed)/apps/page';
 import AppCatalogPage from '../app/(authed)/app-catalog/page';
+import { assertAbsent } from './dom-assert';
 
 // geekdojo/geekdojo-brain#781 on the real pages: the Apps drawer's SECRETS
 // section and the install footer's DEPLOY NOW, rendered whole, against a fake
@@ -176,7 +177,7 @@ describe('Apps drawer SECRETS', () => {
 
     assert.deepEqual(writes(f.calls), [`PUT /api/apps/${APP_ID}/secrets/feed-key`]);
     assert.equal(document.querySelector('[role="status"]')?.textContent, 'Saved. It takes effect the next time the app is deployed.');
-    assert.equal(document.querySelector('a[aria-label="View the redeploy task"]'), null);
+    assertAbsent(document.querySelector('a[aria-label="View the redeploy task"]'));
     assertNoValue(f.calls);
   });
 
