@@ -70,6 +70,9 @@ func (s *Server) obsIngestRoutes() *routeMux {
 	// routes a member is uploaded to or fetched from (storage.TransferRouter).
 	mux.HandleFunc("PUT "+backupxfer.IngestPathPrefix, s.handleNodeBackupIngest)
 	mux.HandleFunc("GET "+backupxfer.EgressPathPrefix, s.handleNodeRestoreEgress)
+	// RADIUS, authenticated by the control plane's own radius key: the
+	// FreeRADIUS sidecar asks the api for each decision (radius_bridge.go).
+	s.radiusRoutes(mux)
 	return mux
 }
 

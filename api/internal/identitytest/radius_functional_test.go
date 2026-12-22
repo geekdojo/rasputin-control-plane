@@ -1,6 +1,6 @@
 package identitytest_test
 
-// Network sign-in's CI gate (geekdojo/geekdojo-brain#1041,
+// RADIUS's CI gate (geekdojo/geekdojo-brain#1041,
 // docs/testing-radius.md): the pinned FreeRADIUS server in its stock state,
 // radclient from its image and eapol_test built from the pinned
 // wpa_supplicant. It skips without RASPUTIN_IDENTITY_HOME, the image or
@@ -41,9 +41,12 @@ func TestRadius_Rig(t *testing.T) {
 	t.Logf("%s; loopback probe: Access-Reject", got)
 }
 
-// TestRadius_CIR runs CI-R1 to CI-R12 against the stock server: each must
-// fail today for its written reason (TC-1041-16). The delivery control comes
-// first, so every no-reply reason is the server's own refusal.
+// TestRadius_CIR runs CI-R1 to CI-R12 (TC-1041-16): the pending rows
+// against the stock server, each failing for its written reason, and the
+// written ones against the rendered server, which asks the real api bridge
+// over the package's identity environment (geekdojo/geekdojo-brain#1043).
+// The delivery control comes first, so every no-reply reason is the
+// server's own refusal.
 func TestRadius_CIR(t *testing.T) {
 	rig := pkg.Radius(t)
 	if rig == nil {
@@ -52,5 +55,9 @@ func TestRadius_CIR(t *testing.T) {
 	if err := rig.ProveDelivery(t.Context()); err != nil {
 		t.Fatalf("delivery control: %v", err)
 	}
-	identitytest.RunCIRCases(t, rig)
+	env := pkg.Env(t)
+	if env == nil {
+		return
+	}
+	identitytest.RunCIRCases(t, rig, env)
 }

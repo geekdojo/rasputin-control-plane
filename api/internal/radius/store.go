@@ -8,9 +8,9 @@
 // container. The only user warning is DisableWarning, which Identity 9.6
 // shows before an administrator disables a running server.
 //
-// Requests are not decided yet: every Access-Request and Accounting-Request
-// ends in do_not_respond, and only Status-Server is answered. Identity 9.2
-// (geekdojo/geekdojo-brain#1043) adds the decisions.
+// Each request is decided live by the api (geekdojo/geekdojo-brain#1043,
+// Identity 9.2): the server asks the Decider through rlm_rest on the node
+// listener, and every request it cannot have decided ends in silence.
 package radius
 
 import (
@@ -23,9 +23,12 @@ import (
 	"github.com/geekdojo/rasputin-control-plane/api/internal/dbutil"
 )
 
-// schema is one row, id 1, created with RADIUS off. Both statements are
-// idempotent, so a database from a release before RADIUS gains the row on
-// its first open and keeps it on every later one.
+// schema is one row, id 1, created with RADIUS off, and the RADIUS password
+// failure records (geekdojo/geekdojo-brain#1043): each account's consecutive
+// failures against its current verifier, with the time of the last, and the
+// accounts whose network password 100 failures turned off. Every statement
+// is idempotent, so a database from an earlier release gains what it lacks
+// on its first open and keeps it on every later one.
 const schema = `
 CREATE TABLE IF NOT EXISTS radius_state (
     id            INTEGER PRIMARY KEY CHECK (id = 1),
@@ -37,6 +40,16 @@ CREATE TABLE IF NOT EXISTS radius_state (
     reason        TEXT NOT NULL DEFAULT ''
 );
 INSERT OR IGNORE INTO radius_state (id) VALUES (1);
+CREATE TABLE IF NOT EXISTS radius_failures (
+    account_id      TEXT PRIMARY KEY,
+    verifier_sum    TEXT NOT NULL,
+    count           INTEGER NOT NULL,
+    last_failure_ms INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS radius_cleared (
+    account_id TEXT PRIMARY KEY,
+    username   TEXT NOT NULL
+);
 `
 
 // The recorded outcomes of a converge.

@@ -1,0 +1,74 @@
+{{- define "rest-tls"}}
+		tls {
+			ca_info_file = ${certdir}/controlplane-ca.pem
+			certificate_file = ${certdir}/bridge.pem
+			private_key_file = ${certdir}/bridge.key
+			check_cert = yes
+			check_cert_cn = yes
+		}
+{{- end}}
+{{- define "rest-pool"}}
+	pool {
+		start = 0
+		min = 0
+		max = {{.MaxServers}}
+		uses = 0
+		retry_delay = 0
+		lifetime = 0
+		idle_timeout = 0
+	}
+{{- end -}}
+# The api's RADIUS routes (radius.md §5.1), on its node listener, reached
+# through the host gateway and verified by chain to the controlplane CA
+# alone (ca_info_file; no ca_file, no ca_path). FreeRADIUS presents the
+# bridge key. No connection is opened at start: the api being down leaves
+# the server running, and every request it cannot ask about unanswered.
+# Every expanded data value goes through urlquote, and User-Password is
+# never in data: it travels only in the Basic header rlm_rest builds.
+rest {
+	# The certificate route: check-eap-tls calls it from authorize, the
+	# one section whose request carries the client certificate.
+	authorize {
+		uri = "{{.BridgeURL}}/radius/v1/certificate"
+		method = "post"
+		body = "post"
+		data = "device=%{urlquote:%{client:shortname}}&serial=%{urlquote:%{TLS-Client-Cert-Serial}}&cn=%{urlquote:%{TLS-Client-Cert-Common-Name}}"
+		timeout = {{.BridgeTimeout}}
+{{- template "rest-tls" .}}
+	}
+
+	# The password route, for a PAP login at gear.
+	authenticate {
+		uri = "{{.BridgeURL}}/radius/v1/password"
+		method = "post"
+		body = "post"
+		auth = "basic"
+		data = "device=%{urlquote:%{client:shortname}}"
+		timeout = {{.BridgeTimeout}}
+{{- template "rest-tls" .}}
+	}
+
+	accounting {
+		uri = "{{.BridgeURL}}/radius/v1/accounting"
+		method = "post"
+		body = "post"
+		data = "device=%{urlquote:%{client:shortname}}"
+		timeout = {{.BridgeTimeout}}
+{{- template "rest-tls" .}}
+	}
+{{template "rest-pool" .}}
+}
+
+# The password route for the EAP-TTLS inner tunnel: authenticate only.
+rest rest_inner {
+	authenticate {
+		uri = "{{.BridgeURL}}/radius/v1/password"
+		method = "post"
+		body = "post"
+		auth = "basic"
+		data = "device=%{urlquote:%{client:shortname}}&inner=1"
+		timeout = {{.BridgeTimeout}}
+{{- template "rest-tls" .}}
+	}
+{{template "rest-pool" .}}
+}

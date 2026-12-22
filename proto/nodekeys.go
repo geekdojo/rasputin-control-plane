@@ -36,6 +36,13 @@ const (
 	// NodeKeyCollector is the key the node's observability collector
 	// (Grafana Alloy) presents to the obs ingress.
 	NodeKeyCollector NodeKeyPurpose = "collector"
+	// NodeKeyRadius is the key the control plane's RADIUS server presents
+	// to the api's RADIUS routes (geekdojo/geekdojo-brain#1043). Unlike the
+	// other two, the api generates and registers it itself, for its own
+	// node: the RADIUS container has no agent. So it is not one of
+	// NodeKeyPurposes, which the agent generates, and a node's report that
+	// names it is refused (DecodeNodeKeys).
+	NodeKeyRadius NodeKeyPurpose = "radius"
 )
 
 // CapabilityKeyBoundTransfer is advertised in NodeRegisteredEvt.Capabilities
@@ -77,8 +84,12 @@ func NodeKeyPurposes() []NodeKeyPurpose {
 	return []NodeKeyPurpose{NodeKeyAgent, NodeKeyCollector}
 }
 
-// ValidNodeKeyPurpose reports whether p is a purpose this release knows.
+// ValidNodeKeyPurpose reports whether p is a purpose this release knows:
+// one of NodeKeyPurposes, or NodeKeyRadius.
 func ValidNodeKeyPurpose(p NodeKeyPurpose) bool {
+	if p == NodeKeyRadius {
+		return true
+	}
 	for _, k := range NodeKeyPurposes() {
 		if k == p {
 			return true
@@ -182,6 +193,10 @@ func (k NodeKeys) String() string {
 // the api should half-record. A purpose this release does not know is skipped
 // silently; that is a newer agent, not a broken one.
 //
+// A report that names NodeKeyRadius is refused whole as well: only the api
+// registers that key, for its own RADIUS server, so a node claiming one is
+// not reporting its own keys.
+//
 // ok is false with no error when the key is simply absent, which is what a
 // pre-key agent and a plaintext-bus registration both look like.
 func DecodeNodeKeys(metadata map[string]any) (keys NodeKeys, ok bool, err error) {
@@ -206,6 +221,9 @@ func DecodeNodeKeys(metadata map[string]any) (keys NodeKeys, ok bool, err error)
 	out := NodeKeys{}
 	for name, hv := range raw {
 		purpose := NodeKeyPurpose(name)
+		if purpose == NodeKeyRadius {
+			return nil, false, fmt.Errorf("proto: metadata %s names %s, a key only the api registers", MetadataNodeKeys, NodeKeyRadius)
+		}
 		if !ValidNodeKeyPurpose(purpose) {
 			continue
 		}

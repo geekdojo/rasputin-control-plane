@@ -215,6 +215,13 @@ func (u *Users) RemoveAppRole(ctx context.Context, sub string) error {
 	return u.write(ctx, sub, func(_, attrs map[string]any) { delete(attrs, AttrAppRole) })
 }
 
+// ClearNetworkVerifier removes the account's network password verifier
+// (geekdojo/geekdojo-brain#1043): the RADIUS decider turns a password off
+// after 100 wrong attempts in a row. Every other attribute goes back as read.
+func (u *Users) ClearNetworkVerifier(ctx context.Context, sub string) error {
+	return u.write(ctx, sub, func(_, attrs map[string]any) { delete(attrs, flows.AttrNetworkVerifier) })
+}
+
 // realmRoles is the account's realm role mappings, by name.
 func (u *Users) holdsOffline(ctx context.Context, sub string) (bool, error) {
 	var roles []struct {

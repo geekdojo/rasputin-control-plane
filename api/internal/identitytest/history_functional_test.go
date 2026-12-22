@@ -178,9 +178,9 @@ func (l *historyLog) pass(t *testing.T) {
 	}
 }
 
-// fixture is one flow's account: its id, its name, what it was given, and
+// lc4Fixture is one flow's account: its id, its name, what it was given, and
 // the class its flow records once.
-type fixture struct {
+type lc4Fixture struct {
 	account
 	email, first, last string
 	class              audit.Class
@@ -245,7 +245,7 @@ func (h *lc4) classes(t *testing.T, id string) (map[string]int, []string, int) {
 // checkFixtures is TC-323-32's (a) and (b) for each fixture: every stored
 // event of a mapped type has exactly one record, the account's records are
 // exactly those, and the flow's class is there once.
-func (h *lc4) checkFixtures(t *testing.T, when string, fs []fixture) {
+func (h *lc4) checkFixtures(t *testing.T, when string, fs []lc4Fixture) {
 	t.Helper()
 	for _, f := range fs {
 		mapped := 0
@@ -455,13 +455,13 @@ func (h *lc4) tc35(t *testing.T, before map[string]bool) {
 }
 
 // flows runs each flow on its own fixture account and returns them.
-func (h *lc4) flows(t *testing.T) []fixture {
+func (h *lc4) flows(t *testing.T) []lc4Fixture {
 	t.Helper()
 	r := h.r
-	var fs []fixture
-	add := func(name string, class audit.Class) fixture {
+	var fs []lc4Fixture
+	add := func(name string, class audit.Class) lc4Fixture {
 		a := r.account(t, "lc4-"+name, nil)
-		return fixture{account: a, email: a.name + "@rules.invalid", class: class}
+		return lc4Fixture{account: a, email: a.name + "@rules.invalid", class: class}
 	}
 
 	// A sign-in.
@@ -485,7 +485,7 @@ func (h *lc4) flows(t *testing.T) []fixture {
 	// It is at the app door because the home door drops the sign-in cookies
 	// on the way in (door.ssoCookies), so no home-door session can be ended.
 	sa := r.account(t, "lc4-signout", map[string][]string{"rasputin_app_role": {"user"}})
-	f = fixture{account: sa, email: sa.name + "@rules.invalid", class: audit.ClassSignOut}
+	f = lc4Fixture{account: sa, email: sa.name + "@rules.invalid", class: audit.ClassSignOut}
 	g := r.fresh(t)
 	g.signIn(r.appClient(rulesAppClients), f.name, f.pw).code(t)
 	h.signOut(t, g, f.id)
@@ -503,7 +503,7 @@ func (h *lc4) flows(t *testing.T) []fixture {
 	defer next.Destroy()
 	r.post(t, pg, page, "kc-passwd-update-form", map[string]string{
 		"password-new": string(next.Reveal()), "password-confirm": string(next.Reveal())}).code(t)
-	fs = append(fs, fixture{account: pa, email: pa.name + "@rules.invalid", class: audit.ClassPasswordChanged})
+	fs = append(fs, lc4Fixture{account: pa, email: pa.name + "@rules.invalid", class: audit.ClassPasswordChanged})
 
 	// A reset at the reset door.
 	fs = append(fs, h.reset(t))
@@ -519,7 +519,7 @@ func (h *lc4) flows(t *testing.T) []fixture {
 		"password-new": string(next.Reveal()), "password-confirm": string(other.Reveal())}); got.pageID() != "login-login-update-password" {
 		t.Fatalf("a mismatched confirmation opened %q", got.pageID())
 	}
-	fs = append(fs, fixture{account: ma, email: ma.name + "@rules.invalid", class: audit.ClassMethodFailed})
+	fs = append(fs, lc4Fixture{account: ma, email: ma.name + "@rules.invalid", class: audit.ClassMethodFailed})
 
 	// An authenticator app.
 	f = add("app", audit.ClassMethodAdded)
@@ -585,7 +585,7 @@ func (h *lc4) signOut(t *testing.T, g *goClient, id string) {
 }
 
 // signUp creates an account at the home door with first and last names.
-func (h *lc4) signUp(t *testing.T) fixture {
+func (h *lc4) signUp(t *testing.T) lc4Fixture {
 	t.Helper()
 	r := h.r
 	pw, err := randomSecret(r.env.h.cfg.Rand)
@@ -593,7 +593,7 @@ func (h *lc4) signUp(t *testing.T) fixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(pw.Destroy)
-	f := fixture{account: account{name: "lc4-signup", pw: pw}, email: "lc4-signup@rules.invalid", first: "Lcfourfirst", last: "Lcfourlast",
+	f := lc4Fixture{account: account{name: "lc4-signup", pw: pw}, email: "lc4-signup@rules.invalid", first: "Lcfourfirst", last: "Lcfourlast",
 		class: audit.ClassAccountCreated}
 	// The door admits account creation only from the home network's subnets
 	// (doorNetwork: 127.0.0.0/24, less the tailnet 127.0.0.64/26). fresh's
@@ -622,7 +622,7 @@ func (h *lc4) signUp(t *testing.T) fixture {
 
 // reset gives an account recovery codes, then resets its password at the
 // home door's reset with one.
-func (h *lc4) reset(t *testing.T) fixture {
+func (h *lc4) reset(t *testing.T) lc4Fixture {
 	t.Helper()
 	r := h.r
 	a := r.account(t, "lc4-reset", nil)
@@ -653,12 +653,12 @@ func (h *lc4) reset(t *testing.T) fixture {
 		"password-new": string(next.Reveal()), "password-confirm": string(next.Reveal())}); got.status >= 400 {
 		t.Fatalf("the new password answered %d (%q)", got.status, got.pageID())
 	}
-	return fixture{account: a, email: a.name + "@rules.invalid", class: audit.ClassPasswordChanged}
+	return lc4Fixture{account: a, email: a.name + "@rules.invalid", class: audit.ClassPasswordChanged}
 }
 
 // lockout holds an account by T272's method: failureFactor wrong passwords
 // straight to the service, then T272's wait on the count.
-func (h *lc4) lockout(t *testing.T) fixture {
+func (h *lc4) lockout(t *testing.T) lc4Fixture {
 	t.Helper()
 	r := h.r
 	a := r.account(t, "lc4-lock", nil)
@@ -682,7 +682,7 @@ func (h *lc4) lockout(t *testing.T) fixture {
 	if bf := r.awaitFailures(t, a.id, realm.FailureFactor); !bf.Disabled {
 		t.Fatalf("attack detection does not hold the account after %d failures: %+v", realm.FailureFactor, bf)
 	}
-	return fixture{account: a, email: a.name + "@rules.invalid", class: audit.ClassAccountLocked}
+	return lc4Fixture{account: a, email: a.name + "@rules.invalid", class: audit.ClassAccountLocked}
 }
 
 // adminWrites makes TC-323-33's two writes: an accounts.set_roles step's
@@ -800,7 +800,7 @@ func (h *lc4) tc57(t *testing.T, job string, imported []string) {
 // (userId, ipAddress, details.username; and email, first_name and last_name
 // on REGISTER), no stored admin event holds a representation, and no record
 // holds a fixture's username, email or names.
-func (h *lc4) tc34(t *testing.T, fs []fixture) {
+func (h *lc4) tc34(t *testing.T, fs []lc4Fixture) {
 	allowed := map[string]bool{"username": true}
 	// The realm's user profile has no last name (flows.ApplyProfile drops
 	// lastName): the form renders no last-name field, and REGISTER stores

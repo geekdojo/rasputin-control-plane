@@ -1,10 +1,33 @@
-# The TTLS inner server, rendered only while password Wi-Fi is on. It ends
-# in do_not_respond until Identity 9.2.
+# The TTLS inner server, rendered only while password Wi-Fi is on. Every
+# inner request is decided by the api's password route; silence here
+# silences the outer request.
 server inner-tunnel {
 	authorize {
-		do_not_respond
+		update control {
+			&Auth-Type := rasputin-ttls
+		}
 	}
 
 	authenticate {
+		Auth-Type rasputin-ttls {
+			rest_inner {
+				ok = 1
+				updated = 1
+				reject = 1
+				userlock = 1
+				notfound = 1
+				invalid = 1
+				fail = 1
+			}
+			if (ok || updated) {
+				ok
+			}
+			elsif (reject) {
+				reject
+			}
+			else {
+				rasputin_silence_outer
+			}
+		}
 	}
 }

@@ -4,6 +4,7 @@ package atrest_test
 
 import (
 	"context"
+	"crypto/rand"
 	"io/fs"
 	"net"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"github.com/geekdojo/rasputin-control-plane/api/internal/bustls"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/dbutil"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/mesh"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/radius"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/storage"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/tlsca"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/tlsca/tlscatest"
@@ -206,6 +208,42 @@ func rows() []row {
 				}
 			},
 			want: []want{{"tls/apps/web", dirMode}, {"tls/apps/web/leaf.key", secretMode}},
+		},
+		{
+			// The RADIUS bridge key (geekdojo/geekdojo-brain#1043): the key
+			// FreeRADIUS presents to the api's node listener. The directory is
+			// the composition root's (radius_wiring.go). Besides the modes, the
+			// key file must be a regular file, not a symlink, owned by the
+			// api's own user.
+			name:     "RADIUS bridge key",
+			seedDirs: []string{"tls", "tls/radius-bridge"},
+			write: func(t *testing.T, d string) {
+				k, err := radius.EnsureBridgeKey(filepath.Join(d, "tls/radius-bridge"), rand.Reader)
+				if err != nil {
+					t.Fatal(err)
+				}
+				k.Key.Destroy()
+				p := filepath.Join(d, "tls/radius-bridge/key.pem")
+				info, err := os.Lstat(p)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !info.Mode().IsRegular() {
+					t.Errorf("%s: mode %v, want a regular file, not a symlink", p, info.Mode())
+				}
+				if perm := info.Mode().Perm(); perm&0o077 != 0 {
+					t.Errorf("%s: mode %#o, want 0600 or tighter", p, perm)
+				}
+				st, ok := info.Sys().(*syscall.Stat_t)
+				if !ok || int(st.Uid) != os.Getuid() {
+					t.Errorf("%s: owner %v, want the api's own uid %d", p, info.Sys(), os.Getuid())
+				}
+			},
+			want: []want{
+				{"tls/radius-bridge", dirMode},
+				{"tls/radius-bridge/key.pem", secretMode},
+				{"tls/radius-bridge/cert.pem", publicMode}, // the key's self-signed wrapper: public
+			},
 		},
 		{
 			name:     "mock mesh state (pre-auth keys)",

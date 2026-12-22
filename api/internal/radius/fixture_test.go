@@ -156,7 +156,13 @@ type rig struct {
 	chown    *chownRec
 	log      *recLog
 	resolve  ResolveImageFunc
-	conv     *Converger
+	// register is RegisterBridgeKey; registered records each SPKI it was
+	// given.
+	register   func(ctx context.Context, spki string) error
+	registered []string
+	// noListener builds the converger with no node listener.
+	noListener bool
+	conv       *Converger
 }
 
 func lanSnap(ips ...string) lanaddr.Snapshot {
@@ -184,8 +190,10 @@ func newRig(t *testing.T) *rig {
 		t: t, store: newStoreForTest(t), docker: &fakeDocker{},
 		trustDir: filepath.Join(base, "trust"), leafDir: filepath.Join(base, "tls", "radius"), runDir: filepath.Join(base, "run"),
 		lan: lanSnap("192.168.1.10"), chown: &chownRec{}, log: &recLog{},
-		devices: fakeDevices{gen: 1, clients: []Client{{Addr: netip.MustParseAddr("192.168.1.20"), Secret: secret.New([]byte("device-shared-secret-1"))}}},
+		devices: fakeDevices{gen: 1, clients: []Client{{Device: Device{ID: "switch-1", Uses: Uses{Gear: true}},
+			Addr: netip.MustParseAddr("192.168.1.20"), Secret: secret.New([]byte("device-shared-secret-1"))}}},
 	}
+	r.register = func(context.Context, string) error { return nil }
 	// A generation's dirs are 0500, which TempDir's own cleanup cannot
 	// empty; this cleanup runs first (cleanups run last-in first-out).
 	t.Cleanup(func() { _ = removeTree(r.runDir) })
@@ -197,6 +205,10 @@ func newRig(t *testing.T) *rig {
 
 // build (re)makes the converger over the rig's current fields.
 func (r *rig) build() {
+	bridgeHost, bridgeURL := "home1.local", "https://home1.local:8443"
+	if r.noListener {
+		bridgeHost, bridgeURL = "", ""
+	}
 	r.t.Helper()
 	conv, err := NewConverger(ConvergerDeps{
 		Store: r.store, Docker: r.docker,
@@ -209,6 +221,12 @@ func (r *rig) build() {
 		Devices: devicesFunc(func() fakeDevices { return r.devices }),
 		RunDir:  r.runDir, ClusterID: "home1", Owner: Owner{UID: 1812, GID: 1812},
 		Chown: r.chown.chown, Rand: rand.Reader, Log: r.log.logger(),
+		BridgeKeyDir: filepath.Join(filepath.Dir(r.leafDir), "radius-bridge"),
+		RegisterBridgeKey: func(ctx context.Context, spki string) error {
+			r.registered = append(r.registered, spki)
+			return r.register(ctx, spki)
+		},
+		BridgeHost: bridgeHost, BridgeURL: bridgeURL,
 	})
 	if err != nil {
 		r.t.Fatal(err)

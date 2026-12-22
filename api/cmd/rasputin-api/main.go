@@ -2302,12 +2302,15 @@ func main() {
 	alertsSvc.SetMeshMembership(meshSvc.Membership)
 	alertsSvc.SetAppDoorReachAlerts(meshSvc.AppDoorReachAlerts)
 	// The RADIUS server (geekdojo/geekdojo-brain#1042): off by default; its
-	// workflows, server leaf, alert and LAN-change converge.
+	// workflows, server leaf, alert and LAN-change converge, and the decider
+	// behind the node listener's RADIUS routes (geekdojo/geekdojo-brain#1043).
 	if err := wireRadius(ctx, radiusWiringDefaults(radiusWiring{
 		dbPath: dbPath, dataDir: dataDir, trustDir: trustDir, clusterID: strings.TrimSpace(os.Getenv("RASPUTIN_CLUSTER_ID")),
 		runner: runner, lan: lanWatch, cpCA: cpCA, sweeper: leafSweeper, alerts: alertsSvc,
 		caDeps: tlsca.Deps{Now: time.Now, Rand: cryptorand.Reader, LeafClock: clockGate.ok, Log: logger},
 		run:    execrun.CombinedOutput, stream: radius.ExecStream, rand: cryptorand.Reader, log: logger,
+		nodeKeys: invStore, selfNodeID: selfNodeID, bridgeURL: nodeListenerBase, bridgeHost: nodeListenerServerName,
+		identityMode: identityW.mode, admin: identityW.session, clearer: acct.users, srv: srv,
 	})); err != nil {
 		log.Fatalf("rasputin-api: %v", err)
 	}
