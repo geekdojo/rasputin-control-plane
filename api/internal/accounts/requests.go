@@ -49,14 +49,29 @@ const (
 	KindGrantWaiting = "accounts.grant_waiting"
 )
 
+// The network credential kinds (geekdojo/geekdojo-brain#1044, Identity 9.3).
+// Their workflows are package radius's (radius.Credentials). A person sets
+// their own network password and is issued their own device certificates
+// only through a fresh sign-in's action, never through these requests; an
+// administrator clears another person's network password, and anyone with
+// the right revokes a device certificate, through POST /api/accounts/jobs.
+const (
+	KindSetNetworkPassword      = "accounts.set_network_password"
+	KindIssueDeviceCertificate  = "accounts.issue_device_certificate"
+	KindRevokeDeviceCertificate = "accounts.revoke_device_certificate"
+	KindClearNetworkPassword    = "accounts.clear_network_password"
+)
+
 // FreshKinds are the kinds that run only from a fresh sign-in's callback
 // (C18, C24): always for removing second steps or a credential, and for
 // the three grants when they raise privilege; always for granting a
 // waiting entry and for the "require a second step" setting, on or off
 // (geekdojo/geekdojo-brain#1167 P5); and setting your own groups
 // (geekdojo/geekdojo-brain#1021).
+// Clearing a network password always needs one, and revoking another
+// person's device certificate does (geekdojo/geekdojo-brain#1044).
 var FreshKinds = []string{KindSetRoles, KindGrantAccess, KindSetNetwork, KindRemoveSecondSteps, KindRemoveCredential, KindGrantWaiting,
-	KindSetRequireMFA, KindSetGroups, KindSetGroupRole}
+	KindSetRequireMFA, KindSetGroups, KindSetGroupRole, KindClearNetworkPassword, KindRevokeDeviceCertificate}
 
 // The specs. Each carries opaque ids and enums only, never a name, an
 // email or a label: a spec is persisted, shown on the Tasks page and
@@ -93,6 +108,12 @@ type (
 		CredentialID string `json:"credentialId"`
 		KeepSID      string `json:"keepSid,omitempty"`
 	}
+	// DeviceSpec is revoke_device_certificate's: the account and its
+	// device record's id (geekdojo/geekdojo-brain#1044).
+	DeviceSpec struct {
+		AccountID string `json:"accountId"`
+		DeviceID  string `json:"deviceId"`
+	}
 )
 
 // requestSpec is a request's spec as the client wrote it, every field a
@@ -116,6 +137,8 @@ type requestSpec struct {
 	GroupIDs *[]string `json:"groupIds"`
 	// Roles is set_group_role's whole set (geekdojo/geekdojo-brain#1195).
 	Roles *[]string `json:"roles"`
+	// DeviceID is revoke_device_certificate's (geekdojo/geekdojo-brain#1044).
+	DeviceID *string `json:"deviceId"`
 }
 
 // fields is which of s's fields are present, accountId aside.
@@ -123,7 +146,7 @@ func (s requestSpec) fields() map[string]bool {
 	return map[string]bool{"role": s.Role != nil, "level": s.Level != nil, "grants": s.Grants != nil,
 		"credentialId": s.CredentialID != nil, "keepSid": s.KeepSID != nil, "on": s.On != nil, "name": s.Name != nil, "kind": s.Kind != nil,
 		"values": s.Values != nil, "clients": s.Clients != nil, "groupId": s.GroupID != nil, "groupIds": s.GroupIDs != nil,
-		"roles": s.Roles != nil}
+		"roles": s.Roles != nil, "deviceId": s.DeviceID != nil}
 }
 
 // valueRule is what a kind's value must be.
@@ -149,6 +172,10 @@ const (
 	// affected account's held console roles (geekdojo/geekdojo-brain#1194;
 	// set_group_role, which names no account, #1195).
 	freshOnOwn
+	// freshOnOthers asks for one when the change is to another person's
+	// account: revoking a device certificate (C24,
+	// geekdojo/geekdojo-brain#1044).
+	freshOnOthers
 )
 
 // kindRule is one kind's request rule: the fields its spec takes beside
@@ -230,6 +257,11 @@ var requestKinds = map[string]kindRule{
 	KindDeleteClaim: {fields: []string{"name"}, noAccount: true,
 		build: func(s requestSpec, _ string) any { return ClaimNameSpec{Name: *s.Name} }},
 	KindSetClaims: {value: valueClaims, build: account},
+	// geekdojo/geekdojo-brain#1044: the kind table refuses one's own
+	// account for a clear (shape others).
+	KindClearNetworkPassword: {fresh: freshAlways, build: account},
+	KindRevokeDeviceCertificate: {fields: []string{"deviceId"}, fresh: freshOnOthers,
+		build: func(s requestSpec, _ string) any { return DeviceSpec{AccountID: *s.AccountID, DeviceID: *s.DeviceID} }},
 }
 
 // ErrUnknownRequest is a kind POST /api/accounts/jobs does not take.
@@ -566,6 +598,8 @@ func (rq *Requests) needsFresh(ctx context.Context, kind string, rule kindRule, 
 		return false
 	case freshOnOwn:
 		return own || rq.raises(ctx, kind, rule, s)
+	case freshOnOthers:
+		return !own
 	}
 	f, err := rq.d.Facts.Facts(ctx, *s.AccountID)
 	if err != nil {
@@ -664,6 +698,8 @@ func decodeRequestSpec(raw json.RawMessage, rule kindRule) (requestSpec, error) 
 		return requestSpec{}, invalid("spec_field")
 	case !rule.noAccount && (s.AccountID == nil || *s.AccountID == ""),
 		s.CredentialID != nil && *s.CredentialID == "", s.GroupID != nil && *s.GroupID == "":
+		return requestSpec{}, invalid("spec_target")
+	case s.DeviceID != nil && *s.DeviceID == "":
 		return requestSpec{}, invalid("spec_target")
 	}
 	return s, nil

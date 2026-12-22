@@ -108,6 +108,9 @@ type Server struct {
 	// accountRequests decides every account change
 	// (geekdojo/geekdojo-brain#994); nil answers 503 identity_not_ready.
 	accountRequests AccountRequester
+	// netCreds are a person's own network credentials
+	// (geekdojo/geekdojo-brain#1044); nil answers 503 identity_not_ready.
+	netCreds NetworkCredentials
 	// signingKey decides the signing key's compromise rotation
 	// (geekdojo/geekdojo-brain#1033); nil answers 503 identity_not_ready.
 	signingKey SigningKeyRotation
@@ -450,6 +453,13 @@ func (s *Server) routes() *routeMux {
 	gate("DELETE /api/me/credentials/{id}", needs(authz.NeedSelf()).selfRecorded(), s.handleProfileRemove)
 	gate("PUT /api/me/require-mfa", needs(authz.NeedSelf()).selfRecorded(), s.handleProfileRequireMFA)
 	gate("POST /api/me/sessions/end-others", needs(authz.NeedSelf()).selfRecorded(), s.handleProfileEndOthers)
+	// A person's own network credentials (geekdojo/geekdojo-brain#1044). The
+	// password and certificate requests change nothing but the Job their
+	// fresh sign-in submits, which records itself; the download hands out a
+	// key, so the gate records it (F-1044-04).
+	gate("POST /api/me/network/password", needs(authz.NeedSelf()).selfRecorded(), s.handleNetworkPassword)
+	gate("POST /api/me/network/certificates", needs(authz.NeedSelf()).selfRecorded(), s.handleNetworkCertificate)
+	gate("POST /api/me/network/certificates/{jobId}/download", needs(authz.NeedSelf()), s.handleNetworkDownload)
 	// A person's own access changed: read me again (#1022). Self, so it
 	// passes the control lock.
 	gate("GET /ws/me", needs(authz.NeedSelf()), s.handleMeWS)

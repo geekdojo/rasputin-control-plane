@@ -66,6 +66,10 @@ var idorProbes = map[string]func(t *testing.T){
 	"POST /api/me/sessions/end-others": probeProfileEndOthersIDOR,
 	// TC-322-36: the audit record's own read is the caller's records only.
 	"GET /api/me/audit-records": probeMyAuditRecordsIDOR,
+	// geekdojo/geekdojo-brain#1044: a person's own network credentials.
+	"POST /api/me/network/password":                      probeNetworkPasswordIDOR,
+	"POST /api/me/network/certificates":                  probeNetworkCertificateIDOR,
+	"POST /api/me/network/certificates/{jobId}/download": probeNetworkDownloadIDOR,
 }
 
 // wantClass is every gated pattern at this change and its class, written out
@@ -96,6 +100,10 @@ var wantClass = map[string]string{
 	"DELETE /api/me/credentials/{id}":  "self",
 	"PUT /api/me/require-mfa":          "self",
 	"POST /api/me/sessions/end-others": "self",
+	// TC-1044-24: a person's own network credentials (geekdojo/geekdojo-brain#1044).
+	"POST /api/me/network/password":                      "self",
+	"POST /api/me/network/certificates":                  "self",
+	"POST /api/me/network/certificates/{jobId}/download": "self",
 	// TC-990-25: how many people wait for access (geekdojo/geekdojo-brain#990).
 	"GET /api/accounts/waiting": "control:iam",
 	// TC-322-28: the audit record's reads (geekdojo/geekdojo-brain#322).
@@ -380,8 +388,8 @@ func TestRouteClasses_TC1002_02_EveryRouteIsClassified(t *testing.T) {
 	if got := classProblems(real, openRoutes, signinSessionRoutes); len(got) != 0 {
 		t.Errorf("routes() class problems:\n%s", strings.Join(got, "\n"))
 	}
-	if n := len(real.rules); n != 138 { // #1020 adds the four Accounts reads, #1022 /ws/me, #1021 the three definitions' reads, #319 Profile's seven, #1033 the signing-key rotation, #322 the audit record's two
-		t.Errorf("%d rules recorded, want 138", n)
+	if n := len(real.rules); n != 141 { // #1020 adds the four Accounts reads, #1022 /ws/me, #1021 the three definitions' reads, #319 Profile's seven, #1033 the signing-key rotation, #322 the audit record's two, #1044 the network credentials' three
+		t.Errorf("%d rules recorded, want 141", n)
 	}
 }
 

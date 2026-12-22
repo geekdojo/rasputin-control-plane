@@ -921,6 +921,7 @@ func accountsCases(t *testing.T, c *consoleRig) {
 	t.Run("TC-1195-21 T326 the group sink on real admin events", r.tc1195Sink)
 	t.Run("TC-1195-22 T323 T326 a group's role put back", r.tc1195Integrity)
 	t.Run("TC-1196-21 to TC-1196-26 TC-1196-35 T327 T328 each group lists the apps that receive it", r.tc1196)
+	t.Run("TC-1044-26 to TC-1044-29 CI-R13 network credentials through a fresh sign-in", r.tc1044)
 	// Last: TC-1194-29 changes the actor's own role (geekdojo/geekdojo-brain#1194).
 	t.Run("TC-1194-28 T298 T299 T300 role reads through groups", r.tc1194Reads)
 	t.Run("TC-1194-29 the last administrator counted by effective role", r.tc1194LastAdmin)
