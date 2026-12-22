@@ -3,7 +3,8 @@ package mesh_test
 // Headscale 0.29.7 on real images (geekdojo/geekdojo-brain#1037): the
 // upgrade from the newest stable's own state, the put-back of a pre-update
 // copy, the refusal with no copy, whether 0.28.0 opens 0.29.7's data, and
-// 0.29.7 on the stable's configuration.
+// 0.29.7 on the stable's configuration; and a changed configuration applied
+// by one in-place restart (geekdojo/geekdojo-brain#369).
 //
 // They need the docker CLI and daemon, and root: the coordinator's
 // container writes its data as root, its keys 0600, and the copier and the
@@ -19,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"net"
@@ -182,12 +184,17 @@ func (e *fnEnv) hs(args ...string) string {
 	return e.mustDocker(append([]string{"exec", e.name, "headscale"}, args...)...)
 }
 
-// supervisor is this release's supervisor pinned to image, HTTP mode.
-func (e *fnEnv) supervisor(image string) *mesh.DockerSupervisor {
+// supervisor is this release's supervisor pinned to image, HTTP mode; opts
+// adjust its configuration (a server_url, for TC-369-21).
+func (e *fnEnv) supervisor(image string, opts ...func(*mesh.DockerSupervisorConfig)) *mesh.DockerSupervisor {
 	e.t.Helper()
-	sup, err := mesh.NewDockerSupervisor(mesh.DockerSupervisorConfig{StateDir: e.state, ContainerName: e.name,
+	cfg := mesh.DockerSupervisorConfig{StateDir: e.state, ContainerName: e.name,
 		Image: image, ListenAddr: e.listen, HealthTimeout: 90 * time.Second, PullTimeout: 5 * time.Minute,
-		DataGate: e.gate, Log: e.log})
+		DataGate: e.gate, Log: e.log}
+	for _, o := range opts {
+		o(&cfg)
+	}
+	sup, err := mesh.NewDockerSupervisor(cfg)
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -631,5 +638,74 @@ func TestMeshUpgrade_TC1037_20_StableConfigOn0297(t *testing.T) {
 	}
 	if !deprecation {
 		t.Errorf("no deprecation warning for ephemeral_node_inactivity_timeout:\n%s", logs)
+	}
+}
+
+// serverURL sets a supervisor's server_url.
+func serverURL(u string) func(*mesh.DockerSupervisorConfig) {
+	return func(c *mesh.DockerSupervisorConfig) { c.ServerURL = u }
+}
+
+// idStarted is the container's ID and the time its process last started.
+func (e *fnEnv) idStarted() (id, started string) {
+	e.t.Helper()
+	id, started, _ = strings.Cut(e.mustDocker("inspect", "--type", "container", "--format", "{{.Id}}|{{.State.StartedAt}}", e.name), "|")
+	return id, started
+}
+
+// windows is the body Headscale serves at /windows, which renders its
+// server_url (hscontrol/platform_config.go:22 at v0.29.7).
+func (e *fnEnv) windows() string {
+	e.t.Helper()
+	resp, err := http.Get(e.url + "/windows")
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(resp.Body)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		e.t.Fatalf("GET /windows: HTTP %d, %v", resp.StatusCode, err)
+	}
+	return string(b)
+}
+
+// TC-369-21: a changed configuration reaches the real Headscale 0.29.7 by
+// one restart of the same container, with its data intact; an unchanged one
+// restarts nothing.
+func TestMeshUpgrade_ConfigChangeRestartsInPlace(t *testing.T) {
+	e := newFnEnv(t)
+	urlA := e.url
+	urlB := "http://localhost:" + strings.TrimPrefix(e.listen, "127.0.0.1:")
+	if err := e.supervisor(pin0297(t), serverURL(urlA)).Start(e.ctx); err != nil {
+		t.Fatalf("Start with %s: %v", urlA, err)
+	}
+	e.hs("users", "create", "alice")
+	if w := e.windows(); !strings.Contains(w, urlA) {
+		t.Fatalf("/windows does not name %s before the change", urlA)
+	}
+	idA, startedA := e.idStarted()
+
+	b := e.supervisor(pin0297(t), serverURL(urlB))
+	if err := b.Start(e.ctx); err != nil {
+		t.Fatalf("Start with %s: %v", urlB, err)
+	}
+	idB, startedB := e.idStarted()
+	if idB != idA {
+		t.Errorf("the container was re-created: %s, then %s", idA, idB)
+	}
+	if startedB == startedA {
+		t.Errorf("the container was not restarted: started at %s both times", startedA)
+	}
+	if w := e.windows(); !strings.Contains(w, urlB) || strings.Contains(w, urlA) {
+		t.Errorf("/windows after the change names %s: %v, %s: %v; want only the new one",
+			urlB, strings.Contains(w, urlB), urlA, strings.Contains(w, urlA))
+	}
+	e.userID("alice")
+
+	if err := b.Start(e.ctx); err != nil {
+		t.Fatalf("the second Start with %s: %v", urlB, err)
+	}
+	if id, started := e.idStarted(); id != idA || started != startedB {
+		t.Errorf("an unchanged configuration restarted or re-created the container: %s %s, then %s %s", idB, startedB, id, started)
 	}
 }

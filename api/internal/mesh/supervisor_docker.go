@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"log/slog"
 	"net"
@@ -23,6 +25,7 @@ import (
 	"text/template"
 	"time"
 
+	"github.com/geekdojo/rasputin-control-plane/api/internal/atrest"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/execrun"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/tlsca"
 	"github.com/geekdojo/rasputin-control-plane/proto"
@@ -38,22 +41,37 @@ import (
 //
 // Lifecycle (Start):
 //
-//  1. Render config.yaml into the host state directory.
+//  1. Reconcile the configuration (reconcileConfig): render config.yaml and
+//     derp.yaml into the host state directory, writing each only when its
+//     bytes differ, and decide whether the running Headscale may be reading
+//     something else (geekdojo/geekdojo-brain#369).
 //  2. Ensure the image is present locally and resolve its image ID
 //     (`docker image inspect`; pull on miss). A failure here returns before
 //     anything is stopped.
 //  3. The container follows its specification (geekdojo/geekdojo-brain#1037):
 //     the label rasputin.spec is the sha256 of the image ID and the run
 //     arguments, and
-//     - running, label matches → left alone
-//     - running, label stale   → stop, data gate, rm, run
-//     - stopped                → data gate, rm, run
-//     - missing                → data gate, run
-//     A data gate refusal leaves the container stopped.
+//     - running, label matches, config applied → left alone
+//     - running, label matches, config changed → restart in place
+//     - running, label stale                   → stop, data gate, rm, run
+//     - stopped                                → data gate, rm, run
+//     - missing                                → data gate, run
+//     A data gate refusal leaves the container stopped. After a run or an
+//     in-place restart, the digest of the inputs Headscale read at its start
+//     is recorded (appliedPath).
 //  4. Poll Headscale's /health until it answers pass (or HealthTimeout).
+//
+// Headscale 0.29.7 reads config.yaml and derp.yaml only when its process
+// starts, so a changed render costs one in-place restart of the same
+// container (ReconcileConfig, restartInPlace); a re-render never re-creates
+// the container, because the config is not in its specification.
 //
 // Stop issues `docker stop` but leaves the container in place; the data
 // lives in the bind-mounted host directories, so a re-create keeps it.
+//
+// Start, Stop, ReconcileConfig and the leaf reload are serialised by lifeMu,
+// so no restart lands between a Stop and the Start that follows it (the
+// pre-update cold copy, storage.MeshPreUpdateCopier).
 type DockerSupervisor struct {
 	cfg    DockerSupervisorConfig
 	runner CmdRunner
@@ -65,6 +83,10 @@ type DockerSupervisor struct {
 	// apiKeyMu serialises MintSessionAPIKey: concurrent 401s must not race
 	// two mints over the recorded prefixes.
 	apiKeyMu sync.Mutex
+
+	// lifeMu serialises Start, Stop, ReconcileConfig and reloadLeaf: the
+	// container's lifecycle and the restarts that apply its configuration.
+	lifeMu sync.Mutex
 
 	// runImage is the reference `docker run` is given, settled by ensureImage.
 	// It is cfg.Image on a node that pulled, and the OS-baked image ID on an
@@ -304,9 +326,11 @@ func portOf(listenAddr string) string {
 
 // ----- Lifecycle ----------------------------------------------------------
 
-// Start brings the container up. Idempotent: a running container is a no-op
-// (still re-checks health), a stopped container is started, a missing
-// container is pulled + created + started.
+// Start brings the container up. Idempotent: a running container whose
+// specification matches and whose configuration is applied is left alone
+// (still re-checks health), one whose configuration changed is restarted in
+// place, a stopped container is re-created, a missing container is pulled +
+// created + started.
 //
 // When MeshCA is set, Start also ensures a Headscale TLS leaf exists at
 // <state>/certs/{leaf.pem,leaf.key} and the config points at it. The
@@ -315,6 +339,8 @@ func portOf(listenAddr string) string {
 // as long as they're trusting the CA the wizard installed on their
 // devices.
 func (s *DockerSupervisor) Start(ctx context.Context) error {
+	s.lifeMu.Lock()
+	defer s.lifeMu.Unlock()
 	if err := s.prepareHostDirs(); err != nil {
 		return err
 	}
@@ -323,10 +349,8 @@ func (s *DockerSupervisor) Start(ctx context.Context) error {
 			return err
 		}
 	}
-	if err := s.writeConfig(); err != nil {
-		return err
-	}
-	if err := s.writeRelayFile(); err != nil {
+	applied, changed, err := s.reconcileConfig()
+	if err != nil {
 		return err
 	}
 	if err := s.ensureExtraRecordsFile(); err != nil {
@@ -352,6 +376,11 @@ func (s *DockerSupervisor) Start(ctx context.Context) error {
 			return err
 		}
 		if have == want {
+			if changed {
+				// The same container, image and arguments that passed the
+				// data gate at their start: no gate, no re-create.
+				return s.restartInPlace(ctx, restartReasonConfig, applied)
+			}
 			return s.waitHealthy(ctx)
 		}
 		s.cfg.Log.LogAttrs(ctx, slog.LevelInfo, "re-creating the private network coordinator's container from its specification",
@@ -375,6 +404,9 @@ func (s *DockerSupervisor) Start(ctx context.Context) error {
 	if err := s.run(ctx, args, want); err != nil {
 		return err
 	}
+	if err := s.writeApplied(applied); err != nil {
+		return err
+	}
 	return s.waitHealthy(ctx)
 }
 
@@ -383,7 +415,8 @@ const specLabel = "rasputin.spec"
 
 // specHash is the container's specification: the sha256 of the resolved
 // image ID and the run arguments, in order. The config file's contents are
-// not in it, so a re-render never re-creates the container.
+// not in it, so a re-render never re-creates the container: a changed config
+// restarts the same container in place instead (restartInPlace).
 func specHash(imageID string, args []string) string {
 	h := sha256.New()
 	h.Write([]byte(imageID))
@@ -411,7 +444,12 @@ func (s *DockerSupervisor) containerSpec(ctx context.Context) (string, error) {
 
 // Stop gracefully stops the container but leaves the on-disk state intact.
 // Re-Start re-attaches to the same container row.
+//
+// It holds lifeMu, so a ReconcileConfig or leaf reload either finishes its
+// restart before the stop or finds the container stopped and does nothing.
 func (s *DockerSupervisor) Stop(ctx context.Context) error {
+	s.lifeMu.Lock()
+	defer s.lifeMu.Unlock()
 	state, err := s.inspect(ctx)
 	if err != nil {
 		return err
@@ -879,21 +917,18 @@ func (s *DockerSupervisor) LeafConsumer() tlsca.LeafConsumer {
 func (s *DockerSupervisor) certsDir() string { return filepath.Join(s.cfg.StateDir, "certs") }
 
 // reloadLeaf restarts the Headscale container so it picks up the leaf now on
-// disk. A container that is missing or stopped needs nothing: the next Start
-// creates or starts it, and Start reads the current leaf.
+// disk, through restartInPlace, the one restart path. A container that is
+// missing or stopped needs nothing: the next Start creates or starts it, and
+// Start reads the current leaf. The config files are not re-rendered here;
+// the record is refreshed to the inputs the restarted process reads.
 func (s *DockerSupervisor) reloadLeaf(ctx context.Context, _ tlsca.LeafPaths) error {
-	state, err := s.inspect(ctx)
+	s.lifeMu.Lock()
+	defer s.lifeMu.Unlock()
+	applied, err := s.inputsDigest()
 	if err != nil {
 		return err
 	}
-	if state != containerRunning {
-		return nil
-	}
-	log.Printf("mesh supervisor: restarting %q to serve the renewed TLS leaf", s.cfg.ContainerName)
-	if _, err := s.runner(ctx, s.cfg.DockerBin, "restart", s.cfg.ContainerName); err != nil {
-		return fmt.Errorf("docker restart %s: %w", s.cfg.ContainerName, err)
-	}
-	return s.waitHealthy(ctx)
+	return s.restartInPlace(ctx, restartReasonLeaf, applied)
 }
 
 // ensureLeaf mints (or reuses) the TLS leaf cert the container will
@@ -968,19 +1003,180 @@ func serverURLHost(serverURL string) string {
 	return u.Hostname()
 }
 
-// writeConfig renders and writes config.yaml. Idempotent — overwrite is
-// safe; Headscale re-reads on container start, not per-request.
-func (s *DockerSupervisor) writeConfig() error {
+// configPath is config.yaml's host path.
+func (s *DockerSupervisor) configPath() string {
+	return filepath.Join(s.cfg.StateDir, "config", "config.yaml")
+}
+
+// writeConfig renders config.yaml and writes it only when its bytes differ
+// from the file on disk; rewrote says whether it wrote. Headscale reads it
+// only when its process starts, so a write is applied by a restart
+// (reconcileConfig).
+func (s *DockerSupervisor) writeConfig() (rewrote bool, err error) {
 	rendered, err := s.renderConfig()
+	if err != nil {
+		return false, err
+	}
+	// Public, 0644 as before: it holds no secret, and the container reads it.
+	return writeIfChanged(s.configPath(), rendered, atrest.WritePublicFile)
+}
+
+// writeIfChanged writes data to path through write unless the file already
+// holds exactly data. A missing file counts as different; any other read
+// error is returned.
+func writeIfChanged(path string, data []byte, write func(string, []byte) error) (bool, error) {
+	have, err := os.ReadFile(path)
+	switch {
+	case err == nil && bytes.Equal(have, data):
+		return false, nil
+	case err != nil && !errors.Is(err, fs.ErrNotExist):
+		return false, fmt.Errorf("mesh supervisor: read %s: %w", path, err)
+	}
+	if err := write(path, data); err != nil {
+		return false, fmt.Errorf("mesh supervisor: write %s: %w", path, err)
+	}
+	return true, nil
+}
+
+// ----- Configuration reconcile (geekdojo/geekdojo-brain#369) -------------
+
+// The reasons restartInPlace logs.
+const (
+	restartReasonConfig = "configuration changed"
+	restartReasonLeaf   = "renewed TLS leaf"
+)
+
+// appliedFileName is the record of the start-read inputs the running
+// Headscale last read, in the state directory and outside the mounted config
+// directory: one sha256, lowercase hex, and a newline.
+const appliedFileName = "config.applied"
+
+func (s *DockerSupervisor) appliedPath() string {
+	return filepath.Join(s.cfg.StateDir, appliedFileName)
+}
+
+// startInputs are the host paths of every file Headscale 0.29.7 reads only
+// when its process starts (T360), in a fixed order. extra_records.json is not
+// one: Headscale watches it, so ReconcileAppRecords never restarts anything.
+func (s *DockerSupervisor) startInputs() []string {
+	return []string{s.configPath(), s.relayFilePath()}
+}
+
+// inputsDigest is the sha256 over startInputs as they are on disk: for each,
+// its path, a NUL, then 0x00 when the file is absent, or 0x01, its length as
+// eight big-endian bytes, and its bytes.
+func (s *DockerSupervisor) inputsDigest() (string, error) {
+	h := sha256.New()
+	for _, p := range s.startInputs() {
+		h.Write([]byte(p))
+		h.Write([]byte{0})
+		b, err := os.ReadFile(p)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			h.Write([]byte{0})
+			continue
+		case err != nil:
+			return "", fmt.Errorf("mesh supervisor: read %s: %w", p, err)
+		}
+		var n [8]byte
+		binary.BigEndian.PutUint64(n[:], uint64(len(b)))
+		h.Write([]byte{1})
+		h.Write(n[:])
+		h.Write(b)
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// readApplied reads the record; absent when there is none.
+func (s *DockerSupervisor) readApplied() (record string, absent bool, err error) {
+	b, err := os.ReadFile(s.appliedPath())
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", true, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("mesh supervisor: read %s: %w", s.appliedPath(), err)
+	}
+	return strings.TrimSpace(string(b)), false, nil
+}
+
+// writeApplied records digest as the inputs the running Headscale read.
+func (s *DockerSupervisor) writeApplied(digest string) error {
+	if err := atrest.WriteSecretFile(s.appliedPath(), []byte(digest+"\n")); err != nil {
+		return fmt.Errorf("mesh supervisor: record the applied configuration at %s: %w", s.appliedPath(), err)
+	}
+	return nil
+}
+
+// reconcileConfig renders config.yaml and derp.yaml, writes each whose bytes
+// differ, and returns the digest of the start-read inputs now on disk with
+// whether the running Headscale may be reading something else: this call
+// rewrote an input, there is no record of what was applied, or the record
+// differs. A missing record is never taken as applied, and an older
+// release's api may have rewritten the inputs while the record still names
+// this render, which is why a rewrite alone also counts.
+func (s *DockerSupervisor) reconcileConfig() (digest string, changed bool, err error) {
+	wroteConfig, err := s.writeConfig()
+	if err != nil {
+		return "", false, err
+	}
+	wroteRelay, err := s.writeRelayFile()
+	if err != nil {
+		return "", false, err
+	}
+	digest, err = s.inputsDigest()
+	if err != nil {
+		return "", false, err
+	}
+	record, absent, err := s.readApplied()
+	if err != nil {
+		return "", false, err
+	}
+	return digest, wroteConfig || wroteRelay || absent || record != digest, nil
+}
+
+// ReconcileConfig re-renders the configuration Headscale reads only at its
+// start and, when the running process may be reading something else, applies
+// it by one in-place restart of the same container. An unchanged render with
+// a matching record touches nothing. A container that is not running is not
+// restarted: the next Start runs it and records it. A writer of a start-read
+// input calls this after its write.
+func (s *DockerSupervisor) ReconcileConfig(ctx context.Context) error {
+	s.lifeMu.Lock()
+	defer s.lifeMu.Unlock()
+	if err := s.prepareHostDirs(); err != nil {
+		return err
+	}
+	digest, changed, err := s.reconcileConfig()
+	if err != nil || !changed {
+		return err
+	}
+	return s.restartInPlace(ctx, restartReasonConfig, digest)
+}
+
+// restartInPlace is the one restart path: `docker restart` of a running
+// container, then the record of digest, taken by the caller before the
+// restart, then the health wait. The caller holds lifeMu. A failed restart
+// leaves the record untouched, so the next call or Start restarts again; a
+// health failure after a restart keeps the record, because the process did
+// read the inputs.
+func (s *DockerSupervisor) restartInPlace(ctx context.Context, reason, digest string) error {
+	state, err := s.inspect(ctx)
 	if err != nil {
 		return err
 	}
-	out := filepath.Join(s.cfg.StateDir, "config", "config.yaml")
-	tmp := out + ".tmp"
-	if err := os.WriteFile(tmp, rendered, 0o644); err != nil {
-		return fmt.Errorf("mesh supervisor: write %s: %w", tmp, err)
+	if state != containerRunning {
+		return nil
 	}
-	return os.Rename(tmp, out)
+	s.cfg.Log.LogAttrs(ctx, slog.LevelInfo, "restarting the private network's coordinator to read its changed configuration",
+		slog.String("component", "mesh"), slog.String("event", "mesh.config_restart"),
+		slog.String("container", s.cfg.ContainerName), slog.String("reason", reason))
+	if _, err := s.runner(ctx, s.cfg.DockerBin, "restart", s.cfg.ContainerName); err != nil {
+		return fmt.Errorf("docker restart %s: %w", s.cfg.ContainerName, err)
+	}
+	if err := s.writeApplied(digest); err != nil {
+		return err
+	}
+	return s.waitHealthy(ctx)
 }
 
 // extraRecordsHostPath is where the api writes the Headscale `extra_records`
@@ -1045,7 +1241,7 @@ func renderExtraRecords(fqdnToIP map[string]string) ([]byte, error) {
 // tailnet IPv4.
 //
 // The write is **in place** (truncate + write the same inode), deliberately
-// NOT the temp-file+rename writeConfig uses: Headscale's filewatcher watches the
+// NOT the atomic replace writeConfig uses: Headscale's filewatcher watches the
 // path's inode, and a rename-over swaps the inode and drops the watch
 // (juanfont/headscale#2289), silently stranding every later change. In-place
 // keeps the watch; the cost is a sub-second window where a concurrent read could

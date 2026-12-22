@@ -3,11 +3,12 @@ package mesh
 import (
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strconv"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/geekdojo/rasputin-control-plane/api/internal/atrest"
 )
 
 // The embedded relay's map, rendered into a file Headscale reads through
@@ -79,25 +80,18 @@ func (s *DockerSupervisor) relayFilePath() string {
 }
 
 // writeRelayFile renders the relay map at ServerURL's host and ListenAddr's
-// port and writes it as writeConfig writes config.yaml, 0600: the container
-// reads it as root. Start calls it before any docker command, so a failure
+// port and writes it only when its bytes differ from the file on disk, 0600
+// through atrest as before: the container reads it as root. rewrote says
+// whether it wrote. Start calls it before any docker command, so a failure
 // leaves the container untouched.
-func (s *DockerSupervisor) writeRelayFile() error {
+func (s *DockerSupervisor) writeRelayFile() (rewrote bool, err error) {
 	port, err := strconv.Atoi(portOf(s.cfg.ListenAddr))
 	if err != nil {
-		return fmt.Errorf("mesh supervisor: the listen port of %q: %w", s.cfg.ListenAddr, err)
+		return false, fmt.Errorf("mesh supervisor: the listen port of %q: %w", s.cfg.ListenAddr, err)
 	}
 	rendered, err := renderRelayFile(serverURLHost(s.cfg.ServerURL), port, relaySTUNPort)
 	if err != nil {
-		return fmt.Errorf("mesh supervisor: %w", err)
+		return false, fmt.Errorf("mesh supervisor: %w", err)
 	}
-	out := s.relayFilePath()
-	tmp := out + ".tmp"
-	if err := os.WriteFile(tmp, rendered, 0o600); err != nil {
-		return fmt.Errorf("mesh supervisor: write %s: %w", tmp, err)
-	}
-	if err := os.Rename(tmp, out); err != nil {
-		return fmt.Errorf("mesh supervisor: write %s: %w", out, err)
-	}
-	return nil
+	return writeIfChanged(s.relayFilePath(), rendered, atrest.WriteSecretFile)
 }

@@ -19,7 +19,7 @@ type captureHandler struct {
 
 func (h *captureHandler) Enabled(context.Context, slog.Level) bool { return true }
 func (h *captureHandler) Handle(_ context.Context, r slog.Record) error {
-	attrs := map[string]string{"msg": r.Message}
+	attrs := map[string]string{"msg": r.Message, "level": r.Level.String()}
 	r.Attrs(func(a slog.Attr) bool { attrs[a.Key] = a.Value.String(); return true })
 	h.mu.Lock()
 	h.recs = append(h.recs, attrs)

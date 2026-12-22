@@ -236,6 +236,10 @@ func TestStart_TC1037_04_ContainerFollowsItsSpecification(t *testing.T) {
 			} else {
 				fd.label = tc.label
 			}
+			// The running Headscale has read this render: the rows here are
+			// about the specification; the configuration's own rows are
+			// TC-369-01 to TC-369-20.
+			markApplied(t, s)
 			err := s.Start(context.Background())
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("Start err = %v, want error %v", err, tc.wantErr)
