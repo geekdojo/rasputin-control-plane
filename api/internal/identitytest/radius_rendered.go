@@ -33,6 +33,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/lanaddr"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/radius"
@@ -72,6 +73,10 @@ type RenderedServer struct {
 	// HostIP is the runner's LAN IPv4: the address the ports are published
 	// on, and the one registered device.
 	HostIP net.IP
+	// devices is the converger's device source: the fixed devices, and a
+	// case's device registry beside them (geekdojo/geekdojo-brain#1045).
+	devices *renderedSource
+	lan     lanaddr.Snapshot
 }
 
 // The registered devices (geekdojo/geekdojo-brain#1043). The runner's own
@@ -104,9 +109,9 @@ type renderedDevices struct {
 
 func (d renderedDevices) list() []radius.Client {
 	return []radius.Client{
-		{Device: radius.Device{ID: renderedHostDevice, Uses: radius.Uses{Gear: true, Access: true}}, Addr: d.host},
-		{Device: radius.Device{ID: renderedAccessDevice, Uses: radius.Uses{Access: true}}, Addr: netip.MustParseAddr(renderedAccessIP)},
-		{Device: radius.Device{ID: renderedCustomDevice, Uses: radius.Uses{Gear: true}, Profile: renderedCustomProfile}, Addr: netip.MustParseAddr(renderedCustomIP)},
+		{Device: radius.Device{ID: renderedHostDevice, Uses: radius.Uses{Gear: true, Access: true}}, Addr: netip.PrefixFrom(d.host, 32)},
+		{Device: radius.Device{ID: renderedAccessDevice, Uses: radius.Uses{Access: true}}, Addr: netip.MustParsePrefix(renderedAccessIP + "/32")},
+		{Device: radius.Device{ID: renderedCustomDevice, Uses: radius.Uses{Gear: true}, Profile: renderedCustomProfile}, Addr: netip.MustParsePrefix(renderedCustomIP + "/32")},
 	}
 }
 
@@ -127,6 +132,81 @@ func (d renderedDevices) DeviceInfo(_ context.Context, id string) (radius.Device
 		}
 	}
 	return radius.Device{}, radius.ErrDeviceNotFound
+}
+
+// Seen is the decider's device lookup's record that a device was heard
+// from: the fixed devices keep no record.
+func (renderedDevices) Seen(context.Context, string, time.Time) error { return nil }
+
+// renderedSource is the fixed devices and, while a case has set one, a
+// device registry's devices beside them: the CI-R9 registry cases
+// (geekdojo/geekdojo-brain#1045) register devices on the bridge through the
+// product's Registry. The generation is the fixed devices' 1 plus the
+// registry's, so a registry change changes the facts.
+type renderedSource struct {
+	fixed renderedDevices
+	mu    sync.Mutex
+	extra radius.DeviceSource
+}
+
+// Devices is the converger's DeviceSource: the registry's partial list and
+// its ErrStoreUnavailable pass through.
+func (d *renderedSource) Devices(ctx context.Context) (int64, []radius.Client, bool, error) {
+	gen, clients, radsec, err := d.fixed.Devices(ctx)
+	d.mu.Lock()
+	extra := d.extra
+	d.mu.Unlock()
+	if extra == nil {
+		return gen, clients, radsec, err
+	}
+	g, more, rs, err := extra.Devices(ctx)
+	return gen + g, append(clients, more...), radsec || rs, err
+}
+
+// deviceLookup is the decider's device lookup a registry also is.
+type deviceLookup interface {
+	DeviceInfo(ctx context.Context, id string) (radius.Device, error)
+	Seen(ctx context.Context, id string, at time.Time) error
+}
+
+// DeviceInfo is the decider's lookup: a fixed device, else the registry's.
+func (d *renderedSource) DeviceInfo(ctx context.Context, id string) (radius.Device, error) {
+	dev, err := d.fixed.DeviceInfo(ctx, id)
+	if !errors.Is(err, radius.ErrDeviceNotFound) {
+		return dev, err
+	}
+	if l, ok := d.lookup(); ok {
+		return l.DeviceInfo(ctx, id)
+	}
+	return dev, err
+}
+
+// Seen records a registry device as heard from; a fixed one keeps no record.
+func (d *renderedSource) Seen(ctx context.Context, id string, at time.Time) error {
+	if l, ok := d.lookup(); ok {
+		return l.Seen(ctx, id, at)
+	}
+	return nil
+}
+
+func (d *renderedSource) lookup() (deviceLookup, bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	l, ok := d.extra.(deviceLookup)
+	return l, ok
+}
+
+// Lookup is the decider's device lookup over the fixed devices and a
+// case's registry.
+func (s *RenderedServer) Lookup() deviceLookup { return s.devices }
+
+// SetRegistry renders src's devices beside the fixed ones from the next
+// converge on; nil renders the fixed ones alone. The rendered server's lock
+// is the caller's (Rendered).
+func (s *RenderedServer) SetRegistry(src radius.DeviceSource) {
+	s.devices.mu.Lock()
+	defer s.devices.mu.Unlock()
+	s.devices.extra = src
 }
 
 // renderedBridge is how the rendered server reaches the api: the URL of
@@ -202,7 +282,8 @@ func (r *RadiusRig) newRendered(ctx context.Context, deviceSecret string) (*Rend
 		return nil, err
 	}
 	s := &RenderedServer{rig: r, store: store, root: root, runDir: filepath.Join(root, "run"),
-		bridgeKeyDir: filepath.Join(root, "tls", "radius-bridge"), HostIP: host}
+		bridgeKeyDir: filepath.Join(root, "tls", "radius-bridge"), HostIP: host,
+		devices: &renderedSource{fixed: renderedDevices{host: hostAddr, secret: deviceSecret}}}
 	bridge := renderedBridge{url: "https://" + renderedBridgeHost + ":8443", register: func(context.Context, string) error { return nil }}
 	if r.bridge != nil {
 		bridge = *r.bridge
@@ -220,7 +301,7 @@ func (r *RadiusRig) newRendered(ctx context.Context, deviceSecret string) (*Rend
 		NetworkCA:      func() (*tlsca.CA, error) { return tlsca.Load(tlsca.NetworkAccessConfig(), trust, deps) },
 		ControlplaneCA: cp, LeafDir: filepath.Join(root, "tls", "radius"),
 		LAN:     func() lanaddr.Snapshot { return snap },
-		Devices: renderedDevices{host: hostAddr, secret: deviceSecret},
+		Devices: s.devices,
 		RunDir:  s.runDir, ClusterID: "identitytest",
 		Owner: radius.Owner{UID: os.Getuid(), GID: os.Getgid()}, Chown: os.Chown,
 		// The bridge to the api (geekdojo/geekdojo-brain#1043).
@@ -233,6 +314,7 @@ func (r *RadiusRig) newRendered(ctx context.Context, deviceSecret string) (*Rend
 		return nil, err
 	}
 	s.conv = conv
+	s.lan = snap
 	return s, nil
 }
 
@@ -362,6 +444,23 @@ func (s *RenderedServer) EapolTest(ctx context.Context, run EapolRun) (EapolVerd
 	return v, string(out), cerr
 }
 
+// EapolTestRadSec runs eapol_test on the runner over RadSec (-X TLS) to
+// the published 2083 on HostIP: from the runner's own address, presenting
+// cert and key as the RadSec client and verifying the server by ca
+// (geekdojo/geekdojo-brain#1045).
+func (s *RenderedServer) EapolTestRadSec(ctx context.Context, conf, ca, cert, key string) (EapolVerdict, string, error) {
+	path := filepath.Join(s.rig.root, "eapol-"+strconv.FormatInt(s.rig.confs.Add(1), 10)+".conf")
+	if err := os.WriteFile(path, []byte(conf), 0o600); err != nil {
+		return 0, "", fmt.Errorf("identitytest: eapol_test configuration: %w", err)
+	}
+	ctx, cancel := context.WithTimeout(ctx, radiusCallBound)
+	defer cancel()
+	out, err := s.rig.cfg.Run(ctx, s.rig.cfg.EapolTestPath, "-c", path, "-a", s.HostIP.String(), "-p", "2083",
+		"-s", radsecSecret, "-X", "TLS", "-j", ca, "-J", cert, "-k", key, "-t", strconv.Itoa(radiusToolTimeout))
+	v, cerr := classifyEapol(out, err)
+	return v, string(out), cerr
+}
+
 // BridgeKey is the bridge key the converger made and registered.
 func (s *RenderedServer) BridgeKey() (radius.BridgeKey, error) {
 	return radius.EnsureBridgeKey(s.bridgeKeyDir, s.rig.cfg.Rand)
@@ -370,6 +469,13 @@ func (s *RenderedServer) BridgeKey() (radius.BridgeKey, error) {
 // Store is the server's RADIUS store: its state, which the decider reads,
 // and the failure counts the decider writes.
 func (s *RenderedServer) Store() *radius.Store { return s.store }
+
+// StorePath is the server's RADIUS store's SQLite file, which a case
+// byte-searches (geekdojo/geekdojo-brain#1045).
+func (s *RenderedServer) StorePath() string { return filepath.Join(s.root, "rasputin.db") }
+
+// LAN is the runner's LAN snapshot the server is published on.
+func (s *RenderedServer) LAN() lanaddr.Snapshot { return s.lan }
 
 // Alerts is the alert service's RADIUS list: the converger's and the
 // decider's alerts together, as the composition root joins them.

@@ -66,19 +66,32 @@ func withBridge(in RenderInput) RenderInput {
 }
 
 var (
+	radsecDevice = Client{Device: Device{ID: "0f1e2d3c4b5a6978", Uses: Uses{Access: true}}, Addr: netip.MustParsePrefix("192.168.1.30/32"),
+		Transport: TransportRadSec}
 	oneDevice = []Client{{Device: Device{ID: "switch-1", Uses: Uses{Gear: true, Access: true}},
-		Addr: netip.MustParseAddr("192.168.1.20"), Secret: secret.New([]byte("device-shared-secret-1"))}}
+		Addr: netip.MustParsePrefix("192.168.1.20/32"), Secret: secret.New([]byte("device-shared-secret-1"))}}
 	renderSets = map[string]Facts{
 		"tls-only": {Enabled: true, LANIPs: []netip.Addr{netip.MustParseAddr("192.168.1.10")}, Devices: oneDevice},
 		"ttls-on":  {Enabled: true, PasswordWiFi: true, LANIPs: []netip.Addr{netip.MustParseAddr("192.168.1.10")}, Devices: oneDevice},
 		"two-lan": {Enabled: true, LANIPs: []netip.Addr{netip.MustParseAddr("192.168.1.10"), netip.MustParseAddr("10.0.0.5")},
 			Devices: oneDevice},
-		"radsec": {Enabled: true, LANIPs: []netip.Addr{netip.MustParseAddr("192.168.1.10")}, Devices: oneDevice, RadSec: true},
+		// TC-1045-17 (RadSec): the TLS listener and its one client beside
+		// the UDP device.
+		"radsec": {Enabled: true, LANIPs: []netip.Addr{netip.MustParseAddr("192.168.1.10")}, RadSec: true, Devices: []Client{
+			oneDevice[0], radsecDevice}},
+		// TC-1045-17 (UDP): a /32 renders bare, a /24 as its range, and a
+		// RadSec device is no clients.conf client.
+		"registry": {Enabled: true, LANIPs: []netip.Addr{netip.MustParseAddr("192.168.1.10")}, Devices: []Client{
+			oneDevice[0],
+			{Device: Device{ID: "a1b2c3d4e5f60718", Uses: Uses{Gear: true}}, Addr: netip.MustParsePrefix("192.168.2.0/24"),
+				Secret: secret.New([]byte("device-shared-secret-2"))},
+			radsecDevice,
+		}},
 	}
 )
 
-// TC-1042-01, TC-1042-02: the four fact sets diff clean against their
-// goldens, and each named property holds.
+// TC-1042-01, TC-1042-02, TC-1045-17 (UDP): the fact sets diff clean
+// against their goldens, and each named property holds.
 func TestRender_Goldens(t *testing.T) {
 	for name, f := range renderSets {
 		t.Run(name, func(t *testing.T) {
@@ -182,8 +195,14 @@ func checkRendered(t *testing.T, f Facts, g Generation) {
 	if strings.Contains(clients, "require_message_authenticator") {
 		t.Error("a client entry carries require_message_authenticator")
 	}
-	if n := strings.Count(clients, "client "); n != len(f.Devices) {
-		t.Errorf("%d clients, want %d", n, len(f.Devices))
+	udp := 0
+	for _, d := range f.Devices {
+		if !d.IsRadSec() {
+			udp++
+		}
+	}
+	if n := strings.Count(clients, "client "); n != udp {
+		t.Errorf("%d clients, want %d", n, udp)
 	}
 	eap := string(g.Files[fileEAP])
 	block(t, eap, "tls")
@@ -268,7 +287,7 @@ func fixedCASubject(t *testing.T, g Generation) pkix.Name {
 func TestRender_RefusesBadSecret(t *testing.T) {
 	for _, s := range []string{"tiny1", `has"quote-in-it`, "has\nnewline-in-it", `back\slash-in-it`, "dollar$sign-in-it"} {
 		_, err := Render(withBridge(RenderInput{
-			Facts: Facts{Devices: []Client{{Device: Device{ID: "switch-1"}, Addr: netip.MustParseAddr("192.168.1.20"),
+			Facts: Facts{Devices: []Client{{Device: Device{ID: "switch-1"}, Addr: netip.MustParsePrefix("192.168.1.20/32"),
 				Secret: secret.New([]byte(s))}}},
 			ServerCert: []byte("x"), ServerKey: secret.New([]byte("k")), NetworkCA: fixedCA(t),
 		}), zeroRand{})
@@ -277,5 +296,56 @@ func TestRender_RefusesBadSecret(t *testing.T) {
 		} else if strings.Contains(err.Error(), s) {
 			t.Errorf("error echoes the secret: %v", err)
 		}
+	}
+}
+
+// TC-1045-17 (RadSec): with RadSec on, the TLS listener and its client, and
+// the binding called first; with it off, no listener, no binding.
+func TestRender_RadSec_TC1045_17(t *testing.T) {
+	on := renderSet(t, renderSets["radsec"])
+	site := string(on.Files[fileSiteRadSec])
+	listen := block(t, site, "listen")
+	for _, line := range []string{"port = 2083", "proto = tcp", "type = auth+acct", "clients = radsec", "virtual_server = default"} {
+		if !hasLine(listen, line) {
+			t.Errorf("the RadSec listen has no %q", line)
+		}
+	}
+	tlsBlk := block(t, listen, "tls")
+	for _, line := range []string{"ca_file = ${confdir}/tls/network-ca.pem", "require_client_cert = yes", `tls_min_version = "1.2"`} {
+		if !hasLine(tlsBlk, line) {
+			t.Errorf("the RadSec tls has no %q", line)
+		}
+	}
+	if !strings.Contains(tlsBlk, `check_cert_issuer = "`) || !hasLine(block(t, tlsBlk, "cache"), "enable = no") {
+		t.Errorf("the RadSec tls lacks check_cert_issuer or cache off:\n%s", tlsBlk)
+	}
+	if strings.Contains(tlsBlk, "controlplane-ca") {
+		t.Error("the RadSec tls trusts the controlplane CA")
+	}
+	client := block(t, block(t, site, "clients radsec"), "client "+radsecDevice.ID)
+	if !hasLine(client, "proto = tls") || !hasLine(client, "ipaddr = 192.168.1.30") || strings.Contains(client, "$INCLUDE") {
+		t.Errorf("the RadSec client:\n%s", client)
+	}
+	if _, ok := on.Secrets["secrets/"+radsecDevice.ID]; ok {
+		t.Error("the RadSec device has a secret file")
+	}
+	if strings.Contains(string(on.Files[fileClients]), radsecDevice.ID) {
+		t.Error("the RadSec device is in clients.conf")
+	}
+	const bind = `if ("%{listen:tls}" == "yes" && "%{listen:TLS-Client-Cert-Common-Name}" != "nas.%{client:shortname}") {`
+	if !strings.Contains(string(on.Files[filePolicy]), bind) {
+		t.Errorf("the binding's text is not pinned:\n%s", on.Files[filePolicy])
+	}
+	def := string(on.Files[fileSiteDefault])
+	for _, sec := range []string{"authorize", "preacct"} {
+		body := strings.TrimSpace(strings.SplitN(block(t, def, sec), "\n", 3)[1])
+		if body != "rasputin_radsec_bind" {
+			t.Errorf("%s's first line is %q, want rasputin_radsec_bind", sec, body)
+		}
+	}
+	off := renderSet(t, renderSets["tls-only"])
+	if _, ok := off.Files[fileSiteRadSec]; ok || strings.Contains(string(off.Files[filePolicy]), "rasputin_radsec_bind") ||
+		strings.Contains(string(off.Files[fileSiteDefault]), "rasputin_radsec_bind") {
+		t.Error("RadSec off renders the listener or the binding")
 	}
 }

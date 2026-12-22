@@ -172,6 +172,36 @@ func (f *fakeAccounts) ClearNetworkVerifier(_ context.Context, id string) error 
 type fakeDeviceLookup struct {
 	devices map[string]Device
 	err     error
+	// seen records each Seen call; its err fails them.
+	seen *seenRecorder
+}
+
+// seenRecorder is the Seen calls a fakeDeviceLookup received.
+type seenRecorder struct {
+	mu    sync.Mutex
+	calls []seenCall
+	err   error
+}
+
+type seenCall struct {
+	id string
+	at time.Time
+}
+
+func (f fakeDeviceLookup) Seen(_ context.Context, id string, at time.Time) error {
+	if f.seen == nil {
+		return nil
+	}
+	f.seen.mu.Lock()
+	defer f.seen.mu.Unlock()
+	f.seen.calls = append(f.seen.calls, seenCall{id: id, at: at})
+	return f.seen.err
+}
+
+func (r *seenRecorder) all() []seenCall {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]seenCall(nil), r.calls...)
 }
 
 func (f fakeDeviceLookup) DeviceInfo(_ context.Context, id string) (Device, error) {
@@ -263,7 +293,7 @@ func newDrig(t *testing.T) *drig {
 			"custom": {ID: "custom", Uses: Uses{Gear: true, Access: true}, Profile: Profile{Custom: map[Level][]Attr{
 				LevelGearRead: {{Name: "Reply-Message", Value: "%{User-Password}"}, {Name: "Filter-Id", Value: "readers"}},
 			}}},
-		}},
+		}, seen: &seenRecorder{}},
 		state:   &fakeState{st: State{Enabled: true}},
 		checker: &countingChecker{right: map[string]bool{rightPassword: true}},
 		log:     &recLog{},
@@ -294,7 +324,7 @@ func (r *drig) openStore() {
 	if r.store != nil {
 		_ = r.store.Close()
 	}
-	s, err := OpenStore(context.Background(), r.dbPath)
+	s, err := OpenStore(testCtx(r.t), r.dbPath)
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -325,14 +355,14 @@ func pap(device, name, pw string) PasswordRequest {
 }
 
 func (r *drig) pap(name, pw string) Decision {
-	return r.dec.DecidePassword(context.Background(), self, pap("gear-1", name, pw))
+	return r.dec.DecidePassword(testCtx(r.t), self, pap("gear-1", name, pw))
 }
 
 // failures is the account's stored count and last failure, against the
 // verifier for rightPassword.
 func (r *drig) failuresOf(id string) (int, time.Time) {
 	r.t.Helper()
-	n, last, err := r.store.Failures(context.Background(), id, verifierSum(secret.New(verifierFor(r.t, rightPassword))))
+	n, last, err := r.store.Failures(testCtx(r.t), id, verifierSum(secret.New(verifierFor(r.t, rightPassword))))
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -356,7 +386,7 @@ func (r *drig) missPastWaits(n int) {
 
 func (r *drig) cleared() []ClearedAccount {
 	r.t.Helper()
-	c, err := r.store.Cleared(context.Background())
+	c, err := r.store.Cleared(testCtx(r.t))
 	if err != nil {
 		r.t.Fatal(err)
 	}

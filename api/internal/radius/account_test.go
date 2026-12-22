@@ -87,7 +87,7 @@ var uuidShape = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab]
 // TC-1043-37: name-free account reads, and the same Admin round trips for
 // a known name and an unknown one.
 func TestKeycloakAccounts_TC1043_37(t *testing.T) {
-	ctx := context.Background()
+	ctx := testCtx(t)
 	admin := &fakeAdmin{
 		listing: listingOf(3, `{"id":"`+aliceID+`","username":"alice"}`),
 		users:   map[string][]byte{aliceID: []byte(aliceRep)},
@@ -194,7 +194,7 @@ func TestDecidePassword_IdentityUnavailable_TC1043_12(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := d.DecidePassword(context.Background(), self, pap("gear-1", "alice", rightPassword)); got.Outcome != OutcomeUnavailable {
+			if got := d.DecidePassword(testCtx(t), self, pap("gear-1", "alice", rightPassword)); got.Outcome != OutcomeUnavailable {
 				t.Errorf("decision %+v, want unavailable", got.Answer)
 			}
 			log := r.log.String()

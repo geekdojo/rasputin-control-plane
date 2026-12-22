@@ -184,8 +184,14 @@ func jobFailed(log *slog.Logger, sc *jobs.StepCtx, kind, cause, sentence string,
 }
 
 func (j *Jobs) submitConverge(sc *jobs.StepCtx, kind string) error {
-	if _, err := j.d.Jobs.SubmitChild(sc.Ctx, KindConverge, nil, childCreator, sc.JobID); err != nil {
-		return j.fail(sc, kind, causeSubmit, sentenceApply, fmt.Errorf("radius: submit the converge: %w", err))
+	return submitConvergeChild(j.d.CADeps.Log, j.d.Jobs, sc, kind)
+}
+
+// submitConvergeChild submits the converge as sc's child; a submission that
+// fails is the job's one ERROR record and sentenceApply.
+func submitConvergeChild(log *slog.Logger, js ChildSubmitter, sc *jobs.StepCtx, kind string) error {
+	if _, err := js.SubmitChild(sc.Ctx, KindConverge, nil, childCreator, sc.JobID); err != nil {
+		return jobFailed(log, sc, kind, causeSubmit, sentenceApply, fmt.Errorf("radius: submit the converge: %w", err))
 	}
 	return nil
 }

@@ -207,7 +207,7 @@ func newCredRig(t *testing.T) *credRig {
 // does.
 func (r *credRig) enable() *tlsca.CA {
 	r.t.Helper()
-	if err := r.store.SetEnabled(r.t.Context(), true); err != nil {
+	if err := r.store.SetEnabled(testCtx(r.t), true); err != nil {
 		r.t.Fatal(err)
 	}
 	ca, err := tlsca.Ensure(tlsca.NetworkAccessConfig(), r.trustDir, credCID, tlscatest.Deps())
@@ -227,7 +227,7 @@ func person(sub string, roles ...string) auth.Principal {
 // control, and waits for it.
 func (r *credRig) submit(p auth.Principal, kind string, spec any, v *held, fresh bool) *jobs.Job {
 	r.t.Helper()
-	j, err := r.runner.SubmitFor(r.t.Context(), p.Submitter(), kind, spec, func(id string) error {
+	j, err := r.runner.SubmitFor(testCtx(r.t), p.Submitter(), kind, spec, func(id string) error {
 		if v != nil {
 			r.c.holds.put(id, *v)
 		}
@@ -245,7 +245,7 @@ func (r *credRig) submit(p auth.Principal, kind string, spec any, v *held, fresh
 func (r *credRig) wait(id string) *jobs.Job {
 	r.t.Helper()
 	r.runner.Wait()
-	got, err := r.jstore.GetJob(r.t.Context(), id)
+	got, err := r.jstore.GetJob(testCtx(r.t), id)
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -256,13 +256,13 @@ func (r *credRig) wait(id string) *jobs.Job {
 // sign-in's callback takes.
 func (r *credRig) issue(p auth.Principal, platform Platform, name, importPw string) *jobs.Job {
 	r.t.Helper()
-	pl, err := r.c.CheckIssue(r.t.Context(), p, IssueRequest{Platform: platform, Name: name,
+	pl, err := r.c.CheckIssue(testCtx(r.t), p, IssueRequest{Platform: platform, Name: name,
 		ImportPassword: secret.New([]byte(importPw))})
 	if err != nil {
 		r.t.Fatalf("CheckIssue: %v", err)
 	}
 	defer pl.Destroy()
-	next, err := r.c.Actions()[accounts.KindIssueDeviceCertificate].Run(r.t.Context(), p, pl)
+	next, err := r.c.Actions()[accounts.KindIssueDeviceCertificate].Run(testCtx(r.t), p, pl)
 	if err != nil {
 		r.t.Fatalf("Run: %v", err)
 	}
@@ -274,7 +274,7 @@ func ownSpec(sub string) accounts.AccountSpec { return accounts.AccountSpec{Acco
 // result decodes the job's last step's result.
 func (r *credRig) result(j *jobs.Job) map[string]string {
 	r.t.Helper()
-	steps, err := r.jstore.ListSteps(r.t.Context(), j.ID)
+	steps, err := r.jstore.ListSteps(testCtx(r.t), j.ID)
 	if err != nil || len(steps) == 0 {
 		r.t.Fatalf("steps of %s: %v", j.ID, err)
 	}
@@ -289,15 +289,15 @@ func (r *credRig) result(j *jobs.Job) map[string]string {
 // job, its steps and its events.
 func (r *credRig) recordJSON(id string) string {
 	r.t.Helper()
-	j, err := r.jstore.GetJob(r.t.Context(), id)
+	j, err := r.jstore.GetJob(testCtx(r.t), id)
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	steps, err := r.jstore.ListSteps(r.t.Context(), id)
+	steps, err := r.jstore.ListSteps(testCtx(r.t), id)
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	events, err := r.jstore.ListEvents(r.t.Context(), id)
+	events, err := r.jstore.ListEvents(testCtx(r.t), id)
 	if err != nil {
 		r.t.Fatal(err)
 	}

@@ -26,6 +26,7 @@ import (
 	"github.com/geekdojo/rasputin-control-plane/api/internal/mesh"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/metrics"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/obs"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/radius"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/releases"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/setup"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/storage"
@@ -185,6 +186,10 @@ type Server struct {
 	// radius decides the RADIUS bridge's requests (SetRadiusBridge,
 	// geekdojo/geekdojo-brain#1043); nil keeps its routes at 503.
 	radius RadiusBridge
+	// radiusDevices is the RADIUS device registry's writes
+	// (SetRadiusDevices, geekdojo/geekdojo-brain#1045); nil keeps its
+	// routes at 503.
+	radiusDevices RadiusDevices
 }
 
 // SetReleaseSource wires the update-channel source used by
@@ -471,6 +476,12 @@ func (s *Server) routes() *routeMux {
 	gate("POST /api/accounts/jobs", anyJob(), s.handleAccountJob)
 	// The signing key's compromise rotation (#1033).
 	gate("POST /api/identity/signing-key/rotate", job(signingkey.RotateKind), s.handleRotateSigningKey)
+	// The RADIUS device registry's writes (#1045): each submits its Job,
+	// which the runner records; the remove goes through POST /api/jobs.
+	gate("POST /api/radius/devices", job(radius.KindDeviceAdd), s.handleRadiusDeviceAdd)
+	gate("POST /api/radius/devices/{id}", job(radius.KindDeviceEdit), s.handleRadiusDeviceEdit)
+	// A RadSec device's gear file hands out a key, so the gate records it.
+	gate("POST /api/radius/devices/{jobId}/certificate", needs(authz.NeedControl(authz.IAM)), s.handleRadiusDeviceCertificate)
 	gate("GET /api/accounts/waiting", needs(authz.AccountsRead()), s.handleWaiting)
 	// The audit record's reads (#322): everyone's under iam, one's own
 	// under self.

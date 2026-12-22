@@ -305,7 +305,10 @@ func (s *Service) markSwitched(ctx context.Context, a Actor, r Ref) error {
 
 // authorize decides whether a may perform op on r, before any store call.
 //
-//   - The zero Ref, the zero Actor and every device secret are refused.
+//   - The zero Ref and the zero Actor are refused.
+//   - A device secret is reached only by its own device registry
+//     (authorizeDevice): DeviceActor("radius") on devices/radius/*. Every
+//     other actor is refused on every device secret.
 //   - An operator creates and replaces only an existing app's secrets, deletes
 //     any app's (the app row may already be gone), and never reads.
 //   - A deploy job reads and creates only its own app's secrets, and only for
@@ -330,6 +333,8 @@ func (s *Service) authorize(ctx context.Context, op string, a Actor, r Ref) erro
 		return fmt.Errorf("%w: the zero reference", ErrInvalidRef)
 	case a.kind == actorNone:
 		return s.forbid(ctx, op, a, r, "no actor")
+	case r.kind == refDevice && a.kind == actorDevice:
+		return s.authorizeDevice(ctx, op, a, r)
 	case r.kind == refDevice:
 		return s.forbid(ctx, op, a, r, "device secrets have no consumer yet")
 	case isKeyOp(op) != (r.kind == refAppKey):
@@ -382,6 +387,29 @@ func (s *Service) authorize(ctx context.Context, op string, a Actor, r Ref) erro
 		return nil
 	}
 	return s.forbid(ctx, op, a, r, "unknown actor")
+}
+
+// deviceRegistryKind is the one device kind with a registry today: RADIUS's
+// network devices (geekdojo/geekdojo-brain#1045).
+const deviceRegistryKind = "radius"
+
+// authorizeDevice is authorize for a device actor on a device secret: only
+// DeviceActor("radius"), on devices/radius/*, and only to read, create,
+// replace and delete. Exists and every key operation are refused, and so is
+// every other device kind (ERR-CLOSED). A device actor on any other
+// reference never reaches here: it falls through authorize to its refusals.
+func (s *Service) authorizeDevice(ctx context.Context, op string, a Actor, r Ref) error {
+	switch {
+	case a.device != deviceRegistryKind:
+		return s.forbid(ctx, op, a, r, "no device registry of this kind exists")
+	case r.owner != a.device:
+		return s.forbid(ctx, op, a, r, "the secret belongs to another device kind")
+	}
+	switch op {
+	case opRead, opCreate, opReplace, opDelete:
+		return nil
+	}
+	return s.forbid(ctx, op, a, r, "a device registry only reads, creates, replaces and deletes its devices' secrets")
 }
 
 // authorizeRuntime is authorize for a runtime actor, a runtime entry or an
@@ -453,6 +481,8 @@ func (s *Service) attrs(ctx context.Context, event, op string, a Actor, r Ref) [
 		attrs = append(attrs, slog.String("user_id", a.user))
 	case actorDeploy, actorRuntime:
 		attrs = append(attrs, slog.String("app_id", a.app), slog.String("node", a.node))
+	case actorDevice:
+		attrs = append(attrs, slog.String("device_kind", a.device))
 	}
 	return append(attrs, slog.String("job_id", jobs.JobIDFromContext(ctx)))
 }

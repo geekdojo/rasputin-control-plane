@@ -13,12 +13,28 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/lanaddr"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/tlsca"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/tlsca/tlscatest"
 	"github.com/geekdojo/rasputin-control-plane/secret"
 )
+
+// testCtxTimeout bounds every store-reaching call a test makes. The store
+// holds one connection (dbutil.Open), so a transaction a defect leaks would
+// otherwise block the next call forever; with a deadline the test fails in
+// seconds instead of hanging the suite.
+const testCtxTimeout = 10 * time.Second
+
+// testCtx is the context a test hands the code under test: the test's own,
+// cancelled at its end, and bounded by testCtxTimeout.
+func testCtx(t testing.TB) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), testCtxTimeout)
+	t.Cleanup(cancel)
+	return ctx
+}
 
 // fakeDocker is a containerRuntime that records its calls.
 type fakeDocker struct {
@@ -162,7 +178,10 @@ type rig struct {
 	registered []string
 	// noListener builds the converger with no node listener.
 	noListener bool
-	conv       *Converger
+	// source, when set, is the DeviceSource instead of devices: the real
+	// registry (geekdojo/geekdojo-brain#1045).
+	source DeviceSource
+	conv   *Converger
 }
 
 func lanSnap(ips ...string) lanaddr.Snapshot {
@@ -175,7 +194,7 @@ func lanSnap(ips ...string) lanaddr.Snapshot {
 
 func newStoreForTest(t *testing.T) *Store {
 	t.Helper()
-	s, err := OpenStore(context.Background(), filepath.Join(t.TempDir(), "rasputin.db"))
+	s, err := OpenStore(testCtx(t), filepath.Join(t.TempDir(), "rasputin.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +210,7 @@ func newRig(t *testing.T) *rig {
 		trustDir: filepath.Join(base, "trust"), leafDir: filepath.Join(base, "tls", "radius"), runDir: filepath.Join(base, "run"),
 		lan: lanSnap("192.168.1.10"), chown: &chownRec{}, log: &recLog{},
 		devices: fakeDevices{gen: 1, clients: []Client{{Device: Device{ID: "switch-1", Uses: Uses{Gear: true}},
-			Addr: netip.MustParseAddr("192.168.1.20"), Secret: secret.New([]byte("device-shared-secret-1"))}}},
+			Addr: netip.MustParsePrefix("192.168.1.20/32"), Secret: secret.New([]byte("device-shared-secret-1"))}}},
 	}
 	r.register = func(context.Context, string) error { return nil }
 	// A generation's dirs are 0500, which TempDir's own cleanup cannot
@@ -210,6 +229,10 @@ func (r *rig) build() {
 		bridgeHost, bridgeURL = "", ""
 	}
 	r.t.Helper()
+	var src DeviceSource = devicesFunc(func() fakeDevices { return r.devices })
+	if r.source != nil {
+		src = r.source
+	}
 	conv, err := NewConverger(ConvergerDeps{
 		Store: r.store, Docker: r.docker,
 		ResolveImage: func(ctx context.Context) (string, string, error) { return r.resolve(ctx) },
@@ -218,7 +241,7 @@ func (r *rig) build() {
 		},
 		ControlplaneCA: r.cp, LeafDir: r.leafDir,
 		LAN:     func() lanaddr.Snapshot { return r.lan },
-		Devices: devicesFunc(func() fakeDevices { return r.devices }),
+		Devices: src,
 		RunDir:  r.runDir, ClusterID: "home1", Owner: Owner{UID: 1812, GID: 1812},
 		Chown: r.chown.chown, Rand: rand.Reader, Log: r.log.logger(),
 		BridgeKeyDir: filepath.Join(filepath.Dir(r.leafDir), "radius-bridge"),
@@ -247,14 +270,14 @@ func (r *rig) enable() {
 	if _, err := tlsca.Ensure(tlsca.NetworkAccessConfig(), r.trustDir, "home1", tlscatest.Deps()); err != nil {
 		r.t.Fatal(err)
 	}
-	if err := r.store.SetEnabled(context.Background(), true); err != nil {
+	if err := r.store.SetEnabled(testCtx(r.t), true); err != nil {
 		r.t.Fatal(err)
 	}
 }
 
 func (r *rig) state() State {
 	r.t.Helper()
-	st, err := r.store.Get(context.Background())
+	st, err := r.store.Get(testCtx(r.t))
 	if err != nil {
 		r.t.Fatal(err)
 	}

@@ -149,7 +149,7 @@ func TestSpecHash(t *testing.T) {
 		"ImageID":          mut(func(f *Facts) { f.ImageID = "sha256:other" }),
 		"DeviceGeneration": mut(func(f *Facts) { f.DeviceGeneration = 2 }),
 		"Devices": mut(func(f *Facts) {
-			f.Devices = append([]Client{{Addr: netip.MustParseAddr("192.168.1.21")}}, oneDevice...)
+			f.Devices = append([]Client{{Addr: netip.MustParsePrefix("192.168.1.21/32")}}, oneDevice...)
 		}),
 		"RadSec": mut(func(f *Facts) { f.RadSec = true }),
 	} {
@@ -291,6 +291,7 @@ func TestAwaitLine(t *testing.T) {
 
 // Docker's CLI calls: inspect, network, rm and run on a fake runner.
 func TestDocker_CLI(t *testing.T) {
+	ctx := testCtx(t)
 	var calls []string
 	answers := map[string]struct {
 		out string

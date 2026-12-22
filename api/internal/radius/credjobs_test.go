@@ -73,7 +73,7 @@ func TestCredentialJobs_GrantRechecked_TC1044_09(t *testing.T) {
 	failedWith(t, "issue, no join", r.submit(person(credAlice), accounts.KindIssueDeviceCertificate, ownSpec(credAlice),
 		issueHeld(PlatformLinux, "laptop", "import-pw-1"), true), sentenceNoJoin)
 	r.ids.setGrants(credAlice, LevelJoin)
-	if err := r.store.SetEnabled(t.Context(), false); err != nil {
+	if err := r.store.SetEnabled(testCtx(t), false); err != nil {
 		t.Fatal(err)
 	}
 	failedWith(t, "issue, RADIUS off", r.submit(person(credAlice), accounts.KindIssueDeviceCertificate, ownSpec(credAlice),
@@ -94,7 +94,7 @@ func TestCredentialJobs_SetPassword_TC1044_10(t *testing.T) {
 	r := newCredRig(t)
 	const pw = "a-valid-network-password"
 	r.ids.setGrants(credAlice, LevelGearRead)
-	if err := r.store.RecordCleared(t.Context(), credAlice, "alice"); err != nil {
+	if err := r.store.RecordCleared(testCtx(t), credAlice, "alice"); err != nil {
 		t.Fatal(err)
 	}
 	j := r.submit(person(credAlice), accounts.KindSetNetworkPassword, ownSpec(credAlice), pwHeld(pw), true)
@@ -109,7 +109,7 @@ func TestCredentialJobs_SetPassword_TC1044_10(t *testing.T) {
 	if !(Argon2Checker{}).Check(v, secret.New([]byte(pw))) || (Argon2Checker{}).Check(v, secret.New([]byte(pw+"x"))) {
 		t.Error("the verifier does not match P alone")
 	}
-	cleared, err := r.store.Cleared(t.Context())
+	cleared, err := r.store.Cleared(testCtx(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +118,7 @@ func TestCredentialJobs_SetPassword_TC1044_10(t *testing.T) {
 			t.Error("the cleared record stays")
 		}
 	}
-	steps, err := r.jstore.ListSteps(t.Context(), j.ID)
+	steps, err := r.jstore.ListSteps(testCtx(t), j.ID)
 	if err != nil || string(steps[len(steps)-1].Result) != `{"outcome":"set"}` {
 		t.Errorf("result %s, %v", steps[len(steps)-1].Result, err)
 	}
@@ -204,7 +204,7 @@ func TestCredentialJobs_Issue_TC1044_11(t *testing.T) {
 // the RADIUS-off sentence and cause ca, and writes and holds nothing.
 func TestCredentialJobs_CAAbsent_TC1044_15(t *testing.T) {
 	r := newCredRig(t)
-	if err := r.store.SetEnabled(t.Context(), true); err != nil {
+	if err := r.store.SetEnabled(testCtx(t), true); err != nil {
 		t.Fatal(err)
 	}
 	failedWith(t, "issue", r.submit(person(credAlice), accounts.KindIssueDeviceCertificate, ownSpec(credAlice),
@@ -269,7 +269,7 @@ func TestCredentialJobs_Logs_TC1044_17(t *testing.T) {
 		{"fresh", "WARN", func(r *credRig) {}, accounts.KindSetNetworkPassword, pwHeld(pw), false},
 		{"held", "WARN", func(r *credRig) {}, accounts.KindSetNetworkPassword, nil, true},
 		{"grant", "WARN", func(r *credRig) { r.ids.setGrants(credAlice) }, accounts.KindSetNetworkPassword, pwHeld(pw), true},
-		{"ca", "ERROR", func(r *credRig) { _ = r.store.SetEnabled(r.t.Context(), true) }, accounts.KindIssueDeviceCertificate, issue(), true},
+		{"ca", "ERROR", func(r *credRig) { _ = r.store.SetEnabled(testCtx(r.t), true) }, accounts.KindIssueDeviceCertificate, issue(), true},
 		{"write", "ERROR", func(r *credRig) { r.enable(); r.ids.writeErr = errFake }, accounts.KindIssueDeviceCertificate, issue(), true},
 		{"read", "ERROR", func(r *credRig) { r.ids.readErr = errFake }, accounts.KindSetNetworkPassword, pwHeld(pw), true},
 	}

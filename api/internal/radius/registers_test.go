@@ -142,3 +142,56 @@ func TestRegisterRows_TC1043_35(t *testing.T) {
 		}
 	}
 }
+
+// TC-1045-32: the UDP device row is canonical in its reserved range, a
+// decision citing PolicyException #1199, and anchored to the shared
+// secret's check; the RadSec row is canonical in the same range, and the
+// binding's capability row is pinned to the image and verified by CI-R12.
+func TestRegisterRows_TC1045_32(t *testing.T) {
+	var udp map[string]string
+	for _, r := range registerRows(t, "auth-register.tsv") {
+		if r["cell"] == "network device to RADIUS server, client auth, RADIUS over UDP" {
+			if udp != nil {
+				t.Fatal("two rows for the UDP device cell")
+			}
+			udp = r
+		}
+	}
+	if udp == nil {
+		t.Fatal("auth-register.tsv has no row for the UDP device cell")
+	}
+	if udp["id"] < "C100" || udp["id"] > "C104" || len(udp["id"]) != 4 || udp["kind"] != "canonical" || udp["status"] != "decision" ||
+		udp["cite"] != "geekdojo/geekdojo-brain#1199" || udp["anchor"] != "go:api/internal/radius/registry.go#CheckSharedSecret" {
+		t.Errorf("the UDP device row = %v", udp)
+	}
+	for _, want := range []string{"devices/radius/<id>", "16 to 128", "deny list", "Message-Authenticator", "PolicyException geekdojo/geekdojo-brain#1199"} {
+		if !strings.Contains(udp["method"], want) {
+			t.Errorf("the UDP device method lacks %q", want)
+		}
+	}
+	// Part B: the RadSec row and the binding's capability row.
+	var radsec map[string]string
+	for _, r := range registerRows(t, "auth-register.tsv") {
+		if r["cell"] == "network device to RADIUS server, client auth, RadSec" {
+			radsec = r
+		}
+	}
+	if radsec == nil || radsec["id"] < "C100" || radsec["id"] > "C104" || len(radsec["id"]) != 4 || radsec["kind"] != "canonical" ||
+		radsec["anchor"] != "go:api/internal/radius/devicecert.go#GearLeafSpec" || !strings.Contains(radsec["method"], "nas.<id>") ||
+		!strings.Contains(radsec["method"], "T355") {
+		t.Errorf("the RadSec device row = %v", radsec)
+	}
+	n := 0
+	for _, r := range registerRows(t, "third-party-capabilities.tsv") {
+		if strings.HasPrefix(r["capability"], "FR-RADSEC-CN:") {
+			n++
+			if r["id"] < "T355" || r["id"] > "T359" || r["pin"] != "json-image:api/internal/mesh/mesh-images.json#freeradius" ||
+				!strings.Contains(r["verified"], "CI-R12") {
+				t.Errorf("the FR-RADSEC-CN row = %v", r)
+			}
+		}
+	}
+	if n != 1 {
+		t.Errorf("%d FR-RADSEC-CN rows, want 1", n)
+	}
+}

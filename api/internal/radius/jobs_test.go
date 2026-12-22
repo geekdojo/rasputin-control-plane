@@ -101,12 +101,12 @@ func newJobsRig(t *testing.T) *jobsRig {
 // SubmitOperatorSpec and waits for it and its children.
 func (r *jobsRig) submit(kind, spec string) *jobs.Job {
 	r.t.Helper()
-	j, err := r.runner.SubmitOperatorSpec(r.t.Context(), kind, json.RawMessage(spec), admin)
+	j, err := r.runner.SubmitOperatorSpec(testCtx(r.t), kind, json.RawMessage(spec), admin)
 	if err != nil {
 		r.t.Fatalf("submit %s %s: %v", kind, spec, err)
 	}
 	r.runner.Wait()
-	got, err := r.jstore.GetJob(r.t.Context(), j.ID)
+	got, err := r.jstore.GetJob(testCtx(r.t), j.ID)
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -116,7 +116,7 @@ func (r *jobsRig) submit(kind, spec string) *jobs.Job {
 // children is the radius.converge jobs.
 func (r *jobsRig) children() int {
 	r.t.Helper()
-	list, err := r.jstore.ListAllJobsByKind(r.t.Context(), KindConverge)
+	list, err := r.jstore.ListAllJobsByKind(testCtx(r.t), KindConverge)
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -125,7 +125,7 @@ func (r *jobsRig) children() int {
 
 func (r *jobsRig) state() State {
 	r.t.Helper()
-	st, err := r.store.Get(r.t.Context())
+	st, err := r.store.Get(testCtx(r.t))
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -283,7 +283,7 @@ func TestSetPasswordWiFi(t *testing.T) {
 			t.Errorf("%s: flag %v, children %d", tc.spec, r.state().PasswordWiFi, r.children())
 		}
 	}
-	if err := r.store.SetPasswordWiFi(t.Context(), true); err != nil {
+	if err := r.store.SetPasswordWiFi(testCtx(t), true); err != nil {
 		t.Fatal(err)
 	}
 	for _, spec := range []string{`{}`, `{"on":"yes"}`, `{"on":false,"token":"x"}`, `{"on":false} {}`} {
@@ -348,7 +348,7 @@ func TestDisableJob(t *testing.T) {
 // radius.converge is System: an operator cannot submit it.
 func TestConverge_IsSystem(t *testing.T) {
 	r := newJobsRig(t)
-	if _, err := r.runner.SubmitOperatorSpec(t.Context(), KindConverge, nil, admin); !errors.Is(err, jobs.ErrSystemKind) {
+	if _, err := r.runner.SubmitOperatorSpec(testCtx(t), KindConverge, nil, admin); !errors.Is(err, jobs.ErrSystemKind) {
 		t.Errorf("operator converge = %v, want ErrSystemKind", err)
 	}
 }

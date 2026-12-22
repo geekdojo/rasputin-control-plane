@@ -118,6 +118,9 @@ func (radiusDevices) DeviceInfo(_ context.Context, id string) (radius.Device, er
 	return radius.Device{}, radius.ErrDeviceNotFound
 }
 
+// Seen keeps no record (geekdojo/geekdojo-brain#1045 extended the lookup).
+func (radiusDevices) Seen(context.Context, string, time.Time) error { return nil }
+
 type radiusState struct{}
 
 func (radiusState) Get(context.Context) (radius.State, error) {

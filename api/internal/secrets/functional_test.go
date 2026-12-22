@@ -155,6 +155,52 @@ func TestService_AgainstTheRealStore(t *testing.T) {
 		}
 	})
 
+	// TC-1045-31: the device path under the shipped policy. The RADIUS
+	// registry's own actor creates, reads, replaces and deletes its device's
+	// shared secret at devices/radius/<id>; an operator is refused on it.
+	t.Run("TC-1045-31 a RADIUS device's secret under the real policy", func(t *testing.T) {
+		dev, err := secrets.DeviceSecret("radius", "0123456789abcdef")
+		if err != nil {
+			t.Fatal(err)
+		}
+		radius := secrets.DeviceActor("radius")
+		if v, err := svc.Create(t.Context(), radius, dev, secret.New([]byte(funcValue1))); keep(err) != nil || v != 1 {
+			t.Fatalf("device Create = %d, %v; want version 1", v, err)
+		}
+		readDev := func(want string, version int) {
+			t.Helper()
+			got, err := svc.Read(t.Context(), radius, dev)
+			if keep(err) != nil {
+				t.Fatalf("device Read: %v", err)
+			}
+			defer got.Value.Destroy()
+			if string(got.Value.Reveal()) != want || got.Version != version {
+				t.Fatalf("device Read = version %d with %d bytes, want version %d with the value written", got.Version, got.Value.Len(), version)
+			}
+		}
+		readDev(funcValue1, 1)
+		if v, err := svc.Replace(t.Context(), radius, dev, secret.New([]byte(funcValue2))); keep(err) != nil || v != 2 {
+			t.Fatalf("device Replace = %d, %v; want version 2", v, err)
+		}
+		readDev(funcValue2, 2)
+		if _, err := svc.Create(t.Context(), operator, dev, secret.New([]byte(funcValue1))); !errors.Is(keep(err), secrets.ErrForbidden) {
+			t.Errorf("operator Create on a device secret = %v, want ErrForbidden", err)
+		}
+		if err := svc.Delete(t.Context(), operator, dev); !errors.Is(keep(err), secrets.ErrForbidden) {
+			t.Errorf("operator Delete on a device secret = %v, want ErrForbidden", err)
+		}
+		readDev(funcValue2, 2)
+		if err := svc.Delete(t.Context(), radius, dev); keep(err) != nil {
+			t.Fatalf("device Delete: %v", err)
+		}
+		if _, err := svc.Read(t.Context(), radius, dev); !errors.Is(keep(err), secretstore.ErrNotFound) {
+			t.Errorf("device Read after Delete = %v, want ErrNotFound", err)
+		}
+		if err := svc.Delete(t.Context(), radius, dev); keep(err) != nil {
+			t.Errorf("a second device Delete = %v, want nil (absent is success)", err)
+		}
+	})
+
 	t.Run("TC-761-25 no value in the api's logs or errors", func(t *testing.T) {
 		if len(errs) == 0 {
 			t.Fatal("no error was collected, so the scan would read nothing")

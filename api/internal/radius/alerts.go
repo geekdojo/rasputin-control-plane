@@ -15,10 +15,13 @@ const AlertNotRunning = "radius:not-running"
 const alertTitle = "RADIUS is enabled but not running."
 
 // Alerts is RADIUS's crit alert, computed on read: while RADIUS is enabled
-// and the last recorded converge failed or was refused, or it succeeded and
-// the container is now not running, missing or carries another label. Before
-// the first recorded converge, and while RADIUS is disabled, there is none.
-// A state that cannot be read raises it: nothing shows RADIUS is running.
+// and the last recorded converge failed or was refused, or it succeeded or
+// kept the running generation and the container is now not running,
+// missing or carries another label. Before the first recorded converge, and
+// while RADIUS is disabled, there is none. A state that cannot be read
+// raises it: nothing shows RADIUS is running. While a kept generation runs
+// as recorded, it is one warning instead, saying why and how to apply the
+// current settings.
 func (c *Converger) Alerts(ctx context.Context, now time.Time) []proto.Alert {
 	st, err := c.d.Store.Get(ctx)
 	if err != nil {
@@ -30,6 +33,29 @@ func (c *Converger) Alerts(ctx context.Context, now time.Time) []proto.Alert {
 	if st.Outcome == OutcomeFailed || st.Outcome == OutcomeRefused {
 		return []proto.Alert{notRunning(now, reasonDetail(st.Reason))}
 	}
+	// A kept generation is read as ok against the label it recorded: the
+	// running container is checked as ever, and while it serves, the
+	// administrator is told why it runs older settings (F-1045-14).
+	if crit := c.runningAlert(ctx, now, st); crit != nil {
+		return crit
+	}
+	if st.Outcome == OutcomeKept {
+		return []proto.Alert{{ID: AlertGenerationKept, Severity: proto.AlertWarn, Source: proto.AlertSourceSecurity,
+			Title: alertKeptTitle, Detail: reasonDetail(st.Reason), Since: now}}
+	}
+	return nil
+}
+
+// AlertGenerationKept is the warning while a kept generation serves.
+const AlertGenerationKept = "radius:generation-kept"
+
+// alertKeptTitle is the kept generation's warning.
+const alertKeptTitle = "RADIUS is running with the settings it started with."
+
+// runningAlert is the crit alert for a recorded ok or kept converge whose
+// container is not running, is missing, or carries another label; nil when
+// it runs as recorded.
+func (c *Converger) runningAlert(ctx context.Context, now time.Time, st State) []proto.Alert {
 	cur, err := c.d.Docker.Inspect(ctx)
 	switch {
 	case err != nil:
@@ -67,6 +93,8 @@ var reasonDetails = map[string]string{
 	"remove":             "RADIUS couldn't remove its old server container to start the new one." + retry,
 	"run":                "RADIUS couldn't start its server container." + retry,
 	"ready":              "RADIUS's server container started but did not report that it was ready." + retry,
+	reasonStoreUnavailable: "RADIUS couldn't read the shared secrets from the secret store, so it is still running with the settings it started with. " +
+		"To apply the current settings once the store is ready, enable RADIUS again.",
 }
 
 // reasonUnknown is the detail for a reason this build doesn't know.

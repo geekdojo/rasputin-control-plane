@@ -111,13 +111,14 @@ func TestWireNetworkCredentials_TC1044_25(t *testing.T) {
 	}
 	for _, k := range []string{accounts.KindSetNetworkPassword, accounts.KindIssueDeviceCertificate, accounts.KindRevokeDeviceCertificate,
 		accounts.KindClearNetworkPassword, radius.KindEnable, radius.KindDisable, radius.KindSetPasswordWiFi, radius.KindSetWiFiNames,
-		radius.KindConverge} {
+		radius.KindConverge, radius.KindDeviceAdd, radius.KindDeviceEdit, radius.KindDeviceRemove} {
 		if !kinds[k] || !authz.Known(k) {
 			t.Errorf("%s registered %v", k, kinds[k])
 		}
 	}
-	if len(r.workflows) != 9 {
-		t.Errorf("%d workflows, want 9", len(r.workflows))
+	// Nine, and the device registry's three (geekdojo/geekdojo-brain#1045).
+	if len(r.workflows) != 12 {
+		t.Errorf("%d workflows, want 12", len(r.workflows))
 	}
 	var srv netSrv
 	w.install(&srv)

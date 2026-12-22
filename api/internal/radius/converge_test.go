@@ -15,11 +15,10 @@ import (
 	"github.com/geekdojo/rasputin-control-plane/proto"
 )
 
-var ctx = context.Background()
-
 // TC-1042-06 (a), (b): disabled, the container is removed (or was never
 // there) and every generation is deleted; nothing runs.
 func TestConverge_Disabled(t *testing.T) {
+	ctx := testCtx(t)
 	r := newRig(t)
 	if err := os.MkdirAll(filepath.Join(r.runDir, "0123456789abcdef"), 0o700); err != nil {
 		t.Fatal(err)
@@ -47,6 +46,7 @@ func TestConverge_Disabled(t *testing.T) {
 // rm, run, await, in that order; other generations are deleted; INFO
 // outcome=recreated with generation, image and ports.
 func TestConverge_Recreates(t *testing.T) {
+	ctx := testCtx(t)
 	for _, tc := range []struct {
 		name  string
 		state ContainerState
@@ -95,6 +95,7 @@ func TestConverge_Recreates(t *testing.T) {
 // TC-1042-06 (c), TC-1042-18 (last row): a running container whose label is
 // the hash is left alone: no rm and no run, DEBUG outcome=unchanged.
 func TestConverge_Unchanged(t *testing.T) {
+	ctx := testCtx(t)
 	r := newRig(t)
 	r.enable()
 	if err := r.conv.Converge(ctx); err != nil {
@@ -115,6 +116,7 @@ func TestConverge_Unchanged(t *testing.T) {
 // TC-1042-06 (e): a failed resolve or render removes nothing: the old
 // container and generation are untouched, outcome failed, ERROR with err.
 func TestConverge_FailBeforeRemove(t *testing.T) {
+	ctx := testCtx(t)
 	for _, tc := range []struct {
 		name string
 		set  func(r *rig)
@@ -160,6 +162,7 @@ func TestConverge_FailBeforeRemove(t *testing.T) {
 // TC-1042-06 (f), (g): a failed run, or a log that ends before the ready
 // line, records failed and raises the alert.
 func TestConverge_RunOrReadyFails(t *testing.T) {
+	ctx := testCtx(t)
 	for _, tc := range []struct {
 		name string
 		set  func(d *fakeDocker)
@@ -187,6 +190,7 @@ func TestConverge_RunOrReadyFails(t *testing.T) {
 // TC-1042-06 (h): with no network-access CA the converge is refused with
 // ca_absent, runs and removes nothing, and writes no CA file.
 func TestConverge_CAAbsent(t *testing.T) {
+	ctx := testCtx(t)
 	r := newRig(t)
 	if err := r.store.SetEnabled(ctx, true); err != nil {
 		t.Fatal(err)
@@ -213,6 +217,7 @@ func TestConverge_CAAbsent(t *testing.T) {
 // TC-1042-04 (converge half): no usable LAN IPv4 is refused with
 // no_lan_ipv4 and a WARN, and runs no container.
 func TestConverge_NoLANIPv4(t *testing.T) {
+	ctx := testCtx(t)
 	r := newRig(t)
 	r.enable()
 	r.lan = lanaddr.Snapshot{}
@@ -234,6 +239,7 @@ func TestConverge_NoLANIPv4(t *testing.T) {
 // TC-1042-06 (i): two converges at once run one after the other, and the
 // second runs nothing.
 func TestConverge_Serialised(t *testing.T) {
+	ctx := testCtx(t)
 	r := newRig(t)
 	r.enable()
 	var wg sync.WaitGroup
@@ -262,6 +268,7 @@ func TestConverge_Serialised(t *testing.T) {
 // render that fails part way leaves no <hash[:16]> and the old generation
 // intact.
 func TestConverge_GenerationOnDisk(t *testing.T) {
+	ctx := testCtx(t)
 	r := newRig(t)
 	r.enable()
 	if err := r.conv.Converge(ctx); err != nil {
@@ -321,6 +328,7 @@ func TestConverge_GenerationOnDisk(t *testing.T) {
 
 // TC-1042-08: the crit alert and its exact text.
 func TestAlerts(t *testing.T) {
+	ctx := testCtx(t)
 	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
 	want := func(t *testing.T, a []proto.Alert, n int) {
 		t.Helper()
@@ -410,6 +418,7 @@ func assertReaderDetail(t *testing.T, detail string) {
 // deleted and the CA and the other fields kept; a converge that starts while
 // Disable holds the lock waits, then reads enabled false and runs nothing.
 func TestDisable(t *testing.T) {
+	ctx := testCtx(t)
 	t.Run("rm fails", func(t *testing.T) {
 		r := newRig(t)
 		r.enable()
@@ -473,6 +482,7 @@ func TestDisable(t *testing.T) {
 // log record, no error and no docker argument, across successful and
 // failing converges.
 func TestConverge_SecretsNeverLeak(t *testing.T) {
+	ctx := testCtx(t)
 	r := newRig(t)
 	r.enable()
 	if err := r.conv.Converge(ctx); err != nil {
@@ -516,6 +526,7 @@ func TestConverge_SecretsNeverLeak(t *testing.T) {
 // false, idempotently; the api-start converge then runs no container, logs
 // no ERROR and raises no alert.
 func TestUpgradeFromPreviousRelease(t *testing.T) {
+	ctx := testCtx(t)
 	path := filepath.Join(t.TempDir(), "rasputin.db")
 	// The previous release's database: other tables, no radius_state.
 	if err := os.WriteFile(path, nil, 0o600); err != nil {

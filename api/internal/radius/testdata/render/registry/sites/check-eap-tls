@@ -1,0 +1,27 @@
+# The EAP-TLS certificate check: the api's certificate route decides each
+# device certificate. This fake request has no Auth-Type of its own, so an
+# accept sets Auth-Type := Accept, and silence silences the outer request.
+server check-eap-tls {
+	authorize {
+		rest {
+			ok = 1
+			updated = 1
+			reject = 1
+			userlock = 1
+			notfound = 1
+			invalid = 1
+			fail = 1
+		}
+		if (ok || updated) {
+			update control {
+				&Auth-Type := Accept
+			}
+		}
+		elsif (reject) {
+			reject
+		}
+		else {
+			rasputin_silence_outer
+		}
+	}
+}

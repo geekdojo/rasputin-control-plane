@@ -118,9 +118,9 @@ type fileInput struct {
 // no CA certificate (Windows would import the self-signed network-access CA
 // as a trusted root), or for Apple the profile holding it.
 func buildDeviceFile(in fileInput) (DeviceFile, error) {
-	p12, err := deviceP12Encoder.WithRand(in.rand).Encode(in.key, in.leaf, nil, string(in.importPw.Reveal()))
+	p12, err := encodeP12(in.key, in.leaf, nil, in.importPw, in.rand)
 	if err != nil {
-		return DeviceFile{}, fmt.Errorf("radius: encode the device certificate: %w", err)
+		return DeviceFile{}, err
 	}
 	switch in.platform {
 	case PlatformWindows, PlatformLinux:
@@ -130,6 +130,35 @@ func buildDeviceFile(in fileInput) (DeviceFile, error) {
 			Body: appleProfile(in.clusterID, in.accountID, p12, in.anchorDER, in.wifiNames)}, nil
 	}
 	return DeviceFile{}, errors.New("radius: no device file for this platform")
+}
+
+// encodeP12 is the one device-file encoding (deviceP12Encoder): key and
+// leaf, with cas beside them, under importPw. The key is never written
+// unencrypted, and importPw goes nowhere else.
+func encodeP12(key *ecdsa.PrivateKey, leaf *x509.Certificate, cas []*x509.Certificate, importPw secret.Value, rand io.Reader) ([]byte, error) {
+	p12, err := deviceP12Encoder.WithRand(rand).Encode(key, leaf, cas, string(importPw.Reveal()))
+	if err != nil {
+		return nil, fmt.Errorf("radius: encode the device certificate: %w", err)
+	}
+	return p12, nil
+}
+
+// signClientLeaf signs pub into spec's client leaf under ca and parses it
+// back: a person's device certificate and a RadSec gear certificate alike.
+func signClientLeaf(ca *tlsca.CA, spec tlsca.LeafSpec, pub *ecdsa.PublicKey) (*x509.Certificate, error) {
+	certPEM, err := ca.SignLeaf(spec, pub)
+	if err != nil {
+		return nil, err
+	}
+	return parseLeafPEM(certPEM)
+}
+
+// GearLeafSpec is a RadSec device's gear certificate under the
+// network-access CA: CN nas.<id>, which the RadSec binding compares with
+// the client's name and which never signs a device on to the network
+// (ParseCertCN's gear_cert), client usage, and NotAfter the CA's.
+func GearLeafSpec(deviceID string, caNotAfter time.Time) tlsca.LeafSpec {
+	return tlsca.LeafSpec{Usage: tlsca.UsageClient, CommonName: gearCNPrefix + deviceID, NotAfter: caNotAfter}
 }
 
 // profileIdentifier is the Apple profile's PayloadIdentifier: one per person

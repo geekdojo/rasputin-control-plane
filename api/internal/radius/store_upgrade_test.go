@@ -1,7 +1,6 @@
 package radius
 
 import (
-	"context"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -27,7 +26,7 @@ INSERT OR IGNORE INTO radius_state (id) VALUES (1);
 // TC-1043-34 (store half): a 9.1 database gains the two tables and keeps
 // its radius_state row; a second open changes nothing.
 func TestStore_UpgradeFrom91_TC1043_34(t *testing.T) {
-	ctx := context.Background()
+	ctx := testCtx(t)
 	path := filepath.Join(t.TempDir(), "rasputin.db")
 	old, err := dbutil.Open(ctx, path, schema91, "radius")
 	if err != nil {

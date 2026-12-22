@@ -136,10 +136,10 @@ func TestRender_ClientsArgsHash_TC1043_28(t *testing.T) {
 		t.Errorf("clients.conf:\n%s", g.Files["clients.conf"])
 	}
 	for name, devs := range map[string][]Client{
-		"an invalid id": {{Device: Device{ID: "Bad_ID"}, Addr: netip.MustParseAddr("192.168.1.20"), Secret: secret.New([]byte("device-shared-secret-1"))}},
+		"an invalid id": {{Device: Device{ID: "Bad_ID"}, Addr: netip.MustParsePrefix("192.168.1.20/32"), Secret: secret.New([]byte("device-shared-secret-1"))}},
 		"a duplicate id": {
-			{Device: Device{ID: "a"}, Addr: netip.MustParseAddr("192.168.1.20"), Secret: secret.New([]byte("device-shared-secret-1"))},
-			{Device: Device{ID: "a"}, Addr: netip.MustParseAddr("192.168.1.21"), Secret: secret.New([]byte("device-shared-secret-2"))},
+			{Device: Device{ID: "a"}, Addr: netip.MustParsePrefix("192.168.1.20/32"), Secret: secret.New([]byte("device-shared-secret-1"))},
+			{Device: Device{ID: "a"}, Addr: netip.MustParsePrefix("192.168.1.21/32"), Secret: secret.New([]byte("device-shared-secret-2"))},
 		},
 	} {
 		f := renderSets["tls-only"]

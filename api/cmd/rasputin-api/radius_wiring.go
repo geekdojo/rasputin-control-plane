@@ -13,13 +13,17 @@ import (
 	"time"
 
 	apipkg "github.com/geekdojo/rasputin-control-plane/api/internal/api"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/authz"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/pwpolicy"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/inventory"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/jobs"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/lanaddr"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/mesh"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/radius"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/secrets"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/tlsca"
 	"github.com/geekdojo/rasputin-control-plane/proto"
+	"github.com/geekdojo/rasputin-control-plane/secret"
 	"github.com/geekdojo/rasputin-control-plane/tileschema"
 )
 
@@ -40,6 +44,18 @@ type radiusRunner interface {
 	radius.ChildSubmitter
 	Register(w jobs.Workflow)
 	Submit(ctx context.Context, kind string, spec any, createdBy string) (*jobs.Job, error)
+	// SubmitFor submits a device registry write for its administrator,
+	// with the shared secret held beside the job (#1045).
+	SubmitFor(ctx context.Context, by authz.Submitter, kind string, spec any, prepare func(jobID string) error) (*jobs.Job, error)
+}
+
+// radiusSecrets is the slice of the secrets service the device registry
+// uses (*secrets.Service, geekdojo/geekdojo-brain#1045).
+type radiusSecrets interface {
+	Read(ctx context.Context, a secrets.Actor, r secrets.Ref) (secrets.Secret, error)
+	Create(ctx context.Context, a secrets.Actor, r secrets.Ref, v secret.Value) (int, error)
+	Replace(ctx context.Context, a secrets.Actor, r secrets.Ref, v secret.Value) (int, error)
+	Delete(ctx context.Context, a secrets.Actor, r secrets.Ref) error
 }
 
 // radiusLAN is the slice of the LAN watcher RADIUS uses.
@@ -82,7 +98,16 @@ type radiusWiring struct {
 	}
 	srv interface {
 		SetRadiusBridge(b apipkg.RadiusBridge)
+		SetRadiusDevices(d apipkg.RadiusDevices)
 	}
+	// The device registry (geekdojo/geekdojo-brain#1045): the secrets
+	// service its shared secrets live in, the shipped deny-list directory,
+	// and the secret store's readiness, whose first ready reading converges
+	// again so a store sealed at boot brings its devices back; nil with no
+	// store to wait for.
+	secrets    radiusSecrets
+	listDir    string
+	storeReady firstReader
 	// The appliance defaults; a test passes its own.
 	runDir string
 	owner  radius.Owner
@@ -112,15 +137,20 @@ func wireRadius(ctx context.Context, w radiusWiring) error {
 			return "", "", fmt.Errorf("radius: the FreeRADIUS pin %q is refused: %w", defaultRadiusImage, err)
 		}
 	}
+	networkCA := func() (*tlsca.CA, error) {
+		return tlsca.Load(tlsca.NetworkAccessConfig(), w.trustDir, w.caDeps)
+	}
+	registry, err := wireRadiusRegistry(w, store, networkCA)
+	if err != nil {
+		return err
+	}
 	conv, err := radius.NewConverger(radius.ConvergerDeps{
-		Store:        store,
-		Docker:       radius.Docker{Bin: "docker", Run: w.run, Stream: w.stream},
-		ResolveImage: resolve,
-		NetworkCA: func() (*tlsca.CA, error) {
-			return tlsca.Load(tlsca.NetworkAccessConfig(), w.trustDir, w.caDeps)
-		},
+		Store:          store,
+		Docker:         radius.Docker{Bin: "docker", Run: w.run, Stream: w.stream},
+		ResolveImage:   resolve,
+		NetworkCA:      networkCA,
 		ControlplaneCA: w.cpCA, LeafDir: leafDir,
-		LAN: w.lan.Snapshot, Devices: radius.NoDevices{},
+		LAN: w.lan.Snapshot, Devices: registry,
 		RunDir: w.runDir, ClusterID: w.clusterID, Owner: w.owner, Chown: w.chown,
 		BridgeKeyDir: filepath.Join(w.dataDir, "tls", "radius-bridge"), RegisterBridgeKey: registerBridgeKey(w),
 		BridgeHost: w.bridgeHost, BridgeURL: w.bridgeURL,
@@ -129,7 +159,7 @@ func wireRadius(ctx context.Context, w radiusWiring) error {
 	if err != nil {
 		return err
 	}
-	dec, err := wireRadiusDecider(w, store)
+	dec, err := wireRadiusDecider(w, store, registry)
 	if err != nil {
 		return err
 	}
@@ -140,18 +170,26 @@ func wireRadius(ctx context.Context, w radiusWiring) error {
 	if err != nil {
 		return err
 	}
-	for _, wf := range jb.Workflows() {
+	for _, wf := range slices.Concat(jb.Workflows(), registry.Workflows()) {
 		w.runner.Register(wf)
 	}
+	w.srv.SetRadiusDevices(registry)
 	submit := func(ctx context.Context) error { return radius.SubmitConverge(ctx, w.runner.Submit) }
 	if err := w.sweeper.Register(radius.LeafConsumer(store, w.cpCA, leafDir, w.clusterID, submit)); err != nil {
 		return err
 	}
-	alertSources := []radius.AlertSource{conv.Alerts}
+	alertSources := []radius.AlertSource{conv.Alerts, registry.Alerts}
 	if dec != nil {
 		alertSources = append(alertSources, dec.Alerts)
 	}
 	w.alerts.SetRadiusAlerts(radius.JoinAlerts(alertSources...))
+	if w.storeReady != nil {
+		w.storeReady.OnFirstReady(ctx, func(ctx context.Context) {
+			if err := submit(ctx); err != nil {
+				w.log.ErrorContext(ctx, "radius: submit a converge on the secret store's first ready reading", "err", err.Error())
+			}
+		})
+	}
 	first := true
 	w.lan.Subscribe(func(prev, next lanaddr.Snapshot) {
 		if !first && sameIPs(prev.LinkIPs(), next.LinkIPs()) {
@@ -181,11 +219,11 @@ func registerBridgeKey(w radiusWiring) func(ctx context.Context, spki string) er
 // wireRadiusDecider builds the decider over the identity service and sets it
 // on the api's bridge routes. With the identity service off it builds none,
 // and returns nil: the routes answer 503, which RADIUS takes as silence.
-func wireRadiusDecider(w radiusWiring, store *radius.Store) (*radius.Decider, error) {
+func wireRadiusDecider(w radiusWiring, store *radius.Store, devices *radius.Registry) (*radius.Decider, error) {
 	if w.identityMode != identityModeKeycloak {
 		return nil, nil
 	}
-	deps, err := radiusDeciderDeps(w, store)
+	deps, err := radiusDeciderDeps(w, store, devices)
 	if err != nil {
 		return nil, err
 	}
@@ -198,18 +236,36 @@ func wireRadiusDecider(w radiusWiring, store *radius.Store) (*radius.Decider, er
 }
 
 // radiusDeciderDeps is the decider's collaborators: the identity service's
-// accounts, the real Argon2id checker and the wall clock. No device
-// registry exists yet, so NoDevices refuses every device.
-func radiusDeciderDeps(w radiusWiring, store *radius.Store) (radius.DeciderDeps, error) {
+// accounts, the real Argon2id checker, the device registry and the wall
+// clock.
+func radiusDeciderDeps(w radiusWiring, store *radius.Store, devices *radius.Registry) (radius.DeciderDeps, error) {
 	accounts, err := radius.NewKeycloakAccounts(w.admin, identityRealm, w.rand)
 	if err != nil {
 		return radius.DeciderDeps{}, err
 	}
 	return radius.DeciderDeps{
-		Accounts: accounts, Clearer: w.clearer, Checker: radius.Argon2Checker{}, Devices: radius.NoDevices{},
+		Accounts: accounts, Clearer: w.clearer, Checker: radius.Argon2Checker{}, Devices: devices,
 		Failures: store, State: store, Now: time.Now, SelfNodeID: w.selfNodeID, Cap: radius.CheckCap,
 		Rand: w.rand, Log: w.log,
 	}, nil
+}
+
+// wireRadiusRegistry builds the one device registry: the converger's
+// device source, the decider's device lookup, the routes' writes and an
+// alert source. Its shared secrets are checked against the network
+// password's shipped deny list.
+func wireRadiusRegistry(w radiusWiring, store *radius.Store, networkCA func() (*tlsca.CA, error)) (*radius.Registry, error) {
+	if w.secrets == nil {
+		return nil, errors.New("radius: the device registry has no secrets service")
+	}
+	deny, err := pwpolicy.New(w.listDir, networkDenyPolicy)
+	if err != nil {
+		return nil, fmt.Errorf("radius: %w", err)
+	}
+	return radius.NewRegistry(radius.RegistryDeps{
+		Store: store, Secrets: w.secrets, Deny: deny, Runner: w.runner, Jobs: w.runner, Downloads: radius.NewDownloads(),
+		NetworkCA: networkCA, ControlplaneCA: w.cpCA, LAN: w.lan.Snapshot, Rand: w.rand, Now: time.Now, Log: w.log,
+	})
 }
 
 // radiusWiringDefaults fills the appliance's run dir, owner and chown.

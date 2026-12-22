@@ -9,6 +9,9 @@ const (
 	actorDeploy
 	actorCheck
 	actorRuntime
+	// actorDevice is a device registry's own reads and writes of its
+	// devices' secrets (geekdojo/geekdojo-brain#1045).
+	actorDevice
 )
 
 // Actor is the identity the endpoint or job passes to the Service, which
@@ -20,6 +23,8 @@ type Actor struct {
 	// app and node are the deploy job's app and the node it delivers to, or
 	// the runtime caller's app and the node whose relay carried the call.
 	app, node string
+	// device is a device actor's kind: the devices/<kind>/ tree it serves.
+	device string
 }
 
 // OperatorActor is a user the endpoint's session authenticated. An empty
@@ -50,6 +55,17 @@ func RuntimeActor(appID, node string) Actor {
 	return Actor{kind: actorRuntime, app: appID, node: node}
 }
 
+// DeviceActor is the device registry of kind (geekdojo/geekdojo-brain#1045):
+// RADIUS's registry is DeviceActor("radius"), which alone reads, creates,
+// replaces and deletes its devices' shared secrets under devices/radius/.
+// An empty kind gives the zero Actor, which every operation refuses.
+func DeviceActor(kind string) Actor {
+	if kind == "" {
+		return Actor{}
+	}
+	return Actor{kind: actorDevice, device: kind}
+}
+
 // kindName is the actor kind as its log records name it.
 func (a Actor) kindName() string {
 	switch a.kind {
@@ -61,6 +77,8 @@ func (a Actor) kindName() string {
 		return "check"
 	case actorRuntime:
 		return "runtime"
+	case actorDevice:
+		return "device"
 	}
 	return "none"
 }

@@ -88,6 +88,10 @@ var wantClass = map[string]string{
 	"POST /api/accounts/jobs":                "anyjob",
 	// TC-1033-25: the signing key's compromise rotation (geekdojo/geekdojo-brain#1033).
 	"POST /api/identity/signing-key/rotate": "job:identity.rotate_signing_key",
+	// The RADIUS device registry's writes (geekdojo/geekdojo-brain#1045).
+	"POST /api/radius/devices":                     "job:radius.device_add",
+	"POST /api/radius/devices/{id}":                "job:radius.device_edit",
+	"POST /api/radius/devices/{jobId}/certificate": "control:iam",
 	// TC-1150-13: a person adds a sign-in method to their own account.
 	"POST /api/me/sign-in-methods": "self",
 	// TC-1022-23: a person's own access changed (geekdojo/geekdojo-brain#1022).
@@ -391,8 +395,8 @@ func TestRouteClasses_TC1002_02_EveryRouteIsClassified(t *testing.T) {
 	if got := classProblems(real, openRoutes, signinSessionRoutes); len(got) != 0 {
 		t.Errorf("routes() class problems:\n%s", strings.Join(got, "\n"))
 	}
-	if n := len(real.rules); n != 144 { // #1020 adds the four Accounts reads, #1022 /ws/me, #1021 the three definitions' reads, #319 Profile's seven, #1033 the signing-key rotation, #322 the audit record's two, #1044 the network credentials' three, geekdojo/geekdojo-brain#1209 the install report, #1027 the app sign-in read and switch
-		t.Errorf("%d rules recorded, want 144", n)
+	if n := len(real.rules); n != 147 { // #1020 adds the four Accounts reads, #1022 /ws/me, #1021 the three definitions' reads, #319 Profile's seven, #1033 the signing-key rotation, #322 the audit record's two, #1044 the network credentials' three, geekdojo/geekdojo-brain#1209 the install report, #1027 the app sign-in read and switch, geekdojo/geekdojo-brain#1045 the RADIUS device add, edit and gear file
+		t.Errorf("%d rules recorded, want 147", n)
 	}
 }
 

@@ -232,11 +232,7 @@ func (c *Credentials) issue(sc *jobs.StepCtx) (json.RawMessage, error) {
 	if err != nil {
 		return nil, c.fail(sc, kind, causeSign, sentenceSign, err)
 	}
-	certPEM, err := ca.SignLeaf(DeviceLeafSpec(sub, deviceID, ca.Cert.NotAfter), &key.PublicKey)
-	if err != nil {
-		return nil, c.fail(sc, kind, causeSign, sentenceSign, err)
-	}
-	leaf, err := parseLeafPEM(certPEM)
+	leaf, err := signClientLeaf(ca, DeviceLeafSpec(sub, deviceID, ca.Cert.NotAfter), &key.PublicKey)
 	if err != nil {
 		return nil, c.fail(sc, kind, causeSign, sentenceSign, err)
 	}

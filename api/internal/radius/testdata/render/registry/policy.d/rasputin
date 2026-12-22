@@ -1,0 +1,17 @@
+# Sends no reply at all: neither Accept nor Reject.
+do_not_respond {
+	update control {
+		&Response-Packet-Type := Do-Not-Respond
+	}
+	handled
+}
+
+# No reply from inside a fake request (check-eap-tls, the inner tunnel): the
+# outer request is the one answered, so it is the outer request that is
+# told not to respond; the fake one is rejected, so it grants nothing.
+rasputin_silence_outer {
+	update outer.control {
+		&Response-Packet-Type := Do-Not-Respond
+	}
+	reject
+}

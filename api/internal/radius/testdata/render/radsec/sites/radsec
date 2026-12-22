@@ -1,0 +1,39 @@
+# RadSec (RADIUS over TLS, RFC 6614; geekdojo/geekdojo-brain#1045): a
+# registered RadSec device connects on 2083 with its gear certificate, a
+# client leaf from the network-access CA alone, and its requests go to the
+# default server, whose authorize and preacct first run the binding
+# (rasputin_radsec_bind): the certificate's CN must be nas.<the client's
+# own name>, else no reply. Each client is the device's id at its address.
+listen {
+	ipaddr = 10.255.18.2
+	port = 2083
+	type = auth+acct
+	proto = tcp
+	virtual_server = default
+	clients = radsec
+
+	tls {
+		private_key_file = ${confdir}/tls/server.key
+		certificate_file = ${confdir}/tls/server.pem
+		ca_file = ${confdir}/tls/network-ca.pem
+		check_cert_issuer = "/O=Rasputin/CN=Rasputin Network Access CA (home1)"
+		require_client_cert = yes
+		cipher_list = "DEFAULT"
+		tls_min_version = "1.2"
+		check_crl = no
+
+		# Pinned off, as upstream's default: a resumed session would carry
+		# no client certificate to bind.
+		cache {
+			enable = no
+		}
+	}
+}
+
+clients radsec {
+	client 0f1e2d3c4b5a6978 {
+		ipaddr = 192.168.1.30
+		proto = tls
+		secret = radsec
+	}
+}
