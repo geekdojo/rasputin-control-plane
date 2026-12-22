@@ -480,6 +480,8 @@ func (s *Server) routes() *routeMux {
 	// which the runner records; the remove goes through POST /api/jobs.
 	gate("POST /api/radius/devices", job(radius.KindDeviceAdd), s.handleRadiusDeviceAdd)
 	gate("POST /api/radius/devices/{id}", job(radius.KindDeviceEdit), s.handleRadiusDeviceEdit)
+	// A RadSec device's gear file hands out a key, so the gate records it.
+	gate("POST /api/radius/devices/{jobId}/certificate", needs(authz.NeedControl(authz.IAM)), s.handleRadiusDeviceCertificate)
 	gate("GET /api/accounts/waiting", needs(authz.AccountsRead()), s.handleWaiting)
 	// The audit record's reads (#322): everyone's under iam, one's own
 	// under self.

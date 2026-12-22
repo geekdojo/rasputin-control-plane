@@ -19,6 +19,9 @@ server default {
 	}
 
 	authorize {
+{{- if .RadSec}}
+		rasputin_radsec_bind
+{{- end}}
 		# One chain: return inside an if block leaves only that block, so
 		# an EAP request must not reach the else below.
 		if (&EAP-Message) {
@@ -76,6 +79,9 @@ server default {
 	}
 
 	preacct {
+{{- if .RadSec}}
+		rasputin_radsec_bind
+{{- end}}
 		ok
 	}
 

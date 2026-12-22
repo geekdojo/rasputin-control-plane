@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"mime"
 	"net/http"
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/auth"
@@ -25,11 +26,14 @@ const (
 		"for a udp device, secret, and be no larger than 2 KiB."
 	msgRadiusSecretCheckDown = "Rasputin can't check shared secrets right now, so the device wasn't saved."
 	msgRadiusDevicesNotReady = "RADIUS devices can't be saved right now. Try again."
+	msgRadiusGearNotFound    = "There's no RadSec certificate file to download for this job. A file can be downloaded once, from the session that added the device."
+	codeRadiusGearNotFound   = "not_found"
 
 	radiusDevicesNotWired  = "unwired"
 	radiusDevicesDenyList  = "deny_list"
 	radiusDevicesCheckDown = "check_unavailable"
 	radiusDevicesRefused   = "refused"
+	radiusDevicesNotHeld   = "not_held"
 )
 
 // RadiusDevices decides an administrator's device writes and submits their
@@ -188,4 +192,29 @@ func (s *Server) handleRadiusDeviceEdit(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	s.submitRadiusDevice(w, r, p, radius.KindDeviceEdit, pl)
+}
+
+// POST /api/radius/devices/{jobId}/certificate
+// Answers 200 with a RadSec device's gear file, once, to the administrator
+// who added it, from the console session that asked, and 404 to anyone
+// else, any other session and a second fetch. The gate records it: the file
+// holds a key.
+func (s *Server) handleRadiusDeviceCertificate(w http.ResponseWriter, r *http.Request) {
+	if !s.radiusDevicesReady(w, r) {
+		return
+	}
+	p, _ := auth.PrincipalFrom(r.Context())
+	f, ok := s.radiusDevices.TakeDownload(r.PathValue("jobId"), p.Sub, p.Session)
+	if !ok {
+		s.writeCodedError(w, r, http.StatusNotFound, codeRadiusGearNotFound, msgRadiusGearNotFound,
+			slog.String("cause", radiusDevicesNotHeld))
+		return
+	}
+	h := w.Header()
+	h.Set("Cache-Control", "no-store")
+	h.Set("Content-Type", f.ContentType)
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": f.FileName}))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(f.Body) // the client gone mid-write leaves nothing to answer
 }

@@ -57,6 +57,7 @@ const (
 	fileSiteStatus   = "sites/status"
 	fileSiteCheckTLS = "sites/check-eap-tls"
 	fileSiteInner    = "sites/inner-tunnel"
+	fileSiteRadSec   = "sites/radsec"
 	fileServerCert   = "tls/server.pem"
 	fileServerKey    = "tls/server.key"
 	fileNetworkCA    = "tls/network-ca.pem"
@@ -111,6 +112,8 @@ type tmplData struct {
 	PasswordWiFi    bool
 	CheckCertIssuer string
 	Clients         []tmplClient
+	RadSec          bool
+	RadSecClients   []tmplClient
 	BridgeURL       string
 	BridgeTimeout   int
 }
@@ -122,18 +125,20 @@ var templates = template.Must(template.New("radius").Option("missingkey=error").
 var renderPlan = []struct {
 	file, tmpl string
 	ttlsOnly   bool
+	radsecOnly bool
 }{
-	{fileRadiusd, "radiusd.conf.tmpl", false},
-	{fileClients, "clients.conf.tmpl", false},
-	{fileAlways, "always.tmpl", false},
-	{fileEAP, "eap.tmpl", false},
-	{fileRest, "rest.tmpl", false},
-	{fileExpr, "expr.tmpl", false},
-	{filePolicy, "rasputin.policy.tmpl", false},
-	{fileSiteDefault, "default.site.tmpl", false},
-	{fileSiteStatus, "status.site.tmpl", false},
-	{fileSiteCheckTLS, "check-eap-tls.site.tmpl", false},
-	{fileSiteInner, "inner-tunnel.site.tmpl", true},
+	{fileRadiusd, "radiusd.conf.tmpl", false, false},
+	{fileClients, "clients.conf.tmpl", false, false},
+	{fileAlways, "always.tmpl", false, false},
+	{fileEAP, "eap.tmpl", false, false},
+	{fileRest, "rest.tmpl", false, false},
+	{fileExpr, "expr.tmpl", false, false},
+	{filePolicy, "rasputin.policy.tmpl", false, false},
+	{fileSiteDefault, "default.site.tmpl", false, false},
+	{fileSiteStatus, "status.site.tmpl", false, false},
+	{fileSiteCheckTLS, "check-eap-tls.site.tmpl", false, false},
+	{fileSiteInner, "inner-tunnel.site.tmpl", true, false},
+	{fileSiteRadSec, "radsec.site.tmpl", false, true},
 }
 
 // Render builds a generation from in. It is pure apart from rand, which
@@ -165,6 +170,7 @@ func Render(in RenderInput, rand io.Reader) (Generation, error) {
 		ConfDir: configMount, BindIP: containerIP, StatusPort: statusPort, MaxServers: radiusMaxServers,
 		TimerExpire: int(eapStateLifetime / time.Second), PasswordWiFi: in.Facts.PasswordWiFi, CheckCertIssuer: issuer,
 		BridgeURL: in.Facts.BridgeURL, BridgeTimeout: int(bridgeRequestTimeout / time.Second),
+		RadSec: in.Facts.RadSec,
 	}
 	seen := map[string]bool{}
 	for i, c := range in.Facts.Devices {
@@ -180,7 +186,8 @@ func Render(in RenderInput, rand io.Reader) (Generation, error) {
 		}
 		if c.IsRadSec() {
 			// A RadSec client is the TLS listener's, never clients.conf's,
-			// and has no shared secret of its own (Part B).
+			// and has no shared secret of its own (RFC 6614's fixed radsec).
+			data.RadSecClients = append(data.RadSecClients, tmplClient{Name: c.ID, IP: clientIPAddr(c.Addr)})
 			continue
 		}
 		// The client is named by the device's id: its shortname, which every
@@ -206,7 +213,7 @@ func Render(in RenderInput, rand io.Reader) (Generation, error) {
 	}
 	g.Secrets[StatusSecretFile] = line
 	for _, p := range renderPlan {
-		if p.ttlsOnly && !in.Facts.PasswordWiFi {
+		if (p.ttlsOnly && !in.Facts.PasswordWiFi) || (p.radsecOnly && !in.Facts.RadSec) {
 			continue
 		}
 		var buf bytes.Buffer

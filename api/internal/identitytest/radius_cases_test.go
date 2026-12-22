@@ -17,7 +17,9 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"net/url"
@@ -42,6 +44,7 @@ import (
 	"github.com/geekdojo/rasputin-control-plane/api/internal/secretstoretest"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/tlsca"
 	"github.com/geekdojo/rasputin-control-plane/secret"
+	pkcs12 "software.sslmate.com/src/go-pkcs12"
 )
 
 // RunCIRCases runs ciRCases against rig as parallel subtests: a row with
@@ -58,10 +61,9 @@ func RunCIRCases(t *testing.T, rig *RadiusRig, env *Env) {
 	for _, c := range ciRCases {
 		t.Run(c.id, func(t *testing.T) {
 			t.Parallel()
-			// A row may have both: CI-R9's body, and the registry's
-			// re-render cases beside it (geekdojo/geekdojo-brain#1045).
-			if c.body != nil {
+			if len(c.tcs) == 0 {
 				checkPending(t, t.Context(), c, rig)
+				return
 			}
 			for _, tc := range c.tcs {
 				t.Run(tc.id, func(t *testing.T) {
@@ -144,16 +146,7 @@ func checkPending(tb pendingTB, ctx context.Context, c ciRCase, r *RadiusRig) {
 
 // The probes' configurations and requests. Every secret and password is
 // synthetic.
-const (
-	nasSecret = "identitytest-nas-secret"
-
-	tlsConf = `network={
-	key_mgmt=WPA-EAP
-	eap=TLS
-	identity="identitytest-device"
-}
-`
-)
+const nasSecret = "identitytest-nas-secret"
 
 func papRequest(user, password string, extra ...string) RadiusRequest {
 	return RadiusRequest{Code: "auth", Secret: nasSecret, Attrs: append([]string{
@@ -166,20 +159,6 @@ func radclientBody(what string, req RadiusRequest) func(context.Context, *Radius
 	return func(ctx context.Context, r *RadiusRig) error {
 		if _, err := r.Radclient(ctx, req); err != nil {
 			return fmt.Errorf("%s: %w", what, err)
-		}
-		return nil
-	}
-}
-
-// eapolBody runs eapol_test; only SUCCESS is nil.
-func eapolBody(what string, run EapolRun) func(context.Context, *RadiusRig) error {
-	return func(ctx context.Context, r *RadiusRig) error {
-		v, err := r.EapolTest(ctx, run)
-		if err != nil {
-			return fmt.Errorf("%s: %w", what, err)
-		}
-		if v != EapolSuccess {
-			return fmt.Errorf("%s: eapol_test reported FAILURE", what)
 		}
 		return nil
 	}
@@ -242,8 +221,9 @@ var ciRCases = []ciRCase{
 		id:     "CI-R9",
 		proves: "a recreated container answers a client with a fixed source port; an absent mount refuses to start; a registry change re-renders (the re-render part: " + ownerIdentity94 + ")",
 		owner:  ownerIdentity91,
-		body:   ciR9Body,
-		tcs:    []tcCase{{"TC-1045-24", tc1045_24}, {"TC-1045-25", tc1045_25}},
+		// Identity 9.1's cases, then the registry's re-render
+		// (geekdojo/geekdojo-brain#1045).
+		tcs: []tcCase{{"TC-1042-25", ciR9Case}, {"TC-1045-24", tc1045_24}, {"TC-1045-25", tc1045_25}},
 	},
 	{
 		id:     "CI-R10",
@@ -261,8 +241,9 @@ var ciRCases = []ciRCase{
 	{
 		id:     "CI-R12",
 		proves: "the RadSec binding",
-		owner:  ownerIdentity94, pending: true, want: ErrRadSecFailed,
-		body: eapolBody("EAP-TLS over RadSec to the published 2083", EapolRun{Conf: tlsConf, RadSec: true}),
+		owner:  ownerIdentity94,
+		tcs: []tcCase{{"TC-1045-26", tc1045_26}, {"TC-1045-27", tc1045_27}, {"TC-1045-28", tc1045_28},
+			{"TC-1045-29", tc1045_29}, {"TC-1045-30", tc1045_30}},
 	},
 }
 
@@ -356,13 +337,10 @@ func ciR2Body(ctx context.Context, r *RadiusRig) error {
 	return fmt.Errorf("CI-R2: the server logged no unknown-client line naming %s: %s", renderedSiblingIP, strings.TrimSpace(string(logs)))
 }
 
-// ciR9Body is CI-R9 (TC-1042-25, -26, -27, -42) on the rendered server.
-func ciR9Body(ctx context.Context, r *RadiusRig) error {
-	s, release, err := r.Rendered(ctx, nasSecret)
-	defer release()
-	if err != nil {
-		return err
-	}
+// ciR9Case is CI-R9 (TC-1042-25, -26, -27, -42) on the rendered server,
+// whose lock the case runner holds.
+func ciR9Case(ctx context.Context, _ *bridgeRig, s *RenderedServer) error {
+	r := s.rig
 	fixedPort := statusProbe("Packet-Src-Port = 41812")
 	probe := func(what string) error {
 		if reply, out, err := s.RadclientHost(ctx, fixedPort); err != nil || reply != AccessAccept {
@@ -583,6 +561,7 @@ type renderedRegistry struct {
 	ledger *jobs.Store
 	dir    string
 	close  func()
+	cp     *tlsca.CA
 }
 
 // noChildren records nothing: the case runs the converge the child would.
@@ -691,10 +670,17 @@ func newRenderedRegistry(ctx context.Context, s *RenderedServer) (*renderedRegis
 	if err != nil {
 		return fail(err)
 	}
+	caDeps := tlsca.Deps{Now: s.rig.cfg.Now, Rand: s.rig.cfg.Rand, Log: log}
+	cp, err := tlsca.Load(tlsca.ControlplaneConfig(), s.rig.renderedCADir(), caDeps)
+	if err != nil {
+		return fail(err)
+	}
 	reg, err := radius.NewRegistry(radius.RegistryDeps{
 		Store: s.store, Secrets: svc, Deny: deny, Runner: runner, Jobs: noChildren{}, Downloads: radius.NewDownloads(),
-		NetworkCA:      func() (*tlsca.CA, error) { return nil, tlsca.ErrCAAbsent },
-		ControlplaneCA: &tlsca.CA{}, LAN: s.LAN, Rand: rand.Reader, Now: time.Now, Log: log,
+		NetworkCA: func() (*tlsca.CA, error) {
+			return tlsca.Load(tlsca.NetworkAccessConfig(), s.rig.renderedTrustDir(), caDeps)
+		},
+		ControlplaneCA: cp, LAN: s.LAN, Rand: rand.Reader, Now: time.Now, Log: log,
 	})
 	if err != nil {
 		return fail(err)
@@ -702,7 +688,7 @@ func newRenderedRegistry(ctx context.Context, s *RenderedServer) (*renderedRegis
 	for _, wf := range reg.Workflows() {
 		runner.Register(wf)
 	}
-	rr := &renderedRegistry{s: s, reg: reg, runner: runner, ledger: ledger, dir: dir, close: closeAll}
+	rr := &renderedRegistry{s: s, reg: reg, runner: runner, ledger: ledger, dir: dir, close: closeAll, cp: cp}
 	s.SetRegistry(reg)
 	done := func() error {
 		var errs []error
@@ -888,4 +874,195 @@ func tc1045_25(ctx context.Context, _ *bridgeRig, s *RenderedServer) error {
 		return nil
 	}()
 	return errors.Join(err, done())
+}
+
+// CI-R12, the RadSec binding (geekdojo/geekdojo-brain#1045, FR-RADSEC-CN):
+// a RadSec device registered at the runner's own address, whose gear
+// certificate (CN nas.<id>, from the network-access CA) is the RadSec client
+// certificate eapol_test presents from that address.
+
+// registryImportPassword is the gear files' synthetic import password.
+const registryImportPassword = "identitytest-import-1045"
+
+// radsecClient is a RadSec client certificate and key as files, and the
+// controlplane CA that verifies the server.
+type radsecClient struct{ ca, cert, key string }
+
+// addRadSec registers a RadSec device at address through the add workflow,
+// converges, and decodes its one-time gear file into PEM files.
+func (rr *renderedRegistry) addRadSec(ctx context.Context, address string) (string, radsecClient, error) {
+	pl, err := rr.reg.CheckAdd(ctx, registryAdmin, radius.DeviceInput{Name: "identitytest radsec " + address, Address: address,
+		Uses: radius.Uses{Access: true}, Transport: string(radius.TransportRadSec), ImportPassword: secret.New([]byte(registryImportPassword))})
+	if err != nil {
+		return "", radsecClient{}, fmt.Errorf("check the RadSec add of %s: %w", address, err)
+	}
+	j, err := rr.reg.Submit(ctx, registryAdmin, radius.KindDeviceAdd, pl)
+	if err != nil {
+		return "", radsecClient{}, err
+	}
+	if j, err = rr.finished(ctx, j.ID); err != nil || j.Status != jobs.StatusSucceeded {
+		return "", radsecClient{}, fmt.Errorf("the RadSec add of %s: %v %v", address, j, err)
+	}
+	f, ok := rr.reg.TakeDownload(j.ID, registryAdmin.Sub, registryAdmin.Session)
+	if !ok {
+		return "", radsecClient{}, fmt.Errorf("the RadSec add of %s left no gear file", address)
+	}
+	key, leaf, _, err := pkcs12.DecodeChain(f.Body, registryImportPassword)
+	if err != nil {
+		return "", radsecClient{}, fmt.Errorf("decode the gear file: %w", err)
+	}
+	id := strings.TrimPrefix(leaf.Subject.CommonName, "nas.")
+	files, err := rr.clientFiles("gear-"+id, leaf, key)
+	if err != nil {
+		return "", radsecClient{}, err
+	}
+	return id, files, rr.s.Converge(ctx)
+}
+
+// clientFiles writes leaf and key as PEM, beside the controlplane CA.
+func (rr *renderedRegistry) clientFiles(name string, leaf *x509.Certificate, key any) (radsecClient, error) {
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		return radsecClient{}, err
+	}
+	c := radsecClient{ca: filepath.Join(rr.dir, "cp-ca.pem"), cert: filepath.Join(rr.dir, name+".pem"), key: filepath.Join(rr.dir, name+".key")}
+	for path, blk := range map[string]*pem.Block{
+		c.ca: {Type: "CERTIFICATE", Bytes: rr.cp.Cert.Raw}, c.cert: {Type: "CERTIFICATE", Bytes: leaf.Raw},
+		c.key: {Type: "PRIVATE KEY", Bytes: der},
+	} {
+		if err := os.WriteFile(path, pem.EncodeToMemory(blk), 0o600); err != nil {
+			return radsecClient{}, err
+		}
+	}
+	return c, nil
+}
+
+// radsecEapol is EAP-TLS for person over RadSec, presenting c.
+func radsecEapol(ctx context.Context, s *RenderedServer, person deviceCert, c radsecClient) (EapolVerdict, string, error) {
+	return s.EapolTestRadSec(ctx, tlsConfFor(person), c.ca, c.cert, c.key)
+}
+
+// withRadSec registers a RadSec device at the runner's own address and a
+// person with a recorded Wi-Fi certificate, runs body, and removes it all.
+func withRadSec(ctx context.Context, b *bridgeRig, s *RenderedServer, prefix string,
+	body func(rr *renderedRegistry, gear radsecClient, person deviceCert) error) error {
+	rr, done, err := newRenderedRegistry(ctx, s)
+	if err != nil {
+		return err
+	}
+	err = func() error {
+		_, gear, err := rr.addRadSec(ctx, s.HostIP.String())
+		if err != nil {
+			return err
+		}
+		_, person, err := b.joinWithDevice(ctx, prefix, "")
+		if err != nil {
+			return err
+		}
+		return body(rr, gear, person)
+	}()
+	return errors.Join(err, done())
+}
+
+// silentButReceived fails unless run gets no reply at all while the server
+// counts the request it received (the control).
+func silentButReceived(ctx context.Context, s *RenderedServer, what string, run func() (EapolVerdict, string, error)) error {
+	const requests = "FreeRADIUS-Total-Access-Requests"
+	before, err := s.Stats(ctx)
+	if err != nil {
+		return err
+	}
+	if v, out, err := run(); !errors.Is(err, ErrEapolTimedOut) {
+		return fmt.Errorf("%s: eapol_test %v, %v; want no reply: %s", what, v, err, tail([]byte(out), 30))
+	}
+	after, err := s.Stats(ctx)
+	if err != nil {
+		return err
+	}
+	if after[requests] <= before[requests] {
+		return fmt.Errorf("%s: %s did not rise (%d, then %d), so no packet reached the server", what, requests, before[requests], after[requests])
+	}
+	return nil
+}
+
+// tc1045_26 is TC-1045-26 (CI-R12 1): the registered gear certificate, from
+// its own address, carries a person's EAP-TLS to SUCCESS.
+func tc1045_26(ctx context.Context, b *bridgeRig, s *RenderedServer) error {
+	return withRadSec(ctx, b, s, "r12a", func(_ *renderedRegistry, gear radsecClient, person deviceCert) error {
+		if v, out, err := radsecEapol(ctx, s, person, gear); err != nil || v != EapolSuccess {
+			return fmt.Errorf("EAP-TLS over RadSec with the registered gear certificate: %v, %v; want SUCCESS: %s", v, err, tail([]byte(out), 30))
+		}
+		return nil
+	})
+}
+
+// tc1045_27 is TC-1045-27 (CI-R12 2): another registered device's gear
+// certificate, from the first device's address, gets no reply.
+func tc1045_27(ctx context.Context, b *bridgeRig, s *RenderedServer) error {
+	return withRadSec(ctx, b, s, "r12b", func(rr *renderedRegistry, _ radsecClient, person deviceCert) error {
+		_, other, err := rr.addRadSec(ctx, renderedProbeIP)
+		if err != nil {
+			return err
+		}
+		return silentButReceived(ctx, s, "another device's gear certificate from the first device's address",
+			func() (EapolVerdict, string, error) { return radsecEapol(ctx, s, person, other) })
+	})
+}
+
+// tc1045_28 is TC-1045-28 (CI-R12 3): a person's Wi-Fi certificate as the
+// RadSec client certificate gets no reply.
+func tc1045_28(ctx context.Context, b *bridgeRig, s *RenderedServer) error {
+	return withRadSec(ctx, b, s, "r12c", func(_ *renderedRegistry, gear radsecClient, person deviceCert) error {
+		as := radsecClient{ca: gear.ca, cert: person.cert, key: person.key}
+		return silentButReceived(ctx, s, "a person's Wi-Fi certificate as the RadSec client",
+			func() (EapolVerdict, string, error) { return radsecEapol(ctx, s, person, as) })
+	})
+}
+
+// tc1045_29 is TC-1045-29 (CI-R12 4): a controlplane-CA client certificate
+// named for the registered device fails the TLS handshake, and no RADIUS
+// packet is processed.
+func tc1045_29(ctx context.Context, b *bridgeRig, s *RenderedServer) error {
+	return withRadSec(ctx, b, s, "r12d", func(rr *renderedRegistry, gear radsecClient, person deviceCert) error {
+		id := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(gear.cert), "gear-"), ".pem")
+		dir, err := os.MkdirTemp(rr.dir, "foreign-")
+		if err != nil {
+			return err
+		}
+		leaf, err := rr.cp.MintLeafToDisk(dir, tlsca.LeafSpec{Usage: tlsca.UsageClient, CommonName: "nas." + id})
+		if err != nil {
+			return err
+		}
+		const requests = "FreeRADIUS-Total-Access-Requests"
+		before, err := s.Stats(ctx)
+		if err != nil {
+			return err
+		}
+		v, out, err := radsecEapol(ctx, s, person, radsecClient{ca: gear.ca, cert: leaf.CertPath, key: leaf.KeyPath})
+		if err == nil || !strings.Contains(out, "RADIUS: TLS handshake failed") {
+			return fmt.Errorf("a foreign CA's nas.%s certificate: eapol_test %v, %v; want the TLS handshake to fail: %s", id, v, err, tail([]byte(out), 30))
+		}
+		after, err := s.Stats(ctx)
+		if err != nil {
+			return err
+		}
+		if after[requests] != before[requests] {
+			return fmt.Errorf("a foreign CA's certificate: %s moved from %d to %d; want no packet processed", requests, before[requests], after[requests])
+		}
+		s.rig.log.Info("TC-1045-29 handshake refused", "line", "RADIUS: TLS handshake failed")
+		return nil
+	})
+}
+
+// tc1045_30 is TC-1045-30 (CI-R12 5): after the first TLS connection
+// closes, a second one is answered too.
+func tc1045_30(ctx context.Context, b *bridgeRig, s *RenderedServer) error {
+	return withRadSec(ctx, b, s, "r12e", func(_ *renderedRegistry, gear radsecClient, person deviceCert) error {
+		for i := 1; i <= 2; i++ {
+			if v, out, err := radsecEapol(ctx, s, person, gear); err != nil || v != EapolSuccess {
+				return fmt.Errorf("connection %d: EAP-TLS over RadSec %v, %v; want SUCCESS: %s", i, v, err, tail([]byte(out), 30))
+			}
+		}
+		return nil
+	})
 }

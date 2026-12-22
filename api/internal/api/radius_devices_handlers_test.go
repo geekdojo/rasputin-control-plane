@@ -15,8 +15,10 @@ import (
 )
 
 // fakeRegistry is the device registry as the routes see them: it records
-// what each check was given, refuses with err, and submits a job id.
+// what each check was given, refuses with err, submits a job id, and hands
+// out files from a real Downloads.
 type fakeRegistry struct {
+	dl      *radius.Downloads
 	mu      sync.Mutex
 	err     error
 	checks  int
@@ -52,8 +54,11 @@ func (f *fakeRegistry) Submit(_ context.Context, _ auth.Principal, kind string, 
 	return &jobs.Job{ID: "job-1045"}, nil
 }
 
-func (f *fakeRegistry) TakeDownload(string, string, auth.SessionRef) (radius.DeviceFile, bool) {
-	return radius.DeviceFile{}, false
+func (f *fakeRegistry) TakeDownload(jobID, sub string, session auth.SessionRef) (radius.DeviceFile, bool) {
+	if f.dl == nil {
+		return radius.DeviceFile{}, false
+	}
+	return f.dl.Take(jobID, sub, session)
 }
 
 const (
@@ -112,6 +117,7 @@ func TestRadiusDeviceRoutes_TC1045_20(t *testing.T) {
 				"Another RADIUS device already uses this address.",
 				"The Disconnect port must be a number from 1 to 65535, or off.",
 				"That isn't a reply attribute a device profile can set.",
+				"An import password must be at least 8 characters.",
 				"Enable RADIUS before adding a RadSec device: its certificate comes from RADIUS's certificate authority, which enabling RADIUS creates.",
 			} {
 				reg.err = &radius.Refused{Code: radius.CodeInvalid, Sentence: sentence}
@@ -159,6 +165,65 @@ func TestRadiusDeviceRoutes_TC1045_20(t *testing.T) {
 	unwired := newAPIFixture(t)
 	c := unwired.authenticateAs(t, "sub-admin", "admin", "admin")
 	if w := postJSON(unwired, "/api/radius/devices", regDeviceBody, c); w.Code != http.StatusServiceUnavailable {
+		t.Errorf("unwired: %d, want 503", w.Code)
+	}
+}
+
+// TC-1045-21 (the handler's half): the gear file is fetched once, by the
+// administrator who added the device, from that session; anyone else, any
+// other session and a second fetch get 404; a caller without iam, 403. The
+// fetch is gate-recorded, with Cache-Control: no-store.
+func TestRadiusDeviceCertificate_TC1045_21(t *testing.T) {
+	f := newAPIFixture(t)
+	reg := &fakeRegistry{dl: radius.NewDownloads()}
+	f.srv.SetRadiusDevices(reg)
+	admin := f.authenticateAs(t, "sub-admin", "admin", "admin")
+	other := f.authenticateAs(t, "sub-admin2", "admin2", "admin")
+	viewer := f.authenticateAs(t, "sub-viewer", "viewer", "viewer")
+	v, err := f.sessions.Create(f.ctx, auth.Principal{Sub: "sub-admin", Name: "admin", Roles: []string{"admin"}, Session: auth.SessionRef{SID: "sid-admin-2"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(v.Destroy)
+	admin2 := &http.Cookie{Name: auth.SessionCookieName, Value: string(v.Reveal())}
+	const job, name = "job-radsec", "rasputin-radsec-0f1e2d3c4b5a6978.p12"
+	reg.dl.Put(job, "sub-admin", sessionOf(t, f, admin), radius.DeviceFile{FileName: name, ContentType: radius.ContentTypePKCS12, Body: []byte("GEAR-FILE")})
+	path := "/api/radius/devices/" + job + "/certificate"
+	if w := postJSON(f, path, ``, viewer); w.Code != http.StatusForbidden {
+		t.Errorf("a caller without iam: %d, want 403", w.Code)
+	}
+	for what, c := range map[string]*http.Cookie{"another administrator": other, "the admin's other session": admin2} {
+		if w := postJSON(f, path, ``, c); w.Code != http.StatusNotFound || coded(t, w).Error != msgRadiusGearNotFound {
+			t.Errorf("%s: %d", what, w.Code)
+		}
+	}
+	w := postJSON(f, path, ``, admin)
+	h := w.Header()
+	if w.Code != http.StatusOK || w.Body.String() != "GEAR-FILE" || h.Get("Cache-Control") != "no-store" ||
+		h.Get("Content-Type") != radius.ContentTypePKCS12 || h.Get("Content-Disposition") != "attachment; filename="+name ||
+		h.Get("X-Content-Type-Options") != "nosniff" {
+		t.Errorf("the owner's fetch: %d %q %v", w.Code, w.Body.String(), h)
+	}
+	if w := postJSON(f, path, ``, admin); w.Code != http.StatusNotFound {
+		t.Errorf("a second fetch: %d", w.Code)
+	}
+	rs := f.auditRows(t, "action = ? AND actor = ? AND outcome IN ('started', 'succeeded')",
+		"POST /api/radius/devices/{jobId}/certificate", "sub-admin")
+	var started, succeeded int
+	for _, r := range rs {
+		if r.Outcome == "started" {
+			started++
+		} else {
+			succeeded++
+		}
+	}
+	// The owner's two fetches and the other session's one; one answered.
+	if started != 3 || succeeded != 1 {
+		t.Errorf("gate records: %d started, %d succeeded; want 3 and 1", started, succeeded)
+	}
+	unwired := newAPIFixture(t)
+	c := unwired.authenticateAs(t, "sub-admin", "admin", "admin")
+	if w := postJSON(unwired, path, ``, c); w.Code != http.StatusServiceUnavailable {
 		t.Errorf("unwired: %d, want 503", w.Code)
 	}
 }

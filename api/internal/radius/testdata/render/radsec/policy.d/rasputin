@@ -15,3 +15,13 @@ rasputin_silence_outer {
 	}
 	reject
 }
+
+# The RadSec binding (geekdojo/geekdojo-brain#1045, FR-RADSEC-CN): a request
+# that came over TLS is answered only when the client certificate's CN is
+# nas.<the client's own name>, so one device's gear certificate cannot speak
+# for another's address, and a person's certificate is never a client's.
+rasputin_radsec_bind {
+	if ("%{listen:tls}" == "yes" && "%{listen:TLS-Client-Cert-Common-Name}" != "nas.%{client:shortname}") {
+		do_not_respond
+	}
+}

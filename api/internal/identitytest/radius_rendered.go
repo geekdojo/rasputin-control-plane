@@ -163,6 +163,43 @@ func (d *renderedSource) Devices(ctx context.Context) (int64, []radius.Client, b
 	return gen + g, append(clients, more...), radsec || rs, err
 }
 
+// deviceLookup is the decider's device lookup a registry also is.
+type deviceLookup interface {
+	DeviceInfo(ctx context.Context, id string) (radius.Device, error)
+	Seen(ctx context.Context, id string, at time.Time) error
+}
+
+// DeviceInfo is the decider's lookup: a fixed device, else the registry's.
+func (d *renderedSource) DeviceInfo(ctx context.Context, id string) (radius.Device, error) {
+	dev, err := d.fixed.DeviceInfo(ctx, id)
+	if !errors.Is(err, radius.ErrDeviceNotFound) {
+		return dev, err
+	}
+	if l, ok := d.lookup(); ok {
+		return l.DeviceInfo(ctx, id)
+	}
+	return dev, err
+}
+
+// Seen records a registry device as heard from; a fixed one keeps no record.
+func (d *renderedSource) Seen(ctx context.Context, id string, at time.Time) error {
+	if l, ok := d.lookup(); ok {
+		return l.Seen(ctx, id, at)
+	}
+	return nil
+}
+
+func (d *renderedSource) lookup() (deviceLookup, bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	l, ok := d.extra.(deviceLookup)
+	return l, ok
+}
+
+// Lookup is the decider's device lookup over the fixed devices and a
+// case's registry.
+func (s *RenderedServer) Lookup() deviceLookup { return s.devices }
+
 // SetRegistry renders src's devices beside the fixed ones from the next
 // converge on; nil renders the fixed ones alone. The rendered server's lock
 // is the caller's (Rendered).
@@ -403,6 +440,23 @@ func (s *RenderedServer) EapolTest(ctx context.Context, run EapolRun) (EapolVerd
 	defer cancel()
 	out, err := s.rig.cfg.Run(ctx, s.rig.cfg.EapolTestPath, "-c", conf, "-a", s.HostIP.String(), "-p", "1812",
 		"-s", run.Secret, "-t", strconv.Itoa(radiusToolTimeout))
+	v, cerr := classifyEapol(out, err)
+	return v, string(out), cerr
+}
+
+// EapolTestRadSec runs eapol_test on the runner over RadSec (-X TLS) to
+// the published 2083 on HostIP: from the runner's own address, presenting
+// cert and key as the RadSec client and verifying the server by ca
+// (geekdojo/geekdojo-brain#1045).
+func (s *RenderedServer) EapolTestRadSec(ctx context.Context, conf, ca, cert, key string) (EapolVerdict, string, error) {
+	path := filepath.Join(s.rig.root, "eapol-"+strconv.FormatInt(s.rig.confs.Add(1), 10)+".conf")
+	if err := os.WriteFile(path, []byte(conf), 0o600); err != nil {
+		return 0, "", fmt.Errorf("identitytest: eapol_test configuration: %w", err)
+	}
+	ctx, cancel := context.WithTimeout(ctx, radiusCallBound)
+	defer cancel()
+	out, err := s.rig.cfg.Run(ctx, s.rig.cfg.EapolTestPath, "-c", path, "-a", s.HostIP.String(), "-p", "2083",
+		"-s", radsecSecret, "-X", "TLS", "-j", ca, "-J", cert, "-k", key, "-t", strconv.Itoa(radiusToolTimeout))
 	v, cerr := classifyEapol(out, err)
 	return v, string(out), cerr
 }

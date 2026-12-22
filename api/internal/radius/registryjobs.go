@@ -2,6 +2,9 @@ package radius
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,6 +12,7 @@ import (
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/jobs"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/secretstore"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/tlsca"
 )
 
 // The device registry's three workflows (geekdojo/geekdojo-brain#1045). Each
@@ -30,6 +34,7 @@ const (
 const (
 	sentenceSecretSave   = "RADIUS couldn't save the device's shared secret in the secret store. Check that the secret store is running, then try again."
 	sentenceRegistrySave = "RADIUS couldn't save the device. Try again."
+	sentenceGearSign     = "RADIUS couldn't issue the device's certificate. Try again."
 	sentenceDeviceRemove = "RADIUS couldn't remove the device. Try again."
 	sentenceSecretDelete = "The device was removed, but its shared secret couldn't be deleted from the secret store. Remove the device again to finish."
 )
@@ -56,7 +61,11 @@ func (r *Registry) Workflows() []jobs.Workflow {
 		return []jobs.WorkflowStep{{Name: "apply", Timeout: jobStepTimeout, Do: do}}
 	}
 	return []jobs.Workflow{
-		{Kind: KindDeviceAdd, OnTerminal: r.terminal, Steps: step(r.add)},
+		// Irreversible: a RadSec add mints and hands out a gear key, and a
+		// UDP add's held secret is gone after a restart anyway.
+		{Kind: KindDeviceAdd, OnTerminal: r.terminal, Steps: []jobs.WorkflowStep{
+			{Name: "apply", Timeout: jobStepTimeout, Irreversible: true, Do: r.add},
+		}},
 		{Kind: KindDeviceEdit, OnTerminal: r.terminal, Steps: step(r.edit)},
 		{Kind: KindDeviceRemove, Steps: step(r.remove)},
 	}
@@ -118,6 +127,9 @@ func (r *Registry) add(sc *jobs.StepCtx) (json.RawMessage, error) {
 		return nil, err
 	}
 	defer h.destroy()
+	if row.Transport == TransportRadSec {
+		return r.addRadSec(sc, row, h)
+	}
 	ref, err := deviceRef(row.ID)
 	if err != nil {
 		return nil, ErrSpec
@@ -138,6 +150,46 @@ func (r *Registry) add(sc *jobs.StepCtx) (json.RawMessage, error) {
 		}
 		return nil, r.fail(sc, kind, causeStore, sentenceRegistrySave, err)
 	}
+	if err := submitConvergeChild(r.log, r.d.Jobs, sc, kind); err != nil {
+		return nil, err
+	}
+	return r.done(sc, kind, outcomeAdded, row.ID)
+}
+
+// addRadSec issues the device's gear certificate from the network-access
+// CA (CN nas.<id>), encrypts it with its key and the controlplane CA under
+// the held import password, inserts the row, and only then holds the file
+// for its one download by the submitter's session, and converges. The key
+// is never stored; an absent CA is the request's refusal (F-1045-04).
+func (r *Registry) addRadSec(sc *jobs.StepCtx, row DeviceRow, h held) (json.RawMessage, error) {
+	const kind = KindDeviceAdd
+	ca, err := r.d.NetworkCA()
+	if errors.Is(err, tlsca.ErrCAAbsent) {
+		return nil, r.refuse(sc, kind, causeCA, sentenceRadSecCA)
+	}
+	if err != nil {
+		return nil, r.fail(sc, kind, causeCA, sentenceRadSecCA, err)
+	}
+	key, err := ecdsa.GenerateKey(elliptic.P256(), r.d.Rand)
+	if err != nil {
+		return nil, r.fail(sc, kind, causeSign, sentenceGearSign, fmt.Errorf("radius: generate the gear key: %w", err))
+	}
+	leaf, err := signClientLeaf(ca, GearLeafSpec(row.ID, ca.Cert.NotAfter), &key.PublicKey)
+	if err != nil {
+		return nil, r.fail(sc, kind, causeSign, sentenceGearSign, err)
+	}
+	p12, err := encodeP12(key, leaf, []*x509.Certificate{r.d.ControlplaneCA.Cert}, h.password, r.d.Rand)
+	if err != nil {
+		return nil, r.fail(sc, kind, causeEncode, sentenceEncode, err)
+	}
+	if err := r.d.Store.InsertDevice(sc.Ctx, row); err != nil {
+		if errors.Is(err, ErrDuplicateAddress) {
+			return nil, r.refuse(sc, kind, causeDuplicate, sentenceAddressTaken)
+		}
+		return nil, r.fail(sc, kind, causeStore, sentenceRegistrySave, err)
+	}
+	r.d.Downloads.Put(sc.JobID, sc.CreatedBy, h.session,
+		DeviceFile{FileName: "rasputin-radsec-" + row.ID + ".p12", ContentType: ContentTypePKCS12, Body: p12})
 	if err := submitConvergeChild(r.log, r.d.Jobs, sc, kind); err != nil {
 		return nil, err
 	}

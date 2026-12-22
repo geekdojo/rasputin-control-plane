@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/auth"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/jobs"
@@ -65,7 +66,6 @@ const (
 	sentenceTransportChange = "A device's transport can't be changed. Remove the device and add it again."
 	sentenceRadSecCA        = "Enable RADIUS before adding a RadSec device: its certificate comes from RADIUS's certificate authority, which enabling RADIUS creates."
 	sentenceDeviceUnknown   = "There's no RADIUS device with this id."
-	sentenceRadSecNotYet    = "RadSec devices aren't supported yet. Use udp."
 )
 
 // sentenceAttrDenied and sentenceAttrValue name the attribute; the name
@@ -362,22 +362,25 @@ func (r *Registry) CheckAdd(ctx context.Context, p auth.Principal, in DeviceInpu
 	if err := r.checkAddress(ctx, spec.Address, ""); err != nil {
 		return nil, err
 	}
-	var held secret.Value
+	var held, other secret.Value
 	switch spec.Transport {
 	case TransportUDP:
 		if err := r.checkSecret(ctx, in.Secret); err != nil {
 			return nil, err
 		}
-		held = in.Secret
+		held, other = in.Secret, in.ImportPassword
 	case TransportRadSec:
-		return nil, invalid(sentenceRadSecNotYet)
+		if err := r.checkRadSec(in.ImportPassword); err != nil {
+			return nil, err
+		}
+		held, other = in.ImportPassword, in.Secret
 	}
 	id, err := newDeviceID(r.d.Rand)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrCheckUnavailable, err)
 	}
 	spec.DeviceID = id
-	in.ImportPassword.Destroy()
+	other.Destroy()
 	return &DevicePayload{Spec: spec, held: held, session: p.Session}, nil
 }
 
@@ -415,6 +418,23 @@ func (r *Registry) CheckEdit(ctx context.Context, p auth.Principal, id string, i
 	in.ImportPassword.Destroy()
 	spec.DeviceID = id
 	return &DevicePayload{Spec: spec, held: held, session: p.Session}, nil
+}
+
+// checkRadSec decides a RadSec add: the gear file's import password must
+// be at least importPasswordMinChars characters, and the network-access CA
+// that issues the gear certificate must exist (F-1045-04).
+func (r *Registry) checkRadSec(importPw secret.Value) error {
+	if utf8.RuneCount(importPw.Reveal()) < importPasswordMinChars {
+		return invalid(sentenceImportPassword)
+	}
+	_, err := r.d.NetworkCA()
+	switch {
+	case errors.Is(err, tlsca.ErrCAAbsent):
+		return invalid(sentenceRadSecCA)
+	case err != nil:
+		return fmt.Errorf("%w: %w", ErrCheckUnavailable, err)
+	}
+	return nil
 }
 
 func invalid(sentence string) *Refused { return &Refused{Code: CodeInvalid, Sentence: sentence} }
