@@ -48,10 +48,10 @@ func TestCertificateGrant_TC1044_01(t *testing.T) {
 			t.Errorf("%s: MayIssueCertificate = %v", tc.name, got)
 		}
 		r.ids.setGrants(credAlice, tc.grants...)
-		if err := r.store.SetEnabled(t.Context(), tc.enabled); err != nil {
+		if err := r.store.SetEnabled(testCtx(t), tc.enabled); err != nil {
 			t.Fatal(err)
 		}
-		pl, err := r.c.CheckIssue(t.Context(), person(credAlice), IssueRequest{Platform: PlatformLinux, Name: "laptop",
+		pl, err := r.c.CheckIssue(testCtx(t), person(credAlice), IssueRequest{Platform: PlatformLinux, Name: "laptop",
 			ImportPassword: secret.New([]byte("import-pw-1"))})
 		if tc.want == "" {
 			if err != nil || pl == nil {
@@ -92,10 +92,10 @@ func TestPasswordGrant_TC1044_02(t *testing.T) {
 			t.Errorf("%s: MayHoldPassword = %v", tc.name, got)
 		}
 		r.ids.setGrants(credAlice, tc.grants...)
-		if err := r.store.SetPasswordWiFi(t.Context(), tc.wifi); err != nil {
+		if err := r.store.SetPasswordWiFi(testCtx(t), tc.wifi); err != nil {
 			t.Fatal(err)
 		}
-		pl, err := r.c.CheckPassword(t.Context(), person(credAlice), secret.New([]byte(pw)))
+		pl, err := r.c.CheckPassword(testCtx(t), person(credAlice), secret.New([]byte(pw)))
 		if tc.want == "" {
 			if err != nil || pl == nil || pl.Sub != credAlice || string(pl.Password.Reveal()) != pw {
 				t.Errorf("%s: CheckPassword = %+v, %v", tc.name, pl, err)
@@ -170,7 +170,7 @@ func TestNetworkPasswordDenyList_TC1044_05(t *testing.T) {
 	if len(credDenied) != 15 {
 		t.Fatalf("the listed entry is %d bytes", len(credDenied))
 	}
-	pl, err := r.c.CheckPassword(t.Context(), person(credAlice), secret.New([]byte(strings.ToUpper(credDenied))))
+	pl, err := r.c.CheckPassword(testCtx(t), person(credAlice), secret.New([]byte(strings.ToUpper(credDenied))))
 	refusedAs(t, "listed", err, CodePasswordRefused, "That password is too common. Choose another.")
 	if pl != nil {
 		t.Error("a listed password returned something to hold")
@@ -187,7 +187,7 @@ func TestNetworkPasswordDenyList_TC1044_05(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pl, err = c.CheckPassword(t.Context(), person(credAlice), secret.New([]byte("a-valid-network-password")))
+	pl, err = c.CheckPassword(testCtx(t), person(credAlice), secret.New([]byte("a-valid-network-password")))
 	if !errors.Is(err, ErrDenyListUnreadable) || pl != nil {
 		t.Errorf("unreadable list: %+v, %v", pl, err)
 	}

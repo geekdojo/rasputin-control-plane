@@ -13,12 +13,28 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/lanaddr"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/tlsca"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/tlsca/tlscatest"
 	"github.com/geekdojo/rasputin-control-plane/secret"
 )
+
+// testCtxTimeout bounds every store-reaching call a test makes. The store
+// holds one connection (dbutil.Open), so a transaction a defect leaks would
+// otherwise block the next call forever; with a deadline the test fails in
+// seconds instead of hanging the suite.
+const testCtxTimeout = 10 * time.Second
+
+// testCtx is the context a test hands the code under test: the test's own,
+// cancelled at its end, and bounded by testCtxTimeout.
+func testCtx(t testing.TB) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), testCtxTimeout)
+	t.Cleanup(cancel)
+	return ctx
+}
 
 // fakeDocker is a containerRuntime that records its calls.
 type fakeDocker struct {
@@ -178,7 +194,7 @@ func lanSnap(ips ...string) lanaddr.Snapshot {
 
 func newStoreForTest(t *testing.T) *Store {
 	t.Helper()
-	s, err := OpenStore(context.Background(), filepath.Join(t.TempDir(), "rasputin.db"))
+	s, err := OpenStore(testCtx(t), filepath.Join(t.TempDir(), "rasputin.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -254,14 +270,14 @@ func (r *rig) enable() {
 	if _, err := tlsca.Ensure(tlsca.NetworkAccessConfig(), r.trustDir, "home1", tlscatest.Deps()); err != nil {
 		r.t.Fatal(err)
 	}
-	if err := r.store.SetEnabled(context.Background(), true); err != nil {
+	if err := r.store.SetEnabled(testCtx(r.t), true); err != nil {
 		r.t.Fatal(err)
 	}
 }
 
 func (r *rig) state() State {
 	r.t.Helper()
-	st, err := r.store.Get(context.Background())
+	st, err := r.store.Get(testCtx(r.t))
 	if err != nil {
 		r.t.Fatal(err)
 	}

@@ -39,13 +39,13 @@ func TestServerLeaf(t *testing.T) {
 	if _, err := lc.Spec(); !errors.Is(err, tlsca.ErrLeafNotWanted) {
 		t.Errorf("disabled Spec err = %v", err)
 	}
-	if err := store.SetEnabled(context.Background(), true); err != nil {
+	if err := store.SetEnabled(testCtx(t), true); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := lc.Spec(); err != nil || got.CommonName != "radius.home1.internal" {
 		t.Errorf("enabled Spec = %+v, %v", got, err)
 	}
-	if err := lc.Reload(context.Background(), paths); err != nil || submitted != 1 {
+	if err := lc.Reload(testCtx(t), paths); err != nil || submitted != 1 {
 		t.Errorf("Reload = %v, submitted %d", err, submitted)
 	}
 }

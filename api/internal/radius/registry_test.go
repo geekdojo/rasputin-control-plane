@@ -92,11 +92,11 @@ func TestRegistry_SecretOnlyInTheStore_TC1045_01(t *testing.T) {
 // sentence, and no job is submitted.
 func TestRegistry_ShortSecretRefused_TC1045_03(t *testing.T) {
 	r := newRegRig(t)
-	_, err := r.reg.CheckAdd(t.Context(), regAdmin, udpInput("sw", "192.168.1.5", "Ab3dE6gH9jK2"))
+	_, err := r.reg.CheckAdd(testCtx(t), regAdmin, udpInput("sw", "192.168.1.5", "Ab3dE6gH9jK2"))
 	if got := refusal(err); got != "A shared secret must be at least 16 characters." {
 		t.Fatalf("CheckAdd = %v (%q), want the short sentence", err, got)
 	}
-	if js, err := r.jstore.ListJobsByKind(t.Context(), KindDeviceAdd, 100); err != nil || len(js) != 0 {
+	if js, err := r.jstore.ListJobsByKind(testCtx(t), KindDeviceAdd, 100); err != nil || len(js) != 0 {
 		t.Errorf("jobs after a refused add = %d, %v; want none", len(js), err)
 	}
 }
@@ -148,7 +148,7 @@ func TestRegistry_DenyListUnreadable_TC1045_05(t *testing.T) {
 	if err := os.RemoveAll(r.listDir); err != nil {
 		t.Fatal(err)
 	}
-	_, err := r.reg.CheckAdd(t.Context(), regAdmin, udpInput("sw", "192.168.1.5", regSecret))
+	_, err := r.reg.CheckAdd(testCtx(t), regAdmin, udpInput("sw", "192.168.1.5", regSecret))
 	if !errors.Is(err, ErrDenyListUnreadable) {
 		t.Fatalf("CheckAdd = %v, want ErrDenyListUnreadable", err)
 	}
@@ -156,7 +156,7 @@ func TestRegistry_DenyListUnreadable_TC1045_05(t *testing.T) {
 		!strings.Contains(r.log.String(), "level=ERROR") {
 		t.Errorf("%d pwpolicy.list_unreadable records, want one ERROR: %s", n, r.log.String())
 	}
-	if js, _ := r.jstore.ListJobsByKind(t.Context(), KindDeviceAdd, 100); len(js) != 0 {
+	if js, _ := r.jstore.ListJobsByKind(testCtx(t), KindDeviceAdd, 100); len(js) != 0 {
 		t.Errorf("%d jobs submitted, want none", len(js))
 	}
 }
@@ -176,7 +176,7 @@ func TestParseDeviceAddress_TC1045_06(t *testing.T) {
 		if _, ok := ParseDeviceAddress(in); ok {
 			t.Errorf("%q accepted", in)
 		}
-		_, err := r.reg.CheckAdd(t.Context(), regAdmin, udpInput("sw", in, regSecret))
+		_, err := r.reg.CheckAdd(testCtx(t), regAdmin, udpInput("sw", in, regSecret))
 		if got := refusal(err); got != "Enter the device's IPv4 address, or a range of up to 256 addresses written like 192.168.1.0/24." {
 			t.Errorf("CheckAdd %q = %v, want the address sentence", in, err)
 		}
@@ -191,13 +191,13 @@ func TestRegistry_DuplicateAddress_TC1045_07(t *testing.T) {
 	const taken = "Another RADIUS device already uses this address."
 	r := newRegRig(t)
 	r.deviceID(r.add(udpInput("a", "192.168.1.5", regSecret)))
-	if _, err := r.reg.CheckAdd(t.Context(), regAdmin, udpInput("b", "192.168.1.5", regSecret2)); refusal(err) != taken {
+	if _, err := r.reg.CheckAdd(testCtx(t), regAdmin, udpInput("b", "192.168.1.5", regSecret2)); refusal(err) != taken {
 		t.Errorf("CheckAdd of a taken address = %v, want %q", err, taken)
 	}
 	gen := r.generation()
 	var pls []*DevicePayload
 	for i, s := range []string{regSecret, regSecret2} {
-		pl, err := r.reg.CheckAdd(t.Context(), regAdmin, udpInput("c"+string(rune('0'+i)), "192.168.1.6", s))
+		pl, err := r.reg.CheckAdd(testCtx(t), regAdmin, udpInput("c"+string(rune('0'+i)), "192.168.1.6", s))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -207,7 +207,7 @@ func TestRegistry_DuplicateAddress_TC1045_07(t *testing.T) {
 	ids := make([]string, 2)
 	for i, pl := range pls {
 		wg.Go(func() {
-			j, err := r.reg.Submit(t.Context(), regAdmin, KindDeviceAdd, pl)
+			j, err := r.reg.Submit(testCtx(t), regAdmin, KindDeviceAdd, pl)
 			if err != nil {
 				t.Error(err)
 				return
@@ -290,7 +290,7 @@ func TestRegistry_ValidationSentences_TC1045_08(t *testing.T) {
 		}), "The value for Reply-Message isn't one it can take."},
 	}
 	for _, c := range cases {
-		_, err := r.reg.CheckAdd(t.Context(), regAdmin, c.in)
+		_, err := r.reg.CheckAdd(testCtx(t), regAdmin, c.in)
 		got := refusal(err)
 		if got != c.want {
 			t.Errorf("%s: %v (%q), want %q", c.name, err, got, c.want)
@@ -300,7 +300,7 @@ func TestRegistry_ValidationSentences_TC1045_08(t *testing.T) {
 		}
 	}
 	for _, p := range []int{0, 3799} {
-		if _, err := r.reg.CheckAdd(t.Context(), regAdmin, with(func(in *DeviceInput) { in.DisconnectPort = port(p) })); err != nil {
+		if _, err := r.reg.CheckAdd(testCtx(t), regAdmin, with(func(in *DeviceInput) { in.DisconnectPort = port(p) })); err != nil {
 			t.Errorf("port %d: %v, want accepted", p, err)
 		}
 	}
@@ -379,7 +379,7 @@ func TestRegistry_AddWorkflow_TC1045_09(t *testing.T) {
 		r := newRegRig(t)
 		v := secret.New([]byte(regSecret))
 		r.reg.holds.put("j1", held{password: v})
-		r.reg.terminal(t.Context(), "j1", false, "")
+		r.reg.terminal(testCtx(t), "j1", false, "")
 		if r.reg.holds.size() != 0 || v.Len() != 0 {
 			t.Errorf("after terminal: %d held, value length %d; want 0 and 0", r.reg.holds.size(), v.Len())
 		}
@@ -424,25 +424,25 @@ func TestRegistry_EditWorkflow_TC1045_10(t *testing.T) {
 
 	in := udpInput("renamed", "192.168.1.7", "")
 	in.Transport = string(TransportRadSec)
-	if _, err := r.reg.CheckEdit(t.Context(), regAdmin, id, in); refusal(err) != "A device's transport can't be changed. Remove the device and add it again." {
+	if _, err := r.reg.CheckEdit(testCtx(t), regAdmin, id, in); refusal(err) != "A device's transport can't be changed. Remove the device and add it again." {
 		t.Errorf("a transport change = %v", err)
 	}
 	var ref *Refused
-	if _, err := r.reg.CheckEdit(t.Context(), regAdmin, "0000000000000000", udpInput("x", "192.168.1.9", "")); !errors.As(err, &ref) ||
+	if _, err := r.reg.CheckEdit(testCtx(t), regAdmin, "0000000000000000", udpInput("x", "192.168.1.9", "")); !errors.As(err, &ref) ||
 		ref.Code != CodeDeviceNotFound || ref.Sentence != "There's no RADIUS device with this id." {
 		t.Errorf("an unknown id = %v, want device_not_found with its sentence", err)
 	}
 
 	// The row is removed after the check: the job refuses and changes nothing.
-	pl, err := r.reg.CheckEdit(t.Context(), regAdmin, id, udpInput("late", "192.168.1.8", regSecret2))
+	pl, err := r.reg.CheckEdit(testCtx(t), regAdmin, id, udpInput("late", "192.168.1.8", regSecret2))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := r.store.Store.DeleteDevice(t.Context(), id); err != nil {
+	if err := r.store.Store.DeleteDevice(testCtx(t), id); err != nil {
 		t.Fatal(err)
 	}
 	before := len(r.sec.callLog())
-	j, err := r.reg.Submit(t.Context(), regAdmin, KindDeviceEdit, pl)
+	j, err := r.reg.Submit(testCtx(t), regAdmin, KindDeviceEdit, pl)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -488,7 +488,7 @@ func TestRegistry_RemoveWorkflow_TC1045_11(t *testing.T) {
 
 	// A RadSec device holds no entry; the delete still runs and succeeds.
 	const radsecID = "00000000000000aa"
-	if err := r.store.Store.InsertDevice(t.Context(), DeviceRow{ID: radsecID, Name: "ap", Address: netip.MustParsePrefix("192.168.1.9/32"),
+	if err := r.store.Store.InsertDevice(testCtx(t), DeviceRow{ID: radsecID, Name: "ap", Address: netip.MustParsePrefix("192.168.1.9/32"),
 		Uses: Uses{Access: true}, Transport: TransportRadSec}); err != nil {
 		t.Fatal(err)
 	}
@@ -518,7 +518,7 @@ func TestRegistry_Devices_TC1045_12(t *testing.T) {
 	a := r.deviceID(r.add(udpInput("switch A", "192.168.1.5", regSecret)))
 	b := r.deviceID(r.add(udpInput("switch B", "192.168.1.6", regSecret2)))
 	const c = "00000000000000cc"
-	if err := r.store.Store.InsertDevice(t.Context(), DeviceRow{ID: c, Name: "ap C", Address: netip.MustParsePrefix("192.168.1.7/32"),
+	if err := r.store.Store.InsertDevice(testCtx(t), DeviceRow{ID: c, Name: "ap C", Address: netip.MustParsePrefix("192.168.1.7/32"),
 		Uses: Uses{Access: true}, Transport: TransportRadSec}); err != nil {
 		t.Fatal(err)
 	}
@@ -548,7 +548,7 @@ func TestRegistry_Devices_TC1045_12(t *testing.T) {
 		t.Run(cse.name, func(t *testing.T) {
 			r.sec.failWith("read", a, cse.err)
 			calls := len(r.sec.callLog())
-			_, got, radsec, err := r.reg.Devices(t.Context())
+			_, got, radsec, err := r.reg.Devices(testCtx(t))
 			if !slices.Equal(ids(got), want) || !radsec {
 				t.Errorf("devices %v radsec %v, want %v and true", ids(got), radsec, want)
 			}
@@ -559,7 +559,7 @@ func TestRegistry_Devices_TC1045_12(t *testing.T) {
 			if slices.Contains(reads, "read devices/radius/"+c) || len(reads) != 2 {
 				t.Errorf("reads %v, want A's and B's only", reads)
 			}
-			al := r.reg.Alerts(t.Context(), time.Now())
+			al := r.reg.Alerts(testCtx(t), time.Now())
 			if len(al) != 1 || al[0].ID != leftAlert || al[0].Severity != proto.AlertWarn || al[0].RelatedKind != "network-device" ||
 				!strings.Contains(al[0].Detail, "switch A") || !strings.Contains(al[0].Detail, "192.168.1.5") ||
 				!strings.Contains(al[0].Detail, "enable RADIUS again") {
@@ -573,14 +573,14 @@ func TestRegistry_Devices_TC1045_12(t *testing.T) {
 		})
 	}
 	r.sec.failWith("read", a, nil)
-	_, got, _, err := r.reg.Devices(t.Context())
-	if err != nil || len(got) != 3 || len(r.reg.Alerts(t.Context(), time.Now())) != 0 {
+	_, got, _, err := r.reg.Devices(testCtx(t))
+	if err != nil || len(got) != 3 || len(r.reg.Alerts(testCtx(t), time.Now())) != 0 {
 		t.Errorf("the next good read: %d devices, %v, alerts %v; want 3, nil, none", len(got), err, r.alertIDs())
 	}
 	if j := r.remove(c); j.Status != jobs.StatusSucceeded {
 		t.Fatal(j.Error)
 	}
-	if _, _, radsec, _ := r.reg.Devices(t.Context()); radsec {
+	if _, _, radsec, _ := r.reg.Devices(testCtx(t)); radsec {
 		t.Error("radsec is still true with no RadSec device")
 	}
 }
@@ -613,11 +613,11 @@ func TestNewRegistry_RefusesMissing_TC1045_22(t *testing.T) {
 func TestRegistry_DeviceInfo(t *testing.T) {
 	r := newRegRig(t)
 	id := r.deviceID(r.add(udpInput("sw", "192.168.1.5", regSecret)))
-	d, err := r.reg.DeviceInfo(t.Context(), id)
+	d, err := r.reg.DeviceInfo(testCtx(t), id)
 	if err != nil || d.ID != id || !d.Uses.Gear || d.Uses.Access {
 		t.Errorf("DeviceInfo(%s) = %+v, %v", id, d, err)
 	}
-	if _, err := r.reg.DeviceInfo(t.Context(), "00000000000000ff"); !errors.Is(err, ErrDeviceNotFound) {
+	if _, err := r.reg.DeviceInfo(testCtx(t), "00000000000000ff"); !errors.Is(err, ErrDeviceNotFound) {
 		t.Errorf("an unknown id = %v, want ErrDeviceNotFound", err)
 	}
 }

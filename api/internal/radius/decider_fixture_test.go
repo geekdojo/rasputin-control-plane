@@ -324,7 +324,7 @@ func (r *drig) openStore() {
 	if r.store != nil {
 		_ = r.store.Close()
 	}
-	s, err := OpenStore(context.Background(), r.dbPath)
+	s, err := OpenStore(testCtx(r.t), r.dbPath)
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -355,14 +355,14 @@ func pap(device, name, pw string) PasswordRequest {
 }
 
 func (r *drig) pap(name, pw string) Decision {
-	return r.dec.DecidePassword(context.Background(), self, pap("gear-1", name, pw))
+	return r.dec.DecidePassword(testCtx(r.t), self, pap("gear-1", name, pw))
 }
 
 // failures is the account's stored count and last failure, against the
 // verifier for rightPassword.
 func (r *drig) failuresOf(id string) (int, time.Time) {
 	r.t.Helper()
-	n, last, err := r.store.Failures(context.Background(), id, verifierSum(secret.New(verifierFor(r.t, rightPassword))))
+	n, last, err := r.store.Failures(testCtx(r.t), id, verifierSum(secret.New(verifierFor(r.t, rightPassword))))
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -386,7 +386,7 @@ func (r *drig) missPastWaits(n int) {
 
 func (r *drig) cleared() []ClearedAccount {
 	r.t.Helper()
-	c, err := r.store.Cleared(context.Background())
+	c, err := r.store.Cleared(testCtx(r.t))
 	if err != nil {
 		r.t.Fatal(err)
 	}

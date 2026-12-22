@@ -1,7 +1,6 @@
 package radius
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,7 +18,7 @@ import (
 // exactly one Argon2id-cost call: Dummy where there is nothing to check
 // (including both waiting rows and the locked row), Check otherwise.
 func TestDecidePassword_EveryRefusalIsTheSame_TC1043_01(t *testing.T) {
-	ctx := context.Background()
+	ctx := testCtx(t)
 	long := strings.Repeat("x", maxPasswordBytes+1)
 	type row struct {
 		name  string
@@ -107,7 +106,7 @@ func attrValue(attrs []Attr, name string) (string, bool) {
 // radiusSessionLifetime, Termination-Action on network access only, and
 // the list each is written to.
 func TestAccept_Shapes_TC1043_05(t *testing.T) {
-	ctx := context.Background()
+	ctx := testCtx(t)
 	r := newDrig(t)
 	r.state.st.PasswordWiFi = true
 	r.accounts.setVerifier(aliceID, verifierFor(t, rightPassword))
@@ -201,7 +200,7 @@ func TestDecidePassword_CapAndOneCheckPerAccount_TC1043_11(t *testing.T) {
 // TC-1043-12: every dependency failure is silence, never a 401 or an
 // accept, at the level its meaning calls for.
 func TestDecide_DependencyFailuresAreSilence_TC1043_12(t *testing.T) {
-	ctx := context.Background()
+	ctx := testCtx(t)
 	for _, c := range []struct {
 		name  string
 		setup func(r *drig)
@@ -284,7 +283,7 @@ func TestDecidePassword_HundredFailuresClear_TC1043_13(t *testing.T) {
 func TestDecidePassword_NewVerifierRestarts_TC1043_14(t *testing.T) {
 	r := newDrig(t)
 	r.missPastWaits(50)
-	if err := r.store.RecordCleared(context.Background(), aliceID, "alice"); err != nil {
+	if err := r.store.RecordCleared(testCtx(t), aliceID, "alice"); err != nil {
 		t.Fatal(err)
 	}
 	r.accounts.setVerifier(aliceID, verifierFor(t, "password-b"))
@@ -295,7 +294,7 @@ func TestDecidePassword_NewVerifierRestarts_TC1043_14(t *testing.T) {
 		if d := r.pap("alice", wrongPassword); d.Reason != reasonWrongPassword {
 			t.Errorf("miss %d against B = %q, want wrong_password (checked, not waiting)", i+1, d.Reason)
 		}
-		if n, _, _ := r.store.Failures(context.Background(), aliceID, sumB); n != want {
+		if n, _, _ := r.store.Failures(testCtx(t), aliceID, sumB); n != want {
 			t.Errorf("count against B = %d, want %d", n, want)
 		}
 	}
@@ -305,7 +304,7 @@ func TestDecidePassword_NewVerifierRestarts_TC1043_14(t *testing.T) {
 	if d := r.pap("alice", "password-b"); d.Outcome != OutcomeAccept {
 		t.Errorf("the right password for B = %+v %q, want accept", d.Answer, d.Reason)
 	}
-	if n, _, _ := r.store.Failures(context.Background(), aliceID, sumB); n != 0 {
+	if n, _, _ := r.store.Failures(testCtx(t), aliceID, sumB); n != 0 {
 		t.Errorf("count = %d after the accept, want 0", n)
 	}
 	if c := r.cleared(); len(c) != 0 {
@@ -354,7 +353,7 @@ func TestDecidePassword_FailedClearStaysClosed_TC1043_15(t *testing.T) {
 // TC-1043-16: the warning, on a fact; it goes once a decision finds a new
 // verifier; JoinAlerts returns both sources'.
 func TestAlerts_PasswordCleared_TC1043_16(t *testing.T) {
-	ctx := context.Background()
+	ctx := testCtx(t)
 	r := newDrig(t)
 	if err := r.store.RecordCleared(ctx, aliceID, "alice"); err != nil {
 		t.Fatal(err)
@@ -385,7 +384,7 @@ func TestAlerts_PasswordCleared_TC1043_16(t *testing.T) {
 // TC-1043-18: the certificate decision. The serial compares as an integer,
 // and a running password wait does not touch a certificate.
 func TestDecideCertificate_TC1043_18(t *testing.T) {
-	ctx := context.Background()
+	ctx := testCtx(t)
 	r := newDrig(t)
 	serial, _ := ParseSerial("0a1b2c")
 	r.accounts.mu.Lock()
@@ -497,7 +496,7 @@ func TestDecidePassword_GrowingWaits_TC1043_40(t *testing.T) {
 		for i := 0; i < failureWaitAfter; i++ {
 			r2.pap("alice", wrongPassword)
 		}
-		if err := r2.store.RecordCleared(context.Background(), aliceID, "alice"); err != nil {
+		if err := r2.store.RecordCleared(testCtx(t), aliceID, "alice"); err != nil {
 			t.Fatal(err)
 		}
 		r2.now = t0.Add(30 * time.Second)
@@ -535,7 +534,7 @@ func TestWaiting_ClockBehindTheLastFailure(t *testing.T) {
 
 // The caller check: only the control plane's own node, on every route.
 func TestDecide_OnlyTheSelfNode(t *testing.T) {
-	ctx := context.Background()
+	ctx := testCtx(t)
 	r := newDrig(t)
 	other := Caller{NodeID: "c02"}
 	if d := r.dec.DecidePassword(ctx, other, pap("gear-1", "alice", rightPassword)); d.Outcome != OutcomeForbidden {
@@ -583,7 +582,7 @@ func TestDecide_FailureRecordsAreOneLine(t *testing.T) {
 	r := newDrig(t)
 	r.devices.err = errors.New("boom" + forged)
 	r.build()
-	if d := r.dec.DecideCertificate(context.Background(), self, CertificateRequest{Device: "ap-1" + forged}); d.Outcome != OutcomeUnavailable {
+	if d := r.dec.DecideCertificate(testCtx(t), self, CertificateRequest{Device: "ap-1" + forged}); d.Outcome != OutcomeUnavailable {
 		t.Fatalf("decision = %+v, want unavailable", d.Answer)
 	}
 	r2 := newDrig(t)

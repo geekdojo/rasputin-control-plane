@@ -65,7 +65,7 @@ func TestCheckIssue_Input_TC1044_23(t *testing.T) {
 		{"the minimum", "linux", "laptop", min, ""},
 		{"64-character name", "apple", strings.Repeat("n", 64), min, ""},
 	} {
-		pl, err := r.c.CheckIssue(t.Context(), person(credAlice), IssueRequest{Platform: Platform(tc.platform), Name: tc.name,
+		pl, err := r.c.CheckIssue(testCtx(t), person(credAlice), IssueRequest{Platform: Platform(tc.platform), Name: tc.name,
 			ImportPassword: secret.New([]byte(tc.pw))})
 		if tc.want == "" {
 			if err != nil || pl == nil {
@@ -76,16 +76,16 @@ func TestCheckIssue_Input_TC1044_23(t *testing.T) {
 		refusedAs(t, tc.what, err, CodeInvalid, tc.want)
 	}
 	r.ids.readErr = errFake
-	if _, err := r.c.CheckIssue(t.Context(), person(credAlice), IssueRequest{Platform: PlatformLinux, Name: "laptop",
+	if _, err := r.c.CheckIssue(testCtx(t), person(credAlice), IssueRequest{Platform: PlatformLinux, Name: "laptop",
 		ImportPassword: secret.New([]byte(min))}); !errors.Is(err, ErrCheckUnavailable) {
 		t.Errorf("account read failed: %v", err)
 	}
-	if _, err := r.c.CheckPassword(t.Context(), person(credAlice), secret.New([]byte("a-valid-network-password"))); !errors.Is(err, ErrCheckUnavailable) {
+	if _, err := r.c.CheckPassword(testCtx(t), person(credAlice), secret.New([]byte("a-valid-network-password"))); !errors.Is(err, ErrCheckUnavailable) {
 		t.Errorf("account read failed (password): %v", err)
 	}
 	r.ids.readErr = nil
 	_ = r.store.Close()
-	if _, err := r.c.CheckIssue(t.Context(), person(credAlice), IssueRequest{Platform: PlatformLinux, Name: "laptop",
+	if _, err := r.c.CheckIssue(testCtx(t), person(credAlice), IssueRequest{Platform: PlatformLinux, Name: "laptop",
 		ImportPassword: secret.New([]byte(min))}); !errors.Is(err, ErrCheckUnavailable) {
 		t.Errorf("state read failed: %v", err)
 	}
@@ -99,16 +99,16 @@ func TestCredentialActions_TC1044_06(t *testing.T) {
 	r := newCredRig(t)
 	r.enable()
 	alice := person(credAlice)
-	pl, err := r.c.CheckIssue(t.Context(), alice, IssueRequest{Platform: PlatformApple, Name: "phone",
+	pl, err := r.c.CheckIssue(testCtx(t), alice, IssueRequest{Platform: PlatformApple, Name: "phone",
 		ImportPassword: secret.New([]byte("import-pw-1"))})
 	if err != nil || pl.Sub != credAlice || pl.Session != alice.Session || pl.Request.Name != "phone" ||
 		string(pl.Request.ImportPassword.Reveal()) != "import-pw-1" {
 		t.Fatalf("payload %+v, %v", pl, err)
 	}
-	if list, _ := r.jstore.ListJobs(t.Context(), 10); len(list) != 0 {
+	if list, _ := r.jstore.ListJobs(testCtx(t), 10); len(list) != 0 {
 		t.Fatalf("a check submitted %d jobs", len(list))
 	}
-	next, err := r.c.Actions()[accounts.KindIssueDeviceCertificate].Run(t.Context(), alice, pl)
+	next, err := r.c.Actions()[accounts.KindIssueDeviceCertificate].Run(testCtx(t), alice, pl)
 	pl.Destroy() // as the sign-in does once Run returns
 	if err != nil || !strings.HasPrefix(next, "/tasks?id=") {
 		t.Fatalf("Run: %q %v", next, err)
@@ -121,11 +121,11 @@ func TestCredentialActions_TC1044_06(t *testing.T) {
 		t.Error("the file is not held for the request's session")
 	}
 	// Another person's payload is refused, and submits nothing.
-	if _, err := r.c.Actions()[accounts.KindSetNetworkPassword].Run(t.Context(), person(credBob),
+	if _, err := r.c.Actions()[accounts.KindSetNetworkPassword].Run(testCtx(t), person(credBob),
 		&PasswordPayload{Sub: credAlice, Password: secret.New([]byte("x"))}); err == nil {
 		t.Error("Bob's sign-in ran Alice's payload")
 	}
-	if list, _ := r.jstore.ListJobs(t.Context(), 10); len(list) != 1 {
+	if list, _ := r.jstore.ListJobs(testCtx(t), 10); len(list) != 1 {
 		t.Errorf("%d jobs", len(list))
 	}
 }
@@ -223,7 +223,7 @@ func TestNetworkHook_TC1044_18(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		out, err := h.Revoke(t.Context(), credAlice, accounts.NetworkChange)
+		out, err := h.Revoke(testCtx(t), credAlice, accounts.NetworkChange)
 		if tc.wantOutcome == "" {
 			if err == nil {
 				t.Errorf("%s: no error", tc.name)
@@ -240,7 +240,7 @@ func TestNetworkHook_TC1044_18(t *testing.T) {
 	for _, kind := range []accounts.RevokeKind{accounts.Disable, accounts.Delete, accounts.RemoveAccess} {
 		f := &hookFake{acct: NetworkAccount{ID: credAlice, Devices: dev, Verifier: secret.New([]byte("phc"))}}
 		h, _ := NewNetworkHook(f, f, &sync.Mutex{})
-		if out, err := h.Revoke(t.Context(), credAlice, kind); err != nil || out.Outcome != hookNotNeeded || f.edits+f.clears != 0 {
+		if out, err := h.Revoke(testCtx(t), credAlice, kind); err != nil || out.Outcome != hookNotNeeded || f.edits+f.clears != 0 {
 			t.Errorf("%s: %+v %v", kind, out, err)
 		}
 	}
@@ -276,12 +276,12 @@ func TestLockedClearer_TC1044_34(t *testing.T) {
 	var calls []string
 	lock := &recLock{calls: &calls}
 	c := LockedClearer{Users: recClearer{calls: &calls}, Lock: lock}
-	if err := c.ClearNetworkVerifier(t.Context(), credAlice); err != nil || strings.Join(calls, ",") != "lock,write,unlock" {
+	if err := c.ClearNetworkVerifier(testCtx(t), credAlice); err != nil || strings.Join(calls, ",") != "lock,write,unlock" {
 		t.Errorf("calls %v, %v", calls, err)
 	}
 	calls = nil
 	c.Users = recClearer{calls: &calls, err: errFake}
-	if err := c.ClearNetworkVerifier(t.Context(), credAlice); err != errFake || strings.Join(calls, ",") != "lock,write,unlock" {
+	if err := c.ClearNetworkVerifier(testCtx(t), credAlice); err != errFake || strings.Join(calls, ",") != "lock,write,unlock" {
 		t.Errorf("error path: calls %v, %v", calls, err)
 	}
 	if !lock.mu.TryLock() {

@@ -1,7 +1,6 @@
 package radius
 
 import (
-	"context"
 	"errors"
 	"reflect"
 	"strings"
@@ -13,7 +12,7 @@ import (
 // request records nothing; a failing Seen is one WARN with device_id and
 // err and leaves the Decision as it is.
 func TestDecider_RecordsSeen_TC1045_16(t *testing.T) {
-	ctx := context.Background()
+	ctx := testCtx(t)
 	type run struct {
 		name   string
 		device string

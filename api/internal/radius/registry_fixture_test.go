@@ -237,7 +237,7 @@ func newRegRig(t *testing.T) *regRig {
 		t.Fatal(err)
 	}
 	dbPath := filepath.Join(base, "rasputin.db")
-	st, err := OpenStore(t.Context(), dbPath)
+	st, err := OpenStore(testCtx(t), dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -297,11 +297,11 @@ func udpInput(name, addr, s string) DeviceInput {
 // add checks and submits an add for in and waits for its job.
 func (r *regRig) add(in DeviceInput) *jobs.Job {
 	r.t.Helper()
-	pl, err := r.reg.CheckAdd(r.t.Context(), regAdmin, in)
+	pl, err := r.reg.CheckAdd(testCtx(r.t), regAdmin, in)
 	if err != nil {
 		r.t.Fatalf("CheckAdd: %v", err)
 	}
-	j, err := r.reg.Submit(r.t.Context(), regAdmin, KindDeviceAdd, pl)
+	j, err := r.reg.Submit(testCtx(r.t), regAdmin, KindDeviceAdd, pl)
 	if err != nil {
 		r.t.Fatalf("Submit: %v", err)
 	}
@@ -311,11 +311,11 @@ func (r *regRig) add(in DeviceInput) *jobs.Job {
 // edit checks and submits an edit of id and waits for its job.
 func (r *regRig) edit(id string, in DeviceInput) *jobs.Job {
 	r.t.Helper()
-	pl, err := r.reg.CheckEdit(r.t.Context(), regAdmin, id, in)
+	pl, err := r.reg.CheckEdit(testCtx(r.t), regAdmin, id, in)
 	if err != nil {
 		r.t.Fatalf("CheckEdit: %v", err)
 	}
-	j, err := r.reg.Submit(r.t.Context(), regAdmin, KindDeviceEdit, pl)
+	j, err := r.reg.Submit(testCtx(r.t), regAdmin, KindDeviceEdit, pl)
 	if err != nil {
 		r.t.Fatalf("Submit: %v", err)
 	}
@@ -331,7 +331,7 @@ func (r *regRig) remove(id string) *jobs.Job {
 // generic submits kind with spec and nothing held, as POST /api/jobs does.
 func (r *regRig) generic(kind string, spec any) *jobs.Job {
 	r.t.Helper()
-	j, err := r.runner.SubmitFor(r.t.Context(), regAdmin.Submitter(), kind, spec, nil)
+	j, err := r.runner.SubmitFor(testCtx(r.t), regAdmin.Submitter(), kind, spec, nil)
 	if err != nil {
 		r.t.Fatalf("submit %s: %v", kind, err)
 	}
@@ -341,7 +341,7 @@ func (r *regRig) generic(kind string, spec any) *jobs.Job {
 func (r *regRig) wait(id string) *jobs.Job {
 	r.t.Helper()
 	r.runner.Wait()
-	got, err := r.jstore.GetJob(r.t.Context(), id)
+	got, err := r.jstore.GetJob(testCtx(r.t), id)
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -361,7 +361,7 @@ func (r *regRig) deviceID(j *jobs.Job) string {
 // generation is the registry's generation.
 func (r *regRig) generation() int64 {
 	r.t.Helper()
-	gen, _, err := r.store.ListDevices(r.t.Context())
+	gen, _, err := r.store.ListDevices(testCtx(r.t))
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -371,7 +371,7 @@ func (r *regRig) generation() int64 {
 // rows are the registry's rows by id.
 func (r *regRig) rows() map[string]DeviceRow {
 	r.t.Helper()
-	_, rows, err := r.store.ListDevices(r.t.Context())
+	_, rows, err := r.store.ListDevices(testCtx(r.t))
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -392,7 +392,7 @@ func (r *regRig) recordJSON(id string) string {
 // alertIDs are the registry's alerts' ids.
 func (r *regRig) alertIDs() []string {
 	var ids []string
-	for _, a := range r.reg.Alerts(r.t.Context(), time.Now()) {
+	for _, a := range r.reg.Alerts(testCtx(r.t), time.Now()) {
 		ids = append(ids, a.ID)
 	}
 	return ids

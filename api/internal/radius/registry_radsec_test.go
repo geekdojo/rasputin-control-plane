@@ -44,7 +44,7 @@ var pbes2OID = []byte{0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x05
 func TestRegistry_RadSecGearFile_TC1045_21(t *testing.T) {
 	r := newRegRig(t)
 	ca := r.networkCA()
-	if _, err := r.reg.CheckAdd(t.Context(), regAdmin, radsecInput("ap", "192.168.1.30", "short7!")); refusal(err) != sentenceImportPassword {
+	if _, err := r.reg.CheckAdd(testCtx(t), regAdmin, radsecInput("ap", "192.168.1.30", "short7!")); refusal(err) != sentenceImportPassword {
 		t.Errorf("a 7-character import password = %v, want %q", err, sentenceImportPassword)
 	}
 	j := r.add(radsecInput("ap", "192.168.1.30", regImportPw))
@@ -120,22 +120,22 @@ func TestRegistry_RadSecGearFile_TC1045_21(t *testing.T) {
 // then: no leaf, no file, no row.
 func TestRegistry_RadSecBeforeCA_TC1045_36(t *testing.T) {
 	r := newRegRig(t)
-	_, err := r.reg.CheckAdd(t.Context(), regAdmin, radsecInput("ap", "192.168.1.30", regImportPw))
+	_, err := r.reg.CheckAdd(testCtx(t), regAdmin, radsecInput("ap", "192.168.1.30", regImportPw))
 	if refusal(err) != sentenceRadSecCA {
 		t.Errorf("CheckAdd with no CA = %v, want %q", err, sentenceRadSecCA)
 	}
-	if js, _ := r.jstore.ListJobsByKind(t.Context(), KindDeviceAdd, 100); len(js) != 0 {
+	if js, _ := r.jstore.ListJobsByKind(testCtx(t), KindDeviceAdd, 100); len(js) != 0 {
 		t.Errorf("%d jobs submitted", len(js))
 	}
 	r.networkCA()
-	pl, err := r.reg.CheckAdd(t.Context(), regAdmin, radsecInput("ap", "192.168.1.30", regImportPw))
+	pl, err := r.reg.CheckAdd(testCtx(t), regAdmin, radsecInput("ap", "192.168.1.30", regImportPw))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := os.RemoveAll(r.trustDir); err != nil {
 		t.Fatal(err)
 	}
-	j, err := r.reg.Submit(t.Context(), regAdmin, KindDeviceAdd, pl)
+	j, err := r.reg.Submit(testCtx(t), regAdmin, KindDeviceAdd, pl)
 	if err != nil {
 		t.Fatal(err)
 	}

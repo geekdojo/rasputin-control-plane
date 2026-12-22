@@ -52,7 +52,7 @@ func (c *regConverge) clientsConf() string {
 
 // alerts are every RADIUS alert: the converger's and the registry's.
 func (c *regConverge) alerts() []proto.Alert {
-	return JoinAlerts(c.conv.Alerts, c.reg.reg.Alerts)(c.t.Context(), time.Now())
+	return JoinAlerts(c.conv.Alerts, c.reg.reg.Alerts)(testCtx(c.t), time.Now())
 }
 
 func alertByID(as []proto.Alert, id string) (proto.Alert, bool) {
@@ -76,6 +76,7 @@ func ids(as []proto.Alert) []string {
 // each device and the new address, with one INFO line; each warning clears
 // on that device's own Seen.
 func TestConverge_LANMoveWarnsPerDevice_TC1045_02(t *testing.T) {
+	ctx := testCtx(t)
 	c := newRegConverge(t)
 	a := c.reg.deviceID(c.reg.add(udpInput("switch A", "192.168.1.5", regSecret)))
 	b := c.reg.deviceID(c.reg.add(udpInput("switch B", "192.168.1.6", regSecret2)))
@@ -121,6 +122,7 @@ func TestConverge_LANMoveWarnsPerDevice_TC1045_02(t *testing.T) {
 // resolve comes before the devices are read, so a failure there hands out
 // no secret at all.
 func TestConverge_DestroysSecrets_TC1045_13(t *testing.T) {
+	ctx := testCtx(t)
 	fresh := func(r *rig, err error) []secret.Value {
 		vs := []secret.Value{secret.New([]byte("device-shared-secret-1")), secret.New([]byte("device-shared-secret-2"))}
 		r.devices = fakeDevices{gen: 1, err: err, clients: []Client{
@@ -178,6 +180,7 @@ func (f DeviceSourceFunc) Devices(ctx context.Context) (int64, []Client, bool, e
 
 // TC-1045-14 (F-1045-02): RebindLAN's rules on a real store.
 func TestStore_RebindLAN_TC1045_14(t *testing.T) {
+	ctx := testCtx(t)
 	s := newStoreForTest(t)
 	A, B := netip.MustParseAddr("192.168.1.10"), netip.MustParseAddr("192.168.1.11")
 	insert := func(id, addr string) {
@@ -265,6 +268,7 @@ func TestStore_RebindLAN_TC1045_14(t *testing.T) {
 
 // TC-1045-15: Seen and RebindLAN leave the generation and the hash alone.
 func TestConverge_SeenKeepsHash_TC1045_15(t *testing.T) {
+	ctx := testCtx(t)
 	c := newRegConverge(t)
 	id := c.reg.deviceID(c.reg.add(udpInput("sw", "192.168.1.5", regSecret)))
 	if err := c.conv.Converge(ctx); err != nil {
@@ -313,6 +317,7 @@ CREATE TABLE IF NOT EXISTS radius_cleared (
 // second open changes nothing; the first converge after the upgrade marks
 // no device moved.
 func TestStore_UpgradeFrom93_TC1045_19(t *testing.T) {
+	ctx := testCtx(t)
 	path := filepath.Join(t.TempDir(), "rasputin.db")
 	old, err := dbutil.Open(ctx, path, schema93, "radius")
 	if err != nil {
@@ -371,6 +376,7 @@ func TestStore_UpgradeFrom93_TC1045_19(t *testing.T) {
 // readable devices (none), records ok and raises both left-out alerts; the
 // first ready reading's converge renders both and recreates the container.
 func TestConverge_SealedAtBoot_TC1045_23(t *testing.T) {
+	ctx := testCtx(t)
 	c := newRegConverge(t)
 	a := c.reg.deviceID(c.reg.add(udpInput("switch A", "192.168.1.5", regSecret)))
 	b := c.reg.deviceID(c.reg.add(udpInput("switch B", "192.168.1.6", regSecret2)))
@@ -416,6 +422,7 @@ func TestConverge_SealedAtBoot_TC1045_23(t *testing.T) {
 // stopped container still raises the crit; the next good read records ok
 // against the same label.
 func TestConverge_KeptGeneration_TC1045_35(t *testing.T) {
+	ctx := testCtx(t)
 	const keptSentence = "RADIUS couldn't read the shared secrets from the secret store, so it is still running with the settings it started with. " +
 		"To apply the current settings once the store is ready, enable RADIUS again."
 	c := newRegConverge(t)

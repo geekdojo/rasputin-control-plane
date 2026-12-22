@@ -291,6 +291,7 @@ func TestAwaitLine(t *testing.T) {
 
 // Docker's CLI calls: inspect, network, rm and run on a fake runner.
 func TestDocker_CLI(t *testing.T) {
+	ctx := testCtx(t)
 	var calls []string
 	answers := map[string]struct {
 		out string

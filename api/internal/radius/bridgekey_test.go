@@ -86,6 +86,7 @@ func TestEnsureBridgeKey_TC1043_25(t *testing.T) {
 // TC-1043-26: converge ensures and registers the key before it renders;
 // a registration that fails is failed/bridge with the crit alert's text.
 func TestConverge_RegistersTheBridgeKey_TC1043_26(t *testing.T) {
+	ctx := testCtx(t)
 	r := newRig(t)
 	r.enable()
 	var order []string
@@ -141,6 +142,7 @@ func TestConverge_RegistersTheBridgeKey_TC1043_26(t *testing.T) {
 // An api with no node listener: every converge is refused, with its alert,
 // and nothing runs.
 func TestConverge_NoNodeListener(t *testing.T) {
+	ctx := testCtx(t)
 	r := newRig(t)
 	r.noListener = true
 	r.build()
