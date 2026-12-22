@@ -17,6 +17,7 @@ import { ApiError, errorSentence } from '../lib/api';
 import { profileClient } from '../lib/profile';
 import type { CurrentUser } from '../lib/auth';
 import { MeContext } from '../lib/me-context';
+import { assertAbsent } from './dom-assert';
 import { UI_ROOT } from './forbidden-list';
 import { ME_ACCOUNT, ME_PROFILE, pathOf, profileRoute } from './profile-fixtures';
 import { spyNavigation } from './passkey-stub';
@@ -140,7 +141,7 @@ describe('ACTIVITY', () => {
       rows.slice(11, 16).map((x) => x.querySelector('[data-method]')?.textContent),
       [' · passkey', ' · security key', ' · authenticator app', ' · recovery codes', ' · password'],
     );
-    assert.equal(rows[16].querySelector('[data-method]'), null, 'a record with no credential type shows a method word');
+    assertAbsent(rows[16].querySelector('[data-method]'), 'a record with no credential type shows a method word');
   });
 
   test('TC-323-50: PERSON and BY, removed accounts, Rasputin, and the id fallback', async () => {
@@ -224,7 +225,7 @@ describe('ACTIVITY', () => {
     const ids = rowsOf(r.container).map((x) => x.getAttribute('data-record'));
     assert.deepEqual(ids, [...first.map((x) => x.id), 'b0', 'b1']);
     assert.equal(new Set(ids).size, ids.length, 'a row is repeated');
-    assert.equal(r.container.querySelector('button'), null, 'MORE shown with no next');
+    assertAbsent(r.container.querySelector('button'), 'MORE shown with no next');
 
     const failing = pages({ records: [rec('x')], next: 9 }, new ApiError('x', 503, 'The history cannot be read right now.'));
     const f = await mount(<ActivityTab deps={failing.deps} />);
@@ -261,7 +262,7 @@ describe('ACTIVITY', () => {
     assert.equal(cell(rows[0], 'time'), new Date(AT).toLocaleString());
     const own = await mount(<ActivitySection deps={pages({ records }).deps} />);
     assert.deepEqual(heads(own.container), ['TIME', 'EVENT', 'BY', 'FROM']);
-    assert.equal(own.container.querySelector('[data-cell="person"]'), null);
+    assertAbsent(own.container.querySelector('[data-cell="person"]'));
   });
 });
 
