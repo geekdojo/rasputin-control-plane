@@ -54,6 +54,7 @@ import type {
   DeploymentMode,
   DNSForwarding,
   SetupState,
+  InstallReportDecision,
   SystemUpdateChangeEvent,
   SystemUpdatePlan,
   UpdateChangeEvent,
@@ -1281,6 +1282,17 @@ export function pushConsoleRootPassword(): Promise<ConsoleRootSaved> {
 
 export function completeSetup(): Promise<SetupState> {
   return jsonFetch<SetupState>('/api/setup/complete', { method: 'POST' });
+}
+
+// decideInstallReport records the administrator's answer to the first-install
+// report prompt (geekdojo/geekdojo-brain#1209). Same-origin only: the console
+// opens the report page itself, from the Report link.
+export function decideInstallReport(d: InstallReportDecision): Promise<SetupState> {
+  return jsonFetch<SetupState>('/api/setup/install-report', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(d),
+  });
 }
 
 // ----- Backup targets (design/storage.md §4.8) ----------------------------

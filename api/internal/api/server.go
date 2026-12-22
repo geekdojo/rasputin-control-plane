@@ -601,6 +601,7 @@ func (s *Server) routes() *routeMux {
 	gate("POST /api/setup/mode", needs(authz.NeedControl(authz.Firewall)), s.handleSetupMode)
 	gate("POST /api/setup/mesh", job("mesh.enroll_node"), s.handleSetupMesh)
 	gate("POST /api/setup/complete", needs(authz.NeedControl(authz.System)), s.handleSetupComplete)
+	gate("POST /api/setup/install-report", needs(authz.NeedControl(authz.System)), s.handleSetupInstallReport)
 
 	gate("GET /api/settings/dns-forwarding", needs(authz.NeedView()), s.handleGetDNSForwarding)
 	gate("POST /api/settings/dns-forwarding", needs(authz.NeedControl(authz.System)), s.handleSetDNSForwarding)
