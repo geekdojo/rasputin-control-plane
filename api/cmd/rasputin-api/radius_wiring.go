@@ -51,11 +51,14 @@ type radiusLAN interface {
 // radiusWiring is what wireRadius is given.
 type radiusWiring struct {
 	dbPath, dataDir, trustDir, clusterID string
-	runner                               radiusRunner
-	lan                                  radiusLAN
-	cpCA                                 *tlsca.CA
-	sweeper                              *tlsca.LeafSweeper
-	alerts                               interface {
+	// store is the one RADIUS store, which main opens once and the network
+	// credentials share (geekdojo/geekdojo-brain#1044); nil opens dbPath.
+	store   *radius.Store
+	runner  radiusRunner
+	lan     radiusLAN
+	cpCA    *tlsca.CA
+	sweeper *tlsca.LeafSweeper
+	alerts  interface {
 		SetRadiusAlerts(fn func(ctx context.Context, now time.Time) []proto.Alert)
 	}
 	caDeps tlsca.Deps
@@ -86,15 +89,18 @@ type radiusWiring struct {
 	chown  radius.ChownFunc
 }
 
-// wireRadius opens the RADIUS state, registers the five workflows, the
+// wireRadius opens the RADIUS state unless main passed it, registers the five workflows, the
 // server leaf's sweep consumer and the alert, and subscribes to the LAN
 // addresses. The subscription fires once at once, which is the api-start
 // converge, and again on each change in the link's addresses. A store that
 // will not open is an error main treats as fatal, like every other store.
 func wireRadius(ctx context.Context, w radiusWiring) error {
-	store, err := radius.OpenStore(ctx, w.dbPath)
-	if err != nil {
-		return fmt.Errorf("radius: %w", err)
+	store := w.store
+	if store == nil {
+		var err error
+		if store, err = radius.OpenStore(ctx, w.dbPath); err != nil {
+			return fmt.Errorf("radius: %w", err)
+		}
 	}
 	leafDir := filepath.Join(w.dataDir, "tls", "radius")
 	resolve := resolveRadiusImage(w.run, "docker", defaultRadiusImage, w.log)

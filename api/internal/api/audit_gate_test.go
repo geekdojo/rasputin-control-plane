@@ -100,7 +100,11 @@ func TestAuditGate_TC322_28_RouteMarkers(t *testing.T) {
 			"POST /api/accounts/{id}/reset-password", "POST /api/me/sessions/end-others", "POST /api/repair/end",
 			"PUT /api/me/require-mfa",
 			// TC-324-19: the intent routes are recorded by the firewall service.
-			"POST /api/firewall/intents", "PATCH /api/firewall/intents/{id}", "DELETE /api/firewall/intents/{id}"},
+			"POST /api/firewall/intents", "PATCH /api/firewall/intents/{id}", "DELETE /api/firewall/intents/{id}",
+			// TC-1044-24: the network credential requests are recorded by the
+			// Job their fresh sign-in submits; the download is not here: the
+			// gate records it.
+			"POST /api/me/network/password", "POST /api/me/network/certificates"},
 	}
 	for mk, ps := range want {
 		sort.Strings(got[mk])

@@ -121,6 +121,9 @@ type consoleRig struct {
 	// of the drain, set by the accounts rig (geekdojo/geekdojo-brain#994).
 	fresh lateAction
 	users lateUserSink
+	// netPassword and netIssue are the network credentials' two actions,
+	// set by CI-R13 (geekdojo/geekdojo-brain#1044).
+	netPassword, netIssue lateAction
 	// groups is the accounts rig's group sink and group-role integrity
 	// check, in the drain's admin and pass sinks as the composition root
 	// appends them (geekdojo/geekdojo-brain#1195).
@@ -532,6 +535,8 @@ func (r *consoleRig) signInActions() map[string]auth.Action {
 	for _, k := range accounts.FreshKinds {
 		m[k] = &r.fresh
 	}
+	m[accounts.KindSetNetworkPassword] = &r.netPassword
+	m[accounts.KindIssueDeviceCertificate] = &r.netIssue
 	return m
 }
 

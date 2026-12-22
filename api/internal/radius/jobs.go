@@ -172,8 +172,14 @@ func decodeSpec(raw json.RawMessage, v any) error {
 // cause code and the internal error, and returns the sentence the runner
 // records as the job's error.
 func (j *Jobs) fail(sc *jobs.StepCtx, kind, cause, sentence string, err error, attrs ...any) error {
+	return jobFailed(j.d.CADeps.Log, sc, kind, cause, sentence, err, attrs...)
+}
+
+// jobFailed writes a radius job's one ERROR radius.job.failed record, with
+// its internal error, and returns its sentence as the job's error.
+func jobFailed(log *slog.Logger, sc *jobs.StepCtx, kind, cause, sentence string, err error, attrs ...any) error {
 	args := append([]any{"event", "radius.job.failed", "kind", kind, "cause", cause, "err", err.Error()}, attrs...)
-	jobs.LogStep(j.d.CADeps.Log, sc, slog.LevelError, kind+": failed", args...)
+	jobs.LogStep(log, sc, slog.LevelError, kind+": failed", args...)
 	return &Refusal{Sentence: sentence, err: err}
 }
 

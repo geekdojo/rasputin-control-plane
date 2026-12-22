@@ -191,7 +191,9 @@ var ciRCases = []ciRCase{
 		id:     "CI-R4",
 		proves: "EAP-TLS accepts; rejects after revocation, after a disable, on a serial mismatch and for a gear certificate",
 		owner:  ownerIdentity92,
-		tcs:    []tcCase{{"TC-1043-19", tc1043_19}},
+		// TC-1044-30 and -31 (geekdojo/geekdojo-brain#1044): an issued
+		// certificate, joined, revoked and not brought back by a re-grant.
+		tcs: []tcCase{{"TC-1043-19", tc1043_19}, {"TC-1044-30", tc1044_30}, {"TC-1044-31", tc1044_31}},
 	},
 	{
 		id:     "CI-R5",
