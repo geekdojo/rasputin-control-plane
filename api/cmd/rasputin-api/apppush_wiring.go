@@ -14,8 +14,8 @@ import (
 	"github.com/geekdojo/rasputin-control-plane/api/internal/tlsca"
 )
 
-// appPushDeps are the collaborators of the four app sagas that push a compose
-// to an agent: app.deploy, app.revert, app.edit and app.upgrade. main builds
+// appPushDeps are the collaborators of the five app sagas that push a compose
+// to an agent: app.deploy, app.revert, app.edit, app.upgrade and app.sso. main builds
 // each one and passes it here.
 type appPushDeps struct {
 	Apps      *apps.Store
@@ -42,7 +42,7 @@ type appPushDeps struct {
 	SSO *apps.SSOClients
 }
 
-// registerAppPushWorkflows registers the four push-family app sagas through
+// registerAppPushWorkflows registers the five push-family app sagas through
 // register, each unwrapped by must (workflowOrExit in main), with the
 // app-identity switch main built (newAppIdentity).
 func registerAppPushWorkflows(register func(jobs.Workflow), must func(jobs.Workflow, error) jobs.Workflow, d appPushDeps) {
@@ -55,6 +55,9 @@ func registerAppPushWorkflows(register func(jobs.Workflow), must func(jobs.Workf
 	register(must(apps.EditWorkflow(d.Apps, d.Inventory, d.Conn, d.Rotate, d.Stash, d.Secrets, d.SecretDeps, identity, d.Platform, d.SSO)))
 	// app.upgrade (#409): its new compose comes from the catalog store.
 	register(must(apps.UpgradeWorkflow(d.Apps, d.Inventory, d.Conn, d.Rotate, d.Tiles, d.Secrets, d.SecretDeps, identity, d.Platform, d.SSO)))
+	// app.sso (#1027): the app drawer's sign-in switch, which redeploys the
+	// app with the switched platform values.
+	register(must(apps.SSOSwitchWorkflow(d.Apps, d.Inventory, d.Conn, d.Rotate, d.Secrets, identity, d.Platform, d.SSO)))
 }
 
 // newPlatformValues builds the platform values a sign-in app is deployed with

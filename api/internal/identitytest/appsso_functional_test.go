@@ -1,7 +1,7 @@
 package identitytest
 
 // AS-2 (TC-1027-01, TC-1027-03's K-P3 leg, TC-1027-05, TC-1027-14,
-// TC-1027-21, TC-1027-23): an app's sign-in client against the real pinned
+// TC-1027-21, TC-1027-23) and AS-7 (TC-1027-36): an app's sign-in client against the real pinned
 // Keycloak (geekdojo/geekdojo-brain#1027, Identity 7.3). The client is
 // written by the converger's EnsureAppClient, its secret by the identity
 // vault into the Env's file vault, and the realm carries the shipped
@@ -238,6 +238,10 @@ func TestAppSSO_AgainstPinnedKeycloak(t *testing.T) {
 			t.Errorf("converge after the client is back: %v, integrity %s", err, r.conv.State())
 		}
 	})
+
+	// AS-7: the pinned Vaultwarden signs in through the app door over the CA
+	// channel, in the browser (appsso_vaultwarden_functional_test.go).
+	t.Run("TC-1027-36 AS-7 Vaultwarden signs in through the app door", func(t *testing.T) { r.tcVaultwarden(t, p, ac, value) })
 
 	// Last: the client and its file go.
 	t.Run("TC-1027-01 TC-1027-21 teardown removes the client and the file", func(t *testing.T) {

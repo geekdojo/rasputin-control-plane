@@ -114,6 +114,9 @@ type Server struct {
 	// signingKey decides the signing key's compromise rotation
 	// (geekdojo/geekdojo-brain#1033); nil answers 503 identity_not_ready.
 	signingKey SigningKeyRotation
+	// appSSOIssuer is the issuer GET /api/apps/{id}/sso shows a manual
+	// app's owner (geekdojo/geekdojo-brain#1027).
+	appSSOIssuer appSSOIssuer
 	// profileReader and profileChanges are Profile's reads and changes
 	// (geekdojo/geekdojo-brain#319); nil answers 503 identity_not_ready.
 	profileReader  ProfileReader
@@ -524,6 +527,9 @@ func (s *Server) routes() *routeMux {
 	// write-only. GET reports which are set; PUT sets one.
 	gate("GET /api/apps/{id}/secrets", needs(authz.NeedView()), s.handleListOperatorSecrets)
 	gate("PUT /api/apps/{id}/secrets/{name}", needs(authz.NeedControl(authz.Secrets)), s.handlePutOperatorSecret)
+	// geekdojo/geekdojo-brain#1027: the app's sign-in, read and switched.
+	gate("GET /api/apps/{id}/sso", needs(authz.NeedView()), s.handleGetAppSSO)
+	gate("POST /api/apps/{id}/sso", job(apps.SSOSwitchKind), s.handlePostAppSSO)
 	gate("GET /api/volumes/orphans", needs(authz.NeedView()), s.handleListOrphanVolumes)
 	gate("POST /api/volumes/orphans/reclaim", needs(authz.NeedControl(authz.Apps)), s.handleReclaimOrphanVolumes)
 	gate("GET /api/catalog", needs(authz.NeedView()), s.handleListCatalog)

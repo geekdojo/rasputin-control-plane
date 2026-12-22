@@ -77,6 +77,14 @@ const (
 	PostgresMajor = "18"
 	PostgresImage = "postgres:18.7@sha256:9f4fd4aa918f52ae3d6f3b687f1de90d8f867cd4d520021545a9a50c120eae3b"
 
+	// defaultVaultwardenImage is the app AS-7 signs in through the app door
+	// (geekdojo/geekdojo-brain#1027): Docker Hub's index digest for
+	// vaultwarden/server 1.37.4 (2026-12-21, docker buildx imagetools
+	// inspect). Its name follows the image register's rule
+	// (.github/image-sources.tsv I14), and it is checked by
+	// tileschema.ValidateImagePin before the test runs it.
+	defaultVaultwardenImage = "vaultwarden/server:1.37.4@sha256:efb3cde962015fcc036b2ea625242248611943b27212ebf4392841fb30fad055"
+
 	ChromeForTestingRelease = "googlechromelabs/chrome-for-testing:157.0.8103.78"
 	ChromeLinux64SHA256     = "9223832977a13db3646201b1341c1f9cf08afa3ceae92540116d7b0c062364fb"
 	ChromeMacArm64SHA256    = "bf3b49d0fe62a62397e98641aa736ef813c46014f03ec13d4913442e6966c7fc"

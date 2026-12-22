@@ -678,6 +678,21 @@ func (s *Store) SetSSOClient(ctx context.Context, id, record string) error {
 	return nil
 }
 
+// SetSSOOff records app id's sign-in switch (geekdojo/geekdojo-brain#1027):
+// off keeps the app's own login. It writes only while the row's compose is
+// still composeHash, the compose the switch was checked against; otherwise,
+// or for an unknown id, it is sql.ErrNoRows.
+func (s *Store) SetSSOOff(ctx context.Context, id, composeHash string, off bool) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE apps SET sso_off = ? WHERE id = ? AND compose_sha256 = ?`, off, id, composeHash)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
 // RecordPlatformCA records the fingerprint of the cluster CA app id's last
 // successful deploy carried, "" when it carried none (#1026). An unknown id is
 // sql.ErrNoRows.
