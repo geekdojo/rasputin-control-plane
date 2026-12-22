@@ -62,6 +62,19 @@ type SitesConfig struct {
 	// IDs mints the correlation id of a refusal.
 	IDs func() string
 	Log *slog.Logger
+	// ConsoleHost is the console's own name, <cid>.local; with Mesh, the
+	// private network coordinator's relayed paths are answered there
+	// (geekdojo/geekdojo-brain#1039). Empty with Mesh nil: no relay.
+	ConsoleHost string
+	// Mesh is the coordinator's relay (*MeshRelay), or nil for none.
+	Mesh meshSite
+}
+
+// meshSite is what the dispatcher needs of the coordinator's relay: whether
+// a request is on one of its patterns, and to serve it.
+type meshSite interface {
+	http.Handler
+	Match(*http.Request) bool
 }
 
 // site is one of the three sites on :443.
@@ -84,8 +97,8 @@ func (s site) String() string {
 }
 
 type sites struct {
-	cfg       SitesConfig
-	home, app string
+	cfg             SitesConfig
+	home, app, cons string
 }
 
 // NewSites checks cfg and returns the :443 handler.
@@ -104,11 +117,13 @@ func NewSites(cfg SitesConfig) (http.Handler, error) {
 		missing = "RequestLifetime"
 	case (cfg.HomeHost == "") != (cfg.AppHost == ""):
 		missing = "HomeHost or AppHost"
+	case cfg.Mesh != nil && cfg.ConsoleHost == "":
+		missing = "ConsoleHost"
 	}
 	if missing != "" {
 		return nil, errors.New("api: SitesConfig." + missing + " is missing or invalid")
 	}
-	return &sites{cfg: cfg, home: siteName(cfg.HomeHost), app: siteName(cfg.AppHost)}, nil
+	return &sites{cfg: cfg, home: siteName(cfg.HomeHost), app: siteName(cfg.AppHost), cons: siteName(cfg.ConsoleHost)}, nil
 }
 
 // siteName is a name as the sites compare it: lowercased, any trailing dot
@@ -155,6 +170,13 @@ func (s *sites) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var door http.Handler
 	switch bySNI {
 	case siteConsole:
+		// The coordinator's relayed paths, at the console's own name only, by
+		// both the server name and the Host. No per-request bound is set: an
+		// upgraded control connection lives as long as its device keeps it.
+		if s.cfg.Mesh != nil && sni == s.cons && hostName(r.Host) == s.cons && s.cfg.Mesh.Match(r) {
+			s.cfg.Mesh.ServeHTTP(w, r)
+			return
+		}
 		s.cfg.Console.ServeHTTP(w, r)
 		return
 	case siteHome:

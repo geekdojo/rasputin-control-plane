@@ -362,17 +362,17 @@ func TestDoorSites_HostsAreTheCertificateKeys(t *testing.T) {
 			}
 		}
 	})
-	cfg := sitesConfig(http.NotFoundHandler(), table, true, nil, nil, log)
+	cfg := sitesConfig(http.NotFoundHandler(), table, true, nil, nil, "", nil, log)
 	if got := slices.Sorted(slices.Values([]string{cfg.HomeHost, cfg.AppHost})); !slices.Equal(got, keys) {
 		t.Errorf("dispatcher hosts %q, certificate keys %q", got, keys)
 	}
 	if cfg.Home != nil || cfg.App != nil {
 		t.Error("a door not built is not a nil handler")
 	}
-	if _, err := doorSites(http.NotFoundHandler(), table, true, nil, nil, log); err != nil {
+	if _, err := doorSites(http.NotFoundHandler(), table, true, nil, nil, "", nil, log); err != nil {
 		t.Errorf("doorSites refused the wiring: %v", err)
 	}
-	if off := sitesConfig(http.NotFoundHandler(), table, false, nil, nil, log); off.HomeHost != "" || off.AppHost != "" {
+	if off := sitesConfig(http.NotFoundHandler(), table, false, nil, nil, "", nil, log); off.HomeHost != "" || off.AppHost != "" {
 		t.Errorf("doors off: hosts %q %q", off.HomeHost, off.AppHost)
 	}
 }

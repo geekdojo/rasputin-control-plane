@@ -148,6 +148,9 @@ type sitesOpts struct {
 	nilDoors bool         // Home and App nil
 	doorsOff bool         // no door hosts
 	lifetime time.Duration
+	// mesh, when set, builds the coordinator's relay with the rig's logger,
+	// served at the console's name (geekdojo/geekdojo-brain#1039).
+	mesh func(log *slog.Logger) meshSite
 }
 
 type sitesRig struct {
@@ -222,6 +225,9 @@ func newSitesRig(t *testing.T, o sitesOpts) *sitesRig {
 	if o.doorsOff {
 		cfg.HomeHost, cfg.AppHost = "", ""
 	}
+	if o.mesh != nil {
+		cfg.ConsoleHost, cfg.Mesh = sitesConsole, o.mesh(log)
+	}
 	r.handler, err = NewSites(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -294,7 +300,7 @@ func (r *sitesRig) serve(t *testing.T) {
 		byName[h] = leaf(h, tlsca.LeafSpec{Usage: tlsca.UsageServer, CommonName: h, DNSNames: []string{h}})
 	}
 	console := leaf("console", tlsca.LeafSpec{Usage: tlsca.UsageServer, CommonName: sitesConsole,
-		DNSNames: []string{sitesConsole, "localhost"}, IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1), net.IPv6loopback}})
+		DNSNames: []string{sitesConsole, "localhost", "rasputin.local", sitesCID}, IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1), net.IPv6loopback}})
 	r.roots = x509.NewCertPool()
 	r.roots.AddCert(ca.Cert)
 	r.srv = httptest.NewUnstartedServer(r.handler)

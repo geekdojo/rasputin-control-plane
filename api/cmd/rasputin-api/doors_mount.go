@@ -253,9 +253,14 @@ func identityCAPEM(ca *tlsca.CA) []byte {
 // sitesConfig is :443's site table: the console, and with the doors on the
 // door table's two hosts, the same table sniCertificate's leaves are keyed by.
 // A door not built is a nil handler, never a nil *door.Handler in an
-// interface, so its site answers the not-ready page.
-func sitesConfig(console http.Handler, table doors.Table, doorsOn bool, home, app *door.Handler, log *slog.Logger) apipkg.SitesConfig {
-	cfg := apipkg.SitesConfig{Console: console, RequestLifetime: doorRequestLifetime, Now: time.Now, IDs: cryptorand.Text, Log: log}
+// interface, so its site answers the not-ready page. The coordinator's relay
+// follows the same rule: a nil *MeshRelay is no relay
+// (geekdojo/geekdojo-brain#1039).
+func sitesConfig(console http.Handler, table doors.Table, doorsOn bool, home, app *door.Handler, consoleHost string, relay *apipkg.MeshRelay, log *slog.Logger) apipkg.SitesConfig {
+	cfg := apipkg.SitesConfig{Console: console, RequestLifetime: doorRequestLifetime, Now: time.Now, IDs: cryptorand.Text, Log: log, ConsoleHost: consoleHost}
+	if relay != nil {
+		cfg.Mesh = relay
+	}
 	if doorsOn {
 		cfg.HomeHost, cfg.AppHost = table.Home.Host, table.App.Host
 	}
@@ -269,8 +274,8 @@ func sitesConfig(console http.Handler, table doors.Table, doorsOn bool, home, ap
 }
 
 // doorSites is :443's handler.
-func doorSites(console http.Handler, table doors.Table, doorsOn bool, home, app *door.Handler, log *slog.Logger) (http.Handler, error) {
-	return apipkg.NewSites(sitesConfig(console, table, doorsOn, home, app, log))
+func doorSites(console http.Handler, table doors.Table, doorsOn bool, home, app *door.Handler, consoleHost string, relay *apipkg.MeshRelay, log *slog.Logger) (http.Handler, error) {
+	return apipkg.NewSites(sitesConfig(console, table, doorsOn, home, app, consoleHost, relay, log))
 }
 
 // consoleRPOrigins is the console's passkey origin allowlist, with any door

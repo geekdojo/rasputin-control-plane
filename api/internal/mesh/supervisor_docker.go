@@ -326,6 +326,9 @@ func (s *DockerSupervisor) Start(ctx context.Context) error {
 	if err := s.writeConfig(); err != nil {
 		return err
 	}
+	if err := s.writeRelayFile(); err != nil {
+		return err
+	}
 	if err := s.ensureExtraRecordsFile(); err != nil {
 		return err
 	}
@@ -1125,6 +1128,11 @@ func TailnetPrefixes() []netip.Prefix {
 // (geekdojo/geekdojo-brain#983). Empty/dev gives "rasputin.internal".
 func baseDomainFor(clusterID string) string { return proto.BaseDomain(clusterID) }
 
+// The relay map is rendered, not generated (geekdojo/geekdojo-brain#1039,
+// H-DERPFILE): with a port-less server_url, Headscale's automatic embedded
+// region would announce the relay on 443, which is the api's port, so the
+// automatic region is off and derp.paths names the file writeRelayFile
+// renders, which announces the relay on Headscale's own listener port.
 var configTmpl = template.Must(template.New("headscale-config").Parse(`server_url: {{.ServerURL}}
 listen_addr: {{.ListenAddr}}
 # Empty disables Headscale's metrics and debug listener (headscale 0.29.7
@@ -1149,12 +1157,12 @@ derp:
     region_name: "Rasputin Embedded DERP"
     stun_listen_addr: "0.0.0.0:3478"
     private_key_path: /var/lib/headscale/derp_server_private.key
-    automatically_add_embedded_derp_region: true
+    automatically_add_embedded_derp_region: false
     # Written explicitly rather than left to Headscale's default: the
     # embedded relay serves only clients this Headscale knows.
     verify_clients: true
   urls: []
-  paths: []
+  paths: [/etc/headscale/derp.yaml]
   auto_update_enabled: false
   update_frequency: 24h
 
@@ -1244,21 +1252,42 @@ func (s *DockerSupervisor) waitHealthy(ctx context.Context) error {
 	}
 }
 
-// healthURL is Headscale's /health on the host listener: 127.0.0.1 when
-// ListenAddr is a wildcard, else ListenAddr's own host.
-func (s *DockerSupervisor) healthURL() string {
-	host, port, err := net.SplitHostPort(s.cfg.ListenAddr)
+// healthURL is Headscale's /health on the host listener (LoopbackURL).
+func (s *DockerSupervisor) healthURL() string { return s.LoopbackURL() + "/health" }
+
+// LoopbackURL is the host listener's base URL as this host reaches it:
+// 127.0.0.1 when ListenAddr is a wildcard, else ListenAddr's own host, at
+// ListenAddr's port, e.g. https://127.0.0.1:18080. The health probe, the
+// control plane's own enrolment and the api's :443 relay use it
+// (geekdojo/geekdojo-brain#1039); the leaf always carries 127.0.0.1.
+func (s *DockerSupervisor) LoopbackURL() string {
+	host, _, err := net.SplitHostPort(s.cfg.ListenAddr)
 	if err != nil || host == "" || host == "0.0.0.0" || host == "::" {
 		host = "127.0.0.1"
 	}
-	if port == "" {
-		port = portOf(s.cfg.ListenAddr)
+	return s.scheme() + "://" + net.JoinHostPort(host, portOf(s.cfg.ListenAddr))
+}
+
+// NodeURL is the address Rasputin's nodes and the api's admin client dial:
+// the scheme, ServerURL's host and ListenAddr's port, e.g.
+// https://ci.local:18080. It differs from ServerURL once server_url is the
+// port-less console address (geekdojo/geekdojo-brain#1039, C30): nodes keep
+// dialling Headscale's own listener, which Headscale accepts while its
+// server_url names another address.
+func (s *DockerSupervisor) NodeURL() string {
+	host := serverURLHost(s.cfg.ServerURL)
+	if host == "" {
+		host = resolveServerHost(s.cfg.ListenAddr)
 	}
-	scheme := "http"
+	return s.scheme() + "://" + net.JoinHostPort(host, portOf(s.cfg.ListenAddr))
+}
+
+// scheme is https in HTTPS mode (MeshCA set), else http.
+func (s *DockerSupervisor) scheme() string {
 	if s.cfg.MeshCA != nil {
-		scheme = "https"
+		return "https"
 	}
-	return scheme + "://" + net.JoinHostPort(host, port) + "/health"
+	return "http"
 }
 
 // healthOK is one probe of Headscale's /health, bounded by

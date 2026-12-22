@@ -2,9 +2,11 @@ package api
 
 import (
 	"encoding/base64"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -207,27 +209,83 @@ func routeFixture(t *testing.T) *apiFixture {
 
 // doorOpenRoutes is the open-route registry the stale check reads: openRoutes
 // plus every sign-in door route with its reason (geekdojo/geekdojo-brain#985,
-// F-985-19). A door request carries no Rasputin session, so each door pattern
-// is an open route; the reason text lives once, on the door's Route. It fails
-// on a pattern that collides with an openRoutes entry, or one the two doors
-// give different reasons.
+// F-985-19), plus the coordinator's relayed patterns
+// (geekdojo/geekdojo-brain#1039, MeshRoutes). A door or relayed request
+// carries no Rasputin session, so each such pattern is an open route; the
+// reason text lives once, on the door's Route or the relay's MeshRoute. It
+// fails on a pattern that collides with an openRoutes entry, or one the two
+// doors give different reasons. doorPatterns holds every pattern served by a
+// handler other than the console's mux.
 func doorOpenRoutes(t *testing.T) (all map[string]string, doorPatterns map[string]bool) {
 	t.Helper()
+	all, doorPatterns, err := openRouteRegistry(openRoutes, MeshRoutes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return all, doorPatterns
+}
+
+// openRouteRegistry folds the door routes and mesh into open.
+func openRouteRegistry(open map[string]string, mesh []MeshRoute) (all map[string]string, doorPatterns map[string]bool, err error) {
 	all = map[string]string{}
-	for p, why := range openRoutes {
+	for p, why := range open {
 		all[p] = why
 	}
 	doorPatterns = map[string]bool{}
 	for _, k := range []door.Kind{door.Home, door.App} {
 		for _, r := range door.Routes(k) {
 			if why, ok := all[r.Pattern]; ok && (!doorPatterns[r.Pattern] || why != r.Reason) {
-				t.Fatalf("door route %q collides with the open-route entry %q", r.Pattern, why)
+				return nil, nil, fmt.Errorf("door route %q collides with the open-route entry %q", r.Pattern, why)
 			}
 			all[r.Pattern] = r.Reason
 			doorPatterns[r.Pattern] = true
 		}
 	}
-	return all, doorPatterns
+	for _, r := range mesh {
+		if why, ok := all[r.Pattern]; ok {
+			return nil, nil, fmt.Errorf("mesh route %q collides with the open-route entry %q", r.Pattern, why)
+		}
+		all[r.Pattern] = r.Reason
+		doorPatterns[r.Pattern] = true
+	}
+	return all, doorPatterns, nil
+}
+
+// TC-1039-13: the registry holds the relay's seven patterns over six paths,
+// each with a reason; a mesh pattern equal to an open route fails the guard;
+// and no concrete console route is matched by the relay.
+func TestMeshRoutesAreOpenRoutesWithReasons(t *testing.T) {
+	all, _ := doorOpenRoutes(t)
+	paths := map[string]bool{}
+	for _, r := range MeshRoutes() {
+		if strings.TrimSpace(all[r.Pattern]) == "" {
+			t.Errorf("mesh route %q has no reason in the registry", r.Pattern)
+		}
+		_, p, _ := strings.Cut(r.Pattern, " ")
+		paths[p] = true
+	}
+	if n := len(MeshRoutes()); n != 7 || len(paths) != 6 {
+		t.Errorf("%d mesh patterns over %d paths, want 7 over 6", n, len(paths))
+	}
+	colliding := append(MeshRoutes(), MeshRoute{Pattern: "GET /healthz", Reason: "a copy that collides"})
+	if _, _, err := openRouteRegistry(openRoutes, colliding); err == nil {
+		t.Error("a mesh pattern equal to an open route passed the guard")
+	}
+	f := routeFixture(t)
+	m, err := NewMeshRelay(MeshRelayConfig{Upstream: &url.URL{Scheme: "https", Host: "127.0.0.1:1"}, Transport: http.DefaultTransport,
+		Log: slog.New(slog.DiscardHandler), IDs: func() string { return "x" }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	probes := enumerateRoutes(t, f.srv.routes().Patterns())
+	if len(probes) < 100 {
+		t.Fatalf("enumerated %d console routes", len(probes))
+	}
+	for _, pr := range probes {
+		if m.Match(newProbeRequest(pr)) {
+			t.Errorf("console route %q (%s %s) is matched by the relay", pr.pattern, pr.method, pr.path)
+		}
+	}
 }
 
 // TC-986-06: route enumeration sees each site's mux. Every door pattern,

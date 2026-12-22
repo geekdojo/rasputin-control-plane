@@ -16,10 +16,20 @@ import (
 // Config is what the package needs from main beyond what its constructor
 // args carry.
 type Config struct {
-	// LoginServer is the URL agents pass to `tailscale up --login-server`.
-	// In v0 mock mode this is mostly cosmetic; in production it's the
-	// controlplane's tailnet-reachable Headscale URL.
+	// LoginServer is the public address people add a device at, the one
+	// /api/mesh/state shows: on the self-hosted appliance the port-less
+	// https://<cid>.local, which the api's :443 relays to Headscale
+	// (geekdojo/geekdojo-brain#1039, C30). On every other backend it is also
+	// the address nodes enrol at.
 	LoginServer string
+	// NodeLoginServer is the address every node but the control plane
+	// enrols at, Headscale's own listener (https://<cid>.local:18080). ""
+	// means LoginServer.
+	NodeLoginServer string
+	// SelfLoginServer is the address the control plane enrols at, Headscale
+	// on loopback (https://127.0.0.1:18080). "" means NodeLoginServer (or
+	// LoginServer) rewritten to loopback.
+	SelfLoginServer string
 	// DefaultUser is the Headscale user name new pre-auth keys default to.
 	// Per decision #9 in mesh.md, v0 maps everything to one user;
 	// per-IAM-user mapping is post-v0 schema-ready.

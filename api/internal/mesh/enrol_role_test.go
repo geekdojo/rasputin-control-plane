@@ -77,16 +77,32 @@ type roleFixture struct {
 
 func newRoleFixture(t *testing.T, wrap func(jobs.Workflow) jobs.Workflow) *roleFixture {
 	t.Helper()
+	return newRoleFixtureOf(t, wrap, nil)
+}
+
+// newRoleFixtureWith is newRoleFixture with the service's Config changed by
+// edit (geekdojo/geekdojo-brain#1039's login servers).
+func newRoleFixtureWith(t *testing.T, edit func(*Config)) *roleFixture {
+	t.Helper()
+	return newRoleFixtureOf(t, nil, edit)
+}
+
+func newRoleFixtureOf(t *testing.T, wrap func(jobs.Workflow) jobs.Workflow, edit func(*Config)) *roleFixture {
+	t.Helper()
 	cf := newConvergeFixture(t)
 	f := &roleFixture{convergeFixture: cf, trust: &recordingTrust{}, sup: &recordingSupervisor{}, cmds: map[string][]proto.MeshEnrollCmd{}}
-	cf.svc = NewService(Config{
+	cfg := Config{
 		LoginServer:     roleClusterLogin,
 		Trust:           f.trust,
 		ClusterID:       "bench",
 		AppDoorHost:     proto.SignInFQDN("bench"),
 		SelfNodeID:      "cp1",
 		AppDoorWithheld: func() bool { return false },
-	}, cf.store, cf.client, f.sup)
+	}
+	if edit != nil {
+		edit(&cfg)
+	}
+	cf.svc = NewService(cfg, cf.store, cf.client, f.sup)
 	cf.svc.SetAppLister(func() []AppDNS { return nil })
 	jst, err := jobs.OpenStore(cf.ctx, filepath.Join(t.TempDir(), "role-jobs.db"))
 	if err != nil {
