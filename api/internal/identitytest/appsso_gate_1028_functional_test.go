@@ -7,15 +7,20 @@ package identitytest
 // inside TestAppSSO_AgainstPinnedKeycloak, through the rules rig's app door.
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/converge"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/flows"
 	"github.com/geekdojo/rasputin-control-plane/secret"
 )
@@ -38,19 +43,27 @@ func (r *rulesRig) tc1028gate(t *testing.T) {
 	r.fresh(t).signIn(r.appAccount(), none.name, none.pw).code(t)
 }
 
-// TC-1028-14 (T351, K-ATTR): with rasputin_app_role's user-profile
-// declaration deleted, a user and an admin are both refused with the
-// no-access sentence; once converge restores the declaration the user gets a
-// code.
+// TC-1028-14 (T351, K-ATTR; F-1028-10): with rasputin_app_role's
+// user-profile declaration deleted, on Keycloak 26.8.2 the accounts that
+// hold the value keep their access and a role-less account is still
+// refused; unmanaged attributes stay off, so a registration posting the
+// attribute sets nothing. The USER_PROFILE event's Recheck reads Drifted:
+// the critical alert, one ERROR naming profile.attribute.rasputin_app_role,
+// the control gate locked, the generation bumped, and the AppClients-bound
+// client not paused. Converge puts the declaration back admin-only, the
+// state is Intact and unlocked, the registered account has no value and is
+// refused, and the user is admitted.
 func (r *rulesRig) tc1028kattr(t *testing.T) {
-	user := r.account(t, "tc1028-14-user", map[string][]string{"rasputin_app_role": {"user"}})
-	admin := r.account(t, "tc1028-14-admin", map[string][]string{"rasputin_app_role": {"admin"}})
-	r.fresh(t).signIn(r.appClient(rulesOtherApp), user.name, user.pw).code(t)
+	user := r.account(t, "tc1028-14-user", map[string][]string{flows.AppRoleAttribute: {"user"}})
+	admin := r.account(t, "tc1028-14-admin", map[string][]string{flows.AppRoleAttribute: {"admin"}})
+	none := r.account(t, "tc1028-14-none", nil)
+	if s := r.conv.State(); s != converge.Intact {
+		t.Fatalf("before the delete the integrity state is %s, want intact", s)
+	}
 	api := r.admin(t)
-	_, out := api.must(http.StatusOK, http.MethodGet, "/users/profile", nil)
-	var profile map[string]any
-	if err := json.Unmarshal(out, &profile); err != nil {
-		t.Fatal(err)
+	profile := r.userProfile(t)
+	if _, ok := profile["unmanagedAttributePolicy"]; ok {
+		t.Fatalf("the profile has unmanagedAttributePolicy %v before the delete", profile["unmanagedAttributePolicy"])
 	}
 	attrs, _ := profile["attributes"].([]any)
 	kept := slices.DeleteFunc(slices.Clone(attrs), func(a any) bool {
@@ -60,17 +73,168 @@ func (r *rulesRig) tc1028kattr(t *testing.T) {
 	if len(kept) != len(attrs)-1 {
 		t.Fatalf("the profile declares %s %d times, want once", flows.AppRoleAttribute, len(attrs)-len(kept))
 	}
+	gen := r.conv.Generation()
+	logged := len(r.rec.Records())
 	profile["attributes"] = kept
+	t.Cleanup(func() { _, _ = r.conv.Run(context.Background()) })
 	if status, _, body := api.do(http.MethodPut, "/users/profile", profile); status/100 != 2 {
 		t.Fatalf("deleting the declaration answered %d: %.300s", status, body)
 	}
-	for _, a := range []account{user, admin} {
-		refused(t, a.name+" with the declaration deleted", r.fresh(t).signIn(r.appClient(rulesOtherApp), a.name, a.pw), flows.SentenceNoAppAccess)
+	r.settle(t)
+
+	// (1) The profile as read back.
+	back := r.userProfile(t)
+	if profileAttribute(back, flows.AppRoleAttribute) != nil {
+		t.Errorf("the profile still declares %s", flows.AppRoleAttribute)
 	}
+	if _, ok := back["unmanagedAttributePolicy"]; ok {
+		t.Errorf("the profile has unmanagedAttributePolicy %v", back["unmanagedAttributePolicy"])
+	}
+	// (2) The drain-run Recheck reads Drifted.
+	if s := r.conv.State(); s != converge.Drifted {
+		t.Errorf("with the declaration deleted the integrity state is %s, want drifted", s)
+	}
+	r.wantRulesAlert(t, true)
+	var differs []slog.Record
+	for _, rec := range r.rec.Records()[logged:] {
+		if rec.Level == slog.LevelError && recordAttr(rec, "event") == "identity.integrity.differs" {
+			differs = append(differs, rec)
+		}
+	}
+	if len(differs) != 1 {
+		t.Errorf("%d ERROR identity.integrity.differs records, want 1:\n%s", len(differs), r.rec.Text())
+	} else if f := recordAttr(differs[0], "fields"); !slices.Contains(asStrings(f), "profile.attribute."+flows.AppRoleAttribute) {
+		t.Errorf("the ERROR record's fields are %v, want profile.attribute.%s among them", f, flows.AppRoleAttribute)
+	}
+	if err := r.conv.ControlGate(t.Context()); !errors.Is(err, converge.ErrSignInRulesDiffer) {
+		t.Errorf("ControlGate = %v, want ErrSignInRulesDiffer", err)
+	}
+	if g := r.conv.Generation(); g <= gen {
+		t.Errorf("Generation() = %d, want above %d", g, gen)
+	}
+	if r.conv.ClientPaused(rulesOtherApp) {
+		t.Errorf("%s (bound to %s) is paused", rulesOtherApp, flows.AppClients.Alias())
+	}
+	// (3) The role-less account is still refused.
+	refused(t, none.name+" with the declaration deleted", r.fresh(t).signIn(r.appClient(rulesOtherApp), none.name, none.pw), flows.SentenceNoAppAccess)
+	// (4) The holders keep their access on Keycloak 26.8.2.
+	for _, a := range []account{user, admin} {
+		r.fresh(t).signIn(r.appClient(rulesOtherApp), a.name, a.pw).code(t)
+	}
+	// (5) A console registration posting the attribute completes.
+	reg := r.register(t, "tc1028-14-new", map[string]string{flows.AppRoleAttribute: "admin"})
+
 	if _, err := r.conv.Run(t.Context()); err != nil {
 		t.Fatalf("converge: %v", err)
 	}
+	r.settle(t)
+	decl := profileAttribute(r.userProfile(t), flows.AppRoleAttribute)
+	if decl == nil {
+		t.Fatalf("after converge the profile does not declare %s", flows.AppRoleAttribute)
+	}
+	if !flows.SameJSON(decl["permissions"], flows.AdminOnlyPermissions()) || decl["multivalued"] != false {
+		t.Errorf("after converge %s is declared permissions %v multivalued %v, want admin-only and false",
+			flows.AppRoleAttribute, decl["permissions"], decl["multivalued"])
+	}
+	if s := r.conv.State(); s != converge.Intact {
+		t.Errorf("after converge the integrity state is %s, want intact", s)
+	}
+	r.wantRulesAlert(t, false)
+	if err := r.conv.ControlGate(t.Context()); err != nil {
+		t.Errorf("after converge ControlGate = %v, want nil", err)
+	}
+	if v := r.attr(t, reg, flows.AppRoleAttribute); v != "" {
+		t.Errorf("the registration set %s = %q", flows.AppRoleAttribute, v)
+	}
+	refused(t, reg.name+" after converge", r.fresh(t).signIn(r.appClient(rulesOtherApp), reg.name, reg.pw), flows.SentenceNoAppAccess)
+	refused(t, none.name+" after converge", r.fresh(t).signIn(r.appClient(rulesOtherApp), none.name, none.pw), flows.SentenceNoAppAccess)
 	r.fresh(t).signIn(r.appClient(rulesOtherApp), user.name, user.pw).code(t)
+}
+
+// userProfile is the realm's user profile as the Admin API reads it.
+func (r *rulesRig) userProfile(t *testing.T) map[string]any {
+	t.Helper()
+	_, out := r.admin(t).must(http.StatusOK, http.MethodGet, "/users/profile", nil)
+	var p map[string]any
+	if err := json.Unmarshal(out, &p); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// profileAttribute is the profile's declaration of name, nil for none.
+func profileAttribute(p map[string]any, name string) map[string]any {
+	attrs, _ := p["attributes"].([]any)
+	for _, a := range attrs {
+		if m, _ := a.(map[string]any); m["name"] == name {
+			return m
+		}
+	}
+	return nil
+}
+
+// wantRulesAlert asserts the critical sign-in rules alert is raised, with
+// its title, or is not.
+func (r *rulesRig) wantRulesAlert(t *testing.T, want bool) {
+	t.Helper()
+	var got bool
+	for _, a := range r.conv.Alerts(t.Context(), time.Now()) {
+		if a.ID == converge.SignInRulesAlertID {
+			got = true
+			if a.Title != "Sign-in rules differ from Rasputin's settings. Administrator tools are locked until they are restored." {
+				t.Errorf("the alert's title is %q", a.Title)
+			}
+		}
+	}
+	if got != want {
+		t.Errorf("the critical alert raised: %t, want %t", got, want)
+	}
+}
+
+// register creates an account through the home door's console
+// registration, posting extra beside the form's own fields, and returns it.
+func (r *rulesRig) register(t *testing.T, name string, extra map[string]string) account {
+	t.Helper()
+	pw, err := randomSecret(r.env.h.cfg.Rand)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pw.Destroy)
+	g := r.fresh(t)
+	a := g.follow(r.homeAuth(baselineConsole, map[string]string{"prompt": "create"}))
+	fields := map[string]string{"username": name, "email": name + "@rules.invalid", "firstName": "New",
+		"password": string(pw.Reveal()), "password-confirm": string(pw.Reveal())}
+	for k, v := range extra {
+		fields[k] = v
+	}
+	r.post(t, g, a, "kc-register-form", fields).code(t)
+	_, out := r.admin(t).must(http.StatusOK, http.MethodGet, "/users?exact=true&username="+url.QueryEscape(name), nil)
+	var users []struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(out, &users); err != nil || len(users) != 1 {
+		t.Fatalf("the registered account %s: %d found (%v)", name, len(users), err)
+	}
+	return account{id: users[0].ID, name: name, pw: pw}
+}
+
+// recordAttr is the record's attribute key, resolved; nil for none.
+func recordAttr(rec slog.Record, key string) any {
+	var v any
+	rec.Attrs(func(a slog.Attr) bool {
+		if a.Key == key {
+			v = a.Value.Resolve().Any()
+			return false
+		}
+		return true
+	})
+	return v
+}
+
+// asStrings is v as a []string, nil when it is not one.
+func asStrings(v any) []string {
+	s, _ := v.([]string)
+	return s
 }
 
 // TC-1028-15: a password grant for the app client is refused by the app
