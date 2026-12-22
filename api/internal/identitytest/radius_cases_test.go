@@ -1019,9 +1019,13 @@ func tc1045_28(ctx context.Context, b *bridgeRig, s *RenderedServer) error {
 	})
 }
 
-// tc1045_29 is TC-1045-29 (CI-R12 4): a controlplane-CA client certificate
-// named for the registered device fails the TLS handshake, and no RADIUS
-// packet is processed.
+// tc1045_29 is TC-1045-29 (CI-R12 4): a client certificate named for the
+// registered device, from its address, but signed by a CA other than the
+// cluster's network-access CA, fails the TLS handshake, and no RADIUS packet
+// is processed. The foreign CA is a test-only network-access CA with its own
+// key: the same subject and usages as the real one, so only the signature
+// differs. (The controlplane CA the case first named issues server leaves
+// only, so it cannot sign a client certificate at all.)
 func tc1045_29(ctx context.Context, b *bridgeRig, s *RenderedServer) error {
 	return withRadSec(ctx, b, s, "r12d", func(rr *renderedRegistry, gear radsecClient, person deviceCert) error {
 		id := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(gear.cert), "gear-"), ".pem")
@@ -1029,7 +1033,12 @@ func tc1045_29(ctx context.Context, b *bridgeRig, s *RenderedServer) error {
 		if err != nil {
 			return err
 		}
-		leaf, err := rr.cp.MintLeafToDisk(dir, tlsca.LeafSpec{Usage: tlsca.UsageClient, CommonName: "nas." + id})
+		deps := tlsca.Deps{Now: b.rig.cfg.Now, Rand: b.rig.cfg.Rand, Log: b.rig.cfg.Logger}
+		foreign, err := tlsca.Ensure(tlsca.NetworkAccessConfig(), filepath.Join(dir, "ca"), "identitytest", deps)
+		if err != nil {
+			return err
+		}
+		leaf, err := foreign.MintLeafToDisk(dir, tlsca.LeafSpec{Usage: tlsca.UsageClient, CommonName: "nas." + id})
 		if err != nil {
 			return err
 		}
