@@ -3,17 +3,30 @@
 // The app drawer's SIGN-IN section (geekdojo/geekdojo-brain#1027): the switch
 // that turns an app's sign-in with Rasputin accounts on or off, the
 // confirmation turning it on asks for, and, for an app whose owner pastes the
-// settings in, the two values to paste. No secret is ever shown here.
+// settings in, the two values to paste. No secret is ever shown here. For an
+// app whose first user becomes its administrator it also shows the
+// administrators-first window, and reopens it (geekdojo/geekdojo-brain#1028).
 
 import { ClipboardList } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { errorSentence } from '../lib/api';
-import { getAppSSO, ownerSecretLine, ownerValues, setAppSSO, ssoSwitchLabel, type AppSSOState } from '../lib/app-sso';
+import {
+  getAppSSO,
+  ownerSecretLine,
+  ownerValues,
+  reopenAdminsFirst,
+  setAppSSO,
+  ssoSwitchLabel,
+  WINDOW_OPEN_LINE,
+  WINDOW_REOPEN_LINE,
+  type AppSSOState,
+} from '../lib/app-sso';
 import { ConfirmModal } from './ConfirmModal';
-import { CopyButton, DIM, EnabledToggle, FG, Hint, Input, LinkBtn, SectionLabel } from './kit';
+import { Btn, CopyButton, DIM, EnabledToggle, FG, Hint, Input, LinkBtn, SectionLabel } from './kit';
 
 const READ_FAILED = "This app's sign-in could not be read. Reopen the app to try again.";
 const SWITCH_FAILED = "This app's sign-in could not be switched. Try again.";
+const REOPEN_FAILED = 'The window could not be reopened. Try again.';
 
 function OwnerValue({ label, value }: { label: string; value: string }) {
   return (
@@ -63,6 +76,20 @@ export function AppSignIn({ appId, appName }: { appId: string; appName: string }
     }
   }
 
+  async function reopen() {
+    setBusy(true);
+    setNote(null);
+    try {
+      const jobId = await reopenAdminsFirst(appId);
+      setState((s) => (s ? { ...s, adminsFirst: 'open' } : s));
+      setNote({ text: 'Reopening this app to administrators first.', warn: false, jobId });
+    } catch (e) {
+      setNote({ text: errorSentence(e, REOPEN_FAILED), warn: true });
+    } finally {
+      setBusy(false);
+    }
+  }
+
   if (readError) {
     return (
       <div>
@@ -102,6 +129,15 @@ export function AppSignIn({ appId, appName }: { appId: string; appName: string }
         </div>
       )}
       {secretLine && <Hint style={{ marginTop: 6 }}>{secretLine}</Hint>}
+      {state.adminsFirst === 'open' && <Hint style={{ marginTop: 6 }}>{WINDOW_OPEN_LINE}</Hint>}
+      {state.adminsFirst === 'closed' && (
+        <div style={{ marginTop: 8 }}>
+          <Btn small disabled={busy} onClick={() => void reopen()}>
+            REOPEN FOR ADMINISTRATORS FIRST
+          </Btn>
+          <Hint style={{ marginTop: 4 }}>{WINDOW_REOPEN_LINE}</Hint>
+        </div>
+      )}
       {note && (
         <Hint warn={note.warn} style={{ marginTop: 6 }}>
           <span role="status">{note.text}</span>

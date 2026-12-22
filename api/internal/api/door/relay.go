@@ -75,7 +75,26 @@ func (h *Handler) modifyResponse(resp *http.Response) error {
 	}
 	h.pol.setHeaders(resp.Header, h.pol.relayed(h.cfg.Version.Current()))
 	outboundCookies(h.cfg.Kind, resp.Header)
+	h.reportExchange(resp)
 	return nil
+}
+
+// reportExchange reports an app client's code exchange the identity service
+// answered 200, which is the app receiving its tokens: the fact that closes
+// an administrators-first window. The body is never read. A report that
+// fails is logged and the answer is relayed unchanged; the window then stays
+// open until the next exchange is recorded (ERR-CLOSED).
+func (h *Handler) reportExchange(resp *http.Response) {
+	st := stateOf(resp.Request)
+	if st.exchange == "" || resp.StatusCode != http.StatusOK {
+		return
+	}
+	ctx := resp.Request.Context()
+	if err := h.cfg.Policy.Exchanged(ctx, st.exchange); err != nil {
+		h.log.LogAttrs(ctx, slog.LevelWarn, "An app's first sign-in could not be recorded, so it stays open to administrators only until the next one is.",
+			slog.String("event", "signin_door.first_exchange_unrecorded"), slog.String("door", h.cfg.Kind.String()),
+			slog.String("client_id", st.exchange), slog.String("correlation_id", st.id), slog.String("err", err.Error()))
+	}
 }
 
 // upstreamFailed answers a request the identity service did not answer with

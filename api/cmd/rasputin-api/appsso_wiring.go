@@ -172,6 +172,12 @@ func (w appSSO) bindIdentity(conv identityConverge, monitor interface {
 	return &wf, &scheduler.Entry{Kind: apps.SSOConvergeKind, Interval: storeAuditCheckEvery, Due: trig.Due}, nil
 }
 
+// register registers app.sso_reopen_window in every mode: outside keycloak
+// its reopen step refuses with the not-ready sentence (#1028).
+func (w appSSO) register(r *jobs.Runner) {
+	r.Register(w.clients.ReopenWindowWorkflow())
+}
+
 // firstReader is the store readiness monitor's first-ready hook
 // (storestate.Monitor).
 type firstReader interface {

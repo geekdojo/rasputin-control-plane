@@ -86,7 +86,18 @@ type SSOState struct {
 	Client   string `json:"client"`
 	Issuer   string `json:"issuer"`
 	ClientID string `json:"clientId"`
+	// AdminsFirst is the administrators-first window of an app whose tile
+	// makes its first user its administrator: "open" until the app door has
+	// seen its first sign-in, then "closed"; absent for any other app
+	// (geekdojo/geekdojo-brain#1028).
+	AdminsFirst string `json:"adminsFirst,omitempty"`
 }
+
+// The administrators-first window's two states, as SSOState names them.
+const (
+	AdminsFirstOpen   = "open"
+	AdminsFirstClosed = "closed"
+)
 
 // SSOStateOf is app's sign-in state under issuer, false for an app whose
 // tile does not sign people in.
@@ -94,8 +105,15 @@ func SSOStateOf(app *App, issuer string) (SSOState, bool) {
 	if app.SSO == nil {
 		return SSOState{}, false
 	}
-	return SSOState{On: signInOn(app), Delivery: app.SSO.Delivery, Client: app.SSO.Client,
-		Issuer: issuer, ClientID: flows.AppClientID(app.ID)}, true
+	st := SSOState{On: signInOn(app), Delivery: app.SSO.Delivery, Client: app.SSO.Client,
+		Issuer: issuer, ClientID: flows.AppClientID(app.ID)}
+	switch {
+	case adminsFirst(app):
+		st.AdminsFirst = AdminsFirstOpen
+	case app.SSO.FirstUserIsAdmin:
+		st.AdminsFirst = AdminsFirstClosed
+	}
+	return st, true
 }
 
 // parseSSOSwitchSpec decodes an app.sso spec strictly.

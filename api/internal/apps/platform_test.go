@@ -449,7 +449,7 @@ func TestStore_SSOLifeCycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	old := schema
-	for _, col := range []string{"sso", "previous_sso", "platform_ca_sha256", "sso_off", "sso_client_hash"} {
+	for _, col := range []string{"sso", "previous_sso", "platform_ca_sha256", "sso_off", "sso_client_hash", "sso_first_exchange"} {
 		i := strings.Index(old, "    "+col+" ")
 		j := strings.Index(old[i:], "\n")
 		old = old[:i] + old[i+j+1:]

@@ -38,7 +38,8 @@ CREATE TABLE IF NOT EXISTS apps (
     previous_sso            TEXT NOT NULL DEFAULT '',  -- sso as it was beside previous_compose_yaml
     platform_ca_sha256      TEXT NOT NULL DEFAULT '',  -- fingerprint of the cluster CA the last successful deploy carried ('' = none)
     sso_off                 INTEGER NOT NULL DEFAULT 0, -- 1 = the app keeps its own login though its tile signs in (#1027)
-    sso_client_hash         TEXT NOT NULL DEFAULT ''   -- the sign-in client record: '', pending, removing, or the client's hash (#1027)
+    sso_client_hash         TEXT NOT NULL DEFAULT '',  -- the sign-in client record: '', pending, removing, or the client's hash (#1027)
+    sso_first_exchange      INTEGER NOT NULL DEFAULT 0 -- 1 = the app door saw this client's first successful code exchange (#1028)
 );
 CREATE INDEX IF NOT EXISTS idx_apps_target_node ON apps(target_node);
 CREATE INDEX IF NOT EXISTS idx_apps_status      ON apps(last_status);
@@ -190,4 +191,10 @@ var migrations = []string{
 	// older install keeps its own login (UpgradeCompose).
 	`ALTER TABLE apps ADD COLUMN sso_off INTEGER NOT NULL DEFAULT 0`,
 	`ALTER TABLE apps ADD COLUMN sso_client_hash TEXT NOT NULL DEFAULT ''`,
+	// sso_first_exchange: the app door saw the app's client's first
+	// successful code exchange, which closes an administrators-first app's
+	// window (geekdojo/geekdojo-brain#1028). 0 is true of every existing
+	// row's window being open; no build before this one could switch a
+	// sign-in tile on, so no existing row holds a client anyone signed in to.
+	`ALTER TABLE apps ADD COLUMN sso_first_exchange INTEGER NOT NULL DEFAULT 0`,
 }

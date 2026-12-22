@@ -557,7 +557,7 @@ func (s *Store) Get(ctx context.Context, id string) (*App, error) {
                compose_sha256, compose_catalog_version, previous_compose_yaml,
                previous_compose_catalog_version, previous_published_port, previous_web_tls, previous_deploy_budget_s,
                privilege_tier, previous_privilege_tier, privilege_ack_at, privilege_ack_by, privilege_ack_what,
-               operator_secrets, previous_operator_secrets, sso, previous_sso, platform_ca_sha256, sso_off, sso_client_hash
+               operator_secrets, previous_operator_secrets, sso, previous_sso, platform_ca_sha256, sso_off, sso_client_hash, sso_first_exchange
         FROM apps WHERE id = ?`, id)
 	return scanApp(row.Scan)
 }
@@ -569,7 +569,7 @@ func (s *Store) GetByName(ctx context.Context, name string) (*App, error) {
                compose_sha256, compose_catalog_version, previous_compose_yaml,
                previous_compose_catalog_version, previous_published_port, previous_web_tls, previous_deploy_budget_s,
                privilege_tier, previous_privilege_tier, privilege_ack_at, privilege_ack_by, privilege_ack_what,
-               operator_secrets, previous_operator_secrets, sso, previous_sso, platform_ca_sha256, sso_off, sso_client_hash
+               operator_secrets, previous_operator_secrets, sso, previous_sso, platform_ca_sha256, sso_off, sso_client_hash, sso_first_exchange
         FROM apps WHERE name = ?`, name)
 	return scanApp(row.Scan)
 }
@@ -581,7 +581,7 @@ func (s *Store) List(ctx context.Context) ([]*App, error) {
                compose_sha256, compose_catalog_version, previous_compose_yaml,
                previous_compose_catalog_version, previous_published_port, previous_web_tls, previous_deploy_budget_s,
                privilege_tier, previous_privilege_tier, privilege_ack_at, privilege_ack_by, privilege_ack_what,
-               operator_secrets, previous_operator_secrets, sso, previous_sso, platform_ca_sha256, sso_off, sso_client_hash
+               operator_secrets, previous_operator_secrets, sso, previous_sso, platform_ca_sha256, sso_off, sso_client_hash, sso_first_exchange
         FROM apps ORDER BY created_at ASC`)
 	if err != nil {
 		return nil, err
@@ -623,7 +623,7 @@ func scanApp(scan func(...any) error) (*App, error) {
 		&a.ComposeSHA256, &a.ComposeCatalogVersion, &a.PreviousComposeYAML,
 		&a.PreviousComposeCatalogVersion, &a.PreviousPublishedPort, &a.PreviousWebTLS, &a.PreviousDeployBudgetSeconds,
 		&a.PrivilegeTier, &a.PreviousPrivilegeTier, &privAckAt, &privAckBy, &privAckWhat,
-		&opSecrets, &prevSecrets, &sso, &prevSSO, &a.PlatformCAFingerprint, &a.SSOOff, &a.SSOClient); err != nil {
+		&opSecrets, &prevSecrets, &sso, &prevSSO, &a.PlatformCAFingerprint, &a.SSOOff, &a.SSOClient, &a.SSOFirstExchange); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
 		}
@@ -676,6 +676,22 @@ func (s *Store) SetSSOClient(ctx context.Context, id, record string) error {
 		return sql.ErrNoRows
 	}
 	return nil
+}
+
+// SetSSOFirstExchange records whether the app door saw app id's client's
+// first successful code exchange (geekdojo/geekdojo-brain#1028). It writes
+// only a change: changed is false for a row that already held seen, and for
+// an unknown id.
+func (s *Store) SetSSOFirstExchange(ctx context.Context, id string, seen bool) (changed bool, err error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE apps SET sso_first_exchange = ? WHERE id = ? AND sso_first_exchange <> ?`, seen, id, seen)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
 }
 
 // SetSSOOff records app id's sign-in switch (geekdojo/geekdojo-brain#1027):

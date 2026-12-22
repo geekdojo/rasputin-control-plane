@@ -40,6 +40,10 @@ type Policy interface {
 	// ReleaseRegistration releases the registration slot an allowed
 	// Decision holds (RegistrationHeld).
 	ReleaseRegistration()
+	// Exchanged reports that the identity service answered 200 to the code
+	// exchange an allowed Decision named in Exchange
+	// (geekdojo/geekdojo-brain#1028).
+	Exchanged(ctx context.Context, clientID string) error
 }
 
 // Throttle is the throttle's answer hook: the endpoint reports when the
@@ -253,6 +257,9 @@ type reqState struct {
 	// and breachErrorClass its error's class when it could not finish.
 	breach           string
 	breachErrorClass string
+	// exchange is an admitted app client's code exchange's client
+	// (policy.Decision.Exchange), reported on a 200 answer.
+	exchange string
 }
 
 type stateKey struct{}
@@ -362,6 +369,7 @@ func (h *Handler) route(rt Route) http.HandlerFunc {
 		if h.warned(w, r, rt, st) {
 			return
 		}
+		st.exchange = d.Exchange
 		h.relay(w, r, rt, d)
 	}
 }

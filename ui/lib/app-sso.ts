@@ -1,5 +1,5 @@
 import type { App } from './types';
-import { jsonFetch } from './api';
+import { createJob, jsonFetch } from './api';
 import { postChange, type ChangeAnswer } from './accounts';
 
 // ssoLanNote is the drawer's note for an app that signs people in with the
@@ -25,6 +25,12 @@ export interface AppSSOState {
   /** The app door's issuer, '' while the cluster's sign-in addresses are off. */
   issuer: string;
   clientId: string;
+  /**
+   * The administrators-first window of an app whose first user becomes its
+   * administrator (geekdojo/geekdojo-brain#1028): open until an app
+   * administrator has signed in once, then closed. Absent for other apps.
+   */
+  adminsFirst?: 'open' | 'closed';
 }
 
 export function ssoPath(appId: string): string {
@@ -55,6 +61,24 @@ export function ownerValues(s: AppSSOState): { issuer: string; clientId: string 
 export function ownerSecretLine(s: AppSSOState): string | null {
   if (s.client !== 'owner-secret') return null;
   return "Type one sign-in secret of your choosing into this app's own sign-in settings, and the same value into its sign-in secret field under SECRETS.";
+}
+
+// ---- The administrators-first window (geekdojo/geekdojo-brain#1028) ---------
+
+/** The job kind that reopens an app's administrators-first window. */
+export const REOPEN_WINDOW_KIND = 'app.sso_reopen_window';
+
+/** The drawer's line while the window is open. */
+export const WINDOW_OPEN_LINE =
+  'Sign in to it first: until an app administrator has signed in once, only app administrators can.';
+
+/** The line beside the reopen button while the window is closed. */
+export const WINDOW_REOPEN_LINE = "Use this if the app didn't make its first administrator.";
+
+/** Submits app.sso_reopen_window for the app, and returns the job's id. */
+export async function reopenAdminsFirst(appId: string): Promise<string> {
+  const job = await createJob(REOPEN_WINDOW_KIND, { appId });
+  return job.id;
 }
 
 /** The switch's state as a short phrase beside it. */

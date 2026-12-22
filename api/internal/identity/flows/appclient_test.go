@@ -86,7 +86,9 @@ func TestRenderAppClient_TC1027_04(t *testing.T) {
 	own := confidentialApp()
 	own.Kind, own.PKCE, own.RoleClaim = KindOwnerSecret, true, ""
 	o := RenderAppClient(own)
-	if o.Switches["publicClient"] || o.Secret != SecretRef(testAppID) || o.Attributes[attrPKCE] != "S256" || len(o.Mappers) != 0 {
+	// TC-1028-02: a tile with no role gets the default role claim, not none.
+	if o.Switches["publicClient"] || o.Secret != SecretRef(testAppID) || o.Attributes[attrPKCE] != "S256" ||
+		len(o.Mappers) != 1 || o.Mappers[0].Config["claim.name"] != DefaultRoleClaim {
 		t.Errorf("owner-secret: %+v", o)
 	}
 }
