@@ -11,6 +11,7 @@
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import ts from 'typescript';
 
 /** Fails with message when node is not null. Never serialises the node. */
 export function assertAbsent(node: Node | null | undefined, message = 'an element is present'): void {
@@ -45,6 +46,25 @@ export function sourceFiles(dir: string): string[] {
     }
   }
   return out;
+}
+
+/**
+ * The directories under uiRoot that tsconfig.test.json compiles: the literal
+ * part of each `include` pattern, before its first wildcard, with any root
+ * inside another dropped. Read from the config so a test directory added to
+ * the build is scanned without a second list to update.
+ */
+export function testSourceRoots(uiRoot: string): string[] {
+  const { config, error } = ts.readConfigFile(join(uiRoot, 'tsconfig.test.json'), ts.sys.readFile);
+  if (error) throw new Error(ts.flattenDiagnosticMessageText(error.messageText, '\n'));
+  const include = (config as { include?: string[] }).include ?? [];
+  const literal = (pattern: string) => {
+    const segs = pattern.split('/');
+    const wild = segs.findIndex((s) => s.includes('*'));
+    return segs.slice(0, wild < 0 ? segs.length : wild).join('/');
+  };
+  const roots = [...new Set(include.map(literal))];
+  return roots.filter((r) => !roots.some((o) => o !== r && (o === '' || r.startsWith(`${o}/`)))).map((r) => join(uiRoot, r));
 }
 
 /** The hits across every source file under each of dirs. */

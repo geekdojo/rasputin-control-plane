@@ -5,17 +5,18 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
-import { domQueryEqualityHits, scanForDomQueryEquality } from './dom-assert';
-
-// The compiled file runs from .test-out/test, so ui/ is two levels up.
-const UI = join(__dirname, '..', '..');
+import { domQueryEqualityHits, scanForDomQueryEquality, testSourceRoots } from './dom-assert';
+import { UI_ROOT } from './forbidden-list';
 
 // Built by concatenation so this file's own source holds no hit.
 const A = 'assert.';
 
 describe('DOM query results are never passed to an equality assert', () => {
-  it('no test source under ui/ does it', () => {
-    const hits = scanForDomQueryEquality(['test', 'components', 'app', 'lib'].map((d) => join(UI, d)));
+  it('no source tsconfig.test.json compiles does it', () => {
+    const roots = testSourceRoots(UI_ROOT);
+    // identity-theme's tests run in npm test with happy-dom too (F-1197-20).
+    assert.ok(roots.includes(join(UI_ROOT, 'identity-theme')), `identity-theme is not scanned: ${roots.join(', ')}`);
+    const hits = scanForDomQueryEquality(roots);
     assert.deepEqual(hits, [], `use assertAbsent from test/dom-assert.ts, or assert.ok(node) for presence:\n${hits.join('\n')}`);
   });
 
