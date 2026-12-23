@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -179,19 +180,19 @@ func TestAuthorize_TC1001_09_Tiers(t *testing.T) {
 	if err := p.Authorize(t.Context(), "app.deploy", spec("custom"), adminSub); err != nil {
 		t.Errorf("admin deploy of a custom app: %v, want allowed", err)
 	}
-	if got, refusal := appNeed(AppFacts{Tiers: []string{""}}); got != Apps || refusal != nil {
-		t.Errorf("appNeed(tier '') = %v, %v; want apps", got, refusal)
+	if got, refusal := appNeed(AppFacts{Tiers: []string{""}}); got || refusal != nil {
+		t.Errorf("appNeed(tier '') = %v, %v; want no apps.host", got, refusal)
 	}
-	if got, refusal := appNeed(AppFacts{Custom: true, Tiers: []string{""}}); got != AppsHost || refusal != nil {
+	if got, refusal := appNeed(AppFacts{Custom: true, Tiers: []string{""}}); !got || refusal != nil {
 		t.Errorf("appNeed(custom, '') = %v, %v; want apps.host", got, refusal)
 	}
 	// The host-trusting boundary itself (F-1001-19): a host-trusting tile
 	// needs apps.host, the tier below it does not.
-	if got, refusal := appNeed(AppFacts{Tiers: []string{tileschema.TierHostTrusting}}); got != AppsHost || refusal != nil {
+	if got, refusal := appNeed(AppFacts{Tiers: []string{tileschema.TierHostTrusting}}); !got || refusal != nil {
 		t.Errorf("appNeed(host-trusting) = %v, %v; want apps.host", got, refusal)
 	}
-	if got, refusal := appNeed(AppFacts{Tiers: []string{tileschema.TierRoutine, tileschema.TierElevated}}); got != Apps || refusal != nil {
-		t.Errorf("appNeed(routine, elevated) = %v, %v; want apps", got, refusal)
+	if got, refusal := appNeed(AppFacts{Tiers: []string{tileschema.TierRoutine, tileschema.TierElevated}}); got || refusal != nil {
+		t.Errorf("appNeed(routine, elevated) = %v, %v; want no apps.host", got, refusal)
 	}
 }
 
@@ -366,8 +367,9 @@ func TestKindTable_TC1001_16_AppendixE(t *testing.T) {
 				t.Errorf("%s is not in the table", k)
 			case r.shape != sh:
 				t.Errorf("%s has shape %d, want %d", k, r.shape, sh)
-			case (sh == control || sh == others || sh == othersOrOwn || sh == selfOrOthers || sh == repairOr) && r.cap != IAM:
-				t.Errorf("%s needs %q, want iam", k, r.cap)
+			case (sh == control || sh == others || sh == othersOrOwn || sh == selfOrOthers || sh == repairOr) &&
+				!slices.Contains([]Task{TaskIAM, TaskIdentity, TaskRadius}, operations[r.op].Task):
+				t.Errorf("%s needs %q, want an operation of the iam, identity or radius tasks", k, r.op.Name())
 			}
 		}
 	}
@@ -394,8 +396,8 @@ func TestKindTable_TC1183_02_SealRotate(t *testing.T) {
 		t.Fatalf("%s is not in the table", k)
 	case SystemOnly(k):
 		t.Errorf("%s is system-only, want control(system)", k)
-	case r.shape != control || r.cap != System:
-		t.Errorf("%s has shape %d cap %q, want control and %q", k, r.shape, r.cap, System)
+	case r.shape != control || operations[r.op].Task != TaskSystem:
+		t.Errorf("%s has shape %d op %q, want control and a system-task operation", k, r.shape, r.op.Name())
 	}
 	for _, other := range []string{"secretstore.audit_rotate", "secretstore.recover", "secretstore.migrate", "secretstore.cert_alias_tune"} {
 		if !SystemOnly(other) {
@@ -502,11 +504,11 @@ func TestKindRefusal_Sentences(t *testing.T) {
 // Capabilities is what a Submitter holds: a repair session Repair alone, the
 // zero Submitter nothing (geekdojo/geekdojo-brain#321).
 func TestSubmitterCapabilities(t *testing.T) {
-	if c := RepairSession().Capabilities(); !c.Has(Repair) || c.Has(View) || c.Has(IAM) {
-		t.Errorf("repair session holds %v", c.List())
+	if c := RepairSession().Capabilities(); !holdsCap(c, "repair") || holdsCap(c, "view") || holdsCap(c, "iam") {
+		t.Errorf("repair session holds %v", c.Operations())
 	}
-	if c := (Submitter{}).Capabilities(); len(c.List()) != 0 {
-		t.Errorf("the zero Submitter holds %v", c.List())
+	if c := (Submitter{}).Capabilities(); len(c.Operations()) != 0 {
+		t.Errorf("the zero Submitter holds %v", c.Operations())
 	}
 }
 

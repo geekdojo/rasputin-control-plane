@@ -3,17 +3,38 @@ package auth
 import (
 	"encoding/json"
 	"net/http"
-	"slices"
+	"reflect"
 	"testing"
 
+	"github.com/geekdojo/rasputin-control-plane/api/internal/authz"
 	"github.com/geekdojo/rasputin-control-plane/secret"
 )
 
+// opsJSON is For's operations for roles as me's JSON decodes them: an
+// array of {no, name} objects (geekdojo/geekdojo-brain#1285).
+func opsJSON(roles ...string) []any {
+	b, err := json.Marshal(authz.For(authz.Subject{Sub: "s", Roles: roles}).Operations())
+	if err != nil {
+		panic(err)
+	}
+	var out []any
+	if err := json.Unmarshal(b, &out); err != nil {
+		panic(err)
+	}
+	return out
+}
+
+// sameOps reports whether got is the operations array want.
+func sameOps(got any, want []any) bool {
+	g, ok := got.([]any)
+	return ok && reflect.DeepEqual(g, want)
+}
+
 var (
-	adminCaps    = []any{"view", "apps", "apps.host", "updates", "secrets", "nodes", "firewall", "mesh", "bmc", "iam", "system", "self"}
-	operatorCaps = []any{"view", "apps", "updates", "secrets", "self"}
-	viewerCaps   = []any{"view", "self"}
-	selfCaps     = []any{"self"}
+	adminCaps    = opsJSON("admin")
+	operatorCaps = opsJSON("operator")
+	viewerCaps   = opsJSON("viewer")
+	selfCaps     = opsJSON()
 )
 
 // meBody is GET /api/auth/me's decoded body.
@@ -31,8 +52,8 @@ func meBody(t *testing.T, h http.Handler, c *http.Cookie) map[string]any {
 }
 
 // TC-1000-18: /api/auth/me and /api/auth/status's user block report the
-// session's capabilities, in List's order, always as a JSON array; roles
-// are unchanged.
+// session's operations (geekdojo/geekdojo-brain#1285: in place of its
+// capabilities), by number, always as a JSON array; roles are unchanged.
 func TestTC1000_18_MeReportsCapabilities(t *testing.T) {
 	r := newSigninRig(t)
 	for _, c := range []struct {
@@ -48,23 +69,22 @@ func TestTC1000_18_MeReportsCapabilities(t *testing.T) {
 	} {
 		cookie := consoleCookie(t, r.f, Principal{Sub: "sub-" + c.name, Name: c.name, Roles: c.roles})
 		me := meBody(t, r.h, cookie)
-		got, ok := me["capabilities"].([]any)
-		if !ok || !slices.Equal(got, c.want) {
-			t.Errorf("TC-1000-18 %s: me capabilities = %#v, want the array %v", c.name, me["capabilities"], c.want)
+		if !sameOps(me["operations"], c.want) {
+			t.Errorf("TC-1000-18 %s: me operations = %#v, want the array %v", c.name, me["operations"], c.want)
 		}
 		roles, ok := me["roles"].([]any)
 		if !ok || len(roles) != len(c.roles) || (len(c.roles) > 0 && roles[0] != c.roles[0]) {
 			t.Errorf("TC-1000-18 %s: me roles = %#v, want %v", c.name, me["roles"], c.roles)
 		}
 		user, _ := status(t, r.h, cookie)["user"].(map[string]any)
-		if got, ok := user["capabilities"].([]any); !ok || !slices.Equal(got, c.want) {
-			t.Errorf("TC-1000-18 %s: status user capabilities = %#v, want %v", c.name, user["capabilities"], c.want)
+		if !sameOps(user["operations"], c.want) {
+			t.Errorf("TC-1000-18 %s: status user operations = %#v, want %v", c.name, user["operations"], c.want)
 		}
 	}
 }
 
 // TC-1000-19: a console_sessions row in the previous release's shape,
-// written straight into the table, is accepted, and its capabilities are
+// written straight into the table, is accepted, and its operations are
 // computed from its stored roles: no migration.
 func TestTC1000_19_PreviousReleaseSessionRow(t *testing.T) {
 	r := newSigninRig(t)
@@ -84,8 +104,8 @@ func TestTC1000_19_PreviousReleaseSessionRow(t *testing.T) {
 		}
 		v.Destroy()
 		me := meBody(t, r.h, &http.Cookie{Name: SessionCookieName, Value: c.cookie})
-		if got, ok := me["capabilities"].([]any); !ok || !slices.Equal(got, c.want) || me["sub"] != "sub-old-"+c.name {
-			t.Errorf("TC-1000-19 %s: me = %v, want capabilities %v", c.name, me, c.want)
+		if !sameOps(me["operations"], c.want) || me["sub"] != "sub-old-"+c.name {
+			t.Errorf("TC-1000-19 %s: me = %v, want operations %v", c.name, me, c.want)
 		}
 	}
 }

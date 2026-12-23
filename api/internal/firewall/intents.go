@@ -7,7 +7,6 @@ import (
 	"fmt"
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/audit"
-	"github.com/geekdojo/rasputin-control-plane/api/internal/authz"
 	"github.com/geekdojo/rasputin-control-plane/proto"
 )
 
@@ -226,7 +225,7 @@ func intentRecord(ctx context.Context, ch Change, op, id string, d audit.Firewal
 	rec := audit.Record{
 		Class: audit.ClassFirewallIntent, Outcome: audit.OutcomeStarted, Actor: ch.Actor, Ref: ch.Ref,
 		TargetKind: string(audit.ClassFirewallIntent), TargetID: id, Action: "firewall.intent." + op,
-		Capability: string(authz.Firewall), Detail: d,
+		Capability: "control", Detail: d,
 	}
 	if req, ok := audit.RequestFrom(ctx); ok {
 		rec.Via, rec.Source = req.Via, req.Source

@@ -19,6 +19,7 @@ import type { CurrentUser } from '../lib/auth';
 import { MeContext } from '../lib/me-context';
 import { assertAbsent } from './dom-assert';
 import { UI_ROOT } from './forbidden-list';
+import { opsNamed, VIEWER_OPS } from './me-fixtures';
 import { ME_ACCOUNT, ME_PROFILE, pathOf, profileRoute } from './profile-fixtures';
 import { spyNavigation } from './passkey-stub';
 
@@ -272,9 +273,9 @@ describe('placement', () => {
     assert.equal(ACCOUNTS_TABS[i].href, '/settings/accounts/activity');
     assert.equal(ACCOUNTS_TABS[i - 1].label, 'SIGN-IN POLICY');
     assert.ok(existsSync(path.join(UI_ROOT, 'app', '(authed)', 'settings', 'accounts', 'activity', 'page.tsx')));
-    assert.equal(routeNeed('/settings/accounts/activity'), 'iam');
-    const viewer = { ...ME_PROFILE, capabilities: ['view', 'self'], session: 'console' } as unknown as CurrentUser;
-    const admin = { ...ME_PROFILE, capabilities: ['view', 'iam', 'self'], session: 'console' } as unknown as CurrentUser;
+    assert.equal(routeNeed('/settings/accounts/activity'), 'accounts.read');
+    const viewer = { ...ME_PROFILE, operations: VIEWER_OPS, session: 'console' } as unknown as CurrentUser;
+    const admin = { ...ME_PROFILE, operations: [...VIEWER_OPS, ...opsNamed('accounts.read')], session: 'console' } as unknown as CurrentUser;
     assert.equal(routeAllowed(viewer, '/settings/accounts/activity'), false);
     assert.equal(routeAllowed(admin, '/settings/accounts/activity'), true);
 

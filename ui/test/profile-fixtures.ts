@@ -3,6 +3,7 @@
 // GET /api/me/credentials, and the me the signed-in layout read.
 
 import type { CurrentUser } from '../lib/auth';
+import { NONE_OPS, VIEWER_OPS } from './me-fixtures';
 import type { ProfileAccount, ProfileCredential } from '../lib/profile';
 import { json, type Call, type Route } from './dom';
 
@@ -47,7 +48,7 @@ export const ME_PROFILE: CurrentUser = {
   sub: 's-maya',
   name: 'maya',
   roles: ['viewer'],
-  capabilities: ['view', 'self'],
+  operations: VIEWER_OPS,
   role: 'viewer',
   appAccess: 'user',
 };
@@ -57,7 +58,7 @@ export const ME_ACCOUNT: CurrentUser = {
   sub: 's-maya',
   name: 'maya',
   roles: [],
-  capabilities: ['self'],
+  operations: NONE_OPS,
   role: null,
   appAccess: 'none',
   session: 'account',

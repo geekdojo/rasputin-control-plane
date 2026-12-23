@@ -1,14 +1,31 @@
-// The me bodies GET /api/auth/me answers per role: the capability lists are
-// api/internal/authz/capability.go's bundles, as authz.For returns them
-// (geekdojo/geekdojo-brain#1022).
+// The me bodies GET /api/auth/me answers per role: the operation lists are
+// authz.For's, generated into role-operations.gen.ts
+// (geekdojo/geekdojo-brain#1022, #1285).
 
+import type { OperationName } from '../lib/access';
 import type { CurrentUser } from '../lib/auth';
+import { OPERATIONS } from '../lib/operations.gen';
+import { ADMIN_OPERATIONS, NONE_OPERATIONS, OPERATOR_OPERATIONS, VIEWER_OPERATIONS } from './role-operations.gen';
 
-export const ADMIN_CAPS = ['view', 'apps', 'apps.host', 'updates', 'secrets', 'nodes', 'firewall', 'mesh', 'bmc', 'iam', 'system', 'self'];
-export const OPERATOR_CAPS = ['view', 'apps', 'updates', 'secrets', 'self'];
-export const VIEWER_CAPS = ['view', 'self'];
+export type OperationRef = { no: number; name: string };
 
-export const ME_ADMIN: CurrentUser = { sub: 's-admin', name: 'ada', roles: ['admin'], capabilities: ADMIN_CAPS, role: 'admin' };
-export const ME_OPERATOR: CurrentUser = { sub: 's-op', name: 'otto', roles: ['operator'], capabilities: OPERATOR_CAPS, role: 'operator' };
-export const ME_VIEWER: CurrentUser = { sub: 's-viewer', name: 'vera', roles: ['viewer'], capabilities: VIEWER_CAPS, role: 'viewer' };
-export const ME_NONE: CurrentUser = { sub: 's-none', name: 'nell', roles: [], capabilities: ['self'], role: null };
+export const ADMIN_OPS: OperationRef[] = ADMIN_OPERATIONS;
+export const OPERATOR_OPS: OperationRef[] = OPERATOR_OPERATIONS;
+export const VIEWER_OPS: OperationRef[] = VIEWER_OPERATIONS;
+/** No role's: the self task's operations alone. */
+export const NONE_OPS: OperationRef[] = NONE_OPERATIONS;
+
+/** The {no, name} entries for names, as me lists them: a crafted me's. */
+export function opsNamed(...names: OperationName[]): OperationRef[] {
+  return names.map((name) => ({ no: OPERATIONS[name].no, name }));
+}
+
+/** ops without the named operations. */
+export function opsWithout(ops: readonly OperationRef[], ...names: OperationName[]): OperationRef[] {
+  return ops.filter((o) => !(names as string[]).includes(o.name));
+}
+
+export const ME_ADMIN: CurrentUser = { sub: 's-admin', name: 'ada', roles: ['admin'], operations: ADMIN_OPS, role: 'admin' };
+export const ME_OPERATOR: CurrentUser = { sub: 's-op', name: 'otto', roles: ['operator'], operations: OPERATOR_OPS, role: 'operator' };
+export const ME_VIEWER: CurrentUser = { sub: 's-viewer', name: 'vera', roles: ['viewer'], operations: VIEWER_OPS, role: 'viewer' };
+export const ME_NONE: CurrentUser = { sub: 's-none', name: 'nell', roles: [], operations: NONE_OPS, role: null };

@@ -7,8 +7,8 @@ package identitytest
 // through the GIVE ACCESS request (the batch form of POST
 // /api/accounts/jobs, accounts.Requests.RequestAll) as a real Job. The
 // role-less person's open /ws/me socket receives {"type":"me.changed"},
-// and their next read of /api/auth/me with the same cookie holds view and
-// role viewer: the session was rewritten, not ended (#1167). Every wait is
+// and their next read of /api/auth/me with the same cookie holds the viewer
+// role's operations and role viewer: the session was rewritten, not ended (#1167). Every wait is
 // on a fact, the Job's state and the frame, bounded only by the test's
 // deadline. It skips without the stack's prerequisites, and fails under
 // RASPUTIN_IDENTITY_SYSTEMD_FUNCTIONAL=required.
@@ -30,6 +30,7 @@ import (
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/accounts"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/auth"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/authz"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/proctest"
 )
 
@@ -73,8 +74,18 @@ func TestIdentitySystemd_MeSocketOnGrant(t *testing.T) {
 	}
 	defer func() { _ = sock.CloseNow() }()
 	me := rolelessC.me(t)
-	if !slices.Equal(me.Capabilities, []string{"self"}) || me.Role != nil {
-		t.Fatalf("R's me before the grant: capabilities %v, role %v; want [self] and null", me.Capabilities, me.Role)
+	if len(me.Operations) == 0 || !slices.Equal(me.Operations, roleOps()) || me.Role != nil {
+		t.Fatalf("R's me before the grant: operations %v, role %v; want the self operations and null", me.Operations, me.Role)
+	}
+	// TC-1285-25 (the real gate's role-less and administrator half): R's
+	// GET /api/nodes is refused for having no role, and A's DELETE of a node
+	// that isn't there passes the route gate.
+	if status, b := rolelessC.call(t, http.MethodGet, "api/nodes", ""); !refusedWith(b, "route_not_permitted", "An administrator needs to give you access.") ||
+		status != http.StatusForbidden {
+		t.Errorf("TC-1285-25: R's GET /api/nodes = %d %s, want 403 route_not_permitted with the no-role sentence", status, b)
+	}
+	if status, b := adminC.call(t, http.MethodDelete, "api/nodes/x", ""); refusedWith(b, "route_not_permitted", "") {
+		t.Errorf("TC-1285-25: A's DELETE /api/nodes/x = %d %s, refused by the route gate", status, b)
 	}
 
 	// 2. A gives R viewer through the GIVE ACCESS request: not privileged,
@@ -123,9 +134,10 @@ func TestIdentitySystemd_MeSocketOnGrant(t *testing.T) {
 	if string(frame) != `{"type":"me.changed"}` {
 		t.Errorf("R's frame %s, want {\"type\":\"me.changed\"}", frame)
 	}
+	// TC-1285-26: the grant changes operations on the same session.
 	me = rolelessC.me(t)
-	if !slices.Contains(me.Capabilities, "view") || me.Role == nil || *me.Role != "viewer" {
-		t.Errorf("R's me after the grant: capabilities %v, role %v; want view and viewer on the same session", me.Capabilities, me.Role)
+	if !slices.Equal(me.Operations, roleOps("viewer")) || me.Role == nil || *me.Role != "viewer" {
+		t.Errorf("R's me after the grant: operations %v, role %v; want the viewer's and viewer on the same session", me.Operations, me.Role)
 	}
 }
 
@@ -164,8 +176,8 @@ func (c consoleClient) call(t *testing.T, method, path, body string) (int, []byt
 
 // meView is the part of /api/auth/me this test reads.
 type meView struct {
-	Capabilities []string `json:"capabilities"`
-	Role         *string  `json:"role"`
+	Operations []authz.OperationRef `json:"operations"`
+	Role       *string              `json:"role"`
 }
 
 // me reads /api/auth/me, failing unless it answers 200; the body is logged.

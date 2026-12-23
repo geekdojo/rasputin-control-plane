@@ -217,6 +217,21 @@ func refuse(code, sentence string) *Refusal { return &Refusal{Code: code, Senten
 var knownOps = []Op{OpSetRole, OpDisable, OpDelete, OpSetAppAccess, OpSetNetwork, OpRemoveSecondSteps,
 	OpSetGroups, OpSetGroupRole, OpDeleteGroup}
 
+// changeOps is the operation each change needs its actor to hold (row
+// A-guard; capabilities.md §1.3). An Op missing here needs 0, which nobody
+// holds, so it is refused not_permitted (ERR-CLOSED).
+var changeOps = map[Op]Operation{
+	OpSetRole:           OperationNamed("accounts.set_roles"),
+	OpSetGroups:         OperationNamed("accounts.set_groups"),
+	OpSetGroupRole:      OperationNamed("accounts.set_group_role"),
+	OpDeleteGroup:       OperationNamed("accounts.delete_group"),
+	OpDisable:           OperationNamed("accounts.disable"),
+	OpDelete:            OperationNamed("accounts.delete"),
+	OpSetAppAccess:      OperationNamed("accounts.grant_access"),
+	OpSetNetwork:        OperationNamed("accounts.set_network"),
+	OpRemoveSecondSteps: OperationNamed("accounts.remove_second_steps"),
+}
+
 // roleOps are the ops judged by held console roles
 // (geekdojo/geekdojo-brain#1194, #1195): before and after, for every account
 // they affect.
@@ -238,8 +253,8 @@ var ownRefusals = map[Op]*Refusal{
 const sentenceLastAdmin = "This would leave no administrator. Give someone else the administrator role first."
 
 // decide is the guards, in order (identity-authz.md §9.1). Authorization is
-// judged before any fact about the target is read, so a caller without iam
-// learns nothing about it.
+// judged before any fact about the target is read, so a caller without the
+// change's operation learns nothing about it.
 func (g *RoleGuard) decide(ctx context.Context, actorSub string, ch RoleChange) (Decision, error) {
 	if !slices.Contains(knownOps, ch.Op) {
 		return Decision{}, refuse("unknown_change", "That change isn't supported.")
@@ -253,7 +268,7 @@ func (g *RoleGuard) decide(ctx context.Context, actorSub string, ch RoleChange) 
 		return Decision{}, notPermitted()
 	case err != nil:
 		return Decision{}, readFailed(err)
-	case !actor.Enabled || !For(Subject{Sub: actorSub, Roles: actor.Roles}).Has(IAM):
+	case !actor.Enabled || !For(Subject{Sub: actorSub, Roles: actor.Roles}).HasOp(changeOps[ch.Op]):
 		return Decision{}, notPermitted()
 	}
 	if r := unknownValue(ch); r != nil {

@@ -60,15 +60,14 @@ type Principal struct {
 // HasRole reports whether p holds role.
 func (p Principal) HasRole(role string) bool { return slices.Contains(p.Roles, role) }
 
-// Capabilities is what p may do, computed from its Sub and Roles by
-// authz.For, the one capability function. A console session carries no
-// grant.
+// Capabilities is the operations p holds, computed from its Sub and Roles
+// by authz.For. A console session carries no grant.
 func (p Principal) Capabilities() authz.Set {
 	return authz.For(authz.Subject{Sub: p.Sub, Roles: p.Roles})
 }
 
 // Submitter is p as a job's submitter: authz.Person over p's Sub and Roles,
-// so the runner decides p's jobs on the same capabilities as Capabilities,
+// so the runner decides p's jobs on the same operations as Capabilities,
 // and a job p submits records p's account id.
 func (p Principal) Submitter() authz.Submitter {
 	return authz.Person(authz.Subject{Sub: p.Sub, Roles: p.Roles})

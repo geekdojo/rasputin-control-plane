@@ -3,14 +3,13 @@ package auth
 import (
 	"context"
 	"errors"
-	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
 )
 
 // TC-1022-19: /api/auth/me and /api/auth/status's user carry role, the most
-// privileged known console role or null, always as a key; capabilities are
+// privileged known console role or null, always as a key; operations are
 // unchanged.
 func TestTC1022_19_MeCarriesRole(t *testing.T) {
 	r := newSigninRig(t)
@@ -35,8 +34,8 @@ func TestTC1022_19_MeCarriesRole(t *testing.T) {
 			if role != c.wantRole {
 				t.Errorf("TC-1022-19 %s: %s role = %#v, want %#v", c.name, route, role, c.wantRole)
 			}
-			if got, ok := body["capabilities"].([]any); !ok || !slices.Equal(got, c.wantCaps) {
-				t.Errorf("TC-1022-19 %s: %s capabilities = %#v, want %v", c.name, route, body["capabilities"], c.wantCaps)
+			if !sameOps(body["operations"], c.wantCaps) {
+				t.Errorf("TC-1022-19 %s: %s operations = %#v, want %v", c.name, route, body["operations"], c.wantCaps)
 			}
 		}
 	}

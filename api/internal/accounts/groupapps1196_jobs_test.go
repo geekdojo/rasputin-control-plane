@@ -505,7 +505,7 @@ func TestGroupApps_TC1196_18_Authorization(t *testing.T) {
 		var kr *authz.KindRefusal
 		if _, err := h.requests.Request(t.Context(), by, "sid", RequestInput{Kind: KindSetGroupApps, Spec: spec}); !errors.As(err, &kr) ||
 			kr.Code != authz.CodeNotPermitted {
-			t.Errorf("TC-1196-18 %v: %v", by.Capabilities().List(), err)
+			t.Errorf("TC-1196-18 %v: %v", by.Capabilities().Operations(), err)
 		}
 	}
 	ans, err := h.requests.Request(t.Context(), adminSubmitter, "sid", RequestInput{Kind: KindSetGroupApps, Spec: spec})

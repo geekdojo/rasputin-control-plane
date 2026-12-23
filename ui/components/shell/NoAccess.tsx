@@ -9,7 +9,7 @@ import { FG, PageBody, PageShell } from '../kit';
 export const NO_ACCESS_SENTENCE = 'An administrator needs to give you access.';
 
 /**
- * The page a shell renders in place of a route the person's capabilities
+ * The page a shell renders in place of a route the person's operations
  * don't allow (geekdojo/geekdojo-brain#1022, ui.md §7): the sentence and a
  * link to Profile. The route's own page is never mounted, so it makes no
  * call. Only the shells use it, so it lives here, built from kit parts.

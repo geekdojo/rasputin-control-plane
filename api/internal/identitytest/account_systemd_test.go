@@ -22,11 +22,13 @@ import (
 	"net/http/cookiejar"
 	"net/netip"
 	"net/url"
+	"slices"
 	"testing"
 
 	"github.com/coder/websocket"
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/auth"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/authz"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/doors"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identitytest/signin"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/proctest"
@@ -81,13 +83,14 @@ func TestIdentitySystemd_AccountSignIn_TC319_48(t *testing.T) {
 	if status != http.StatusOK || json.Unmarshal(b, &st) != nil || st.User == nil || st.User.Sub != id {
 		t.Errorf("/api/auth/status = %d %s, want the fixture signed in", status, b)
 	}
+	// TC-1285-26: an account session holds the self operations alone.
 	status, b = account.call(t, http.MethodGet, "api/auth/me", "")
 	var me struct {
-		Session      string   `json:"session"`
-		Capabilities []string `json:"capabilities"`
+		Session    string               `json:"session"`
+		Operations []authz.OperationRef `json:"operations"`
 	}
-	if status != http.StatusOK || json.Unmarshal(b, &me) != nil || me.Session != "account" || len(me.Capabilities) != 1 ||
-		me.Capabilities[0] != "self" {
+	if status != http.StatusOK || json.Unmarshal(b, &me) != nil || me.Session != "account" || len(me.Operations) == 0 ||
+		!slices.Equal(me.Operations, roleOps()) {
 		t.Errorf("/api/auth/me = %d %s, want an account session holding self only", status, b)
 	}
 	for _, p := range []string{"api/me", "api/me/credentials"} {

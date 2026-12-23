@@ -152,9 +152,10 @@ func (r *accountsRig) tc1195Roles(t *testing.T) {
 	if got := slices.Sorted(slices.Values(stringList(claims["rasputin_roles"]))); !slices.Equal(got, both) {
 		t.Errorf("TC-1195-18: the ID token's rasputin_roles %v, want %v", claims["rasputin_roles"], both)
 	}
-	wantCaps := authz.For(authz.Subject{Sub: m, Roles: both}).List()
+	// TC-1285-26: a role given by a group yields that role's operations.
+	wantCaps := authz.For(authz.Subject{Sub: m, Roles: both}).Operations()
 	if status, body := me(t, g.c); status != http.StatusOK || !slices.Equal(sortedRoles(body), both) ||
-		!slices.Equal(stringList(body["capabilities"]), wantCaps) {
+		!slices.Equal(opsOf(body["operations"]), wantCaps) {
 		t.Errorf("TC-1195-18: /api/auth/me %d %v, want %v with %v", status, body, both, wantCaps)
 	}
 

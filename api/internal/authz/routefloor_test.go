@@ -28,13 +28,13 @@ func TestPermitsKindRoute_TC1002_15_Shapes(t *testing.T) {
 		passes string // the sets that pass, space separated
 		code   string // the code every other set is refused with
 	}{
-		{"diag.ping", "admin", CodeNotPermitted},                                       // control(Nodes)
-		{"accounts.grant_access", "admin", CodeNotPermitted},                           // others(IAM)
+		{"diag.ping", "admin", CodeNotPermitted},                                       // control
+		{"accounts.grant_access", "admin", CodeNotPermitted},                           // others
 		{"app.deploy", "admin operator", CodeNotPermitted},                             // appTier
 		{"accounts.rename_credential", "admin operator viewer none", CodeNotPermitted}, // self
 		{"accounts.sign_out", "admin operator viewer none", CodeNotPermitted},          // selfOrOthers
 		{"accounts.repair_reset", "repair", CodeNotPermitted},                          // repairOnly
-		{"identity.restart", "admin repair", CodeNotPermitted},                         // repairOr(IAM)
+		{"identity.restart", "admin repair", CodeNotPermitted},                         // repairOr
 		{"accounts.set_first_password", "", CodeNotPermitted},                          // bridge
 		{"identity.migrate", "", CodeSystemOnly},                                       // sysOnly
 		{"identity.move", "", CodeSystemOnly},                                          // sysOnly, the move (TC-321-48)
@@ -66,7 +66,7 @@ func TestPermitsKindRoute_TC1002_15_Shapes(t *testing.T) {
 	}
 	// A shape the switch does not know is refused (ERR-CLOSED).
 	admin := floorSets[0].caps
-	if got := code(admin.permitsRule(rule{shape: shape(99), cap: IAM})); got != CodeNotPermitted {
+	if got := code(admin.permitsRule(rule{shape: shape(99), op: OperationNamed("accounts.read")})); got != CodeNotPermitted {
 		t.Errorf("unknown shape: %q, want not_permitted", got)
 	}
 	if got := code(admin.permitsRule(rule{})); got != CodeNotPermitted {

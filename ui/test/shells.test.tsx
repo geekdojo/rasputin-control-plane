@@ -22,7 +22,7 @@ import { MeContext } from '../lib/me-context';
 import { SETTINGS_TABS } from '../components/settings/routes';
 import { useMe } from '../lib/me-context';
 import { NO_ACCESS_SENTENCE } from '../components/shell/NoAccess';
-import { ADMIN_CAPS, ME_ADMIN, ME_NONE, ME_OPERATOR, ME_VIEWER, OPERATOR_CAPS, VIEWER_CAPS } from './me-fixtures';
+import { ADMIN_OPS, ME_ADMIN, ME_NONE, ME_OPERATOR, ME_VIEWER, NONE_OPS, OPERATOR_OPS, VIEWER_OPS, opsNamed, opsWithout } from './me-fixtures';
 import { profileRoute } from './profile-fixtures';
 
 // The three shells and the signed-in layout that picks them
@@ -169,7 +169,7 @@ describe('TC-1022-09 an unchanged re-read re-renders nothing', () => {
       renders++;
       return <p>{useMe()?.name}</p>;
     }
-    const { ws, meReads } = await renderLayout('/', () => ({ body: { ...ME_ADMIN, capabilities: [...ME_ADMIN.capabilities] } }), (
+    const { ws, meReads } = await renderLayout('/', () => ({ body: { ...ME_ADMIN, operations: [...ME_ADMIN.operations] } }), (
       <MeReader />
     ));
     const reads = meReads();
@@ -300,7 +300,7 @@ describe('TC-1022-13 the top bar', () => {
   }
 });
 
-describe('TC-1022-15 the first-run banner needs system', () => {
+describe('TC-1022-15 the first-run banner needs setup.complete', () => {
   test('only the admin on / sees it', async () => {
     const shown: string[] = [];
     for (const [name, me, path] of [
@@ -315,6 +315,29 @@ describe('TC-1022-15 the first-run banner needs system', () => {
       if (text().includes(BANNER) && text().includes('FINISH SETUP')) shown.push(name);
     }
     assert.deepEqual(shown, ['admin on /']);
+  });
+});
+
+// TC-1285-23 (the banner half): the banner reads setup.complete alone. Each
+// crafted me also holds nodes.read, the read that reaches the console shell
+// at all; one holding only setup.install_report sees no banner.
+describe('TC-1285-23 the first-run banner needs setup.complete', () => {
+  test('admin and a crafted setup.complete see it; operator, viewer, no role and setup.install_report do not', async () => {
+    const shown: string[] = [];
+    for (const [name, me] of [
+      ['admin', ME_ADMIN],
+      ['operator', ME_OPERATOR],
+      ['viewer', ME_VIEWER],
+      ['no role', ME_NONE],
+      ['setup.complete', { ...ME_NONE, operations: opsNamed('nodes.read', 'setup.complete') }],
+      ['setup.install_report', { ...ME_NONE, operations: opsNamed('nodes.read', 'setup.install_report') }],
+    ] as const) {
+      const { text } = await renderLayout('/', () => ({ body: me }), <Sentinel name={name} />, (c) =>
+        pathOf(c) === '/api/setup/state' ? json(200, { completed: false, mode: 'router', installName: 'Mu' }) : undefined,
+      );
+      if (text().includes(BANNER)) shown.push(name);
+    }
+    assert.deepEqual(shown, ['admin', 'setup.complete']);
   });
 });
 
@@ -347,7 +370,7 @@ describe('TC-1022-16 landing after sign-in', () => {
   }
 });
 
-// ----- Stage B: the Settings strip by capability, and the waiting badge -----
+// ----- Stage B: the Settings strip by operation, and the waiting badge -----
 
 /** The Settings strip's tab texts, in order. */
 const settingsTabs = (root: ParentNode) =>
@@ -487,8 +510,13 @@ describe('TC-1022-03 /settings/accounts renders NoAccess without iam', () => {
   }
 });
 
-describe('TC-1022-05 an unknown capability renders nothing that needs it', () => {
-  const ODD: CurrentUser = { ...ME_NONE, capabilities: ['self', 'View', 'IAM', 'system ', 'apps.hosts'] };
+describe('TC-1022-05 an unknown operation renders nothing that needs it', () => {
+  // Unknown names, a known name with the wrong number, and the old capability
+  // strings (geekdojo/geekdojo-brain#1285).
+  const ODD = {
+    ...ME_NONE,
+    operations: [...NONE_OPS, { no: 900, name: 'View' }, { no: 2, name: 'accounts.read' }, { no: 2, name: 'nodes.read ' }, 'system', 'view'],
+  } as unknown as CurrentUser;
   for (const path of ['/', '/profile']) {
     test(`on ${path}`, async () => {
       const { r, api, ws, text, waitingReads } = await renderSettings(path, () => ODD, undefined, <Sentinel name="page" />);
@@ -527,13 +555,13 @@ function RefusedPage() {
 const REFUSED = "You can't manage accounts.";
 const refuse403: Route = (c) => (pathOf(c) === '/api/bus/tokens' ? json(403, { error: REFUSED }) : undefined);
 
-describe('TC-1022-06 a capability removed mid-session is followed after a 403', () => {
-  test('case 1: an admin on /settings/accounts loses iam', async () => {
+describe('TC-1022-06 an operation removed mid-session is followed after a 403', () => {
+  test('case 1: an admin on /settings/accounts loses accounts.read', async () => {
     let me: unknown = ME_ADMIN;
     const { r, text, meReads } = await renderSettings('/settings/accounts', () => me, undefined, <RefusedPage />, refuse403);
     assert.ok(text().includes('SENTINEL refused'));
     assert.ok(settingsTabs(r.container).includes('ACCOUNTS'));
-    me = { ...ME_ADMIN, capabilities: ADMIN_CAPS.filter((c) => c !== 'iam') };
+    me = { ...ME_ADMIN, operations: opsWithout(ADMIN_OPS, 'accounts.read') };
     const reads = meReads();
     await click(button(r.container, 'TRY'));
     assert.equal(meReads(), reads + 1, 'one me re-read after the 403');
@@ -554,12 +582,12 @@ describe('TC-1022-06 a capability removed mid-session is followed after a 403', 
   });
 });
 
-describe('TC-1022-08 a /ws/me frame that grants view swaps in the console shell', () => {
+describe('TC-1022-08 a /ws/me frame that grants a read swaps in the console shell', () => {
   test('a role-less person on /settings/cluster becomes a viewer', async () => {
     let me: unknown = ME_NONE;
     const { r, api, ws } = await renderSettings('/settings/cluster', () => me);
     assert.equal(sideNav(r.container), null);
-    me = { ...ME_NONE, capabilities: VIEWER_CAPS, role: 'viewer' };
+    me = { ...ME_NONE, operations: VIEWER_OPS, role: 'viewer' };
     const before = api.calls.length;
     await ws.on('/ws/me')[0].message({ type: 'me.changed' });
     assert.ok(sideNav(r.container), 'the side nav');
@@ -648,9 +676,9 @@ describe('TC-1022-28 who calls the waiting routes', () => {
     }
   }
 
-  test('case 3: an admin loses iam', async () => {
+  test('case 3: an admin loses accounts.read', async () => {
     const { r, ws, accounts, setMe, waitingReads } = await adminShowing2();
-    setMe({ ...ME_ADMIN, capabilities: OPERATOR_CAPS, role: 'operator' });
+    setMe({ ...ME_ADMIN, operations: OPERATOR_OPS, role: 'operator' });
     await ws.on('/ws/me')[0].message({ type: 'me.changed' });
     const reads = waitingReads();
     assert.ok(accounts.closeCalls > 0, '/ws/accounts was closed');
@@ -675,11 +703,11 @@ describe('TC-1022-28 who calls the waiting routes', () => {
     assert.equal(ws.on('/ws/accounts').length, 1, 'a later /ws/accounts socket');
   });
 
-  test('case 5: a viewer gains iam', async () => {
+  test('case 5: a viewer gains accounts.read', async () => {
     let me: unknown = ME_VIEWER;
     const { r, ws, waitingReads } = await renderSettings('/', () => me, () => json(200, { waiting: 2 }));
     assert.deepEqual(ws.on('/ws/accounts'), []);
-    me = { ...ME_VIEWER, capabilities: ADMIN_CAPS, role: 'admin' };
+    me = { ...ME_VIEWER, operations: ADMIN_OPS, role: 'admin' };
     await ws.on('/ws/me')[0].message({ type: 'me.changed' });
     const accounts = ws.on('/ws/accounts');
     assert.equal(accounts.length, 1, 'one /ws/accounts socket');

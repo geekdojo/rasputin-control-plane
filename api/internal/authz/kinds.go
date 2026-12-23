@@ -39,13 +39,13 @@ type Submitter struct {
 
 // SystemSubmitter is the system starting a job, under the subsystem's name.
 // Only package jobs calls it, from its system path (specargs_test.go pins
-// this). It is not named System because System is the capability.
+// this).
 func SystemSubmitter(name string) Submitter {
 	return Submitter{kind: kindSystem, createdBy: name}
 }
 
-// Person is a signed-in person. Their capabilities come from For, the one
-// capability function, and the job records their account id. An empty Sub is
+// Person is a signed-in person. Their operations come from For, the one
+// function that maps a principal to its operations, and the job records their account id. An empty Sub is
 // the zero Submitter. Only package auth calls it (Principal.Submitter).
 func Person(s Subject) Submitter {
 	if s.Sub == "" {
@@ -55,14 +55,14 @@ func Person(s Subject) Submitter {
 }
 
 // RepairSession is a break-glass repair session (geekdojo/geekdojo-brain#321):
-// it holds Repair only. Only package breakglass constructs it
+// it holds the repair operation only. Only package breakglass constructs it
 // (breakglass.Session.Submitter; specargs_test.go pins this).
 func RepairSession() Submitter {
 	return Submitter{kind: kindRepair, caps: repairSet, createdBy: "break-glass"}
 }
 
 // BridgeGrant is a live bridge grant for accountID (Identity 5.2): it holds
-// Self only, and passes only the bridge rule for its own account. Only
+// the self task only, and passes only the bridge rule for its own account. Only
 // package auth's bridge constructs it. An empty accountID is the zero Submitter.
 func BridgeGrant(accountID string) Submitter {
 	if accountID == "" {
@@ -78,8 +78,8 @@ func (s Submitter) CreatedBy() string { return s.createdBy }
 // IsSystem reports whether s is the system.
 func (s Submitter) IsSystem() bool { return s.kind == kindSystem }
 
-// Capabilities is what s holds, for a router deciding a route's floor for a
-// submitter that is not a person (a repair session's routes,
+// Capabilities is the operations s holds, for a router deciding a route's
+// floor for a submitter that is not a person (a repair session's routes,
 // geekdojo/geekdojo-brain#321). The zero Submitter holds nothing.
 func (s Submitter) Capabilities() Set { return s.caps }
 
@@ -158,11 +158,24 @@ const (
 	never
 )
 
-// rule is one kind's entry: its shape and, for control and the shapes that
-// fall back to control, its capability.
+// rule is one kind's entry: its shape and, for a shape a person may submit,
+// the kind's own operation (capabilities.md §1.4). op is 0 for sysOnly,
+// never, repairOnly and bridge, which their shape alone decides, and for a
+// person kind the operation table does not name, which is then refused to
+// every person (ERR-CLOSED; TC-1285-04 fails the build on one).
 type rule struct {
 	shape shape
-	cap   Capability
+	op    Operation
+}
+
+// personShape reports whether a person may submit a kind of shape sh, so
+// the kind is an operation.
+func personShape(sh shape) bool {
+	switch sh {
+	case control, self, selfOrOthers, others, othersOrOwn, appTier, repairOr:
+		return true
+	}
+	return false
 }
 
 // The targets the account and app rules read from a spec.
@@ -171,22 +184,33 @@ const (
 	appTarget     = "appId"
 )
 
-func ctl(c Capability) rule { return rule{shape: control, cap: c} }
+// The operations the shapes read besides a kind's own: repair for the repair
+// shapes, me.edit for a selfOrOthers kind on one's own account, and apps.host
+// beside an app kind's operation (capabilities.md §1.4, §1.6).
+var (
+	opRepair   = OperationNamed("repair")
+	opMeEdit   = OperationNamed("me.edit")
+	opAppsHost = OperationNamed("apps.host")
+)
 
 // kindTable is every kind a runner may be asked for. A kind not here is
 // refused to everyone, the system included.
 var kindTable = func() map[string]rule {
 	t := map[string]rule{}
-	add := func(r rule, kinds ...string) {
+	add := func(sh shape, kinds ...string) {
 		for _, k := range kinds {
 			if _, dup := t[k]; dup {
 				panic("authz: kind " + k + " is in the table twice")
+			}
+			r := rule{shape: sh}
+			if personShape(sh) {
+				r.op = OperationNamed(k)
 			}
 			t[k] = r
 		}
 	}
 	// Appendix E: accounts.
-	add(rule{shape: others, cap: IAM},
+	add(others,
 		"accounts.grant_access", "accounts.revoke_access", "accounts.set_network",
 		"accounts.set_claims", "accounts.set_email", "accounts.confirm_email",
 		"accounts.disable", "accounts.enable", "accounts.delete", "accounts.decline", "accounts.unlock",
@@ -195,63 +219,63 @@ var kindTable = func() map[string]rule {
 	// An administrator may also set their own groups; the job's step then
 	// asks for the fresh sign-in mark (Bryce, 2026-12-16;
 	// geekdojo/geekdojo-brain#1021).
-	add(rule{shape: othersOrOwn, cap: IAM}, "accounts.set_groups")
+	add(othersOrOwn, "accounts.set_groups")
 	// An administrator may lower their own role; the guard refuses the
 	// change that would leave no administrator (Bryce, 2026-12-20;
 	// geekdojo/geekdojo-brain#1194).
-	add(rule{shape: othersOrOwn, cap: IAM}, "accounts.set_roles")
-	add(rule{shape: selfOrOthers, cap: IAM},
+	add(othersOrOwn, "accounts.set_roles")
+	add(selfOrOthers,
 		"accounts.sign_out", "accounts.set_display_name", "accounts.revoke_device_certificate", "accounts.remove_mesh_device")
-	add(rule{shape: self},
+	add(self,
 		"accounts.remove_credential", "accounts.rename_credential", "accounts.set_network_password",
 		"accounts.enrol_gear_code", "accounts.issue_device_certificate", "accounts.set_require_mfa")
-	add(ctl(IAM), "accounts.define_group", "accounts.delete_group", "accounts.define_claim", "accounts.delete_claim",
+	add(control, "accounts.define_group", "accounts.delete_group", "accounts.define_claim", "accounts.delete_claim",
 		"accounts.set_group_role", "accounts.set_group_apps")
-	add(rule{shape: sysOnly}, "accounts.grant_designated_role")
-	add(rule{shape: bridge}, "accounts.set_first_password")
-	add(rule{shape: repairOnly}, "accounts.repair_reset")
+	add(sysOnly, "accounts.grant_designated_role")
+	add(bridge, "accounts.set_first_password")
+	add(repairOnly, "accounts.repair_reset")
 	// Appendix E: identity.
-	add(rule{shape: sysOnly},
+	add(sysOnly,
 		"identity.revoke", "identity.arm", "identity.migrate", "identity.reference_check",
 		"identity.recover", "identity.recover_admin", "identity.move")
-	add(ctl(IAM), "identity.converge")
-	add(rule{shape: repairOr, cap: IAM}, "identity.restart")
-	add(rule{shape: repairOnly}, "identity.restore_data")
-	add(ctl(IAM), "identity.clients.add", "identity.clients.edit", "identity.clients.remove", "identity.rotate_signing_key")
-	add(rule{shape: never}, "os.identity_db_init", "os.identity_rollback", "identity.service_exit")
-	add(rule{shape: appTier}, "app.sso_reopen_window")
+	add(control, "identity.converge")
+	add(repairOr, "identity.restart")
+	add(repairOnly, "identity.restore_data")
+	add(control, "identity.clients.add", "identity.clients.edit", "identity.clients.remove", "identity.rotate_signing_key")
+	add(never, "os.identity_db_init", "os.identity_rollback", "identity.service_exit")
+	add(appTier, "app.sso_reopen_window")
 	// The logout relay (geekdojo/geekdojo-brain#1029) is a System workflow
 	// the api submits for a verified logout token: no person starts it.
-	add(rule{shape: sysOnly}, "app.backchannel_logout")
-	add(ctl(IAM),
+	add(sysOnly, "app.backchannel_logout")
+	add(control,
 		"radius.enable", "radius.disable", "radius.device_add", "radius.device_edit", "radius.device_remove",
 		"radius.set_password_wifi", "radius.set_wifi_names")
-	add(rule{shape: sysOnly}, "radius.converge", "radius.disconnect", "firewall.radius_forward")
+	add(sysOnly, "radius.converge", "radius.disconnect", "firewall.radius_forward")
 	// Every kind registered today.
-	add(ctl(Nodes), "diag.ping", "node.reboot", "console.root_push")
-	add(ctl(BMC), "bmc.power", "bmc.configure")
-	add(ctl(Firewall), "firewall.apply", "firewall.reconcile", "firewall.set_active", "firewall.dns_forward")
-	add(ctl(Mesh), "mesh.apply", "mesh.reconcile", "mesh.enroll_node")
-	add(ctl(Updates), "system.update", "node.update")
-	add(ctl(System), "obs.enable", "obs.disable", "backup.run", "backup.target.claim", "secretstore.seal_rotate")
-	add(rule{shape: appTier},
+	add(control, "diag.ping", "node.reboot", "console.root_push")
+	add(control, "bmc.power", "bmc.configure")
+	add(control, "firewall.apply", "firewall.reconcile", "firewall.set_active", "firewall.dns_forward")
+	add(control, "mesh.apply", "mesh.reconcile", "mesh.enroll_node")
+	add(control, "system.update", "node.update")
+	add(control, "obs.enable", "obs.disable", "backup.run", "backup.target.claim", "secretstore.seal_rotate")
+	add(appTier,
 		"app.deploy", "app.edit", "app.upgrade", "app.revert", "app.stop", "app.delete", "backup.restore_app")
-	add(rule{shape: sysOnly},
+	add(sysOnly,
 		"apps.reconcile", "apps.leaf_rotate", "trust.converge", "mesh.leaf_sweep", "storage.reconcile",
 		"secretstore.audit_rotate", "secretstore.recover", "secretstore.migrate", "secretstore.cert_alias_tune",
 		"store.reference_check", "updates.security_check",
 		"obs.collectors.reconcile", "obs.collectors.deploy_node", "obs.collectors.teardown_node")
 	// The app sign-in clients' sweep, submitted by its trigger on facts
 	// (geekdojo/geekdojo-brain#1027).
-	add(rule{shape: sysOnly}, "apps.sso_converge")
+	add(sysOnly, "apps.sso_converge")
 	// The private network's sign-in converge, submitted by its trigger on
 	// facts (geekdojo/geekdojo-brain#1035).
-	add(rule{shape: sysOnly}, "mesh.signin_converge")
+	add(sysOnly, "mesh.signin_converge")
 	// The app drawer's sign-in switch, under the app's tier like the other
 	// app sagas (geekdojo/geekdojo-brain#1027).
-	add(rule{shape: appTier}, "app.sso")
+	add(appTier, "app.sso")
 	// The OS outcome kinds: recorded from what the OS reports.
-	add(rule{shape: never}, "os.seal_key", "os.store_init", "os.store_provision", "os.store_rollback", "os.store_migrate")
+	add(never, "os.seal_key", "os.store_init", "os.store_provision", "os.store_rollback", "os.store_migrate")
 	return t
 }()
 
@@ -260,6 +284,11 @@ func Known(kind string) bool {
 	_, ok := kindTable[kind]
 	return ok
 }
+
+// KindOperation is the operation a person submitting kind needs: the kind's
+// own (capabilities.md §1.3), and 0 for a kind of the sysOnly, never,
+// repairOnly or bridge shape, which no role carries, and for an unknown kind.
+func KindOperation(kind string) Operation { return kindTable[kind].op }
 
 // SystemOnly reports whether only the system may submit kind: a kind every
 // non-system submitter is refused.
@@ -299,13 +328,13 @@ func (p *KindPolicy) Authorize(ctx context.Context, kind string, spec []byte, by
 	case sysOnly:
 		return allowIf(by.IsSystem(), CodeSystemOnly)
 	case control:
-		return allowIf(by.IsSystem() || by.caps.Permits(NeedControl(r.cap)), CodeNotPermitted)
+		return allowIf(by.IsSystem() || by.caps.HasOp(r.op), CodeNotPermitted)
 	case repairOnly:
-		return allowIf(by.caps.Permits(NeedControl(Repair)), CodeNotPermitted)
+		return allowIf(by.caps.HasOp(opRepair), CodeNotPermitted)
 	case repairOr:
-		return allowIf(by.IsSystem() || by.caps.Permits(NeedControl(Repair)) || by.caps.Permits(NeedControl(r.cap)), CodeNotPermitted)
+		return allowIf(by.IsSystem() || by.caps.HasOp(opRepair) || by.caps.HasOp(r.op), CodeNotPermitted)
 	case self:
-		return p.selfRule(spec, by)
+		return p.selfRule(spec, by, r.op)
 	case selfOrOthers:
 		if by.IsSystem() {
 			return nil
@@ -315,9 +344,11 @@ func (p *KindPolicy) Authorize(ctx context.Context, kind string, spec []byte, by
 			return refuseKind(CodeNoTarget)
 		}
 		if target == by.account {
-			return selfOn(target, by)
+			// One's own account: the self operation every account holds
+			// (capabilities.md §1.4), never the kind's.
+			return selfOn(target, by, opMeEdit)
 		}
-		return allowIf(by.caps.Permits(NeedControl(r.cap)), CodeNotPermitted)
+		return allowIf(by.caps.HasOp(r.op), CodeNotPermitted)
 	case others:
 		if by.IsSystem() {
 			return nil
@@ -329,7 +360,7 @@ func (p *KindPolicy) Authorize(ctx context.Context, kind string, spec []byte, by
 		if target == by.account {
 			return refuseKind(CodeOwnAccount)
 		}
-		return allowIf(by.caps.Permits(NeedControl(r.cap)), CodeNotPermitted)
+		return allowIf(by.caps.HasOp(r.op), CodeNotPermitted)
 	case othersOrOwn:
 		if by.IsSystem() {
 			return nil
@@ -337,7 +368,7 @@ func (p *KindPolicy) Authorize(ctx context.Context, kind string, spec []byte, by
 		if _, ok := SpecTarget(spec, accountTarget); !ok {
 			return refuseKind(CodeNoTarget)
 		}
-		return allowIf(by.caps.Permits(NeedControl(r.cap)), CodeNotPermitted)
+		return allowIf(by.caps.HasOp(r.op), CodeNotPermitted)
 	case bridge:
 		if by.kind != kindBridge {
 			return refuseKind(CodeNotPermitted)
@@ -348,33 +379,33 @@ func (p *KindPolicy) Authorize(ctx context.Context, kind string, spec []byte, by
 		}
 		return allowIf(target == by.account, CodeNotYourAccount)
 	case appTier:
-		return p.appRule(ctx, kind, spec, by)
+		return p.appRule(ctx, kind, spec, by, r.op)
 	}
 	// A shape this switch does not know is refused (ERR-CLOSED).
 	return refuseKind(CodeNotPermitted)
 }
 
-// selfRule is the self shape: Self, on the submitter's own account, and never
-// a bridge grant.
-func (p *KindPolicy) selfRule(spec []byte, by Submitter) error {
+// selfRule is the self shape: the kind's operation, which every account
+// holds, on the submitter's own account, and never a bridge grant.
+func (p *KindPolicy) selfRule(spec []byte, by Submitter, op Operation) error {
 	target, ok := SpecTarget(spec, accountTarget)
 	if !ok {
 		return refuseKind(CodeNoTarget)
 	}
-	return selfOn(target, by)
+	return selfOn(target, by, op)
 }
 
-// selfOn decides the self shape for target.
-func selfOn(target string, by Submitter) error {
-	if by.kind == kindBridge || !by.caps.Permits(NeedSelf()) {
+// selfOn decides the self shape for target under op.
+func selfOn(target string, by Submitter, op Operation) error {
+	if by.kind == kindBridge || !by.caps.HasOp(op) {
 		return refuseKind(CodeNotPermitted)
 	}
 	return allowIf(by.account != "" && target == by.account, CodeNotYourAccount)
 }
 
-// appRule is the app shape: the system, or control under the capability the
-// app's compose and tiers need.
-func (p *KindPolicy) appRule(ctx context.Context, kind string, spec []byte, by Submitter) error {
+// appRule is the app shape: the system, or the kind's operation op, and
+// apps.host beside it when the app's compose and tiers need it (§1.6).
+func (p *KindPolicy) appRule(ctx context.Context, kind string, spec []byte, by Submitter, op Operation) error {
 	if by.IsSystem() {
 		return nil
 	}
@@ -389,33 +420,30 @@ func (p *KindPolicy) appRule(ctx context.Context, kind string, spec []byte, by S
 	case err != nil:
 		return fmt.Errorf("%w: read the app for %s: %w", ErrCheckFailed, kind, err)
 	}
-	need, refusal := appNeed(facts)
+	host, refusal := appNeed(facts)
 	if refusal != nil {
 		return refusal
 	}
-	return allowIf(by.caps.Permits(NeedControl(need)), CodeNotPermitted)
+	return allowIf(by.caps.HasOp(op) && (!host || by.caps.HasOp(opAppsHost)), CodeNotPermitted)
 }
 
-// appNeed is the capability an app job needs (E23): apps.host for a custom
-// compose, or when any tier the job runs the app at ranks at or above
-// host-trusting; apps otherwise. The empty tier is routine, as an install from
-// before tiers were recorded carries it. A tier tileschema does not know is
-// refused with unknown_tier.
-func appNeed(f AppFacts) (Capability, *KindRefusal) {
-	host := f.Custom
+// appNeed reports whether an app job needs apps.host beside its kind's
+// operation (E23): for a custom compose, or when any tier the job runs the
+// app at ranks at or above host-trusting. The empty tier is routine, as an
+// install from before tiers were recorded carries it. A tier tileschema does
+// not know is refused with unknown_tier.
+func appNeed(f AppFacts) (host bool, refusal *KindRefusal) {
+	host = f.Custom
 	for _, t := range f.Tiers {
 		eff := tileschema.Privilege{Tier: t}.EffectiveTier()
 		if !tileschema.KnownTier(eff) {
-			return "", refuseKind(CodeUnknownTier)
+			return false, refuseKind(CodeUnknownTier)
 		}
 		if tileschema.TierRank[eff] >= tileschema.TierRank[tileschema.TierHostTrusting] {
 			host = true
 		}
 	}
-	if host {
-		return AppsHost, nil
-	}
-	return Apps, nil
+	return host, nil
 }
 
 func allowIf(ok bool, code string) error {

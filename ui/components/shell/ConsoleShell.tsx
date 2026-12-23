@@ -17,10 +17,10 @@ import { useWaitingCount, WaitingContext } from './waiting';
 
 /**
  * The console shell (geekdojo/geekdojo-brain#1022, ui.md §7): a signed-in
- * person with view. It holds the cluster summary, the side nav, the
- * first-run banner (for system only), the setup state and the waiting count
+ * person with a read-flag operation. It holds the cluster summary, the side nav, the
+ * first-run banner (for setup.complete only), the setup state and the waiting count
  * behind the ACCOUNTS (n) badge and the Settings dot, and renders the
- * route's page when the person's capabilities allow it, NoAccess otherwise.
+ * route's page when the person's operations allow it, NoAccess otherwise.
  */
 export function ConsoleShell({
   me,
