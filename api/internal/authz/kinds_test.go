@@ -329,8 +329,9 @@ func TestSpecTarget_TC1001_15_Duplicates(t *testing.T) {
 }
 
 // TC-1001-16 (the Appendix E part): every Appendix E kind is in the table
-// with the shape its row names; the system passes appTier, so the app
-// sign-in relay (app.backchannel_logout) runs.
+// with the shape its row names; the app sign-in relay
+// (app.backchannel_logout) is system-only since geekdojo/geekdojo-brain#1029,
+// and the system's relay runs.
 func TestKindTable_TC1001_16_AppendixE(t *testing.T) {
 	want := map[shape][]string{
 		others: {"accounts.grant_access", "accounts.revoke_access", "accounts.set_network",
@@ -350,12 +351,12 @@ func TestKindTable_TC1001_16_AppendixE(t *testing.T) {
 			"radius.device_remove", "radius.set_password_wifi", "radius.set_wifi_names"},
 		sysOnly: {"accounts.grant_designated_role", "identity.revoke", "identity.arm", "identity.migrate",
 			"identity.reference_check", "identity.recover", "identity.recover_admin", "identity.move",
-			"radius.converge", "radius.disconnect", "firewall.radius_forward"},
+			"radius.converge", "radius.disconnect", "firewall.radius_forward", "app.backchannel_logout"},
 		bridge:     {"accounts.set_first_password"},
 		repairOnly: {"accounts.repair_reset", "identity.restore_data"},
 		repairOr:   {"identity.restart"},
 		never:      {"os.identity_db_init", "os.identity_rollback", "identity.service_exit"},
-		appTier:    {"app.sso_reopen_window", "app.backchannel_logout"},
+		appTier:    {"app.sso_reopen_window"},
 	}
 	for sh, kinds := range want {
 		for _, k := range kinds {

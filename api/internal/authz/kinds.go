@@ -219,7 +219,10 @@ var kindTable = func() map[string]rule {
 	add(rule{shape: repairOnly}, "identity.restore_data")
 	add(ctl(IAM), "identity.clients.add", "identity.clients.edit", "identity.clients.remove", "identity.rotate_signing_key")
 	add(rule{shape: never}, "os.identity_db_init", "os.identity_rollback", "identity.service_exit")
-	add(rule{shape: appTier}, "app.sso_reopen_window", "app.backchannel_logout")
+	add(rule{shape: appTier}, "app.sso_reopen_window")
+	// The logout relay (geekdojo/geekdojo-brain#1029) is a System workflow
+	// the api submits for a verified logout token: no person starts it.
+	add(rule{shape: sysOnly}, "app.backchannel_logout")
 	add(ctl(IAM),
 		"radius.enable", "radius.disable", "radius.device_add", "radius.device_edit", "radius.device_remove",
 		"radius.set_password_wifi", "radius.set_wifi_names")

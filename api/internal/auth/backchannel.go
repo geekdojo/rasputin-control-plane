@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/auth/idtoken"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/flows"
 	"github.com/geekdojo/rasputin-control-plane/secret"
 )
 
@@ -36,6 +37,22 @@ func (s *Service) backchannelFor(client string) (*SignIn, sidEnder, bool) {
 	return nil, nil, false
 }
 
+// SetAppBackchannel installs h, the logout relay's endpoint, as the handler
+// of every back-channel post for an app client (app-<id>,
+// geekdojo/geekdojo-brain#1029). Until it is installed such a post is a 404,
+// as any other client the table does not hold.
+func (s *Service) SetAppBackchannel(h http.Handler) {
+	s.appBC.Store(&h)
+}
+
+// appBackchannel is the installed relay endpoint, or nil.
+func (s *Service) appBackchannel() http.Handler {
+	if p := s.appBC.Load(); p != nil {
+		return *p
+	}
+	return nil
+}
+
 // maxLogoutForm bounds the route's form body; a logout token is about a
 // kilobyte.
 const maxLogoutForm = 64 << 10
@@ -48,6 +65,15 @@ func (s *Service) handleBackchannel(w http.ResponseWriter, r *http.Request) {
 	client := r.PathValue("client")
 	si, store, ok := s.backchannelFor(client)
 	if !ok {
+		// An app client's logout is relayed to its app, never ending a
+		// console or account session (geekdojo/geekdojo-brain#1029); the
+		// relay answers 404 itself for an app-… id that names no app.
+		if h := s.appBackchannel(); h != nil {
+			if _, isApp := flows.AppIDOf(client); isApp {
+				h.ServeHTTP(w, r)
+				return
+			}
+		}
 		writeErr(w, http.StatusNotFound, "There is no such client.")
 		return
 	}

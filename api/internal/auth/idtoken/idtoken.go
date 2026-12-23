@@ -154,29 +154,48 @@ func (v *Verifier) AccessToken(ctx context.Context, raw secret.Value) (AccessCla
 	return c, nil
 }
 
-// LogoutToken verifies raw as a back-channel logout token (go-oidc's
-// VerifyLogout: the signature, issuer, audience and expiry, the logout
-// event present, a jti, and no nonce, so an ID token is never read as one)
-// and returns its sid, which it also requires.
-func (v *Verifier) LogoutToken(ctx context.Context, raw secret.Value) (string, error) {
+// LogoutClaims are the session claims of a verified back-channel logout
+// token: its sid and its sub, either of which may be empty, never both.
+type LogoutClaims struct {
+	SID     string
+	Subject string
+}
+
+// Logout verifies raw as a back-channel logout token (go-oidc's
+// VerifyLogout: the signature, issuer, audience and expiry, a jti, no nonce,
+// and a sid or a sub, or both) and checks that it carries the back-channel
+// logout event, so an ID token is never read as one. It returns the token's
+// sid and sub.
+func (v *Verifier) Logout(ctx context.Context, raw secret.Value) (LogoutClaims, error) {
 	ctx, probe := withProbe(ctx)
 	tok, err := v.v.VerifyLogout(ctx, string(raw.Reveal()))
 	if err != nil {
-		return "", classify(probe, err)
+		return LogoutClaims{}, classify(probe, err)
 	}
 	var events struct {
 		Events map[string]any `json:"events"`
 	}
 	if err := tok.Claims(&events); err != nil || events.Events == nil {
-		return "", fmt.Errorf("%w: it carries no events member", ErrInvalid)
+		return LogoutClaims{}, fmt.Errorf("%w: it carries no events member", ErrInvalid)
 	}
 	if _, ok := events.Events[backchannelEvent]; !ok {
-		return "", fmt.Errorf("%w: it carries no back-channel logout event", ErrInvalid)
+		return LogoutClaims{}, fmt.Errorf("%w: it carries no back-channel logout event", ErrInvalid)
 	}
-	if tok.SessionID == "" {
+	return LogoutClaims{SID: tok.SessionID, Subject: tok.Subject}, nil
+}
+
+// LogoutToken verifies raw as a back-channel logout token, as Logout does,
+// and returns its sid, which it also requires: the console's and the
+// account's sessions end by sid.
+func (v *Verifier) LogoutToken(ctx context.Context, raw secret.Value) (string, error) {
+	c, err := v.Logout(ctx, raw)
+	if err != nil {
+		return "", err
+	}
+	if c.SID == "" {
 		return "", fmt.Errorf("%w: it names no session", ErrInvalid)
 	}
-	return tok.SessionID, nil
+	return c.SID, nil
 }
 
 // classify is a verification error as ErrUnavailable, when the key fetch

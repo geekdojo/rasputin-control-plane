@@ -68,6 +68,10 @@ type Service struct {
 	// accounts the app door's account session store (Config.Accounts).
 	sessions *ConsoleSessions
 	accounts *AccountSessions
+	// appBC is the logout relay's endpoint for app clients'
+	// back-channel posts (SetAppBackchannel, geekdojo/geekdojo-brain#1029);
+	// nil until installed.
+	appBC atomic.Pointer[http.Handler]
 	// signIn is the console's sign-in, installed by SetSignIn only when the
 	// identity service and the doors are on; nil means sign-in is
 	// unavailable. accountSignIn is the app door's (SetAccountSignIn,
