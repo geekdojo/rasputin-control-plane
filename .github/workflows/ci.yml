@@ -31,8 +31,9 @@ name: ci
 #              workspace grew artifactsig and tileschema, so neither was
 #              built, vetted or tested — and both ship tests that therefore
 #              never ran). api's coverage is uploaded as a build artifact so
-#              we can watch it trend over time. Failures gate merges via
-#              branch-protection (configured outside this file). The api test
+#              we can watch it trend over time. Failures gate merges through
+#              backend-result, the check branch protection requires
+#              (configured outside this file). The api test
 #              step sets RASPUTIN_APPSECRET_FUNCTIONAL=required, so the
 #              appsecret Compose functional test must run against the runner's
 #              real Compose and pass rather than skip (geekdojo-brain#695); the
@@ -51,11 +52,18 @@ name: ci
 #              On a pull request that changes none of the identity tests'
 #              inputs, the identity gate step (scripts/identity-gate.sh,
 #              geekdojo-brain#1193) leaves identitytest out of the api test
-#              step and skips the systemd step; a push to main and the nightly
-#              schedule always run both.
+#              step and skips backend-systemd's root step; a push to main and
+#              the nightly schedule always run both.
 #              And it refuses a tileschema contract change that did not bump
 #              ContractMinor over the latest tileschema/v* tag
 #              (scripts/tileschema-contract.sh check, geekdojo-brain#897).
+#
+#   backend-systemd — the identity tests that need root and the runner's real
+#              systemd (TestIdentitySystemd_*), split out of backend so the
+#              two run in parallel (geekdojo-brain#1205).
+#
+#   backend-result — "backend (vet + test + build)", the required check:
+#              passes only when backend and backend-systemd both succeeded.
 #
 #   caddy-admin-socket — the agent's Caddy supervisor against the real Caddy
 #              the OS image ships, run as root: the admin API is reachable
@@ -245,7 +253,7 @@ jobs:
           go run ./api/cmd/secretlint $patterns
 
   backend:
-    name: backend (vet + test + build)
+    name: backend tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -419,13 +427,14 @@ jobs:
       # only, decide whether the change touches anything the identity tests
       # depend on, computed now from go list, go.work and this job's own
       # install and export lines (scripts/identity-gate.sh). Its decision is
-      # read by "test (api with coverage)" and "test (identity under real
-      # systemd, root)", which act only on the exact token skip. On push and
-      # schedule this step does not run, its output is empty and both run in
-      # full. The checkout is the PR's merge commit at depth 1, so its parents
-      # are fetched first; if that fails, the script decides run. A later step
-      # joins the gate by taking the same if: and adding its packages to the
-      # arguments below.
+      # read by "test (api with coverage)", which acts only on the exact token
+      # skip; the backend-systemd job runs the same gate for its root step
+      # (geekdojo/geekdojo-brain#1205), so a change to the arguments below is
+      # made there too. On push and schedule this step does not run, its
+      # output is empty and both run in full. The checkout is the PR's merge
+      # commit at depth 1, so its parents are fetched first; if that fails,
+      # the script decides run. A later step joins the gate by taking the same
+      # if: and adding its packages to the arguments below.
       - name: identity gate
         id: identity-gate
         if: github.event_name == 'pull_request'
@@ -496,8 +505,8 @@ jobs:
       # a negative control that proves a violation is recorded.
       # RASPUTIN_CONSOLE_FUNCTIONAL=required turns a missing export or browser
       # into a failure; the step above runs the same test, where it skips.
-      # The same export is the UI the console stack test's api serves
-      # (TestIdentitySystemd_ConsoleSignIn, geekdojo/geekdojo-brain#989).
+      # The console stack test (TestIdentitySystemd_ConsoleSignIn,
+      # geekdojo/geekdojo-brain#989) runs in backend-systemd, which builds its own copy.
       - name: build the console export
         working-directory: ui
         run: |
@@ -511,41 +520,6 @@ jobs:
           RASPUTIN_IDENTITY_HOME: ${{ runner.temp }}/identity
         run: |
           go test -race -count=1 -v -run '^TestConsolePagesPolicy' ./api/internal/api
-
-      # The identity tests that need root and the runner's real systemd
-      # (geekdojo/geekdojo-brain#979, docs/testing-identity.md): the pinned
-      # PostgreSQL and Keycloak run as transient units, so the states they
-      # read are systemd's own. The test binary is built as the runner user
-      # and only RUN under sudo, from its package directory so testdata/
-      # resolves. RASPUTIN_IDENTITY_SYSTEMD_FUNCTIONAL=required turns their
-      # skips into failures, so this step cannot pass by not running; the
-      # step above runs the same tests unprivileged, where they skip. A test
-      # binary run directly has no default timeout, so -test.timeout gives it a
-      # bound (65m, below): the tests' waits end before it with an error that
-      # names the fact they waited for, and their cleanup still runs. The
-      # console stack test (#989) starts the real api and waits on its
-      # converge, and the break-glass test (#321) starts a second stack and
-      # restarts its identity service and its api. Measured in this step
-      # (2026-12-23), the fourteen tests' own times summed over fifteen green
-      # runs: 1799.3-1946.3 s, slowest 1946.3 s, so the old 45m (2700 s) left
-      # 754 s of headroom. 65 minutes is about twice the slowest normal run:
-      # it marks a run performing well outside normal bounds (ARCH-FACTS),
-      # bounds a hung run, and decides nothing.
-      - name: test (identity under real systemd, root)
-        if: steps.identity-gate.outputs.decision != 'skip'
-        run: |
-          go test -c -race -o "$RUNNER_TEMP/identitytest.test" ./api/internal/identitytest
-          go build -o "$RUNNER_TEMP/rasputin-api" ./api/cmd/rasputin-api
-          cd api/internal/identitytest
-          sudo env \
-            PATH="$PATH" \
-            RASPUTIN_IDENTITY_HOME="$RUNNER_TEMP/identity" \
-            RASPUTIN_IDENTITY_FUNCTIONAL=required \
-            RASPUTIN_IDENTITY_SYSTEMD_FUNCTIONAL=required \
-            RASPUTIN_IDENTITY_THEME="$RUNNER_TEMP/identity-theme" \
-            RASPUTIN_UI_DIR="$GITHUB_WORKSPACE/ui/out" \
-            RASPUTIN_API_BIN="$RUNNER_TEMP/rasputin-api" \
-            "$RUNNER_TEMP/identitytest.test" -test.v -test.count=1 -test.timeout=65m -test.run '^TestIdentitySystemd_'
 
       # CI SO-19 (geekdojo/geekdojo-brain#995): the home sign-in name's mDNS
       # responder in two network namespaces joined by a veth pair, beside a
@@ -647,6 +621,133 @@ jobs:
           name: api-coverage
           path: api.coverage.out
           retention-days: 30
+
+  # The identity tests that need root and real systemd, in their own job so
+  # they run beside backend instead of after it (geekdojo/geekdojo-brain#1205):
+  # they were the slowest step there, 1946 s at most over fifteen green runs.
+  # This job repeats only what the root step reads: Go, the pinned identity
+  # install, the sign-in theme, the console export and the identity gate's
+  # decision. It installs no RADIUS server: no TestIdentitySystemd_ test
+  # starts the RADIUS rig. The identity gate reads its inputs from the
+  # backend: job's lines, not from this job's, so this job uses the same
+  # install-identity.sh and serves the same ui/ export as backend: does; a rig
+  # script or export added here must be added there too, or the gate cannot
+  # see it. Like backend:, it has no timeout-minutes, so the step's own
+  # -test.timeout bounds it, not GitHub's 6-hour default.
+  backend-systemd:
+    name: backend identity (real systemd, root)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          # The same setup as the backend job's; see the comments there.
+          go-version: "1.26"
+          check-latest: true
+          cache-dependency-path: "*/go.sum"
+
+      # The same pinned downloads as the backend job's, from the same cache.
+      # Only backend: saves that cache; a miss here downloads and checks the
+      # pins as backend: does.
+      - name: restore the pinned identity downloads
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/identity-download
+          key: identity-${{ runner.os }}-${{ hashFiles('api/internal/identitytest/pin.go') }}
+
+      - name: install the pinned identity service, database and browser
+        run: ./scripts/install-identity.sh "$RUNNER_TEMP/identity" "$RUNNER_TEMP/identity-download"
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+
+      - name: build the sign-in theme
+        run: node ui/identity-theme/build.mjs "$RUNNER_TEMP/identity-theme"
+
+      # The same gate, with the same arguments, as the backend job's identity
+      # gate step (see the comments there); it decides from the same inputs,
+      # so both jobs reach the same decision. On push and schedule this step
+      # does not run and the root step runs in full; on a skip decision the
+      # root step is skipped and this job passes.
+      - name: identity gate
+        id: identity-gate
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          if ! git fetch --no-tags --depth=2 origin "$GITHUB_SHA"; then
+            echo "::warning title=identity gate::could not fetch the merge commit's parents; the gate will decide run"
+          fi
+          ./scripts/identity-gate.sh --pr-head "$PR_HEAD" -- ./api/internal/identitytest ./api/cmd/rasputin-api
+
+      # The UI export the console stack tests' api serves (RASPUTIN_UI_DIR).
+      - name: build the console export
+        working-directory: ui
+        run: |
+          npm ci
+          npm run build
+
+      # The identity tests that need root and the runner's real systemd
+      # (geekdojo/geekdojo-brain#979, docs/testing-identity.md): the pinned
+      # PostgreSQL and Keycloak run as transient units, so the states they
+      # read are systemd's own. The test binary is built as the runner user
+      # and only RUN under sudo, from its package directory so testdata/
+      # resolves. RASPUTIN_IDENTITY_SYSTEMD_FUNCTIONAL=required turns their
+      # skips into failures, so this step cannot pass by not running; the
+      # backend job's api test step runs the same tests unprivileged, where
+      # they skip. A test binary run directly has no default timeout, so
+      # -test.timeout gives it a bound (65m, below): the tests' waits end before it with an error that
+      # names the fact they waited for, and their cleanup still runs. The
+      # console stack test (#989) starts the real api and waits on its
+      # converge, and the break-glass test (#321) starts a second stack and
+      # restarts its identity service and its api. Measured in this step
+      # (2026-12-23), the fourteen tests' own times summed over fifteen green
+      # runs: 1799.3-1946.3 s, slowest 1946.3 s, so the old 45m (2700 s) left
+      # 754 s of headroom. 65 minutes is about twice the slowest normal run:
+      # it marks a run performing well outside normal bounds (ARCH-FACTS),
+      # bounds a hung run, and decides nothing.
+      - name: test (identity under real systemd, root)
+        if: steps.identity-gate.outputs.decision != 'skip'
+        run: |
+          go test -c -race -o "$RUNNER_TEMP/identitytest.test" ./api/internal/identitytest
+          go build -o "$RUNNER_TEMP/rasputin-api" ./api/cmd/rasputin-api
+          cd api/internal/identitytest
+          sudo env \
+            PATH="$PATH" \
+            RASPUTIN_IDENTITY_HOME="$RUNNER_TEMP/identity" \
+            RASPUTIN_IDENTITY_FUNCTIONAL=required \
+            RASPUTIN_IDENTITY_SYSTEMD_FUNCTIONAL=required \
+            RASPUTIN_IDENTITY_THEME="$RUNNER_TEMP/identity-theme" \
+            RASPUTIN_UI_DIR="$GITHUB_WORKSPACE/ui/out" \
+            RASPUTIN_API_BIN="$RUNNER_TEMP/rasputin-api" \
+            "$RUNNER_TEMP/identitytest.test" -test.v -test.count=1 -test.timeout=65m -test.run '^TestIdentitySystemd_'
+
+  # The required check (branch protection names it, outside this file). It
+  # passes only when both backend jobs succeeded: a failed, cancelled or
+  # skipped half fails it, so splitting the job cannot let either half's
+  # result go unchecked (geekdojo/geekdojo-brain#1205). if: always() makes it
+  # report even when a half did not succeed, which is when it matters.
+  backend-result:
+    name: backend (vet + test + build)
+    needs: [backend, backend-systemd]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: both backend jobs succeeded
+        env:
+          BACKEND: ${{ needs.backend.result }}
+          BACKEND_SYSTEMD: ${{ needs.backend-systemd.result }}
+        run: |
+          echo "backend tests: $BACKEND"
+          echo "backend identity (real systemd, root): $BACKEND_SYSTEMD"
+          if [ "$BACKEND" != success ] || [ "$BACKEND_SYSTEMD" != success ]; then
+            echo "::error::a backend job did not succeed: backend tests=$BACKEND, backend identity (real systemd, root)=$BACKEND_SYSTEMD"
+            exit 1
+          fi
 
   caddy-admin-socket:
     # The node-local Caddy runs as root, and its admin API can rewrite that root
