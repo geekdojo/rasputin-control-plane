@@ -237,7 +237,7 @@ root step, not only these two. The tests that start the console stack (the conso
 break-glass, account and audit tests among them) also need the api binary, the UI export and the
 built theme, and under `RASPUTIN_IDENTITY_SYSTEMD_FUNCTIONAL=required` they fail without them, so
 the command builds and passes all three as CI does. A test binary run directly has no default
-timeout, so pass go test's own, at the bound CI's root step uses (45m, in
+timeout, so pass go test's own, at the bound CI's root step uses (65m, in
 `.github/workflows/ci.yml`). Each wait ends before it with an error naming the fact it waited
 for, and the cleanup still runs.
 
@@ -251,7 +251,7 @@ sudo env PATH="$PATH" RASPUTIN_IDENTITY_HOME="$HOME/.cache/rasputin-identity" \
   RASPUTIN_IDENTITY_FUNCTIONAL=required RASPUTIN_IDENTITY_SYSTEMD_FUNCTIONAL=required \
   RASPUTIN_IDENTITY_THEME=/tmp/rasputin-identity-theme RASPUTIN_UI_DIR="$PWD/../../../ui/out" \
   RASPUTIN_API_BIN=/tmp/rasputin-api \
-  /tmp/identitytest.test -test.v -test.count=1 -test.timeout=45m -test.run '^TestIdentitySystemd_'
+  /tmp/identitytest.test -test.v -test.count=1 -test.timeout=65m -test.run '^TestIdentitySystemd_'
 ```
 
 **Does not prove:** arm64; the `oom-kill` path (systemd's own OOM kill), which has unit tests
