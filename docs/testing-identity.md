@@ -30,6 +30,14 @@ decides `skip` only when the PR changes nothing the identity tests depend on, an
 cannot resolve decides `run`. Its decision, and every changed path with the rule it matched or
 `not in the set`, are in the `identity gate` step's log and its `identity gate` notice.
 
+The required check is two jobs underneath
+([geekdojo-brain#1205](https://github.com/geekdojo/geekdojo-brain/issues/1205)). `backend tests`
+runs everything above. `backend identity (real systemd, root)` runs the root step, the
+`TestIdentitySystemd_` tests, beside it rather than after it: it installs with the same script,
+runs the same `identity gate`, and on a `skip` skips that step and passes. `backend (vet + test +
+build)` waits for both and passes only when each succeeded; a failed, cancelled or skipped job
+fails it.
+
 ## The switch
 
 `RASPUTIN_IDENTITY_HOME` names the install directory: `keycloak/`, `jre/`,
