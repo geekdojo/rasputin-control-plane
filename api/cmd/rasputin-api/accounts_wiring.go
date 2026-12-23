@@ -91,6 +91,9 @@ type accountsDeps struct {
 	appsHook     accounts.Hook
 	wrapSessions func(accounts.RevokeSessions) accounts.RevokeSessions
 	signInApps   func(*accounts.Users) (*apps.SignInApps, error)
+	// devicesHook is the revoker's devices step (geekdojo/geekdojo-brain#1036);
+	// nil is NoHook, as before.
+	devicesHook accounts.Hook
 	// tiles are the catalog apps whose tiles declare a claim shape
 	// (*apps.SSOClients), which a group can be offered
 	// (geekdojo/geekdojo-brain#1205).
@@ -264,6 +267,11 @@ func wireAccounts(ctx context.Context, d accountsDeps) (accountsWiring, error) {
 			return accountsWiring{}, err
 		}
 	}
+	// Identity 8.2 replaces the devices step (geekdojo/geekdojo-brain#1036).
+	var devices accounts.Hook = accounts.NoHook{What: "devices"}
+	if d.devicesHook != nil {
+		devices = d.devicesHook
+	}
 	var appsStep accounts.Hook = accounts.NoHook{What: "apps"}
 	if d.appsHook != nil {
 		appsStep = d.appsHook
@@ -275,8 +283,7 @@ func wireAccounts(ctx context.Context, d accountsDeps) (accountsWiring, error) {
 	rev, err := accounts.NewRevoker(accounts.RevokerDeps{
 		Sessions: revokeSessions, Users: users, Guard: guard, Lock: lock, Console: d.console, Moved: d.moved,
 		Removed: removed, Facts: facts,
-		// Identity 8.2 replaces Devices.
-		Devices: accounts.NoHook{What: "devices"}, Apps: appsStep, Network: network,
+		Devices: devices, Apps: appsStep, Network: network,
 		Log: d.log, StepTimeout: accountsStepTimeout,
 	})
 	if err != nil {

@@ -206,7 +206,7 @@ describe('TC-1047-39 one /ws/me socket feeds NETWORK', () => {
       const start = m.api.calls.length;
       await m.ws.on('/ws/me')[0].message({ type: 'me.changed' });
       const after = m.api.calls.slice(start).map(pathOf).filter((p) => p !== '/api/auth/me');
-      assert.deepEqual(after, ['/api/me', '/api/me/credentials', '/api/me/network']);
+      assert.deepEqual(after, ['/api/me', '/api/me/credentials', '/api/me/network', '/api/me/devices']);
     });
   }
 });

@@ -48,6 +48,14 @@ type fakeClient struct {
 	setRoutesErr  error
 	ensureUserErr error
 	deleteNodeErr error
+
+	// expiredNodes are the ExpireNode calls and expireNodeErrs their failures
+	// by node id; deletedNodes are the DeleteNode calls; listNodesCalls counts
+	// ListNodes (geekdojo/geekdojo-brain#1036).
+	expiredNodes   []string
+	expireNodeErrs map[string]error
+	deletedNodes   []string
+	listNodesCalls int
 }
 
 func newFakeClient() *fakeClient {
@@ -139,9 +147,24 @@ func (f *fakeClient) ListPreAuthKeys(_ context.Context, user string) ([]HSPreAut
 	return out, nil
 }
 
+func (f *fakeClient) ExpireNode(_ context.Context, nodeID string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.expiredNodes = append(f.expiredNodes, nodeID)
+	if err := f.expireNodeErrs[nodeID]; err != nil {
+		return err
+	}
+	if n, ok := f.nodes[nodeID]; ok {
+		n.Expiry = time.Now().UTC()
+		f.nodes[nodeID] = n
+	}
+	return nil
+}
+
 func (f *fakeClient) ListNodes(_ context.Context) ([]HSNode, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.listNodesCalls++
 	if f.listNodesErr != nil {
 		return nil, f.listNodesErr
 	}
@@ -175,6 +198,7 @@ func (f *fakeClient) DeleteNode(_ context.Context, nodeID string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.deleteNodeCalls++
+	f.deletedNodes = append(f.deletedNodes, nodeID)
 	if f.deleteNodeErr != nil {
 		return f.deleteNodeErr
 	}
@@ -203,6 +227,9 @@ func (s *failingSupervisor) Start(context.Context) error                 { retur
 func (s *failingSupervisor) Stop(context.Context) error                  { return nil }
 func (s *failingSupervisor) Healthy(context.Context) (bool, error)       { return true, nil }
 func (s *failingSupervisor) ReconcileAppRecords(map[string]string) error { return nil }
+func (s *failingSupervisor) DropPendingJoins(context.Context) (bool, error) {
+	return false, s.err
+}
 
 // ============================================================================
 // embedded NATS (publish only — Service jobs use it for change events)

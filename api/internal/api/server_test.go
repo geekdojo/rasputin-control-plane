@@ -129,6 +129,7 @@ type fakeMeshClient struct {
 	deleteErr   error
 	lastCreate  mesh.CreatePreAuthKeyInput
 	expired     []string
+	listErr     error
 }
 
 func newFakeMeshClient() *fakeMeshClient {
@@ -149,6 +150,9 @@ func (f *fakeMeshClient) ListPreAuthKeys(_ context.Context, _ string) ([]mesh.HS
 	return nil, nil
 }
 func (f *fakeMeshClient) ListNodes(_ context.Context) ([]mesh.HSNode, error) {
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
 	out := make([]mesh.HSNode, 0, len(f.nodes))
 	for _, n := range f.nodes {
 		out = append(out, n)
@@ -163,6 +167,7 @@ func (f *fakeMeshClient) DeleteNode(_ context.Context, nodeID string) error {
 	delete(f.nodes, nodeID)
 	return nil
 }
+func (f *fakeMeshClient) ExpireNode(context.Context, string) error         { return nil }
 func (f *fakeMeshClient) RenameNode(context.Context, string, string) error { return nil }
 func (f *fakeMeshClient) CreatePreAuthKey(_ context.Context, in mesh.CreatePreAuthKeyInput) (string, string, error) {
 	f.createCalls++

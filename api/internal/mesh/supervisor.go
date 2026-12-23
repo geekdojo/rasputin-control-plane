@@ -2,6 +2,7 @@ package mesh
 
 import (
 	"context"
+	"errors"
 	"log"
 )
 
@@ -31,6 +32,11 @@ type Supervisor interface {
 	// (fqdn→tailnet IPv4) to Headscale's hot-reloaded extra_records file
 	// (ADR-0004 §9). A noop where Headscale isn't self-hosted by us.
 	ReconcileAppRecords(fqdnToIP map[string]string) error
+	// DropPendingJoins ends every join that has not finished, by ending the
+	// process that holds them (T368). dropped is true once that process has
+	// ended, with an error beside it when the coordinator is not confirmed
+	// healthy again; it is false, with an error, when that is not known.
+	DropPendingJoins(ctx context.Context) (dropped bool, err error)
 }
 
 // NoopSupervisor is the v0 default. Logs once at start and otherwise
@@ -58,3 +64,9 @@ func (s *NoopSupervisor) Healthy(_ context.Context) (bool, error) {
 // ReconcileAppRecords is a noop: we don't own the Headscale config when the
 // supervisor is noop (external/mock), so we don't write extra_records.
 func (s *NoopSupervisor) ReconcileAppRecords(map[string]string) error { return nil }
+
+// DropPendingJoins answers false: a coordinator we don't run can't be
+// restarted, so its joins can't be said to be gone.
+func (s *NoopSupervisor) DropPendingJoins(context.Context) (bool, error) {
+	return false, errors.New("mesh: the private network's coordinator is not managed here, so its unfinished joins can't be dropped")
+}

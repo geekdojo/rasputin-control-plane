@@ -219,12 +219,41 @@ func (s *DockerSupervisor) RestartForSignIn(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	_, err = s.restartFrom(ctx, restartReasonSignIn, startedAt)
+	return err
+}
+
+// DropPendingJoins restarts the running container once, through
+// restartInPlace: Headscale keeps signed-in joins and unfinished sign-ins
+// only in its process's memory (T368), so they end with the process. A
+// container that is not running holds none. One that reads as running and is
+// not restarted is an error: its joins may still be there.
+func (s *DockerSupervisor) DropPendingJoins(ctx context.Context) (dropped bool, err error) {
+	s.lifeMu.Lock()
+	defer s.lifeMu.Unlock()
+	running, startedAt, err := s.ContainerStarted(ctx)
+	if err != nil {
+		return false, err
+	}
+	if !running {
+		return true, nil
+	}
+	restarted, err := s.restartFrom(ctx, restartReasonAccessEnded, startedAt)
+	if err == nil && !restarted {
+		err = fmt.Errorf("mesh supervisor: %s was running and was not restarted", s.cfg.ContainerName)
+	}
+	return restarted, err
+}
+
+// restartFrom is restartInPlace for reason, with the start inputs as they
+// are on disk now, recording the start time it replaces. The caller holds
+// lifeMu.
+func (s *DockerSupervisor) restartFrom(ctx context.Context, reason, startedAt string) (restarted bool, err error) {
 	digest, err := s.inputsDigest()
 	if err != nil {
-		return err
+		return false, err
 	}
-	_, err = s.restartInPlace(ctx, restartReasonSignIn, digest, slog.String("started_at", startedAt))
-	return err
+	return s.restartInPlace(ctx, reason, digest, slog.String("started_at", startedAt))
 }
 
 // Provider is Headscale's sign-in provider as its callback route answers.
@@ -291,13 +320,14 @@ func (s *DockerSupervisor) SignInFact(ctx context.Context) (SignInFact, error) {
 func (s *DockerSupervisor) SignInRendered() (bool, error) { return s.secretPresent() }
 
 // ContainerStarted is one docker inspect of the container's running state
-// and start time. A missing container is not running; any other inspect
-// failure is an error.
+// and start time. A container Docker says does not exist is not running; any
+// other inspect failure, a missing Docker socket included, is an error.
 func (s *DockerSupervisor) ContainerStarted(ctx context.Context) (running bool, startedAt string, err error) {
 	out, err := s.runner(ctx, s.cfg.DockerBin, "inspect", "--type", "container",
 		"--format", "{{.State.Running}}|{{.State.StartedAt}}", s.cfg.ContainerName)
 	if err != nil {
-		if strings.Contains(strings.ToLower(string(out)+err.Error()), "no such") {
+		said := strings.ToLower(string(out) + err.Error())
+		if strings.Contains(said, "no such object") || strings.Contains(said, "no such container") {
 			return false, "", nil
 		}
 		return false, "", fmt.Errorf("docker inspect %s: %w", s.cfg.ContainerName, err)

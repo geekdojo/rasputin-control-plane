@@ -62,6 +62,12 @@ const (
 	KindClearNetworkPassword    = "accounts.clear_network_password"
 )
 
+// KindRemoveMeshDevice removes one of a person's own devices from the
+// private network (geekdojo/geekdojo-brain#1036, Identity 8.2). Its workflow
+// is package mesh's (mesh.RemovalWorkflow). It needs an acknowledgement and
+// no fresh sign-in: C24's list doesn't name it.
+const KindRemoveMeshDevice = "accounts.remove_mesh_device"
+
 // FreshKinds are the kinds that run only from a fresh sign-in's callback
 // (C18, C24): always for removing second steps or a credential, and for
 // the three grants when they raise privilege; always for granting a
@@ -109,7 +115,9 @@ type (
 		KeepSID      string `json:"keepSid,omitempty"`
 	}
 	// DeviceSpec is revoke_device_certificate's: the account and its
-	// device record's id (geekdojo/geekdojo-brain#1044).
+	// device record's id (geekdojo/geekdojo-brain#1044). It is also
+	// remove_mesh_device's, whose id is the private network's
+	// (geekdojo/geekdojo-brain#1036).
 	DeviceSpec struct {
 		AccountID string `json:"accountId"`
 		DeviceID  string `json:"deviceId"`
@@ -137,7 +145,8 @@ type requestSpec struct {
 	GroupIDs *[]string `json:"groupIds"`
 	// Roles is set_group_role's whole set (geekdojo/geekdojo-brain#1195).
 	Roles *[]string `json:"roles"`
-	// DeviceID is revoke_device_certificate's (geekdojo/geekdojo-brain#1044).
+	// DeviceID is revoke_device_certificate's (geekdojo/geekdojo-brain#1044)
+	// and remove_mesh_device's (geekdojo/geekdojo-brain#1036).
 	DeviceID *string `json:"deviceId"`
 }
 
@@ -261,6 +270,8 @@ var requestKinds = map[string]kindRule{
 	// account for a clear (shape others).
 	KindClearNetworkPassword: {fresh: freshAlways, build: account},
 	KindRevokeDeviceCertificate: {fields: []string{"deviceId"}, fresh: freshOnOthers,
+		build: func(s requestSpec, _ string) any { return DeviceSpec{AccountID: *s.AccountID, DeviceID: *s.DeviceID} }},
+	KindRemoveMeshDevice: {fields: []string{"deviceId"},
 		build: func(s requestSpec, _ string) any { return DeviceSpec{AccountID: *s.AccountID, DeviceID: *s.DeviceID} }},
 }
 

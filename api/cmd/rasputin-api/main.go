@@ -851,6 +851,8 @@ func main() {
 		AppDoorWithheld:   appDoor.withheld,
 		DeviceRenamed:     deviceRenamedVia(deviceRenamed, logger),
 		Log:               logger,
+		SignInIssuer:      meshSignInIssuer(mw.docker, meshSignInCfg),
+		Now:               time.Now,
 	}, meshStore, mw.client, mw.sup)
 	// The node↔mesh-device join (geekdojo/geekdojo-brain#401): every reader
 	// of a node's status — /api/nodes, the transition ticker, the alerts
@@ -1406,6 +1408,13 @@ func main() {
 		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: radius disconnect", "err", err.Error())
 		os.Exit(1)
 	}
+	// Ended access signs the person's own devices out of the private network
+	// (geekdojo/geekdojo-brain#1036).
+	devicesHook, err := mesh.NewDeviceHook(meshSvc)
+	if err != nil {
+		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: mesh devices", "err", err.Error())
+		os.Exit(1)
+	}
 	// The logout relay's register (#1029): the revoker's session ender
 	// records each sign-out's job in it, and its apps step reads it.
 	logoutReg := newLogoutRegister(identityW.mode, doorsOn)
@@ -1413,7 +1422,7 @@ func main() {
 		console: me.console, moved: authStore, kinds: kindPolicy, runner: runner, listDir: identityDenylists, tiles: appSSOW.clients,
 		designations: designations, markers: markersW, firstAdmins: firstAdmins, clock: clockFact, lock: accountsLock,
 		networkHook: networkHookFor(identityW.session, cryptorand.Reader, accountsLock, signOff),
-		appsHook:    logoutReg.appsHook(), wrapSessions: logoutReg.wrapSessions(), signInApps: signInAppsFor(appsStore), log: logger})
+		appsHook:    logoutReg.appsHook(), wrapSessions: logoutReg.wrapSessions(), signInApps: signInAppsFor(appsStore), devicesHook: devicesHook, log: logger})
 	if err != nil {
 		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: accounts", "err", err.Error())
 		os.Exit(1)
@@ -1433,6 +1442,13 @@ func main() {
 	}
 	if logoutHandler != nil {
 		authSvc.SetAppBackchannel(logoutHandler)
+	}
+	// A person's own private-network devices (#1036), under keycloak only.
+	meshDevs, err := wireMeshDevices(meshDevicesDeps{devices: meshSvc, requests: acct.requests, runner: runner,
+		changed: me.hub.Changed, log: logger})
+	if err != nil {
+		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: mesh devices", "err", err.Error())
+		os.Exit(1)
 	}
 	// A person's network password and device certificates (#1044), under
 	// keycloak only: their workflows, and their two fresh-sign-in actions
@@ -2204,6 +2220,7 @@ func main() {
 	}
 	acct.installWaiting(srv)                                   // how many people wait for access (#990), under keycloak only
 	acct.installRequests(srv)                                  // every account change (#994), under keycloak only
+	meshDevs.install(srv)                                      // a person's own private-network devices (#1036), under keycloak only
 	netCreds.install(srv)                                      // a person's network credentials (#1044), under keycloak only
 	acct.installAccountsPage(srv)                              // the Accounts page's reads, socket and reset acknowledgement (#1020), under keycloak only
 	identityConv.installSigningKey(srv)                        // the signing key's compromise rotation (#1033), under keycloak only
@@ -2417,6 +2434,7 @@ func main() {
 	// OFF BUS vs OFFLINE (#401): the same join /api/nodes reads.
 	alertsSvc.SetMeshMembership(meshSvc.Membership)
 	alertsSvc.SetAppDoorReachAlerts(meshSvc.AppDoorReachAlerts)
+	alertsSvc.SetMeshOwedAlerts(meshSvc.OwedExpiryAlerts)
 	if fn := meshSignInW.alerts(); fn != nil {
 		alertsSvc.SetMeshSignInAlerts(fn)
 	}

@@ -229,6 +229,7 @@ func ReconcileWorkflow(svc *Service, inv *inventory.Store, jstore *jobs.Store, r
 		Kind: "mesh.reconcile",
 		Steps: []jobs.WorkflowStep{
 			{Name: "fetch_observed", Timeout: 30 * time.Second, Do: reconcileFetch(svc, nc)},
+			{Name: "finish_owed_expiries", Timeout: accountStepTimeout, Do: reconcileOwedExpiries(svc)},
 			{Name: "compare", Timeout: 2 * time.Second, Do: reconcileCompare(svc, nc)},
 			{Name: "converge_enrollment", Timeout: 10 * time.Second, Do: reconcileConvergeEnrollment(svc, inv, jstore, runner)},
 			{Name: "converge_trust", Timeout: 10 * time.Second, Do: reconcileConvergeTrust(svc, inv, jstore, runner)},

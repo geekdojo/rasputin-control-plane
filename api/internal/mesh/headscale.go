@@ -51,6 +51,11 @@ type Client interface {
 	// stale local cache row.
 	DeleteNode(ctx context.Context, nodeID string) error
 
+	// ExpireNode signs a node out: its registration expires now, and the
+	// node stays. A node already gone is success
+	// (geekdojo/geekdojo-brain#1036).
+	ExpireNode(ctx context.Context, nodeID string) error
+
 	// EnsureUser creates the user if it doesn't exist; idempotent.
 	EnsureUser(ctx context.Context, name string) error
 
@@ -102,6 +107,13 @@ type HSNode struct {
 	// moment it connected — hours or days old. Deriving liveness from that
 	// timestamp marks the whole fleet offline (geekdojo/geekdojo-brain#202).
 	Online bool `json:"online"`
+	// OwnerID is the node's user's provider id, "<issuer>/<sub>" for a device
+	// that joined by signing in and "" for every other: a tagged node is
+	// reported under tagged-devices, and a command-line user has none
+	// (T366, geekdojo/geekdojo-brain#1036).
+	OwnerID string `json:"ownerId,omitempty"`
+	// Expiry is when the node's registration ends, zero for never.
+	Expiry time.Time `json:"expiry,omitzero"`
 }
 
 // ----- MockClient ---------------------------------------------------------
@@ -266,6 +278,18 @@ func (m *MockClient) DeleteNode(_ context.Context, nodeID string) error {
 		return nil // idempotent
 	}
 	delete(m.state.Nodes, nodeID)
+	return m.persistLocked()
+}
+
+func (m *MockClient) ExpireNode(_ context.Context, nodeID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	n, ok := m.state.Nodes[nodeID]
+	if !ok {
+		return nil // idempotent
+	}
+	n.Expiry = time.Now().UTC()
+	m.state.Nodes[nodeID] = n
 	return m.persistLocked()
 }
 

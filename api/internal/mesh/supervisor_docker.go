@@ -1066,6 +1066,9 @@ func writeIfChanged(path string, data []byte, write func(string, []byte) error) 
 const (
 	restartReasonConfig = "configuration changed"
 	restartReasonLeaf   = "renewed TLS leaf"
+	// restartReasonAccessEnded drops the joins held in memory
+	// (DropPendingJoins); nothing Headscale reads has changed.
+	restartReasonAccessEnded = "an account's access ended"
 )
 
 // appliedFileName is the record of the start-read inputs the running
@@ -1214,7 +1217,11 @@ func (s *DockerSupervisor) restartInPlace(ctx context.Context, reason, digest st
 	if id := jobs.JobIDFromContext(ctx); id != "" {
 		attrs = append(attrs, slog.String("job_id", id))
 	}
-	s.cfg.Log.LogAttrs(ctx, slog.LevelInfo, "restarting the private network's coordinator to read its changed configuration",
+	msg := "restarting the private network's coordinator to read its changed configuration"
+	if reason == restartReasonAccessEnded {
+		msg = "restarting the private network's coordinator to drop its unfinished joins"
+	}
+	s.cfg.Log.LogAttrs(ctx, slog.LevelInfo, msg,
 		append(attrs, extra...)...)
 	if _, err := s.runner(ctx, s.cfg.DockerBin, "restart", s.cfg.ContainerName); err != nil {
 		return false, fmt.Errorf("docker restart %s: %w", s.cfg.ContainerName, err)

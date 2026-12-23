@@ -82,6 +82,10 @@ func (u *UnavailableClient) DeleteNode(context.Context, string) error {
 	return u.err("delete node")
 }
 
+func (u *UnavailableClient) ExpireNode(context.Context, string) error {
+	return u.err("expire node")
+}
+
 func (u *UnavailableClient) EnsureUser(context.Context, string) error {
 	return u.err("ensure user")
 }

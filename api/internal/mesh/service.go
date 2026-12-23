@@ -77,6 +77,14 @@ type Config struct {
 	DeviceRenamed func(ctx context.Context, hsID, from, to string)
 	// Log receives the door and rename records. nil discards them.
 	Log *slog.Logger
+	// SignInIssuer is the home sign-in door's issuer, when the self-hosted
+	// Headscale signs people in there. A device is a person's when its owner
+	// id is this issuer, a slash and their account id. "" means nobody can
+	// have joined by signing in (geekdojo/geekdojo-brain#1036).
+	SignInIssuer string
+	// Now is the clock a person's devices are read and their owed expiries
+	// dated by. nil is time.Now.
+	Now func() time.Time
 }
 
 // Service ties together the store + the Headscale client + the supervisor.
@@ -113,6 +121,11 @@ type Service struct {
 	refusal string
 	changed chan struct{}
 
+	// expiryMu makes recording, expiring and clearing one person's owed
+	// expiry a single act, so the reconcile can't clear a row a revocation
+	// running beside it still needs (geekdojo/geekdojo-brain#1036).
+	expiryMu sync.Mutex
+
 	// heldEnrolKey, when set, is handed each node enrolment key enrollDispatch
 	// mints, before the send. Unset in production; it is how a test observes
 	// that the key is destroyed once the step returns, which nothing outside
@@ -129,6 +142,9 @@ func NewService(cfg Config, store *Store, client Client, sup Supervisor) *Servic
 	}
 	if cfg.Log == nil {
 		cfg.Log = slog.New(slog.NewTextHandler(io.Discard, nil))
+	}
+	if cfg.Now == nil {
+		cfg.Now = time.Now
 	}
 	return &Service{cfg: cfg, store: store, client: client, sup: sup, changed: make(chan struct{})}
 }

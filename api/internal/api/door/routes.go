@@ -48,6 +48,7 @@ var (
 	getPatch = []string{"GET", "PATCH"}
 	patchDel = []string{"PATCH", "DELETE"}
 	put      = []string{"PUT"}
+	del      = []string{"DELETE"}
 )
 
 // oidc is a path under the realm's openid-connect protocol.
@@ -99,6 +100,9 @@ var routes = []Route{
 	{"/api/me/require-mfa", put, appOnly, policy.RouteAccount, "the caller's own require-a-second-step setting, behind the account session"},
 	{"/api/me/sessions/end-others", post, appOnly, policy.RouteAccount, "signs the caller out everywhere else, behind the account session"},
 	{"/api/me/sign-in-methods", post, appOnly, policy.RouteAccount, "adds a sign-in method to the caller's own account, behind the account session"},
+	{"/api/me/devices", get, appOnly, policy.RouteAccount, "the caller's own private-network devices, behind the account session"},
+	{"/api/me/devices/{id}", del, appOnly, policy.RouteAccount, "removes the caller's own private-network device, behind the account session"},
+	{"/api/mesh/client", get, appOnly, policy.RouteAccount, "how to add a device to the private network, behind the account session"},
 	{"/ws/me", get, appOnly, policy.RouteAccount, "tells an open Your account page to read again, behind the account session"},
 	{"/account", get, appOnly, policy.RouteAccount, "the Your account page, which holds no data until its reads are signed in"},
 	{"/_next/{file...}", get, appOnly, policy.RouteAccount, "the Your account page's own script and style files, which hold no data"},

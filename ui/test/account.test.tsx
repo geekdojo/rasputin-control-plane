@@ -70,9 +70,9 @@ describe('TC-319-49 the "Your account" page', () => {
     assert.equal(ws.on('/ws/me').length, 0, '/ws/me opened while signed out');
   });
 
-  test('signed in: YOUR ACCOUNT, the banner, SIGN-IN METHODS, REQUIRE A SECOND STEP and SESSIONS, with no APPEARANCE', async () => {
+  test('signed in: YOUR ACCOUNT, the banner, SIGN-IN METHODS, REQUIRE A SECOND STEP, YOUR DEVICES, ADD A DEVICE and SESSIONS, with no APPEARANCE', async () => {
     const { r, text } = await mountAccount();
-    assert.deepEqual(sectionIDs(r.container), ['your-account', 'sign-in-methods', 'require-second-step', 'sessions']);
+    assert.deepEqual(sectionIDs(r.container), ['your-account', 'sign-in-methods', 'require-second-step', 'your-devices', 'add-a-device', 'sessions']);
     assert.equal(r.container.querySelector('[role="status"]')?.textContent, BANNER_NO_ACCESS);
     assert.ok(!r.container.querySelector('#appearance'), 'APPEARANCE');
     assert.ok(!text().includes('Choose how Rasputin looks.'), 'APPEARANCE');

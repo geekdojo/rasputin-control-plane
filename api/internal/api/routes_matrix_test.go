@@ -76,6 +76,10 @@ var idorProbes = map[string]func(t *testing.T){
 	"POST /api/me/network/password":                      probeNetworkPasswordIDOR,
 	"POST /api/me/network/certificates":                  probeNetworkCertificateIDOR,
 	"POST /api/me/network/certificates/{jobId}/download": probeNetworkDownloadIDOR,
+	// TC-1036-18: a person's own private-network devices, and how to add one.
+	"GET /api/me/devices":         probeMyDevicesIDOR,
+	"DELETE /api/me/devices/{id}": probeRemoveMyDeviceIDOR,
+	"GET /api/mesh/client":        probeMeshClientIDOR,
 }
 
 // wantClass is every gated pattern at this change and its class, written out
@@ -121,6 +125,12 @@ var wantClass = map[string]string{
 	"POST /api/me/network/password":                      "self",
 	"POST /api/me/network/certificates":                  "self",
 	"POST /api/me/network/certificates/{jobId}/download": "self",
+	// TC-1036-18, -19: a person's private-network devices (geekdojo/geekdojo-brain#1036).
+	"GET /api/me/devices":                          "self",
+	"DELETE /api/me/devices/{id}":                  "self",
+	"GET /api/mesh/client":                         "self",
+	"GET /api/accounts/{id}/devices":               "control:iam",
+	"DELETE /api/accounts/{id}/devices/{deviceId}": "control:iam",
 	// TC-990-25: how many people wait for access (geekdojo/geekdojo-brain#990).
 	"GET /api/accounts/waiting": "control:iam",
 	// TC-322-28: the audit record's reads (geekdojo/geekdojo-brain#322).
@@ -408,8 +418,8 @@ func TestRouteClasses_TC1002_02_EveryRouteIsClassified(t *testing.T) {
 	if got := classProblems(real, openRoutes, signinSessionRoutes); len(got) != 0 {
 		t.Errorf("routes() class problems:\n%s", strings.Join(got, "\n"))
 	}
-	if n := len(real.rules); n != 152 { // #1020 adds the four Accounts reads, #1022 /ws/me, #1021 the three definitions' reads, #319 Profile's seven, #1033 the signing-key rotation, #322 the audit record's two, #1044 the network credentials' three, geekdojo/geekdojo-brain#1209 the install report, #1027 the app sign-in read and switch, geekdojo/geekdojo-brain#1045 the RADIUS device add, edit and gear file, geekdojo/geekdojo-brain#1047 the RADIUS read, a person's network view and one's own network view and revocation, geekdojo/geekdojo-brain#1029 the caller's apps
-		t.Errorf("%d rules recorded, want 152", n)
+	if n := len(real.rules); n != 157 { // #1020 adds the four Accounts reads, #1022 /ws/me, #1021 the three definitions' reads, #319 Profile's seven, #1033 the signing-key rotation, #322 the audit record's two, #1044 the network credentials' three, geekdojo/geekdojo-brain#1209 the install report, #1027 the app sign-in read and switch, geekdojo/geekdojo-brain#1045 the RADIUS device add, edit and gear file, geekdojo/geekdojo-brain#1047 the RADIUS read, a person's network view and one's own network view and revocation, geekdojo/geekdojo-brain#1029 the caller's apps, geekdojo/geekdojo-brain#1036 a person's devices' five
+		t.Errorf("%d rules recorded, want 157", n)
 	}
 }
 
