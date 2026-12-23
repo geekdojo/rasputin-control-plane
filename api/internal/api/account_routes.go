@@ -53,6 +53,12 @@ var accountRoutes = []accountRoute{
 	{pattern: "POST /api/auth/logout", kind: accountSignin},
 	{pattern: "GET /api/auth/signin", kind: accountSignin},
 	{pattern: "GET /api/auth/callback", kind: accountSignin},
+	// A person's own network credentials (geekdojo/geekdojo-brain#1047).
+	{pattern: "GET /api/me/network", kind: accountSelf, self: (*Server).handleMyNetwork},
+	{pattern: "POST /api/me/network/password", kind: accountSelf, self: (*Server).handleNetworkPassword},
+	{pattern: "POST /api/me/network/certificates", kind: accountSelf, self: (*Server).handleNetworkCertificate},
+	{pattern: "DELETE /api/me/network/certificates/{id}", kind: accountSelf, self: (*Server).handleRevokeMyCertificate},
+	{pattern: "POST /api/me/network/certificates/{jobId}/download", kind: accountSelf, self: (*Server).handleNetworkDownload},
 	{pattern: "POST /api/me/sign-in-methods", kind: accountSelf, self: (*Server).handleAddSignInMethod},
 	{pattern: "GET /api/me", kind: accountSelf, self: (*Server).handleProfileAccount},
 	{pattern: "PATCH /api/me", kind: accountSelf, self: (*Server).handleProfileName},

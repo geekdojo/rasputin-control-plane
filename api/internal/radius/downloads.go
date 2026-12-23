@@ -1,6 +1,7 @@
 package radius
 
 import (
+	"slices"
 	"sync"
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/auth"
@@ -46,6 +47,21 @@ func (d *Downloads) Take(jobID, sub string, session auth.SessionRef) (DeviceFile
 	}
 	delete(d.m, jobID)
 	return h.file, true
+}
+
+// Ready is the ids of the jobs whose files sub may take from session, in
+// id order: what Profile offers to download (geekdojo/geekdojo-brain#1047).
+func (d *Downloads) Ready(sub string, session auth.SessionRef) []string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	var out []string
+	for id, h := range d.m {
+		if sub != "" && h.owner == sub && sameSession(h.session, session) {
+			out = append(out, id)
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 // sameSession reports whether a and b name one console session.

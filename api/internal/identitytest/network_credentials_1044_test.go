@@ -247,7 +247,7 @@ func (r *accountsRig) tc1044(t *testing.T) {
 	if n := jobsOf(accounts.KindIssueDeviceCertificate); n != 0 {
 		t.Fatalf("TC-1044-27: %d jobs before the fresh sign-in", n)
 	}
-	j := r.freshSignIn(t, joiner.cookie, pending, accounts.KindIssueDeviceCertificate, joiner.name, joiner.pw, joiner.otp)
+	j := r.netFreshSignIn(t, joiner.cookie, pending, accounts.KindIssueDeviceCertificate, joiner.name, joiner.pw, joiner.otp)
 	if j.Status != jobs.StatusSucceeded {
 		t.Fatalf("TC-1044-27 job: %s %q", j.Status, j.Error)
 	}
@@ -309,7 +309,7 @@ func (r *accountsRig) tc1044(t *testing.T) {
 		t.Fatalf("TC-1044-29 CheckPassword: %v", err)
 	}
 	pending = prepare(gear.p, accounts.KindSetNetworkPassword, ppl)
-	if j := r.freshSignIn(t, gear.cookie, pending, accounts.KindSetNetworkPassword, gear.name, gear.pw, gear.otp); j.Status != jobs.StatusSucceeded {
+	if j := r.netFreshSignIn(t, gear.cookie, pending, accounts.KindSetNetworkPassword, gear.name, gear.pw, gear.otp); j.Status != jobs.StatusSucceeded {
 		t.Fatalf("TC-1044-29 job: %s %q", j.Status, j.Error)
 	}
 	v, _, err := netAttrs(ctx, r.session, gear.id)
@@ -320,6 +320,58 @@ func (r *accountsRig) tc1044(t *testing.T) {
 	if err != nil || !(radius.Argon2Checker{}).Check(pv, secret.New([]byte(netPw))) {
 		t.Errorf("TC-1044-29: the verifier does not match the password (%v)", err)
 	}
+}
+
+// netFreshSignIn follows a prepared network action through the fresh
+// sign-in as the browser holding the console session cookie and pending
+// would, wants it to land on Profile's NETWORK section
+// (geekdojo/geekdojo-brain#1047), and returns the one job of kind the
+// action submitted, finished. The landing names no job, so the job is the
+// one the ledger gained during the sign-in.
+func (r *accountsRig) netFreshSignIn(t *testing.T, cookie secret.Value, pending *http.Cookie, kind, name string, pw secret.Value, otpSecret string) *jobs.Job {
+	t.Helper()
+	ids := func() map[string]bool {
+		js, err := r.ledger.ListJobsByKind(t.Context(), kind, 500)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := map[string]bool{}
+		for _, j := range js {
+			m[j.ID] = true
+		}
+		return m
+	}
+	before := ids()
+	g := r.fresh(t)
+	u, _ := url.Parse("https://" + ConsoleHost)
+	g.jar.SetCookies(u, []*http.Cookie{{Name: auth.SessionCookieName, Value: string(cookie.Reveal()), Path: "/", Secure: true}, pending})
+	a := g.follow("https://" + ConsoleHost + "/api/auth/signin?action=" + kind)
+	if a.pageID() != "login-login" {
+		t.Fatalf("the fresh sign-in reached %q (%d)", a.pageID(), a.status)
+	}
+	r.settle(t)
+	a = g.submit(a, "kc-form-login", map[string]string{"username": name, "password": string(pw.Reveal())})
+	if otpSecret != "" {
+		if a.pageID() != pageOTP {
+			t.Fatalf("the fresh sign-in's second step is %q", a.pageID())
+		}
+		r.settle(t)
+		a = g.submit(a, "kc-otp-login-form", map[string]string{"otp": r.otpCode(t, otpSecret)})
+	}
+	if a.at == nil || a.at.Path != auth.ConsoleProfilePath || a.at.Fragment != "network" {
+		t.Fatalf("the fresh sign-in ended at %v, want %s#network", a.at, auth.ConsoleProfilePath)
+	}
+	r.runner.Wait()
+	var added []string
+	for id := range ids() {
+		if !before[id] {
+			added = append(added, id)
+		}
+	}
+	if len(added) != 1 {
+		t.Fatalf("the fresh sign-in submitted %d %s jobs, want 1", len(added), kind)
+	}
+	return r.job(t, added[0])
 }
 
 // bridgeCredentials builds the credentials over the bridge rig's Keycloak,
@@ -367,8 +419,17 @@ func (b *bridgeRig) issueFor(ctx context.Context, c *radius.Credentials, dl *rad
 	if err != nil {
 		return deviceCert{}, "", fmt.Errorf("the issue action: %w", err)
 	}
+	if want := auth.ProfilePath(p.Session.Kind) + "#network"; next != want {
+		return deviceCert{}, "", fmt.Errorf("the issue action answered %q, want %q", next, want)
+	}
 	runner.Wait()
-	id := strings.TrimPrefix(next, "/tasks?id=")
+	// The landing names no job: the job is the one whose file the asking
+	// session is offered.
+	ready := dl.Ready(f.id, p.Session)
+	if len(ready) != 1 {
+		return deviceCert{}, "", fmt.Errorf("%d files offered to the asking session, want 1", len(ready))
+	}
+	id := ready[0]
 	j, err := ledger.GetJob(ctx, id)
 	if err != nil || j.Status != jobs.StatusSucceeded {
 		return deviceCert{}, "", fmt.Errorf("the issue job: %v %+v", err, j)

@@ -241,7 +241,7 @@ func (r *Registry) Alerts(ctx context.Context, now time.Time) []proto.Alert {
 			ID: alertLeftOutPrefix + id, Severity: proto.AlertWarn, Source: proto.AlertSourceSecurity,
 			Title: alertLeftOutTitle,
 			Detail: fmt.Sprintf("RADIUS left %s (%s) out, so it doesn't answer that device. Once the secret store is ready, "+
-				"enable RADIUS again to bring it back, or edit the device and give it a new shared secret.", d.name, clientIPAddr(d.address)),
+				reapply+" to bring it back, or edit the device and give it a new shared secret.", d.name, clientIPAddr(d.address)),
 			Since: now, RelatedKind: alertRelatedKind, RelatedID: id,
 		})
 	}

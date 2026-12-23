@@ -156,6 +156,12 @@ func TestWireRadius(t *testing.T) {
 			t.Errorf("%s registered %v System %v, want System %v", k, ok, got, sys)
 		}
 	}
+	// TC-1047-41: the RADIUS tab's read is the real Status, over the store.
+	if st, ok := srv.status.(*radius.Status); !ok {
+		t.Errorf("the RADIUS read is %T, want *radius.Status", srv.status)
+	} else if v, err := st.Admin(t.Context()); err != nil || v.AuthPort != radius.AuthPort {
+		t.Errorf("the wired read: %+v %v", v, err)
+	}
 	if _, ok := srv.devices.(*radius.Registry); !ok {
 		t.Errorf("the routes' devices are %T, want the registry", srv.devices)
 	}
@@ -206,11 +212,14 @@ func TestWireRadius(t *testing.T) {
 type radiusFakeSrv struct {
 	bridge  apipkg.RadiusBridge
 	devices apipkg.RadiusDevices
+	status  apipkg.RadiusStatus
 }
 
 func (s *radiusFakeSrv) SetRadiusBridge(b apipkg.RadiusBridge) { s.bridge = b }
 
 func (s *radiusFakeSrv) SetRadiusDevices(d apipkg.RadiusDevices) { s.devices = d }
+
+func (s *radiusFakeSrv) SetRadiusStatus(st apipkg.RadiusStatus) { s.status = st }
 
 // radiusFakeNodeKeys records SetNodeKeys.
 type radiusFakeNodeKeys struct {

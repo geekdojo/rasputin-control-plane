@@ -16,7 +16,8 @@ import { ACCOUNTS_TABS } from '../components/accounts/routes';
 import { READ_FAILED } from '../components/accounts/useAccounts';
 import { ApiError } from '../lib/api';
 import type { Claims, RoleTable, SignInPolicy } from '../lib/accounts-defs';
-import { accountsRoute, apiState, KIM, ME, mountWith, person, socket, frames, type ApiState } from './accounts-harness';
+import { accountsRoute, apiState, KIM, ME, mountWith, person, socket, frames, radiusDeps, RADIUS_OFF, RADIUS_ON, withRadius, type ApiState } from './accounts-harness';
+import { RADIUS_DOCS_HREF } from '../components/accounts/RadiusToggle';
 import { UI_ROOT } from './forbidden-list';
 import { assertAbsent } from './dom-assert';
 
@@ -148,8 +149,9 @@ describe('ROLES', () => {
 });
 
 describe('SIGN-IN POLICY', () => {
-  test('TC-1021-13: the rows are worded from the api, with a second step optional for everyone, under the information-only notice', async () => {
-    const r = await render(<PolicyTab deps={{ getPolicy: async () => POLICY }} />);
+  // TC-1047-07 updates TC-1021-13 for the Enable RADIUS block below the rows.
+  test('TC-1021-13 / TC-1047-07: the rows are worded from the api, with a second step optional for everyone, under the information-only notice', async () => {
+    const r = await render(withRadius(<PolicyTab deps={{ getPolicy: async () => POLICY }} />, radiusDeps({ getRadius: async () => RADIUS_OFF })));
     cleanups.push(r.unmount);
     const t = r.container.textContent ?? '';
     for (const want of [
@@ -164,12 +166,16 @@ describe('SIGN-IN POLICY', () => {
     }
     assert.ok(!/always/i.test(t), 'a role always uses a second step');
     assert.ok(!/two steps/i.test(t));
-    // The notice (Bryce, 2026-12-16): two sentences and one link to Profile.
-    assert.equal(POLICY_INFO_ONLY, "For information only. Rasputin sets these rules, and they can't be changed.");
+    // The notice (Bryce, 2026-12-16; TC-1047-07): its sentences and one link to Profile.
+    assert.equal(
+      POLICY_INFO_ONLY,
+      "For information only. Rasputin sets these sign-in rules, and they can't be changed. The one setting here is Enable RADIUS, below them.",
+    );
     assert.equal(POLICY_OWN_SECOND_STEP, 'You can still have your own account ask for a second step at every sign-in.');
     assert.ok(t.includes(POLICY_INFO_ONLY) && t.includes(POLICY_OWN_SECOND_STEP), 'the notice is missing');
     const links = r.container.querySelectorAll('a');
-    assert.equal(links.length, 1, 'the tab holds one link');
+    assert.equal(links.length, 2, 'the tab holds the Profile link and the docs link');
+    assert.equal(links[1].getAttribute('href'), RADIUS_DOCS_HREF);
     assert.equal(links[0].textContent, 'REQUIRE A SECOND STEP IN YOUR PROFILE →');
     assert.equal(links[0].textContent, POLICY_PROFILE_LINK);
     assert.equal(links[0].getAttribute('href'), '/profile#require-second-step');
@@ -185,12 +191,28 @@ describe('SIGN-IN POLICY', () => {
       assert.ok(el.compareDocumentPosition(first) & Node.DOCUMENT_POSITION_FOLLOWING, `${name} is not before the rules`);
     }
     assert.ok(!/currently/i.test(t) && !/\byet\b/i.test(t), 'the tab promises an edit screen');
-    assert.equal(r.container.querySelectorAll('button').length, 0, 'a switch is drawn');
+    const buttons = r.container.querySelectorAll('button');
+    assert.equal(buttons.length, 1, 'one switch is drawn');
+    assert.equal(buttons[0].getAttribute('aria-label'), 'Enable RADIUS');
+    const rows = r.container.querySelectorAll('[data-policy]');
+    const block = r.container.querySelector('[data-radius]');
+    assert.ok(block && rows[rows.length - 1].compareDocumentPosition(block) & Node.DOCUMENT_POSITION_FOLLOWING, 'the RADIUS block is not after the rows');
+    const where = (c: HTMLElement) => (c.querySelector('[data-policy="WHERE ACCOUNTS WORK"]')?.textContent ?? '');
+    assert.ok(where(r.container).includes('Rasputin (by role), apps, and your private network.'), where(r.container));
     await r.unmount();
     cleanups.pop();
     const r16 = await render(<PolicyTab deps={{ getPolicy: async () => ({ ...POLICY, password: { ...POLICY.password, min: 16 } }) }} />);
     cleanups.push(r16.unmount);
     assert.ok(r16.container.textContent?.includes('At least 16 characters'));
+    await r16.unmount();
+    cleanups.pop();
+    // TC-1047-07: while RADIUS is on, WHERE ACCOUNTS WORK names Wi-Fi and network gear.
+    const on = await render(withRadius(<PolicyTab deps={{ getPolicy: async () => POLICY }} />, radiusDeps({ getRadius: async () => RADIUS_ON })));
+    cleanups.push(on.unmount);
+    assert.ok(
+      where(on.container).includes('Rasputin (by role), apps, your private network, and Wi-Fi and network gear through RADIUS.'),
+      where(on.container),
+    );
   });
 });
 

@@ -108,12 +108,13 @@ func TestCredentialActions_TC1044_06(t *testing.T) {
 	if list, _ := r.jstore.ListJobs(testCtx(t), 10); len(list) != 0 {
 		t.Fatalf("a check submitted %d jobs", len(list))
 	}
+	before := r.jobIDs(accounts.KindIssueDeviceCertificate)
 	next, err := r.c.Actions()[accounts.KindIssueDeviceCertificate].Run(testCtx(t), alice, pl)
 	pl.Destroy() // as the sign-in does once Run returns
-	if err != nil || !strings.HasPrefix(next, "/tasks?id=") {
+	if err != nil || next != "/profile#network" {
 		t.Fatalf("Run: %q %v", next, err)
 	}
-	j := r.wait(strings.TrimPrefix(next, "/tasks?id="))
+	j := r.wait(r.newJob(accounts.KindIssueDeviceCertificate, before))
 	if j.Status != jobs.StatusSucceeded || j.Kind != accounts.KindIssueDeviceCertificate || j.CreatedBy != credAlice {
 		t.Fatalf("job %s %s %s", j.Kind, j.Status, j.Error)
 	}

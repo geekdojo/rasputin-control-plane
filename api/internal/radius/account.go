@@ -11,7 +11,9 @@ import (
 	"math/big"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
+	"time"
 
 	idclient "github.com/geekdojo/rasputin-control-plane/api/internal/identity/client"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/flows"
@@ -45,10 +47,14 @@ type Admin interface {
 }
 
 // DeviceRecord is one rasputin_network_devices value: a device certificate
-// issued to the account.
+// issued to the account, with the platform, date and name it was issued
+// for (geekdojo/geekdojo-brain#1047 lists them).
 type DeviceRecord struct {
-	ID     string
-	Serial *big.Int
+	ID       string
+	Serial   *big.Int
+	Platform Platform
+	Created  time.Time
+	Name     string
 }
 
 // NetworkAccount is what the decider reads of an account. Verifier is held
@@ -114,8 +120,21 @@ func parseDeviceRecord(s string) (DeviceRecord, bool) {
 	if err != nil {
 		return DeviceRecord{}, false
 	}
-	return DeviceRecord{ID: f[0], Serial: serial}, true
+	d := DeviceRecord{ID: f[0], Serial: serial, Platform: Platform(f[2]), Name: f[4]}
+	// The issue job writes unix seconds (formatDeviceRecord). A date in any
+	// other form leaves Created zero and keeps the record: the decider
+	// matches the serial alone.
+	if created, err := strconv.ParseInt(f[3], 10, 64); err == nil {
+		d.Created = time.Unix(created, 0).UTC()
+	}
+	return d, true
 }
+
+// ValidAccountID reports whether id has an account id's form, the
+// identity service's UUID (accountIDPattern, the form the dummy id takes in
+// NewKeycloakAccounts). An endpoint
+// checks it before an id reaches the identity service's path (SEC-INPUT).
+func ValidAccountID(id string) bool { return accountIDPattern.MatchString(id) }
 
 // HasGrant reports whether the account holds level.
 func (a NetworkAccount) HasGrant(level Level) bool {

@@ -52,6 +52,10 @@ var signinSessionRoutes = map[string]string{
 // entry fails TestRouteClasses_TC1002_03_SelfRoutesHaveIDORProbes.
 // /api/me/* (geekdojo/geekdojo-brain#319, #1036, #1150) adds its probes here.
 var idorProbes = map[string]func(t *testing.T){
+	// TC-1047-32: a person's own network view and revocation, on the console
+	// mux and at the app door (geekdojo/geekdojo-brain#1047).
+	"GET /api/me/network":                      probeMyNetworkIDOR,
+	"DELETE /api/me/network/certificates/{id}": probeRevokeMyCertificateIDOR,
 	// TC-1150-13: the sign-in method a person adds is their own.
 	"POST /api/me/sign-in-methods": probeSignInMethodsIDOR,
 	// TC-1022-23: /ws/me hears only the caller's own account's changes.
@@ -76,6 +80,12 @@ var idorProbes = map[string]func(t *testing.T){
 // literally (TC-1002-04, F-1002-04): view, control:<capability>, self,
 // job:<kinds>, or anyjob.
 var wantClass = map[string]string{
+	// TC-1047-32: a person's own network view and revocation.
+	"GET /api/me/network":                      "self",
+	"DELETE /api/me/network/certificates/{id}": "self",
+	// TC-1047-25: the RADIUS tab's read and a person's network view.
+	"GET /api/radius":                "control:iam",
+	"GET /api/accounts/{id}/network": "control:iam",
 	// geekdojo/geekdojo-brain#321: the break-glass repair session's routes.
 	"GET /api/repair/state":    "repair:control:repair",
 	"POST /api/repair/end":     "repair:control:repair",
@@ -395,8 +405,8 @@ func TestRouteClasses_TC1002_02_EveryRouteIsClassified(t *testing.T) {
 	if got := classProblems(real, openRoutes, signinSessionRoutes); len(got) != 0 {
 		t.Errorf("routes() class problems:\n%s", strings.Join(got, "\n"))
 	}
-	if n := len(real.rules); n != 147 { // #1020 adds the four Accounts reads, #1022 /ws/me, #1021 the three definitions' reads, #319 Profile's seven, #1033 the signing-key rotation, #322 the audit record's two, #1044 the network credentials' three, geekdojo/geekdojo-brain#1209 the install report, #1027 the app sign-in read and switch, geekdojo/geekdojo-brain#1045 the RADIUS device add, edit and gear file
-		t.Errorf("%d rules recorded, want 147", n)
+	if n := len(real.rules); n != 151 { // #1020 adds the four Accounts reads, #1022 /ws/me, #1021 the three definitions' reads, #319 Profile's seven, #1033 the signing-key rotation, #322 the audit record's two, #1044 the network credentials' three, geekdojo/geekdojo-brain#1209 the install report, #1027 the app sign-in read and switch, geekdojo/geekdojo-brain#1045 the RADIUS device add, edit and gear file, geekdojo/geekdojo-brain#1047 the RADIUS read, a person's network view and one's own network view and revocation
+		t.Errorf("%d rules recorded, want 151", n)
 	}
 }
 

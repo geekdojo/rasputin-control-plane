@@ -3,7 +3,8 @@
 // The sections Profile and "Your account" both show (geekdojo/geekdojo-brain#319,
 // ui.md §3.1, §3.5): the role-less banner, YOUR ACCOUNT, the codes-running-low
 // banner (geekdojo/geekdojo-brain#330), SIGN-IN METHODS,
-// REQUIRE A SECOND STEP and SESSIONS.
+// REQUIRE A SECOND STEP, NETWORK when given its client
+// (geekdojo/geekdojo-brain#1047) and SESSIONS.
 //
 // While me.preUpdate.needsPassword, the pre-update prompt stands in for
 // SIGN-IN METHODS, and REQUIRE A SECOND STEP, SIGN OUT EVERYWHERE ELSE and
@@ -12,6 +13,8 @@
 import { Hint } from '../kit';
 import type { CurrentUser } from '../../lib/auth';
 import type { ProfileClient } from '../../lib/profile';
+import type { NetworkClient, SaveFile } from '../../lib/radius';
+import { NetworkSection } from './NetworkSection';
 import { AccessBanner } from './AccessBanner';
 import { codesLowBanner } from './copy';
 import { AccountSection } from './AccountSection';
@@ -27,6 +30,7 @@ export function ProfileSections({
   client,
   go,
   appDoor,
+  network,
 }: {
   me: CurrentUser;
   reads: ProfileReads;
@@ -34,6 +38,8 @@ export function ProfileSections({
   go: (next: string) => void;
   /** Where ADD A PASSKEY FOR APPS links to: "Your account" at the app door; null hides it. */
   appDoor: string | null;
+  /** NETWORK's client, and its file save for tests; absent shows no NETWORK. */
+  network?: { client: NetworkClient; saveFile?: SaveFile };
 }) {
   const { account, credentials, error } = reads;
   const needsPassword = me.preUpdate?.needsPassword === true;
@@ -62,6 +68,7 @@ export function ProfileSections({
           {account && <RequireSecondStep on={account.requireMFA} client={client} go={go} />}
         </>
       )}
+      {network && !needsPassword && <NetworkSection client={network.client} saveFile={network.saveFile} go={go} tick={reads.tick} />}
       <SessionsSection browsers={account?.browsers ?? null} client={client} go={go} canEnd={!needsPassword} />
     </>
   );

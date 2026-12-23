@@ -272,11 +272,41 @@ func (r *credRig) issue(p auth.Principal, platform Platform, name, importPw stri
 		r.t.Fatalf("CheckIssue: %v", err)
 	}
 	defer pl.Destroy()
-	next, err := r.c.Actions()[accounts.KindIssueDeviceCertificate].Run(testCtx(r.t), p, pl)
-	if err != nil {
+	before := r.jobIDs(accounts.KindIssueDeviceCertificate)
+	if _, err := r.c.Actions()[accounts.KindIssueDeviceCertificate].Run(testCtx(r.t), p, pl); err != nil {
 		r.t.Fatalf("Run: %v", err)
 	}
-	return r.wait(next[len("/tasks?id="):])
+	return r.wait(r.newJob(accounts.KindIssueDeviceCertificate, before))
+}
+
+// jobIDs is the ids of every kind job submitted so far.
+func (r *credRig) jobIDs(kind string) map[string]bool {
+	r.t.Helper()
+	list, err := r.jstore.ListAllJobsByKind(testCtx(r.t), kind)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	out := map[string]bool{}
+	for _, j := range list {
+		out[j.ID] = true
+	}
+	return out
+}
+
+// newJob is the one kind job submitted since before was read: the action
+// lands on the NETWORK section, which names no job (geekdojo/geekdojo-brain#1047).
+func (r *credRig) newJob(kind string, before map[string]bool) string {
+	r.t.Helper()
+	var fresh []string
+	for id := range r.jobIDs(kind) {
+		if !before[id] {
+			fresh = append(fresh, id)
+		}
+	}
+	if len(fresh) != 1 {
+		r.t.Fatalf("%d new %s jobs, want 1", len(fresh), kind)
+	}
+	return fresh[0]
 }
 
 func ownSpec(sub string) accounts.AccountSpec { return accounts.AccountSpec{AccountID: sub} }

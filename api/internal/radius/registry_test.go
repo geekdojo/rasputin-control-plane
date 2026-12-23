@@ -562,7 +562,7 @@ func TestRegistry_Devices_TC1045_12(t *testing.T) {
 			al := r.reg.Alerts(testCtx(t), time.Now())
 			if len(al) != 1 || al[0].ID != leftAlert || al[0].Severity != proto.AlertWarn || al[0].RelatedKind != "network-device" ||
 				!strings.Contains(al[0].Detail, "switch A") || !strings.Contains(al[0].Detail, "192.168.1.5") ||
-				!strings.Contains(al[0].Detail, "enable RADIUS again") {
+				!strings.Contains(al[0].Detail, "turn Enable RADIUS off and on again in Accounts → SIGN-IN POLICY") {
 				t.Errorf("alerts %+v, want the one left-out warning naming switch A and its address", al)
 			}
 			if !strings.Contains(r.log.String(), "radius: a device was left out: its shared secret could not be read") ||

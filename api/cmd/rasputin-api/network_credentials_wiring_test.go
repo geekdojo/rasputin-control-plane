@@ -37,9 +37,14 @@ func (*netFakeRunner) SubmitFor(context.Context, authz.Submitter, string, any, f
 }
 
 // netSrv records SetNetworkCredentials.
-type netSrv struct{ got apipkg.NetworkCredentials }
+type netSrv struct {
+	got   apipkg.NetworkCredentials
+	reads apipkg.NetworkReads
+}
 
 func (s *netSrv) SetNetworkCredentials(c apipkg.NetworkCredentials) { s.got = c }
+
+func (s *netSrv) SetNetworkReads(r apipkg.NetworkReads) { s.reads = r }
 
 // netCredFixture is a 9.2-era RADIUS state: enabled, with its
 // network-access CA, in one store.
@@ -94,7 +99,8 @@ func TestWireNetworkCredentials_TC1044_25(t *testing.T) {
 		w, err := wireNetworkCredentials(t.Context(), d)
 		var srv netSrv
 		w.install(&srv)
-		if err != nil || w.creds != nil || len(r.workflows) != 0 || srv.got != nil || w.actions() != nil {
+		// TC-1047-41: and no network views either.
+		if err != nil || w.creds != nil || len(r.workflows) != 0 || srv.got != nil || srv.reads != nil || w.actions() != nil {
 			t.Errorf("mode %q cid %q: wired %v, %v", tc.mode, tc.cid, w.creds != nil, err)
 		}
 	}
@@ -129,6 +135,10 @@ func TestWireNetworkCredentials_TC1044_25(t *testing.T) {
 	w.install(&srv)
 	if srv.got == nil {
 		t.Error("the routes' credentials are not installed")
+	}
+	// TC-1047-41: the network views are the same credentials.
+	if reads, ok := srv.reads.(*radius.Credentials); !ok || reads != w.creds {
+		t.Errorf("the network views are %T, want the wired credentials", srv.reads)
 	}
 	acts := w.actions()
 	if len(acts) != 2 || acts[accounts.KindSetNetworkPassword] == nil || acts[accounts.KindIssueDeviceCertificate] == nil {

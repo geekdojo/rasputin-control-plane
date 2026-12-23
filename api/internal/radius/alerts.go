@@ -65,27 +65,32 @@ func (c *Converger) runningAlert(ctx context.Context, now time.Time, st State) [
 	case !cur.Running:
 		return []proto.Alert{notRunning(now, "The RADIUS container is stopped.")}
 	case cur.Label != st.Hash:
-		return []proto.Alert{notRunning(now, "The RADIUS container running is not the one built from the current RADIUS settings. To replace it, enable RADIUS again.")}
+		return []proto.Alert{notRunning(now, "The RADIUS container running is not the one built from the current RADIUS settings. To replace it, "+reapply+".")}
 	}
 	return nil
 }
 
-// retry is how an administrator re-runs the apply: enable keeps the CA and
-// the server certificate and applies the settings again.
-const retry = " To try again, enable RADIUS again."
+// reapply is how an administrator re-runs the apply while RADIUS is enabled:
+// the switch on SIGN-IN POLICY is the one control (geekdojo/geekdojo-brain#1047,
+// F-1047-06), and turning it on again keeps the CA and the server
+// certificate and applies the settings again.
+const reapply = "turn Enable RADIUS off and on again in Accounts → SIGN-IN POLICY"
+
+// retry is the sentence that tells an administrator how to try again.
+const retry = " To try again, " + reapply + "."
 
 // reasonDetails turns each reason the converger records into the alert's
 // detail, in the administrator's terms (ERR-MESSAGE): the stored code is
 // never shown.
 var reasonDetails = map[string]string{
-	reasonCAAbsent:       "RADIUS has no certificate authority on the control plane. Enable RADIUS again to create it.",
+	reasonCAAbsent:       "RADIUS has no certificate authority on the control plane. To create it, " + reapply + ".",
 	reasonNoLANIPv4:      "RADIUS can't start because the control plane has no IPv4 address on its LAN. RADIUS starts by itself once the control plane has one.",
 	"ca":                 "RADIUS couldn't read its certificate authority on the control plane." + retry,
-	"leaf":               "RADIUS couldn't issue its server certificate. Check that the control plane's clock is right, then enable RADIUS again.",
-	"image":              "RADIUS couldn't find its server image on the control plane or download it. Check that the control plane can reach the internet, then enable RADIUS again.",
+	"leaf":               "RADIUS couldn't issue its server certificate. Check that the control plane's clock is right, then " + reapply + ".",
+	"image":              "RADIUS couldn't find its server image on the control plane or download it. Check that the control plane can reach the internet, then " + reapply + ".",
 	"devices":            "RADIUS couldn't read the list of registered network devices." + retry,
 	reasonBridge:         "RADIUS couldn't register its key with the control plane." + retry,
-	reasonNoNodeListener: "RADIUS can't start because the control plane's node listener is off. Turn on HTTPS and the node listener, then enable RADIUS again.",
+	reasonNoNodeListener: "RADIUS can't start because the control plane's node listener is off. Turn on HTTPS and the node listener, then " + reapply + ".",
 	"args":               "RADIUS couldn't prepare its server with the control plane's LAN addresses." + retry,
 	"inspect":            "RADIUS couldn't check its server container on the control plane." + retry,
 	"render":             "RADIUS couldn't write its server configuration on the control plane." + retry,
@@ -94,7 +99,7 @@ var reasonDetails = map[string]string{
 	"run":                "RADIUS couldn't start its server container." + retry,
 	"ready":              "RADIUS's server container started but did not report that it was ready." + retry,
 	reasonStoreUnavailable: "RADIUS couldn't read the shared secrets from the secret store, so it is still running with the settings it started with. " +
-		"To apply the current settings once the store is ready, enable RADIUS again.",
+		"To apply the current settings once the store is ready, " + reapply + ".",
 }
 
 // reasonUnknown is the detail for a reason this build doesn't know.

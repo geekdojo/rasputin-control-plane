@@ -99,6 +99,7 @@ type radiusWiring struct {
 	srv interface {
 		SetRadiusBridge(b apipkg.RadiusBridge)
 		SetRadiusDevices(d apipkg.RadiusDevices)
+		SetRadiusStatus(st apipkg.RadiusStatus)
 	}
 	// disconnects is the one Disconnector (geekdojo/geekdojo-brain#1046),
 	// whose unconfirmed sign-offs join the alerts; nil outside keycloak.
@@ -177,6 +178,13 @@ func wireRadius(ctx context.Context, w radiusWiring) error {
 		w.runner.Register(wf)
 	}
 	w.srv.SetRadiusDevices(registry)
+	// The RADIUS tab's read (geekdojo/geekdojo-brain#1047): the one store
+	// and the converger's own alert, at the wall clock.
+	status, err := radius.NewStatus(radius.StatusDeps{Store: store, Alerts: conv.Alerts, ClusterID: w.clusterID, Now: time.Now})
+	if err != nil {
+		return err
+	}
+	w.srv.SetRadiusStatus(status)
 	submit := func(ctx context.Context) error { return radius.SubmitConverge(ctx, w.runner.Submit) }
 	if err := w.sweeper.Register(radius.LeafConsumer(store, w.cpCA, leafDir, w.clusterID, submit)); err != nil {
 		return err

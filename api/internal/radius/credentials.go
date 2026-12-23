@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net/url"
 	"sync"
 	"time"
 	"unicode"
@@ -150,6 +149,7 @@ func (c *Credentials) facts(ctx context.Context, sub string) (NetworkAccount, St
 	}
 	st, err := c.d.State.Get(ctx)
 	if err != nil {
+		acct.Verifier.Destroy() // the caller never sees acct, so it cannot destroy it
 		return NetworkAccount{}, State{}, fmt.Errorf("%w: %w", ErrCheckUnavailable, err)
 	}
 	return acct, st, nil
@@ -314,6 +314,10 @@ func (c *Credentials) Actions() map[string]auth.Action {
 	}
 }
 
+// networkFragment is the NETWORK section's anchor on Profile and on "Your
+// account".
+const networkFragment = "#network"
+
 // errNoPayload is an action run with nothing to submit.
 var errNoPayload = errors.New("radius: the action holds no request for this person")
 
@@ -341,11 +345,14 @@ func (a *IssueAction) Run(ctx context.Context, p auth.Principal, payload auth.Ac
 }
 
 // submit submits kind for p's own account with v held and the fresh mark
-// set before the job's first step can run, and returns the job's Tasks
-// page. A submission that fails drops what it held.
+// set before the job's first step can run, and returns the NETWORK section
+// of the page p's session started it from: Profile for a console session,
+// "Your account" for an account session, which has no Tasks page
+// (geekdojo/geekdojo-brain#1047). A submission that fails drops what it
+// held.
 func (c *Credentials) submit(ctx context.Context, p auth.Principal, kind string, v held) (string, error) {
 	id := ""
-	j, err := c.d.Runner.SubmitFor(ctx, p.Submitter(), kind, accounts.AccountSpec{AccountID: p.Sub}, func(jobID string) error {
+	_, err := c.d.Runner.SubmitFor(ctx, p.Submitter(), kind, accounts.AccountSpec{AccountID: p.Sub}, func(jobID string) error {
 		id = jobID
 		c.holds.put(jobID, v)
 		c.d.Fresh.Mark(jobID)
@@ -360,7 +367,7 @@ func (c *Credentials) submit(ctx context.Context, p auth.Principal, kind string,
 		}
 		return "", fmt.Errorf("radius: submit %s: %w", kind, err)
 	}
-	return "/tasks?id=" + url.QueryEscape(j.ID), nil
+	return auth.ProfilePath(p.Session.Kind) + networkFragment, nil
 }
 
 // TakeDownload is an issued file, once, for its owner from the console

@@ -8,7 +8,9 @@
 // role, open on an administrator's own account too; under it the drawer says
 // which roles their groups give them, and refuses up front an own role that
 // would leave no enabled administrator. GROUPS lists their groups with each
-// group's roles (geekdojo/geekdojo-brain#1197).
+// group's roles (geekdojo/geekdojo-brain#1197). While RADIUS is enabled,
+// NETWORK shows their network access and credentials
+// (geekdojo/geekdojo-brain#1047).
 
 import { useState, type ReactNode } from 'react';
 import { Btn, DIM, Drawer, FG, Hint, Input, tdStyle } from '../kit';
@@ -20,6 +22,7 @@ import { PersonClaims } from './PersonClaims';
 import { groupsGiveLine, LAST_ADMIN, leavesNoAdmin, ownRoleAfter, rolesWords } from './roleSets';
 import { appsWord, lastSignInWords, personState, roleWord, signInWords } from './state';
 import { useAccountChange, type AccountChange, type ChangeDeps } from './useAccountChange';
+import { PersonNetwork } from './PersonNetwork';
 
 /** The changes SAVE ACCESS sends: only what differs from the person's access. */
 export function accessChanges(p: PersonRow, apps: string, role: string): Change[] {
@@ -172,6 +175,7 @@ export function PersonDrawer({
         <AccessBlock key={`${person.appAccess}/${person.ownRole}`} person={person} people={people} change={change} />
         <PersonGroups person={person} groups={groups} />
         <PersonClaims person={person} own={own} deps={deps} />
+        <PersonNetwork id={id} own={own} change={change} />
 
         <section style={{ margin: '16px 0' }}>
           <p style={rowLabel}>EMAIL</p>

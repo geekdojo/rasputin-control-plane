@@ -5,7 +5,9 @@
 // Rasputin role (default None) and groups, each with the roles it gives
 // (geekdojo/geekdojo-brain#1197). Every grant is its own Job, sent as
 // one batch so one fresh sign-in covers every privileged grant (plan,
-// "Separate requests for each grant" rejected).
+// "Separate requests for each grant" rejected). While RADIUS is enabled a
+// NETWORK block pre-ticks "Join the network" with no gear access
+// (geekdojo/geekdojo-brain#1047), and its grants are the batch's last Job.
 
 import { useEffect, useState } from 'react';
 import { Btn, DIM, Drawer, FG, Hint } from '../kit';
@@ -14,6 +16,9 @@ import { errorSentence } from '../../lib/api';
 import { listGroups, requestChanges, type Change, type Group, type PersonRow } from '../../lib/accounts';
 import { AccessChoices, rowLabel } from './AccessChoices';
 import { ChangeOutcome } from './ChangeOutcome';
+import { NetworkChoices } from './NetworkChoices';
+import { DEFAULT_NETWORK_CHOICE, grantsOf } from './networkGrants';
+import { useRadiusOn } from './radiusState';
 import { rolesWords } from './roleSets';
 import { emailAppsSentence } from './state';
 import { useAccountChange, type ChangeDeps } from './useAccountChange';
@@ -23,13 +28,14 @@ const GROUPS_FAILED = "Rasputin couldn't read the groups. Access can still be gi
 /** The changes a GIVE ACCESS sends, in order. */
 export function giveAccessChanges(
   id: string,
-  choice: { apps: string; role: string; groupIds: string[]; emailTheirs: boolean },
+  choice: { apps: string; role: string; groupIds: string[]; emailTheirs: boolean; network?: string[] },
 ): Change[] {
   const out: Change[] = [];
   if (choice.apps) out.push({ kind: 'accounts.grant_access', spec: { accountId: id, level: choice.apps } });
   if (choice.role) out.push({ kind: 'accounts.set_roles', spec: { accountId: id, role: choice.role } });
   if (choice.groupIds.length) out.push({ kind: 'accounts.set_groups', spec: { accountId: id, groupIds: choice.groupIds } });
   if (choice.emailTheirs) out.push({ kind: 'accounts.confirm_email', spec: { accountId: id } });
+  if (choice.network?.length) out.push({ kind: 'accounts.set_network', spec: { accountId: id, grants: choice.network } });
   return out;
 }
 
@@ -51,6 +57,8 @@ export function GiveAccessDialog({
   const [groupsErr, setGroupsErr] = useState<string | null>(null);
   const [chosen, setChosen] = useState<string[]>([]);
   const change = useAccountChange(deps);
+  const radiusOn = useRadiusOn();
+  const [network, setNetwork] = useState(DEFAULT_NETWORK_CHOICE);
 
   useEffect(() => {
     let live = true;
@@ -63,7 +71,13 @@ export function GiveAccessDialog({
     };
   }, []);
 
-  const changes = giveAccessChanges(person.id, { apps, role, groupIds: chosen, emailTheirs });
+  const changes = giveAccessChanges(person.id, {
+    apps,
+    role,
+    groupIds: chosen,
+    emailTheirs,
+    network: radiusOn ? grantsOf(network) : undefined,
+  });
   const appsNote = !person.emailConfirmed && !emailTheirs ? emailAppsSentence(emailApps, person) : null;
 
   return (
@@ -103,6 +117,7 @@ export function GiveAccessDialog({
             ))}
           </fieldset>
         )}
+        {radiusOn && <NetworkChoices choice={network} onChange={setNetwork} name="give-access-gear" />}
         <ChangeOutcome change={change} />
       </div>
       <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', padding: '12px 20px' }}>

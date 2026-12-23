@@ -24,6 +24,7 @@ import { errorSentence } from '../../lib/api';
 import type { CurrentUser } from '../../lib/auth';
 import { SIGN_IN_PATH } from '../../lib/bridge';
 import type { ProfileClient } from '../../lib/profile';
+import type { NetworkClient, SaveFile } from '../../lib/radius';
 import { SESSION_ENDED_EVENT } from '../../lib/session-end';
 import { ACCOUNT_TITLE, adminLine, CHANGE_SENT, PASSKEY_NUDGE, PROFILE_UNREAD } from './copy';
 import { noFollow, type Watch } from './parts';
@@ -39,6 +40,8 @@ export interface AccountDeps {
   go: (next: string) => void;
   /** Opens /ws/me: onChange on each frame and (re)connect; returns a close. */
   watch: Watch;
+  /** NETWORK's client (geekdojo/geekdojo-brain#1047); absent shows no NETWORK. */
+  network?: { client: NetworkClient; saveFile?: SaveFile };
 }
 
 const LINE = { color: FG, fontSize: 11, fontFamily: MONO, lineHeight: 1.6, margin: 0 } as const;
@@ -71,7 +74,7 @@ function SignedIn({ me, host, deps, onFrame }: { me: CurrentUser; host: string; 
         </Btn>
         <ChangeOutcome change={nudge} sent={CHANGE_SENT} />
       </div>
-      <ProfileSections me={me} reads={reads} client={client} go={go} appDoor={null} />
+      <ProfileSections me={me} reads={reads} client={client} go={go} appDoor={null} network={deps.network} />
     </>
   );
 }

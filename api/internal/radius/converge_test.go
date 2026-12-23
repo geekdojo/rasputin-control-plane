@@ -349,13 +349,13 @@ func TestAlerts(t *testing.T) {
 	// F-1042-45: every reason the converger records reads as a sentence in
 	// the administrator's terms, and an unknown one falls back to a generic
 	// sentence, never the code.
-	retry := " To try again, enable RADIUS again."
+	retry := " To try again, turn Enable RADIUS off and on again in Accounts → SIGN-IN POLICY."
 	details := []struct{ outcome, reason, detail string }{
-		{OutcomeRefused, "ca_absent", "RADIUS has no certificate authority on the control plane. Enable RADIUS again to create it."},
+		{OutcomeRefused, "ca_absent", "RADIUS has no certificate authority on the control plane. To create it, turn Enable RADIUS off and on again in Accounts → SIGN-IN POLICY."},
 		{OutcomeRefused, "no_lan_ipv4", "RADIUS can't start because the control plane has no IPv4 address on its LAN. RADIUS starts by itself once the control plane has one."},
 		{OutcomeFailed, "ca", "RADIUS couldn't read its certificate authority on the control plane." + retry},
-		{OutcomeFailed, "leaf", "RADIUS couldn't issue its server certificate. Check that the control plane's clock is right, then enable RADIUS again."},
-		{OutcomeFailed, "image", "RADIUS couldn't find its server image on the control plane or download it. Check that the control plane can reach the internet, then enable RADIUS again."},
+		{OutcomeFailed, "leaf", "RADIUS couldn't issue its server certificate. Check that the control plane's clock is right, then turn Enable RADIUS off and on again in Accounts → SIGN-IN POLICY."},
+		{OutcomeFailed, "image", "RADIUS couldn't find its server image on the control plane or download it. Check that the control plane can reach the internet, then turn Enable RADIUS off and on again in Accounts → SIGN-IN POLICY."},
 		{OutcomeFailed, "devices", "RADIUS couldn't read the list of registered network devices." + retry},
 		{OutcomeFailed, "args", "RADIUS couldn't prepare its server with the control plane's LAN addresses." + retry},
 		{OutcomeFailed, "inspect", "RADIUS couldn't check its server container on the control plane." + retry},
