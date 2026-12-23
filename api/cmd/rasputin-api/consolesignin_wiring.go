@@ -66,13 +66,15 @@ func resetReturns(table doors.Table, host string) (home, app string) {
 // URIs and back-channel URLs, and the reset clients' redirect URIs and
 // starts, while the doors are
 // on, and none otherwise: a client with neither can never complete a
-// sign-in or a reset, which is the closed state.
-func consoleConvergeInputs(doorsOn bool, host string, table doors.Table) consoleInputs {
+// sign-in or a reset, which is the closed state. meshCallback is the
+// self-hosted Headscale's redirect URI (meshCallbackURL,
+// geekdojo/geekdojo-brain#1035), "" for none: then rasputin-mesh has none.
+func consoleConvergeInputs(doorsOn bool, host string, table doors.Table, meshCallback string) consoleInputs {
 	if !doorsOn || host == "" {
 		return consoleInputs{redirectURIs: map[string][]string{}, backchannel: map[string]string{}}
 	}
 	home, app := resetReturns(table, host)
-	return consoleInputs{
+	in := consoleInputs{
 		redirectURIs: map[string][]string{
 			flows.ConsoleClient: {"https://" + host + consoleCallbackPath},
 			resetHomeClient:     {home},
@@ -84,6 +86,10 @@ func consoleConvergeInputs(doorsOn bool, host string, table doors.Table) console
 		resetHome:   auth.ResetStartURL(table.Home, resetHomeClient, home),
 		resetApp:    auth.ResetStartURL(table.App, resetAppClient, app),
 	}
+	if meshCallback != "" {
+		in.redirectURIs[meshClient] = []string{meshCallback}
+	}
+	return in
 }
 
 // codeClient is the identity client the sign-in exchanges codes and fetches

@@ -27,6 +27,7 @@ import (
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/atrest"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/execrun"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/jobs"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/tlsca"
 	"github.com/geekdojo/rasputin-control-plane/proto"
 	"github.com/geekdojo/rasputin-control-plane/tileschema"
@@ -79,6 +80,10 @@ type DockerSupervisor struct {
 	probe func(ctx context.Context) error
 	// healthClient is healthOK's client, trusting only MeshCA in HTTPS mode.
 	healthClient *http.Client
+	// routeClient is healthClient's transport with redirects read as
+	// returned, never followed: the sign-in route's one probe
+	// (geekdojo/geekdojo-brain#1035).
+	routeClient *http.Client
 
 	// apiKeyMu serialises MintSessionAPIKey: concurrent 401s must not race
 	// two mints over the recorded prefixes.
@@ -173,6 +178,12 @@ type DockerSupervisorConfig struct {
 	// DataGate is the data's version check, run before every container
 	// start (geekdojo/geekdojo-brain#1037). Required.
 	DataGate DataGate
+	// SignIn, when set, lets people add a device by signing in at the home
+	// door (geekdojo/geekdojo-brain#1035): the container reaches and trusts
+	// the door, and config.yaml carries an oidc block once the client secret
+	// file exists. Nil is the container and config as before. It needs
+	// MeshCA.
+	SignIn *SignInConfig
 	// Log takes the supervisor's structured records. Required.
 	Log *slog.Logger
 }
@@ -214,6 +225,9 @@ func NewDockerSupervisor(cfg DockerSupervisorConfig) (*DockerSupervisor, error) 
 	}
 	if cfg.Log == nil {
 		return nil, errors.New("mesh supervisor: Log required")
+	}
+	if err := cfg.SignIn.check(cfg.MeshCA); err != nil {
+		return nil, err
 	}
 	if cfg.ContainerName == "" {
 		cfg.ContainerName = defaultContainerName
@@ -269,6 +283,8 @@ func NewDockerSupervisor(cfg DockerSupervisorConfig) (*DockerSupervisor, error) 
 		cfg:          cfg,
 		runner:       runner,
 		healthClient: &http.Client{Transport: transport},
+		routeClient: &http.Client{Transport: transport,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 	}
 	s.probe = s.healthOK
 	return s, nil
@@ -379,7 +395,8 @@ func (s *DockerSupervisor) Start(ctx context.Context) error {
 			if changed {
 				// The same container, image and arguments that passed the
 				// data gate at their start: no gate, no re-create.
-				return s.restartInPlace(ctx, restartReasonConfig, applied)
+				_, err := s.restartInPlace(ctx, restartReasonConfig, applied)
+				return err
 			}
 			return s.waitHealthy(ctx)
 		}
@@ -865,6 +882,7 @@ func (s *DockerSupervisor) runArgs() ([]string, error) {
 		certsDir := filepath.Join(s.cfg.StateDir, "certs")
 		args = append(args, "-v", certsDir+":/etc/headscale-certs:ro")
 	}
+	args = append(args, s.signInRunArgs()...)
 	// runImage, not cfg.Image: on an appliance the baked image has no resolvable
 	// name and is addressed by its ID. ensureImage settled which one applies and
 	// runs before every path that reaches here.
@@ -881,6 +899,9 @@ func (s *DockerSupervisor) prepareHostDirs() error {
 	subs := []string{"config", "data"}
 	if s.cfg.MeshCA != nil {
 		subs = append(subs, "certs")
+	}
+	if s.cfg.SignIn != nil {
+		subs = append(subs, signInDir)
 	}
 	for _, sub := range subs {
 		p := filepath.Join(s.cfg.StateDir, sub)
@@ -928,7 +949,8 @@ func (s *DockerSupervisor) reloadLeaf(ctx context.Context, _ tlsca.LeafPaths) er
 	if err != nil {
 		return err
 	}
-	return s.restartInPlace(ctx, restartReasonLeaf, applied)
+	_, err = s.restartInPlace(ctx, restartReasonLeaf, applied)
+	return err
 }
 
 // ensureLeaf mints (or reuses) the TLS leaf cert the container will
@@ -1059,7 +1081,14 @@ func (s *DockerSupervisor) appliedPath() string {
 // when its process starts (T360), in a fixed order. extra_records.json is not
 // one: Headscale watches it, so ReconcileAppRecords never restarts anything.
 func (s *DockerSupervisor) startInputs() []string {
-	return []string{s.configPath(), s.relayFilePath()}
+	in := []string{s.configPath(), s.relayFilePath()}
+	if s.cfg.SignIn != nil {
+		// Read once at start too (config.go:1230-1243 at v0.29.7, and Go's
+		// trust pool): the client secret and the controlplane CA's copy
+		// (geekdojo/geekdojo-brain#1035).
+		in = append(in, s.signInSecretPath(), s.signInTrustPath())
+	}
+	return in
 }
 
 // inputsDigest is the sha256 over startInputs as they are on disk: for each,
@@ -1123,6 +1152,10 @@ func (s *DockerSupervisor) reconcileConfig() (digest string, changed bool, err e
 	if err != nil {
 		return "", false, err
 	}
+	wroteTrust, err := s.writeTrustFile()
+	if err != nil {
+		return "", false, err
+	}
 	digest, err = s.inputsDigest()
 	if err != nil {
 		return "", false, err
@@ -1131,7 +1164,7 @@ func (s *DockerSupervisor) reconcileConfig() (digest string, changed bool, err e
 	if err != nil {
 		return "", false, err
 	}
-	return digest, wroteConfig || wroteRelay || absent || record != digest, nil
+	return digest, wroteConfig || wroteRelay || wroteTrust || absent || record != digest, nil
 }
 
 // ReconcileConfig re-renders the configuration Headscale reads only at its
@@ -1143,12 +1176,19 @@ func (s *DockerSupervisor) reconcileConfig() (digest string, changed bool, err e
 func (s *DockerSupervisor) ReconcileConfig(ctx context.Context) error {
 	s.lifeMu.Lock()
 	defer s.lifeMu.Unlock()
+	_, err := s.reconcileAndRestart(ctx)
+	return err
+}
+
+// reconcileAndRestart is ReconcileConfig under lifeMu, which the caller
+// holds, reporting whether it restarted the container.
+func (s *DockerSupervisor) reconcileAndRestart(ctx context.Context) (restarted bool, err error) {
 	if err := s.prepareHostDirs(); err != nil {
-		return err
+		return false, err
 	}
 	digest, changed, err := s.reconcileConfig()
 	if err != nil || !changed {
-		return err
+		return false, err
 	}
 	return s.restartInPlace(ctx, restartReasonConfig, digest)
 }
@@ -1158,25 +1198,31 @@ func (s *DockerSupervisor) ReconcileConfig(ctx context.Context) error {
 // restart, then the health wait. The caller holds lifeMu. A failed restart
 // leaves the record untouched, so the next call or Start restarts again; a
 // health failure after a restart keeps the record, because the process did
-// read the inputs.
-func (s *DockerSupervisor) restartInPlace(ctx context.Context, reason, digest string) error {
+// read the inputs. restarted says whether `docker restart` ran and returned;
+// extra are attributes the caller adds to the record, and the job's id is
+// added when ctx carries one.
+func (s *DockerSupervisor) restartInPlace(ctx context.Context, reason, digest string, extra ...slog.Attr) (restarted bool, err error) {
 	state, err := s.inspect(ctx)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if state != containerRunning {
-		return nil
+		return false, nil
+	}
+	attrs := []slog.Attr{slog.String("component", "mesh"), slog.String("event", "mesh.config_restart"),
+		slog.String("container", s.cfg.ContainerName), slog.String("reason", reason)}
+	if id := jobs.JobIDFromContext(ctx); id != "" {
+		attrs = append(attrs, slog.String("job_id", id))
 	}
 	s.cfg.Log.LogAttrs(ctx, slog.LevelInfo, "restarting the private network's coordinator to read its changed configuration",
-		slog.String("component", "mesh"), slog.String("event", "mesh.config_restart"),
-		slog.String("container", s.cfg.ContainerName), slog.String("reason", reason))
+		append(attrs, extra...)...)
 	if _, err := s.runner(ctx, s.cfg.DockerBin, "restart", s.cfg.ContainerName); err != nil {
-		return fmt.Errorf("docker restart %s: %w", s.cfg.ContainerName, err)
+		return false, fmt.Errorf("docker restart %s: %w", s.cfg.ContainerName, err)
 	}
 	if err := s.writeApplied(digest); err != nil {
-		return err
+		return true, err
 	}
-	return s.waitHealthy(ctx)
+	return true, s.waitHealthy(ctx)
 }
 
 // extraRecordsHostPath is where the api writes the Headscale `extra_records`
@@ -1290,6 +1336,11 @@ func (s *DockerSupervisor) renderConfig() ([]byte, error) {
 		data.TLSCertPath = "/etc/headscale-certs/leaf.pem"
 		data.TLSKeyPath = "/etc/headscale-certs/leaf.key"
 	}
+	oidc, err := s.renderOIDC()
+	if err != nil {
+		return nil, err
+	}
+	data.OIDC = oidc
 	var buf bytes.Buffer
 	if err := configTmpl.Execute(&buf, data); err != nil {
 		return nil, fmt.Errorf("render headscale config: %w", err)
@@ -1306,6 +1357,8 @@ type configData struct {
 	BaseDomain         string // MagicDNS base domain, "<cluster-id>.internal"
 	TLSCertPath        string // empty in HTTP mode
 	TLSKeyPath         string // empty in HTTP mode
+	// OIDC is the rendered oidc block, "" for none (renderOIDC).
+	OIDC string
 }
 
 // TailnetPrefixes are the private network's address ranges, IPv4 then
@@ -1374,7 +1427,7 @@ node:
   expiry: 0
   ephemeral:
     inactivity_timeout: 30m
-
+{{.OIDC}}
 database:
   type: sqlite
   sqlite:

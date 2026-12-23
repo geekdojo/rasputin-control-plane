@@ -61,6 +61,15 @@ type fakeDocker struct {
 	// beforeCmd, when set, runs before each call takes the fake's lock, so a
 	// test can hold one caller between two docker calls.
 	beforeCmd func(args []string)
+	// starts counts the container's process starts (run, start, restart):
+	// the start time the sign-in's inspect answers is derived from it
+	// (geekdojo/geekdojo-brain#1035).
+	starts int
+}
+
+// startedAt is the container's State.StartedAt as the fake answers it.
+func (f *fakeDocker) startedAt() string {
+	return fmt.Sprintf("2026-12-22T10:00:%02d.000000000Z", f.starts)
 }
 
 func (f *fakeDocker) imageIDValue() string {
@@ -131,6 +140,9 @@ func (f *fakeDocker) run(ctx context.Context, name string, args ...string) ([]by
 				if args[i+1] == "{{.State.Status}}" {
 					return []byte(f.containerState + "\n"), nil
 				}
+				if args[i+1] == "{{.State.Running}}|{{.State.StartedAt}}" {
+					return []byte(fmt.Sprintf("%t|%s\n", f.containerState == "running", f.startedAt())), nil
+				}
 				if strings.Contains(args[i+1], "rasputin.spec") {
 					if f.label == "" {
 						return []byte("<no value>\n"), nil
@@ -157,6 +169,7 @@ func (f *fakeDocker) run(ctx context.Context, name string, args ...string) ([]by
 	case "run":
 		f.containerExists = true
 		f.containerState = "running"
+		f.starts++
 		f.label = ""
 		for i := 0; i+1 < len(args); i++ {
 			if args[i] == "--label" {
@@ -176,6 +189,7 @@ func (f *fakeDocker) run(ctx context.Context, name string, args ...string) ([]by
 			return nil, errors.New("no such container")
 		}
 		f.containerState = "running"
+		f.starts++
 		return []byte("rasputin-headscale\n"), nil
 	case "stop":
 		if !f.containerExists {
@@ -188,6 +202,7 @@ func (f *fakeDocker) run(ctx context.Context, name string, args ...string) ([]by
 			return nil, errors.New("no such container")
 		}
 		f.containerState = "running"
+		f.starts++
 		if f.onRestart != nil {
 			f.onRestart()
 		}
