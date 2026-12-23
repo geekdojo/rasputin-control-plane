@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -76,10 +77,20 @@ func accountsFixture(t *testing.T, dbPath string) (accountsDeps, *logkittest.Rec
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The role table and its loader (geekdojo/geekdojo-brain#1286).
+	roles, err := authz.NewRoles(authz.NewRoleTable(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	loader, err := accounts.NewRoleLoader(accounts.RoleLoaderDeps{Records: designations.RoleRecords(), Roles: roles, Log: log})
+	if err != nil {
+		t.Fatal(err)
+	}
 	return accountsDeps{mode: identityModeKeycloak, admin: refusingAdmin{}, dbPath: dbPath, mac: mac,
 		console: nullConsole{}, moved: store, kinds: kinds, runner: refusingRunner{}, listDir: t.TempDir(),
 		designations: designations, markers: mw, firstAdmins: firstAdmins, clock: syncedClock{}, lock: lock,
-		tiles: fakeShapedApps{}, log: log}, rec
+		tiles: fakeShapedApps{}, roles: roles, roleLoader: loader, roleAlerts: roleAlertsVia(&atomic.Pointer[roleAlertFunc]{}),
+		log: log}, rec
 }
 
 // waitingSink counts SetWaiting calls.
@@ -369,13 +380,17 @@ func TestWireAccounts_TC994_AccountChanges(t *testing.T) {
 	// geekdojo/geekdojo-brain#1020: the notifier joins the drain's user and
 	// admin sinks beside the observer; TC-1195-17: the group sink and the
 	// group-role integrity check join the admin and pass sinks, exactly;
-	// geekdojo/geekdojo-brain#1196: the group-app sync after them.
+	// geekdojo/geekdojo-brain#1196: the group-app sync after them;
+	// TC-1286-27: then the role loader (pass) ahead of the console-role
+	// check (admin and pass).
 	s := w.drainSinks(convergeSinks{})
 	if len(s.user) != 2 || s.user[0] != w.observer || s.user[1] != w.notifier ||
-		len(s.admin) != 4 || s.admin[0] != w.notifier || s.admin[1] != w.groupSink || s.admin[2] != w.integrity || s.admin[3] != w.appSync ||
-		len(s.pass) != 3 || s.pass[0] != w.groupSink || s.pass[1] != w.integrity || s.pass[2] != w.appSync ||
-		w.groupSink == nil || w.integrity == nil || w.appSync == nil {
-		t.Errorf("user sinks %v, admin sinks %v, pass sinks %v, want [observer notifier], [notifier groupSink integrity appSync], [groupSink integrity appSync]",
+		len(s.admin) != 5 || s.admin[0] != w.notifier || s.admin[1] != w.groupSink || s.admin[2] != w.integrity || s.admin[3] != w.appSync ||
+		s.admin[4] != w.consoleRoles ||
+		len(s.pass) != 5 || s.pass[0] != w.groupSink || s.pass[1] != w.integrity || s.pass[2] != w.appSync ||
+		s.pass[3] != w.roleLoader || s.pass[4] != w.consoleRoles ||
+		w.groupSink == nil || w.integrity == nil || w.appSync == nil || w.roleLoader == nil || w.consoleRoles == nil {
+		t.Errorf("user sinks %v, admin sinks %v, pass sinks %v, want [observer notifier], [notifier groupSink integrity appSync consoleRoles], [groupSink integrity appSync roleLoader consoleRoles]",
 			s.user, s.admin, s.pass)
 	}
 	if off.groupRoleGate() != nil || len(off.drainSinks(convergeSinks{}).pass) != 0 || w.groupRoleGate() == nil {

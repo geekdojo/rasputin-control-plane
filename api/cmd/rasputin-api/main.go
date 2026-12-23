@@ -989,6 +989,15 @@ func main() {
 		log.Fatalf("rasputin-api: designations: %v", err)
 	}
 	defer designations.Close()
+	// The role table (geekdojo/geekdojo-brain#1286), loaded before the auth
+	// service, the job runner's recovery and the listener: a store that
+	// can't be read leaves the built-in roles, marked degraded.
+	rolesW, err := wireRoles(ctx, designations, logger)
+	if err != nil {
+		log.Fatalf("rasputin-api: roles: %v", err)
+	}
+	// The console-role put-back alert, set once the alerts service is built.
+	var roleAlertHolder atomic.Pointer[roleAlertFunc]
 	// The console's sessions (geekdojo/geekdojo-brain#989): rows in this
 	// same database, minted only by a sign-in through the home door.
 	consoleSessions, err := auth.NewConsoleSessions(authStore, time.Now, cryptorand.Reader)
@@ -1021,6 +1030,7 @@ func main() {
 		Sessions:      consoleSessions,
 		Accounts:      accountSessions,
 		MeEvents:      me.hub,
+		Roles:         rolesW.roles,
 	}
 	// Say what this node believes its identity IS, on startup, verbatim.
 	//
@@ -1422,7 +1432,8 @@ func main() {
 		console: me.console, moved: authStore, kinds: kindPolicy, runner: runner, listDir: identityDenylists, tiles: appSSOW.clients,
 		designations: designations, markers: markersW, firstAdmins: firstAdmins, clock: clockFact, lock: accountsLock,
 		networkHook: networkHookFor(identityW.session, cryptorand.Reader, accountsLock, signOff),
-		appsHook:    logoutReg.appsHook(), wrapSessions: logoutReg.wrapSessions(), signInApps: signInAppsFor(appsStore), devicesHook: devicesHook, log: logger})
+		appsHook:    logoutReg.appsHook(), wrapSessions: logoutReg.wrapSessions(), signInApps: signInAppsFor(appsStore), devicesHook: devicesHook,
+		roles: rolesW.roles, roleLoader: rolesW.loader, roleAlerts: roleAlertsVia(&roleAlertHolder), log: logger})
 	if err != nil {
 		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: accounts", "err", err.Error())
 		os.Exit(1)
@@ -1585,7 +1596,7 @@ func main() {
 		host: consoleHost(), client: identityW.client, session: identityW.session, ready: consoleReady,
 		sessions: consoleSessions, me: me, identity: acct.sessions, actions: acct.actions(),
 		firstRun: authStore, claimer: acct.claimer(), observer: acct.signInObserver(), accounts: acct.signIn, clock: clockFact,
-		name: signinNamePublished{state: signinName, now: time.Now}, now: time.Now, log: logger})
+		name: signinNamePublished{state: signinName, now: time.Now}, now: time.Now, roles: rolesW.roles, log: logger})
 	if err != nil {
 		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: console sign-in", "err", err.Error())
 		os.Exit(1)
@@ -2205,6 +2216,8 @@ func main() {
 	// sweep. One rotator, two callers — a second one would differ in exactly
 	// the case that matters, an offline node.
 	srv.SetAppLeafRotator(rotateAppLeaf)
+	// GET /api/roles reads the role table (geekdojo/geekdojo-brain#1286).
+	srv.SetRoles(rolesW.roles)
 	// The issuer the app drawer shows a manual sign-in app's owner (#1027):
 	// the same platform values the push sagas deploy with.
 	srv.SetAppSSOIssuer(platformValues)
@@ -2387,6 +2400,10 @@ func main() {
 	alertsSvc := alerts.New(invStore, jobStore, appsStore, setupSvc, alertsStore, busSrv.Conn(), busAuthEnforce)
 	raiseRenamed := deviceRenamedFunc(alertsSvc.RaiseTailnetDeviceRenamed)
 	deviceRenamed.Store(&raiseRenamed)
+	// The console-role put-back alert (#1286): a put-back before now is
+	// pending in the integrity check, which raises it at its next check.
+	raiseRoleRestored := roleAlertFunc(alertsSvc.RaiseConsoleRoleRestored)
+	roleAlertHolder.Store(&raiseRoleRestored)
 	// A bus key or certificate that did not load is a standing crit alert
 	// naming the file; an available bus raises none (bustls.State.Alert).
 	alertsSvc.SetBusTLSAlert(busState.Alert)

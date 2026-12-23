@@ -98,7 +98,13 @@ type accountsDeps struct {
 	// (*apps.SSOClients), which a group can be offered
 	// (geekdojo/geekdojo-brain#1205).
 	tiles shapedApps
-	log   *slog.Logger
+	// roles is the current role table, roleLoader the loader that reloads
+	// it at a pass end while it is degraded, and roleAlerts raises the
+	// console-role put-back alert (geekdojo/geekdojo-brain#1286).
+	roles      accounts.ConsoleRoleTables
+	roleLoader *accounts.RoleLoader
+	roleAlerts accounts.ConsoleRoleAlerts
+	log        *slog.Logger
 }
 
 // accountsRunner is the job runner as the accounts submit to it
@@ -192,6 +198,11 @@ type accountsWiring struct {
 	// groupApps is the one record of each group's apps, which an app's
 	// delete removes its client's rows from (geekdojo/geekdojo-brain#1205).
 	groupApps *accounts.GroupApps
+	// roleLoader reloads the role table at a pass end while it is
+	// degraded, and consoleRoles keeps the console client's roles equal
+	// to it (geekdojo/geekdojo-brain#1286).
+	roleLoader   *accounts.RoleLoader
+	consoleRoles *accounts.ConsoleRoleIntegrity
 }
 
 // signInAccounts are the accounts' parts of the console's sign-in
@@ -230,7 +241,7 @@ func wireAccounts(ctx context.Context, d accountsDeps) (accountsWiring, error) {
 	}
 	if d.admin == nil || d.mac == nil || d.console == nil || d.moved == nil || d.kinds == nil || d.runner == nil || d.log == nil ||
 		d.designations == nil || d.markers == nil || d.lock == nil || d.dbPath == "" || d.listDir == "" ||
-		d.firstAdmins == nil || d.clock == nil || d.tiles == nil {
+		d.firstAdmins == nil || d.clock == nil || d.tiles == nil || d.roles == nil || d.roleLoader == nil || d.roleAlerts == nil {
 		return accountsWiring{}, errors.New("accounts: a collaborator is nil under keycloak")
 	}
 	var removed removedList
@@ -455,7 +466,12 @@ func wireAccounts(ctx context.Context, d accountsDeps) (accountsWiring, error) {
 	if err != nil {
 		return accountsWiring{}, err
 	}
-	return accountsWiring{revoker: rev, access: access, removed: removed, sessions: ender, signInApps: signIn,
+	consoleRoles, err := accounts.NewConsoleRoleIntegrity(accounts.ConsoleRoleIntegrityDeps{Users: users, Roles: d.roles,
+		Alerts: d.roleAlerts, Lock: lock, Now: time.Now, Log: d.log})
+	if err != nil {
+		return accountsWiring{}, err
+	}
+	return accountsWiring{roleLoader: d.roleLoader, consoleRoles: consoleRoles, revoker: rev, access: access, removed: removed, sessions: ender, signInApps: signIn,
 		resetter: resetter, resetAction: action, reset: reset,
 		users: users, first: first, waiting: waiting, observer: observer, granter: granter,
 		requests: requests, freshAction: freshAction, changes: changes, definitions: definitions, fresh: fresh, network: network,
@@ -498,12 +514,17 @@ func (w accountsWiring) installRequests(srv interface{ SetAccountRequests(apipkg
 // (geekdojo/geekdojo-brain#1020), and the group sink and the group-role
 // integrity check to its admin and pass sinks (geekdojo/geekdojo-brain#1195),
 // and the group-app sync to both after them (geekdojo/geekdojo-brain#1196),
+// then the role loader to its pass sinks and the console-role integrity
+// check to its admin and pass sinks, the loader first, so a pass that
+// recovers the table checks against it (geekdojo/geekdojo-brain#1286),
 // under keycloak only.
 func (w accountsWiring) drainSinks(sinks convergeSinks) convergeSinks {
 	if w.observer != nil {
 		sinks.user = append(append([]events.UserSink(nil), sinks.user...), w.observer, w.notifier)
-		sinks.admin = append(append([]events.AdminSink(nil), sinks.admin...), w.notifier, w.groupSink, w.integrity, w.appSync)
-		sinks.pass = append(append([]events.PassSink(nil), sinks.pass...), w.groupSink, w.integrity, w.appSync)
+		sinks.admin = append(append([]events.AdminSink(nil), sinks.admin...), w.notifier, w.groupSink, w.integrity, w.appSync,
+			w.consoleRoles)
+		sinks.pass = append(append([]events.PassSink(nil), sinks.pass...), w.groupSink, w.integrity, w.appSync,
+			w.roleLoader, w.consoleRoles)
 	}
 	return sinks
 }

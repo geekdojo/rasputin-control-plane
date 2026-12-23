@@ -37,6 +37,10 @@ type Config struct {
 	// the composition root's one, which its WatchedSessions signals.
 	// Without one WatchMe refuses.
 	MeEvents *MeEvents
+	// Roles is the role table each console principal's capabilities are
+	// read from (geekdojo/geekdojo-brain#1286). Nil is the built-in roles
+	// only, exactly as before; never allow.
+	Roles RoleTables
 }
 
 // Recorder writes one audit record (*audit.Recorder): the sign-out's
@@ -449,6 +453,7 @@ func (s *Service) resolve(r *http.Request) (Principal, secret.Value, sessionOutc
 		cookie.Destroy()
 		return Principal{}, secret.Value{}, sessionNone, err
 	}
+	p.table = roleTable(s.cfg.Roles)
 	return p, cookie, sessionFound, nil
 }
 
@@ -473,6 +478,7 @@ func (s *Service) resolvePreUpdate(r *http.Request) (Principal, secret.Value, se
 	if err != nil || !ok {
 		return Principal{}, secret.Value{}, sessionNone, err
 	}
+	p.table = roleTable(s.cfg.Roles)
 	return p, secret.Value{}, sessionFound, nil
 }
 

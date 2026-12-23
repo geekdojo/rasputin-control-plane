@@ -55,22 +55,40 @@ type Principal struct {
 	Roles []string
 	// Session is the console session the request carried.
 	Session SessionRef
+	// table is the role table the request was resolved under: one snapshot
+	// for the whole request (geekdojo/geekdojo-brain#1286). Nil is the
+	// built-in roles only.
+	table *authz.RoleTable
 }
 
 // HasRole reports whether p holds role.
 func (p Principal) HasRole(role string) bool { return slices.Contains(p.Roles, role) }
 
 // Capabilities is the operations p holds, computed from its Sub and Roles
-// by authz.For. A console session carries no grant.
+// by authz.For over the role table p was resolved under. A console session
+// carries no grant.
 func (p Principal) Capabilities() authz.Set {
-	return authz.For(authz.Subject{Sub: p.Sub, Roles: p.Roles})
+	return authz.For(authz.Subject{Sub: p.Sub, Roles: p.Roles, Table: p.table})
 }
 
 // Submitter is p as a job's submitter: authz.Person over p's Sub and Roles,
 // so the runner decides p's jobs on the same operations as Capabilities,
 // and a job p submits records p's account id.
 func (p Principal) Submitter() authz.Submitter {
-	return authz.Person(authz.Subject{Sub: p.Sub, Roles: p.Roles})
+	return authz.Person(authz.Subject{Sub: p.Sub, Roles: p.Roles, Table: p.table})
+}
+
+// RoleTables is the current role table (*authz.Roles).
+type RoleTables interface {
+	Current() *authz.RoleTable
+}
+
+// roleTable is the current table, nil when none is wired.
+func roleTable(r RoleTables) *authz.RoleTable {
+	if r == nil {
+		return nil
+	}
+	return r.Current()
 }
 
 type principalKey struct{}
