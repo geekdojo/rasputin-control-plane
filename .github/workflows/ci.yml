@@ -638,9 +638,6 @@ jobs:
     name: backend identity (real systemd, root)
     runs-on: ubuntu-latest
     steps:
-      - name: THROWAWAY fail fast (geekdojo-brain#1205 red-half proof; reverted next commit)
-        run: exit 1
-
       - uses: actions/checkout@v7
 
       - uses: actions/setup-go@v7
