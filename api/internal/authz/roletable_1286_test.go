@@ -14,21 +14,37 @@ import (
 
 const customA = "r-0123456789ab"
 
-// TC-1286-01: unknown, zero and retired numbers give nothing; a known one
-// counts, and the set is exactly self plus it.
+// TC-1286-01: unknown, zero and retired numbers give nothing, and so do live
+// numbers no role may carry (138 repair, 131 jobs.submit, 128 me.read,
+// F-1286-13); a known assignable one counts, and the set is exactly self
+// plus it.
 func TestRoleTable_TC1286_01_UnknownNumbers(t *testing.T) {
-	tab := NewRoleTable([]RoleDef{{ID: customA, Ops: []Operation{1, 24, 0, 4000, 65535}}})
+	nonAssignable := []Operation{138, 131, 128}
+	for _, o := range nonAssignable {
+		if !live(o) || assignable(o) {
+			t.Fatalf("operation %d: live %v assignable %v, want a live number no role may carry", o, live(o), assignable(o))
+		}
+	}
+	tab := NewRoleTable([]RoleDef{{ID: customA, Ops: append([]Operation{1, 24, 0, 4000, 65535}, nonAssignable...)}})
 	got := For(Subject{Sub: "s", Roles: []string{customA}, Table: tab})
 	if !got.HasOp(1) {
 		t.Error("operation 1 is not held")
 	}
-	for _, o := range []Operation{24, 0, 4000, 65535} {
+	for _, o := range []Operation{24, 0, 4000, 65535, 138} {
 		if got.HasOp(o) {
 			t.Errorf("operation %d is held", o)
 		}
 	}
 	if got != selfSet.withOp(1) {
 		t.Errorf("set %v, want self plus 1", opsOf(got))
+	}
+	// The role alone, without self, gives exactly 1: none of the
+	// non-assignable numbers, self's included, comes from the role.
+	if role := tab.set([]string{customA}); role != (Set{}).withOp(1) {
+		t.Errorf("the role gives %v, want only 1", opsOf(role))
+	}
+	if got.covers(repairSet) {
+		t.Error("the role gives the repair task")
 	}
 }
 
@@ -196,10 +212,11 @@ func TestRoleTable_TC1286_05_WholeSwap(t *testing.T) {
 }
 
 // TC-1286-06: Roles() lists the built-in roles first, then the custom
-// roles by name, each with only its live operations; the JSON is pinned.
+// roles by name, each with only the operations it gives (a custom role, only
+// assignable ones); the JSON is pinned.
 func TestRoleTable_TC1286_06_RolesView(t *testing.T) {
 	tab := NewRoleTable([]RoleDef{
-		{ID: "r-000000000001", Name: "Zeta", Description: "Last.", Ops: []Operation{1, 24, 4000}},
+		{ID: "r-000000000001", Name: "Zeta", Description: "Last.", Ops: []Operation{1, 24, 4000, 138, 131, 128}},
 		{ID: "r-000000000002", Name: "Alpha", Description: "First.", Ops: []Operation{2}},
 	})
 	v := tab.Roles()
@@ -220,6 +237,15 @@ func TestRoleTable_TC1286_06_RolesView(t *testing.T) {
 	}
 	if !slices.Equal(v[4].Operations, []OperationRef{{1, "jobs.read"}}) {
 		t.Errorf("Zeta's operations %v", v[4].Operations)
+	}
+	// F-1286-13: Roles() never lists an operation no role may carry, the
+	// same rule OperationList flags with Assignable.
+	for _, r := range v {
+		for _, o := range r.Operations {
+			if o.No == 138 || (!r.BuiltIn && !assignable(o.No)) {
+				t.Errorf("role %s lists %d %s, which no role may carry", r.ID, o.No, o.Name)
+			}
+		}
 	}
 	b, err := json.Marshal(v[3])
 	if err != nil {

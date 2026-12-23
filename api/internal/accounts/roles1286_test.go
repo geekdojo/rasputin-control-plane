@@ -677,6 +677,10 @@ func TestConsoleRoleIntegrity_TC1286_18_Unreadable(t *testing.T) {
 	if k, ok := logkittest.Attr(warn[0], "err_kind"); !ok || k == "" {
 		t.Error("no err_kind")
 	}
+	// F-1286-14: the error text too (LOG-STRUCT).
+	if e, _ := logkittest.Attr(warn[0], "err"); !strings.Contains(e, statusErr(http.StatusServiceUnavailable).Error()) {
+		t.Errorf("err = %q, want the read's error", e)
+	}
 	r.kc.fail = nil
 	r.c.PassEnded(t.Context(), 3)
 	r.kc.fail = down
@@ -708,6 +712,10 @@ func TestConsoleRoleIntegrity_TC1286_19_RepairFails(t *testing.T) {
 	}
 	if v, ok := logkittest.Attr(errs[0], "err_kind"); !ok || v == "" {
 		t.Error("no err_kind")
+	}
+	// F-1286-14: the error text too (LOG-STRUCT).
+	if e, _ := logkittest.Attr(errs[0], "err"); !strings.Contains(e, statusErr(http.StatusInternalServerError).Error()) {
+		t.Errorf("err = %q, want the create's error", e)
 	}
 	r.kc.fail = nil
 	r.c.PassEnded(t.Context(), 2)
@@ -744,6 +752,11 @@ func TestConsoleRoleIntegrity_TC1286_20_PendingAlert(t *testing.T) {
 	}
 	if v, _ := logkittest.Attr(errs[0], "role"); v != "viewer" {
 		t.Errorf("role %q", v)
+	}
+	// F-1286-14: an alerts-store fault is "other" by kind, so the text says
+	// what failed (LOG-STRUCT).
+	if e, _ := logkittest.Attr(errs[0], "err"); e != "alerts down" {
+		t.Errorf("err = %q, want alerts down", e)
 	}
 	// A later clock: the alert keeps the put-back's time.
 	r.c.d.Now = func() time.Time { return restoreT.Add(time.Hour) }

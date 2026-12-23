@@ -143,7 +143,7 @@ func (c *ConsoleRoleIntegrity) Check(ctx context.Context) {
 		c.mu.Unlock()
 		if first {
 			c.log.LogAttrs(ctx, slog.LevelWarn, "The sign-in service's console roles could not be read, so they are checked again on the next pass.",
-				slog.String("event", "accounts.console_roles.unreadable"), slog.String("err_kind", ErrKind(err)))
+				slog.String("event", "accounts.console_roles.unreadable"), slog.String("err_kind", ErrKind(err)), slog.String("err", err.Error()))
 		}
 		return
 	}
@@ -166,7 +166,7 @@ func (c *ConsoleRoleIntegrity) repair(ctx context.Context, want []authz.RoleView
 		failed = true
 		c.log.LogAttrs(ctx, slog.LevelError, "A console role in the sign-in service couldn't be repaired, so it is tried again on the next pass.",
 			slog.String("event", "accounts.console_roles.repair_failed"), slog.String("role", role), slog.String("op", op),
-			slog.String("err_kind", ErrKind(err)))
+			slog.String("err_kind", ErrKind(err)), slog.String("err", err.Error()))
 	}
 	for _, h := range held {
 		if slices.ContainsFunc(want, func(v authz.RoleView) bool { return v.ID == h }) {
@@ -214,7 +214,7 @@ func (c *ConsoleRoleIntegrity) raisePending(ctx context.Context) bool {
 		if err := c.d.Alerts.RaiseConsoleRoleRestored(ctx, id, r.name, r.at); err != nil {
 			left = true
 			c.log.LogAttrs(ctx, slog.LevelError, "The alert for a console role that was put back couldn't be raised, so it is tried again on the next pass.",
-				slog.String("event", "accounts.console_roles.alert_failed"), slog.String("role", id), slog.String("err_kind", ErrKind(err)))
+				slog.String("event", "accounts.console_roles.alert_failed"), slog.String("role", id), slog.String("err_kind", ErrKind(err)), slog.String("err", err.Error()))
 			continue
 		}
 		c.mu.Lock()

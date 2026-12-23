@@ -15,7 +15,8 @@ import (
 // so a request decided on one table never sees half of another.
 
 // RoleDef is a custom role as the store holds it. Ops may hold numbers this
-// release doesn't know; they count as nothing.
+// release doesn't know, or numbers no role may carry (the self and repair
+// operations); they count as nothing.
 type RoleDef struct {
 	ID, Name, Description string
 	Ops                   []Operation
@@ -45,7 +46,9 @@ type RoleTable struct {
 }
 
 // NewRoleTable is the complete table: the built-in roles plus each custom
-// role whose ID has the assigned shape, with only its live operations.
+// role whose ID has the assigned shape, with only its assignable operations.
+// A live number no role may carry, such as 138 repair, counts as nothing, so
+// a stored row can never give a console session break-glass repair.
 func NewRoleTable(custom []RoleDef) *RoleTable {
 	t := &RoleTable{custom: make(map[string]Set, len(custom))}
 	for _, d := range custom {
@@ -54,13 +57,21 @@ func NewRoleTable(custom []RoleDef) *RoleTable {
 		}
 		var s Set
 		for _, o := range d.Ops {
-			s = s.withOp(o)
+			if assignable(o) {
+				s = s.withOp(o)
+			}
 		}
 		t.custom[d.ID] = s
 		t.defs = append(t.defs, RoleDef{ID: d.ID, Name: d.Name, Description: d.Description, Ops: slices.Clone(d.Ops)})
 	}
 	slices.SortFunc(t.defs, func(a, b RoleDef) int { return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.ID, b.ID)) })
 	return t
+}
+
+// assignable reports whether o is a live operation a role may carry.
+func assignable(o Operation) bool {
+	op, ok := operations[o]
+	return ok && !op.Retired && op.Assignable
 }
 
 // BuiltinRoleTable is the table of the built-in roles alone, marked degraded:
@@ -109,8 +120,9 @@ type RoleView struct {
 }
 
 // Roles is every role in t: the built-in roles first, in the order admin,
-// operator, viewer, then the custom roles by name. Each lists only its live
-// operations, in number order. A nil table lists the built-in roles.
+// operator, viewer, then the custom roles by name. Each lists only the
+// operations it gives, in number order: a custom role, only its assignable
+// ones. A nil table lists the built-in roles.
 func (t *RoleTable) Roles() []RoleView {
 	out := make([]RoleView, 0, len(builtinRoleViews))
 	for _, b := range builtinRoleViews {

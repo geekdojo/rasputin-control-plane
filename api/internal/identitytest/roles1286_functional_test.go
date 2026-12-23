@@ -95,12 +95,19 @@ func (r *accountsRig) recordRole(t *testing.T, id, name string, ops ...any) {
 		}
 	}
 	t.Cleanup(func() {
-		if _, err := db.ExecContext(context.WithoutCancel(t.Context()), `DELETE FROM roles WHERE id = ?`, id); err != nil {
+		// Go cancels t.Context() before cleanups run (F-1194-16, F-1286-17),
+		// so every call here runs in a context that outlives the test.
+		ctx := context.WithoutCancel(t.Context())
+		if _, err := db.ExecContext(ctx, `DELETE FROM roles WHERE id = ?`, id); err != nil {
 			t.Errorf("cleanup: delete role %s: %v", id, err)
 		}
 		r.reloadRoles(t)
-		cid, _ := r.admin(t).clientRep(baselineConsole)
+		api, _ := baselineAdminIn(t, r.env, ctx)
+		cid, _ := api.clientRep(baselineConsole)
 		r.undo(t, true, http.StatusNoContent, http.MethodDelete, "/clients/"+cid+"/roles/"+url.PathEscape(id), nil)
+		if status, _, out := api.do(http.MethodGet, "/clients/"+cid+"/roles/"+url.PathEscape(id), nil); status != http.StatusNotFound {
+			t.Errorf("cleanup: client role %s still on %s: %d %.300s", id, baselineConsole, status, out)
+		}
 	})
 }
 
