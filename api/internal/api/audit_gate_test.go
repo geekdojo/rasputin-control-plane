@@ -99,6 +99,9 @@ func TestAuditGate_TC322_28_RouteMarkers(t *testing.T) {
 		markerSelfRecorded: {"DELETE /api/me/credentials/{id}", "PATCH /api/me", "PATCH /api/me/credentials/{id}",
 			"POST /api/accounts/{id}/reset-password", "POST /api/me/sessions/end-others", "POST /api/repair/end",
 			"PUT /api/me/require-mfa",
+			// geekdojo/geekdojo-brain#1047: a certificate's revocation is
+			// recorded by the Job it submits (TestRevokeOwn_TC322_28_RecordedByItsJob).
+			"DELETE /api/me/network/certificates/{id}",
 			// TC-324-19: the intent routes are recorded by the firewall service.
 			"POST /api/firewall/intents", "PATCH /api/firewall/intents/{id}", "DELETE /api/firewall/intents/{id}",
 			// TC-1044-24: the network credential requests are recorded by the

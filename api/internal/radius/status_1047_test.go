@@ -10,10 +10,12 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/accounts"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/audit"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/auth"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/authz"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/dbutil"
@@ -446,6 +448,70 @@ type refusingRunner struct{}
 
 func (refusingRunner) SubmitFor(context.Context, authz.Submitter, string, any, func(string) error) (*jobs.Job, error) {
 	return nil, errors.New("refused")
+}
+
+// TC-322-28 (DELETE /api/me/network/certificates/{id} marked selfRecorded):
+// the gate writes no record for the revoke route because RevokeOwn submits
+// the revocation as the caller, so the api's recorded runner records it
+// started, naming the caller as actor and target, under the Job's kind.
+func TestRevokeOwn_TC322_28_RecordedByItsJob(t *testing.T) {
+	r := newCredRig(t)
+	r.enable()
+	r.ids.mu.Lock()
+	r.ids.accounts[credAlice].devices = []string{formatDeviceRecord("alice-phone", big.NewInt(8), PlatformLinux, time.Unix(1_800_000_000, 0), "alice's")}
+	r.ids.mu.Unlock()
+	policy, err := authz.NewKindPolicy(noApps{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := &capturedRecords{}
+	runner, err := jobs.NewRecordedRunner(r.jstore, nil, policy, rec, r.log.logger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, wf := range r.c.Workflows() {
+		runner.Register(wf)
+	}
+	c := &Credentials{d: r.c.d, holds: &holds{m: map[string]held{}}, log: r.c.log}
+	c.d.Runner = runner
+	j, err := c.RevokeOwn(testCtx(t), person(credAlice), "alice-phone")
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner.Wait()
+	st, ok := rec.byID(audit.JobStartedID(j.ID))
+	if !ok || st.Outcome != "started" || st.Actor != credAlice || st.Action != accounts.KindRevokeDeviceCertificate ||
+		st.Ref != j.ID || st.TargetKind != "account" || st.TargetID != credAlice {
+		t.Errorf("started record %+v (%v), all %+v", st, ok, rec.all())
+	}
+}
+
+// capturedRecords is a jobs.Recorder that keeps every record it is given.
+type capturedRecords struct {
+	mu   sync.Mutex
+	recs []audit.Record
+}
+
+func (c *capturedRecords) Record(_ context.Context, r audit.Record) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.recs = append(c.recs, r)
+	return nil
+}
+
+func (c *capturedRecords) all() []audit.Record {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.recs)
+}
+
+func (c *capturedRecords) byID(id string) (audit.Record, bool) {
+	for _, r := range c.all() {
+		if r.ID == id {
+			return r, true
+		}
+	}
+	return audit.Record{}, false
 }
 
 // TC-1047-31: the set-password and issue actions land on the NETWORK
