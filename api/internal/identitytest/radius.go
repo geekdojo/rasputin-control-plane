@@ -321,18 +321,33 @@ func (r *RadiusRig) Logs(ctx context.Context) ([]byte, error) {
 	return r.cfg.Run(ctx, r.cfg.DockerBin, "logs", r.containerID)
 }
 
-// radclientScript feeds the attributes, its arguments after the server, the
-// command and the secret, to radclient on stdin, so nothing is quoted by
-// hand. The pipeline's status is radclient's.
-var radclientScript = `server="$1" code="$2" secret="$3"; shift 3; printf '%s\n' "$@" | ` +
-	radclientPath + " " + strings.Join(radclientFlags, " ") + ` "$server" "$code" "$secret"`
+// radclientScript is the one shell script every radclient call runs, with any
+// extra flags after radclientFlags. It feeds the attributes, its arguments
+// after the server, the command and the secret, to radclient on stdin, so
+// nothing is quoted by hand. The pipeline's status is radclient's.
+//
+// It holds the attributes, and so the request, until the clock has just
+// ticked to a new second, because of a bug in radclient 3.2.10 (the image's;
+// 3.2.11 has the same code). radclient.c:1007 stamps the send in whole
+// seconds, :1861 sets the deadline to timestamp + timeout * (retries -
+// tries), which with -r 1 is the timestamp itself, and :1923 stops waiting
+// once that is before now. So a send just before a tick is given up at the
+// tick: no reply is read, no verdict is printed and the exit is 0. No flag
+// avoids it with one send. The clock is the container's own date, the one
+// radclient reads; the sleep only paces the check for the tick.
+func radclientScript(extra ...string) string {
+	flags := append(append([]string{}, radclientFlags...), extra...)
+	return `server="$1" code="$2" secret="$3"; shift 3; ` +
+		`{ s=$(date +%s); while [ "$(date +%s)" = "$s" ]; do sleep 0.01; done; printf '%s\n' "$@"; } | ` +
+		radclientPath + " " + strings.Join(flags, " ") + ` "$server" "$code" "$secret"`
+}
 
 func radclientArgs(host string, req RadiusRequest) []string {
 	port := req.Port
 	if port == 0 {
 		port = 1812
 	}
-	return append([]string{"sh", "-c", radclientScript, "sh", net.JoinHostPort(host, strconv.Itoa(port)), req.Code, req.Secret}, req.Attrs...)
+	return append([]string{"sh", "-c", radclientScript(), "sh", net.JoinHostPort(host, strconv.Itoa(port)), req.Code, req.Secret}, req.Attrs...)
 }
 
 // Radclient sends req to the server from a sibling container on the rig's
