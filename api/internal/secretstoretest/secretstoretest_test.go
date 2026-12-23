@@ -27,7 +27,8 @@ import (
 	"github.com/geekdojo/rasputin-control-plane/logkit/logkittest"
 )
 
-// These tests need no bao binary: the fakes are /bin/sh scripts. What they
+// These tests need no bao binary: the fakes are /bin/sh scripts, and the
+// Reload test's is this test binary re-executed (hup_helper_test.go). What they
 // cannot show is that OpenBao accepts the rendered config; only
 // TestSecretStore_SmokeWriteReadKV shows that.
 
@@ -285,29 +286,22 @@ esac
 }
 
 // Reload sends SIGHUP to the store process, and refuses once it has exited.
-// The fake writes its PID to a pipe only after its trap is set, so the test
-// signals on that fact.
-//
-// The fake then blocks in a foreground head that one byte from the test,
-// sent after Reload, ends. bash (macOS /bin/sh is bash 3.2) runs a trap that
-// lands before or during a foreground command at the next command boundary,
-// so the trap runs whenever the SIGHUP arrived. The wait builtin does not: a
-// SIGHUP landing after bash's last pending-trap check but before wait arms
-// its interrupt is held until wait returns, and a wait on a background tail
-// never returned (geekdojo/geekdojo-brain#1006).
+// The fake is this test binary run as hupHelper (hup_helper_test.go): it
+// writes its PID to a pipe only after signal.Notify has subscribed it to
+// SIGHUP, so the test signals on that fact, and it exits once it has recorded
+// the signal. Two /bin/sh fakes raced their own trap handling before it:
+// bash's wait builtin held a SIGHUP until wait returned
+// (geekdojo/geekdojo-brain#1006), and bash 3.2 (macOS /bin/sh) can take a
+// SIGHUP as its last command ends and exit without running the trap
+// (F-1205-16, under geekdojo/geekdojo-brain#1205).
 func TestReload_SendsSIGHUP(t *testing.T) {
 	got := filepath.Join(t.TempDir(), "hup")
 	ready := fifo(t)
-	release := fifo(t)
+	t.Setenv(hupHelperEnv, "1")
+	t.Setenv(hupHelperReadyEnv, ready)
+	t.Setenv(hupHelperGotEnv, got)
 	cfg := validConfig(t)
-	// The fake holds the release pipe open read-write from before it writes
-	// its PID, so the test's byte waits in the pipe for head whenever head
-	// starts, and the test's open never waits on the fake.
-	cfg.BinaryPath = writeFake(t, `exec 3<>"`+release+`"
-trap 'echo hup > "`+got+`"; exit 0' HUP
-echo $$ > "`+ready+`"
-head -c 1 <&3 >/dev/null 2>&1
-`)
+	cfg.BinaryPath = os.Args[0]
 	h, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -332,19 +326,8 @@ head -c 1 <&3 >/dev/null 2>&1
 	if err := s.Reload(t.Context()); err != nil {
 		t.Fatalf("Reload: %v", err)
 	}
-	// Release the fake's head. ENXIO (no reader left) or EPIPE means the
-	// fake has already run its trap and exited, which needs no release.
-	w, err := os.OpenFile(release, os.O_WRONLY|syscall.O_NONBLOCK, 0)
-	switch {
-	case errors.Is(err, syscall.ENXIO):
-	case err != nil:
-		t.Fatalf("open the release pipe: %v", err)
-	default:
-		if _, err := w.Write([]byte{'x'}); err != nil && !errors.Is(err, syscall.EPIPE) {
-			t.Fatalf("write the release pipe: %v", err)
-		}
-		_ = w.Close()
-	}
+	// The helper exits only on SIGHUP, so its exit is the wait; the go test
+	// -timeout bounds it, as it bounded the shell fake's.
 	<-s.exited
 	if b, err := os.ReadFile(got); err != nil || strings.TrimSpace(string(b)) != "hup" {
 		t.Errorf("the store did not see SIGHUP: %q, %v", b, err)
