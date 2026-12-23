@@ -146,7 +146,7 @@ func realDecider(t *testing.T) *radius.Decider {
 	t.Cleanup(func() { _ = store.Close() })
 	d, err := radius.NewDecider(radius.DeciderDeps{
 		Accounts: accounts, Clearer: radiusClearer{}, Checker: radius.Argon2Checker{}, Devices: radiusDevices{},
-		Failures: store, State: radiusState{}, Now: time.Now, SelfNodeID: radiusSelf, Cap: 2, Rand: rand.Reader,
+		Failures: store, State: radiusState{}, Sessions: store, Now: time.Now, SelfNodeID: radiusSelf, Cap: 2, Rand: rand.Reader,
 		Log: slog.New(slog.DiscardHandler),
 	})
 	if err != nil {
@@ -454,4 +454,183 @@ func TestRadiusKey_SurvivesTheAgentsReport_TC1043_24(t *testing.T) {
 	if !slices.Equal(got, []string{"agent", "collector", "radius"}) || keys[proto.NodeKeyRadius] == "" {
 		t.Errorf("keys after the agent's report = %v", keys)
 	}
+}
+
+// The accounting route keeps the live sessions (geekdojo/geekdojo-brain#1046,
+// Identity 9.5): the real handler, the real decider and a real store, with
+// the decider's clock fixed.
+
+var acctNow = time.Date(2026, 12, 22, 9, 0, 0, 0, time.UTC)
+
+// sessionRig is the bridge over a decider whose sessions are store.
+func sessionRig(t *testing.T) (*radiusRig, *radius.Store) {
+	t.Helper()
+	store, err := radius.OpenStore(context.Background(), filepath.Join(t.TempDir(), "rasputin.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	accounts, err := radius.NewKeycloakAccounts(radiusAdmin{}, "rasputin", rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := radius.NewDecider(radius.DeciderDeps{
+		Accounts: accounts, Clearer: radiusClearer{}, Checker: radius.Argon2Checker{}, Devices: radiusDevices{},
+		Failures: store, State: radiusState{}, Sessions: store, Now: func() time.Time { return acctNow },
+		SelfNodeID: radiusSelf, Cap: 2, Rand: rand.Reader, Log: slog.New(slog.DiscardHandler),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return newRadiusRig(t, d), store
+}
+
+// acctTag is the Class FreeRADIUS forwards for tag: its octets as 0x<hex>.
+func acctTag(tag string) string { return "0x" + fmt.Sprintf("%x", tag) }
+
+// accounting posts one Accounting-Request's fields as rest.tmpl sends them.
+func accounting(t *testing.T, r *radiusRig, status, session, src, class string, extra ...string) (*http.Response, []byte) {
+	t.Helper()
+	form := url.Values{"device": {"gear-1"}, "status": {status}, "session": {session}, "station": {"02-00-00-00-00-01"},
+		"user": {"alice@example"}, "class": {class}, "src": {src}}
+	for i := 0; i+1 < len(extra); i += 2 {
+		form.Set(extra[i], extra[i+1])
+	}
+	return r.post(t, "/radius/v1/accounting", form.Encode(), nil)
+}
+
+func sessionsOf(t *testing.T, store *radius.Store) []radius.Session {
+	t.Helper()
+	got, err := store.SessionsFor(context.Background(), radiusAliceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+// accountingLogClean is TC-1046-25 for the bridge's log: the request's
+// User-Name, Calling-Station-Id and Acct-Session-Id are never in it.
+func accountingLogClean(t *testing.T, r *radiusRig) {
+	t.Helper()
+	for _, bad := range []string{"alice@example", "02-00-00-00-00-01", "S-00"} {
+		if strings.Contains(r.log.String(), bad) {
+			t.Errorf("TC-1046-25: the bridge log holds %q", bad)
+		}
+	}
+}
+
+// TC-1046-17: a Start records the session with every field and the clock's
+// time; an Interim-Update keeps an unconfirmed mark and its person; a Stop
+// deletes the row, with or without Class; each is 204.
+func TestRadiusAccounting_RecordsSessions_TC1046_17(t *testing.T) {
+	r, store := sessionRig(t)
+	tag := acctTag("rasputin:join:" + radiusAliceID + ":aaaaaaaaaaaaaaaa")
+	for _, withClass := range []bool{true, false} {
+		if resp, _ := accounting(t, r, "Start", "S-0001", "192.0.2.10", tag); resp.StatusCode != http.StatusNoContent {
+			t.Fatalf("start: %d", resp.StatusCode)
+		}
+		want := radius.Session{SessionKey: radius.SessionKey{Device: "gear-1", NASIP: "192.0.2.10", SessionID: "S-0001"},
+			AccountID: radiusAliceID, Level: radius.LevelJoin, RecordID: "aaaaaaaaaaaaaaaa", UserName: "alice@example",
+			Station: "02-00-00-00-00-01", Updated: acctNow}
+		if got := sessionsOf(t, store); len(got) != 1 || !got[0].Updated.Equal(acctNow) || got[0].SessionKey != want.SessionKey ||
+			got[0].AccountID != want.AccountID || got[0].Level != want.Level || got[0].RecordID != want.RecordID ||
+			got[0].UserName != want.UserName || got[0].Station != want.Station {
+			t.Fatalf("after the start %+v, want %+v", got, want)
+		}
+		mark := acctNow.Add(-time.Minute)
+		if err := store.MarkUnconfirmed(context.Background(), want.SessionKey, mark, "alice"); err != nil {
+			t.Fatal(err)
+		}
+		if resp, _ := accounting(t, r, "Interim-Update", "S-0001", "192.0.2.10", tag); resp.StatusCode != http.StatusNoContent {
+			t.Fatalf("interim: %d", resp.StatusCode)
+		}
+		if got := sessionsOf(t, store); len(got) != 1 || !got[0].Unconfirmed.Equal(mark) || got[0].Person != "alice" {
+			t.Errorf("after the interim %+v, want the mark kept", got)
+		}
+		class := tag
+		if !withClass {
+			class = ""
+		}
+		if resp, _ := accounting(t, r, "Stop", "S-0001", "192.0.2.10", class); resp.StatusCode != http.StatusNoContent {
+			t.Fatalf("stop: %d", resp.StatusCode)
+		}
+		if got := sessionsOf(t, store); len(got) != 0 {
+			t.Errorf("after the stop (Class %v) %+v", withClass, got)
+		}
+	}
+	accountingLogClean(t, r)
+}
+
+// TC-1046-18: sessions are per NAS within one device's range (F-1046-01).
+func TestRadiusAccounting_PerNAS_TC1046_18(t *testing.T) {
+	r, store := sessionRig(t)
+	tag := acctTag("rasputin:gear-read:" + radiusAliceID + ":")
+	keys := func() []string {
+		var out []string
+		for _, s := range sessionsOf(t, store) {
+			out = append(out, s.NASIP+"/"+s.SessionID)
+		}
+		return out
+	}
+	start := func() {
+		for _, k := range [][2]string{{"192.0.2.10", "S-0001"}, {"192.0.2.11", "S-0002"}, {"192.0.2.11", "S-0001"}} {
+			if resp, _ := accounting(t, r, "Start", k[1], k[0], tag); resp.StatusCode != http.StatusNoContent {
+				t.Fatalf("start %v: %d", k, resp.StatusCode)
+			}
+		}
+	}
+	start()
+	if got := keys(); !slices.Equal(got, []string{"192.0.2.10/S-0001", "192.0.2.11/S-0001", "192.0.2.11/S-0002"}) {
+		t.Fatalf("the same session id from two NASes: %v", got)
+	}
+	for _, status := range []string{"Accounting-On", "Accounting-Off"} {
+		if resp, _ := accounting(t, r, status, "", "192.0.2.10", ""); resp.StatusCode != http.StatusNoContent {
+			t.Fatalf("%s: %d", status, resp.StatusCode)
+		}
+		if got := keys(); !slices.Equal(got, []string{"192.0.2.11/S-0001", "192.0.2.11/S-0002"}) {
+			t.Errorf("after %s from .10: %v", status, got)
+		}
+		start()
+	}
+	if resp, _ := accounting(t, r, "Stop", "S-0001", "192.0.2.10", ""); resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("stop: %d", resp.StatusCode)
+	}
+	if got := keys(); !slices.Equal(got, []string{"192.0.2.11/S-0001", "192.0.2.11/S-0002"}) {
+		t.Errorf("after a stop from .10: %v", got)
+	}
+	accountingLogClean(t, r)
+}
+
+// TC-1046-19: accounting the api can't use is answered 204 and records
+// nothing; a store that fails is 503, which FreeRADIUS takes as silence.
+func TestRadiusAccounting_Unusable_TC1046_19(t *testing.T) {
+	r, store := sessionRig(t)
+	good := "rasputin:join:" + radiusAliceID + ":"
+	long := strings.Repeat("x", 254)
+	for name, form := range map[string]string{
+		"a foreign Class":   url.Values{"device": {"gear-1"}, "status": {"Start"}, "session": {"S-0001"}, "src": {"192.0.2.10"}, "class": {acctTag("other:join:" + radiusAliceID + ":")}}.Encode(),
+		"no class field":    url.Values{"device": {"gear-1"}, "status": {"Start"}, "session": {"S-0001"}, "src": {"192.0.2.10"}}.Encode(),
+		"an unknown level":  url.Values{"device": {"gear-1"}, "status": {"Start"}, "session": {"S-0001"}, "src": {"192.0.2.10"}, "class": {acctTag("rasputin:root:" + radiusAliceID + ":")}}.Encode(),
+		"bad hex":           url.Values{"device": {"gear-1"}, "status": {"Start"}, "session": {"S-0001"}, "src": {"192.0.2.10"}, "class": {"0xzz"}}.Encode(),
+		"too few fields":    url.Values{"device": {"gear-1"}, "status": {"Start"}, "session": {"S-0001"}, "src": {"192.0.2.10"}, "class": {acctTag("rasputin:join:" + radiusAliceID)}}.Encode(),
+		"a field over 253":  url.Values{"device": {"gear-1"}, "status": {"Start"}, "session": {"S-0001"}, "src": {"192.0.2.10"}, "class": {acctTag(good)}, "user": {long}}.Encode(),
+		"a newline":         url.Values{"device": {"gear-1"}, "status": {"Start"}, "session": {"S-0001\nx"}, "src": {"192.0.2.10"}, "class": {acctTag(good)}}.Encode(),
+		"the previous body": "device=gear-1",
+		"no source address": url.Values{"device": {"gear-1"}, "status": {"Start"}, "session": {"S-0001"}, "class": {acctTag(good)}}.Encode(),
+		"no session id":     url.Values{"device": {"gear-1"}, "status": {"Start"}, "src": {"192.0.2.10"}, "class": {acctTag(good)}}.Encode(),
+		"an unknown status": url.Values{"device": {"gear-1"}, "status": {"Bogus"}, "session": {"S-0001"}, "src": {"192.0.2.10"}, "class": {acctTag(good)}}.Encode(),
+	} {
+		if resp, _ := r.post(t, "/radius/v1/accounting", form, nil); resp.StatusCode != http.StatusNoContent {
+			t.Errorf("%s: %d, want 204", name, resp.StatusCode)
+		}
+		if got := sessionsOf(t, store); len(got) != 0 {
+			t.Errorf("%s recorded %+v", name, got)
+		}
+	}
+	_ = store.Close()
+	resp, body := accounting(t, r, "Start", "S-0001", "192.0.2.10", acctTag(good))
+	if resp.StatusCode != http.StatusServiceUnavailable || !strings.Contains(string(body), codeRadiusUnavailable) {
+		t.Errorf("a store that fails: %d %s, want 503 %s", resp.StatusCode, body, codeRadiusUnavailable)
+	}
+	accountingLogClean(t, r)
 }

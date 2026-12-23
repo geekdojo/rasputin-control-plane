@@ -348,3 +348,64 @@ func TestRegisterBridgeKey(t *testing.T) {
 		t.Error("no self node id was accepted")
 	}
 }
+
+// testDisconnector is the real Disconnector main wires, over store (a fresh
+// one when nil) and a secrets service that holds nothing.
+func testDisconnector(t *testing.T, store *radius.Store) *radius.Disconnector {
+	t.Helper()
+	if store == nil {
+		s, err := radius.OpenStore(t.Context(), filepath.Join(t.TempDir(), "rasputin.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = s.Close() })
+		store = s
+	}
+	d, err := wireDisconnector(disconnectorWiring{mode: identityModeKeycloak, store: store, admin: radiusFakeAdmin{}, secrets: radiusFakeSecrets{},
+		lan: func() lanaddr.Snapshot { return lanaddr.Snapshot{} }, rand: rand.Reader, log: slog.New(slog.DiscardHandler)})
+	if err != nil || d == nil {
+		t.Fatalf("wireDisconnector: %v, %v", d, err)
+	}
+	return d
+}
+
+// TC-1046-26 (the wiring): the Disconnector is wired under keycloak only;
+// outside it wireDisconnector is nil and RADIUS and the accounts still wire
+// without it. Under keycloak a missing store or secrets service, and a
+// credential wiring with no Disconnector, are refused.
+func TestWireDisconnector_TC1046_26(t *testing.T) {
+	testDisconnector(t, nil)
+	for _, mode := range []string{identityModeOff, identityModeMock} {
+		d, err := wireDisconnector(disconnectorWiring{mode: mode})
+		if d != nil || err != nil {
+			t.Errorf("%s: %v, %v; want nil, nil", mode, d, err)
+		}
+		srv := &radiusFakeSrv{}
+		w, _ := radiusTestWiring(t, mode, srv, radiusFakeAdmin{})
+		if w.disconnects != nil {
+			t.Errorf("%s: radiusWiring carries a Disconnector", mode)
+		}
+		if err := wireRadius(t.Context(), w); err != nil {
+			t.Errorf("%s: wireRadius with no Disconnector: %v", mode, err)
+		}
+		ad, _ := accountsFixture(t, filepath.Join(t.TempDir(), "rasputin.db"))
+		if _, err := wireAccounts(t.Context(), ad); err != nil {
+			t.Errorf("%s: wireAccounts with no network step: %v", mode, err)
+		}
+	}
+	base := disconnectorWiring{mode: identityModeKeycloak, admin: radiusFakeAdmin{}, secrets: radiusFakeSecrets{},
+		lan: func() lanaddr.Snapshot { return lanaddr.Snapshot{} }, rand: rand.Reader, log: slog.New(slog.DiscardHandler)}
+	if _, err := wireDisconnector(base); err == nil {
+		t.Error("wireDisconnector accepted no store")
+	}
+	d, _ := netCredFixture(t, identityModeKeycloak, "home1")
+	base.store = d.store
+	base.secrets = nil
+	if _, err := wireDisconnector(base); err == nil {
+		t.Error("wireDisconnector accepted no secrets service")
+	}
+	d.signOff = nil
+	if _, err := wireNetworkCredentials(t.Context(), d); err == nil {
+		t.Error("wireNetworkCredentials accepted no Disconnector under keycloak")
+	}
+}
