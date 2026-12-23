@@ -176,9 +176,8 @@ func ValidateTile(t Tile) error {
 		return err
 	}
 
-	// App sign-in (geekdojo/geekdojo-brain#1025). At this head the
-	// must-understand loop above refuses every sso tile before this runs,
-	// because tile.sso is declared but not yet known; see CapabilitySSO.
+	// App sign-in (geekdojo/geekdojo-brain#1025), known since contract 1.9
+	// (geekdojo/geekdojo-brain#1029); see CapabilitySSO.
 	if err := validateSSO(t, secretTokens); err != nil {
 		return err
 	}

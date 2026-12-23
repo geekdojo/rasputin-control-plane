@@ -1,6 +1,7 @@
 capability privilege-tiers-v1 1.1
 capability tile.operator-secrets 1.4
 capability tile.secrets 1.3
+capability tile.sso 1.9
 capability tile.web-port 1.2
 publishedAt string
 schemaMinor int

@@ -38,7 +38,7 @@ package tileschema
 // not bump the minor over the latest tileschema tag.
 const (
 	ContractMajor = 1
-	ContractMinor = 8
+	ContractMinor = 9
 	ContractPatch = 0
 )
 
@@ -69,6 +69,10 @@ var capabilityIntroducedIn = map[string]int{
 	CapabilityWebPort:         2,
 	CapabilityTileSecrets:     3,
 	CapabilityOperatorSecrets: 4,
+	// tile.sso is switched on at 1.9 (geekdojo/geekdojo-brain#1029, Identity
+	// 7.5), once the platform values, the client, the access gate and the
+	// back-channel sign-out relay all exist.
+	CapabilitySSO: 9,
 }
 
 // CapabilityMinor reports the contract minor that introduced capability, and

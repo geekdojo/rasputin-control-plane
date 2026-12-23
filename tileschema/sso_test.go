@@ -11,16 +11,6 @@ import (
 	"unicode/utf8"
 )
 
-// withSSOKnown registers tile.sso for one test, so the sso rules run through
-// the same ValidateTile path the publisher and the reader will take once the
-// switch-on story records the capability. No test in this package runs in
-// parallel, so the shared map is safe to touch (TC-780-07's precedent).
-func withSSOKnown(t *testing.T) {
-	t.Helper()
-	KnownCapabilities[CapabilitySSO] = true
-	t.Cleanup(func() { delete(KnownCapabilities, CapabilitySSO) })
-}
-
 func intPtr(v int) *int { return &v }
 
 // caCompose is a compose whose service mounts the controlplane CA as §3.2
@@ -343,7 +333,6 @@ func (r ssoRefusal) tile() Tile {
 // its fix. TC-1025-23, first half: each error is a lowercase Go error with no
 // closing full stop, and names no secret value.
 func TestValidateTileRefusesABadSSOBlock(t *testing.T) {
-	withSSOKnown(t)
 	for _, r := range ssoRefusals() {
 		t.Run(r.tc+" "+r.why, func(t *testing.T) {
 			tile := r.tile()
@@ -412,7 +401,6 @@ func bundleOf(t *testing.T, tiles ...Tile) []byte {
 // TC-1025-23, second half: through ParseFetchedBundle, each refusal reaches
 // the operator as a TileRejection whose Reason is the error as a sentence.
 func TestSSORefusalReasonsAreSentences(t *testing.T) {
-	withSSOKnown(t)
 	for _, r := range ssoRefusals() {
 		t.Run(r.tc+" "+r.why, func(t *testing.T) {
 			tile := r.tile()
@@ -465,7 +453,6 @@ func TestSSOBlockWithoutCapabilityIsRefusedAtThisHead(t *testing.T) {
 
 // TC-1025-02, second half: `"sso": null` decodes as absent and is refused.
 func TestSSONullIsAbsent(t *testing.T) {
-	withSSOKnown(t)
 	raw := mustJSON(t, vaultwardenTile())
 	raw = []byte(strings.Replace(string(raw), `"sso":{`, `"sso":null,"was":{`, 1))
 	var tile Tile
@@ -484,7 +471,6 @@ func TestSSONullIsAbsent(t *testing.T) {
 
 // TC-1025-04 to -09, -12 to -15 and -22: each accepted shape returns nil.
 func TestValidateTileAcceptsSSOShapes(t *testing.T) {
-	withSSOKnown(t)
 	cases := []struct {
 		tc, why string
 		base    func() Tile
@@ -576,7 +562,6 @@ func TestSSOMaxAccessTokenSeconds(t *testing.T) {
 // source included; a tile without sso may use none, registered or not.
 func TestPlatformReferenceScan(t *testing.T) {
 	t.Run("all seven on an sso tile", func(t *testing.T) {
-		withSSOKnown(t)
 		tile := vaultwardenTile()
 		for _, k := range platformEnvKeysWant {
 			tile.ComposeYAML += "# ${" + k + "}\n"
@@ -590,17 +575,12 @@ func TestPlatformReferenceScan(t *testing.T) {
 	})
 	plain := okTile()
 	plain.ComposeYAML = "services:\n  app:\n    environment:\n      ISSUER: ${RASPUTIN_PLATFORM_ISSUER}\n"
-	for _, registered := range []bool{false, true} {
-		t.Run(fmt.Sprintf("no sso, registered %v", registered), func(t *testing.T) {
-			if registered {
-				withSSOKnown(t)
-			}
-			err := ValidateTile(plain)
-			if err == nil || !strings.Contains(err.Error(), "RASPUTIN_PLATFORM_ISSUER") || !strings.Contains(err.Error(), "no sso block") {
-				t.Fatalf("a platform reference without sso: got %v, want the no-sso refusal", err)
-			}
-		})
-	}
+	t.Run("no sso", func(t *testing.T) {
+		err := ValidateTile(plain)
+		if err == nil || !strings.Contains(err.Error(), "RASPUTIN_PLATFORM_ISSUER") || !strings.Contains(err.Error(), "no sso block") {
+			t.Fatalf("a platform reference without sso: got %v, want the no-sso refusal", err)
+		}
+	})
 }
 
 // TC-1025-17: the closed set, the CA key, and a copy each call.
@@ -669,7 +649,6 @@ func TestValidateSSOCAConfig(t *testing.T) {
 		})
 	}
 	t.Run("ValidateTile never performs it", func(t *testing.T) {
-		withSSOKnown(t)
 		tile := vaultwardenTile()
 		tile.ComposeYAML = strings.Replace(tile.ComposeYAML, "environment: RASPUTIN_PLATFORM_CA_PEM", "file: ./ca.pem", 1)
 		if err := ValidateTile(tile); err != nil {
@@ -678,75 +657,73 @@ func TestValidateSSOCAConfig(t *testing.T) {
 	})
 }
 
-// TC-1025-19: at this head, with no registration, a bundle of one valid sso
-// tile and one plain tile keeps the plain tile and rejects the sso tile alone.
-func TestParseFetchedBundleRefusesTheSSOTileAlone(t *testing.T) {
+// TC-1025-19 (rewritten by TC-1029-29 at the switch-on): a bundle of one
+// valid sso tile and one plain tile keeps both and rejects nothing.
+func TestParseFetchedBundleKeepsTheSSOTile(t *testing.T) {
 	got, rejected, err := ParseFetchedBundle(bundleOf(t, vaultwardenTile(), okTile()))
 	if err != nil {
-		t.Fatalf("one sso tile must cost one tile, not the bundle: %v", err)
+		t.Fatalf("a bundle with an sso tile was refused: %v", err)
 	}
-	if len(got.Tiles) != 1 || got.Tiles[0].Tile.ID != okTile().ID {
-		t.Fatalf("want only the plain tile kept, got %+v", got.Tiles)
+	if len(got.Tiles) != 2 || got.Tiles[0].Tile.ID != "vaultwarden" || got.Tiles[1].Tile.ID != okTile().ID {
+		t.Fatalf("want the sso tile and the plain tile kept, got %+v", got.Tiles)
 	}
-	if len(rejected) != 1 || rejected[0].ID != "vaultwarden" {
-		t.Fatalf("want one rejection for vaultwarden, got %+v", rejected)
-	}
-	for _, w := range []string{`"tile.sso"`, "contract 1.8"} {
-		if !strings.Contains(rejected[0].Reason, w) {
-			t.Errorf("Reason %q does not contain %q", rejected[0].Reason, w)
-		}
+	if len(rejected) != 0 {
+		t.Fatalf("want no rejection, got %+v", rejected)
 	}
 }
 
-// TC-1025-20: tile.sso is declared but not in the history, the known set is
-// unchanged, and the surface gains the sso fields with no capability line and
-// no groups line. The version itself is TestContractVersion.
-func TestSSOIsNotRecordedAtThisHead(t *testing.T) {
-	if minor, ok := CapabilityMinor(CapabilitySSO); ok || minor != 0 {
-		t.Fatalf("CapabilityMinor(%q) = %d, %v; want 0, false", CapabilitySSO, minor, ok)
+// TC-1025-20 (rewritten by TC-1029-29): tile.sso is recorded at minor 9, the
+// known set holds it as its fifth entry, and the surface holds its capability
+// line beside the sso fields, with no groups line. The version itself is
+// TestContractVersion.
+func TestSSOIsRecordedAtOneNine(t *testing.T) {
+	if minor, ok := CapabilityMinor(CapabilitySSO); !ok || minor != 9 {
+		t.Fatalf("CapabilityMinor(%q) = %d, %v; want 9, true", CapabilitySSO, minor, ok)
 	}
-	if len(KnownCapabilities) != 4 || KnownCapabilities[CapabilitySSO] {
-		t.Fatalf("KnownCapabilities = %v, want the 4 existing entries without %q", KnownCapabilities, CapabilitySSO)
+	if len(KnownCapabilities) != 5 || !KnownCapabilities[CapabilitySSO] {
+		t.Fatalf("KnownCapabilities = %v, want 5 entries with %q", KnownCapabilities, CapabilitySSO)
 	}
 	surface := contractSurface()
 	if !slices.Contains(surface, "tiles[].tile.sso.delivery string") {
 		t.Error("the surface lacks tiles[].tile.sso.delivery")
 	}
+	if !slices.Contains(surface, "capability "+CapabilitySSO+" 1.9") {
+		t.Errorf("the surface lacks %q", "capability "+CapabilitySSO+" 1.9")
+	}
 	for _, line := range surface {
-		if strings.HasPrefix(line, "capability "+CapabilitySSO) {
-			t.Errorf("the surface records %q", line)
-		}
 		if strings.Contains(line, "groups") {
 			t.Errorf("the surface has a groups line: %q", line)
 		}
 	}
 }
 
-// TC-1025-24: the off switch is the must-understand refusal. At this head
-// tile.sso is unknown, a valid sso tile gets exactly that sentence, an sso
-// tile that would also fail an sso rule gets it too (the loop runs first), and
-// a plain tile validates.
-func TestSSOTileIsRefusedByMustUnderstandAtThisHead(t *testing.T) {
-	if KnownCapabilities[CapabilitySSO] {
-		t.Fatalf("%q is known at this head; the switch-on story edits this assertion when it records it", CapabilitySSO)
+// TC-1025-24 (rewritten by TC-1029-29): with tile.sso known, a valid sso
+// tile validates, a wildcard redirect gets the sso rule's own sentence rather
+// than the must-understand one, a tile with an sso block that does not list
+// tile.sso in requires is still refused, and a plain tile validates.
+func TestSSOTileIsValidatedAtOneNine(t *testing.T) {
+	if err := ValidateTile(vaultwardenTile()); err != nil {
+		t.Errorf("a valid sso tile was refused: %v", err)
 	}
-	want := `requires unknown capability "tile.sso", which this control plane (contract 1.8) does not know: refusing this tile rather than loading it without it`
 	wildcard := vaultwardenTile()
 	wildcard.SSO.RedirectPaths = []string{"/cb*"}
-	for name, tile := range map[string]Tile{"valid": vaultwardenTile(), "wildcard redirect": wildcard} {
-		err := ValidateTile(tile)
-		if err == nil || err.Error() != want {
-			t.Errorf("%s sso tile: got %v, want %q", name, err, want)
-		}
+	err := ValidateTile(wildcard)
+	if err == nil || !strings.Contains(err.Error(), `sso.redirectPaths[0] "/cb*"`) || strings.Contains(err.Error(), "unknown capability") {
+		t.Errorf("wildcard redirect: got %v, want the redirectPaths refusal", err)
+	}
+	undeclared := vaultwardenTile()
+	undeclared.Requires = slices.DeleteFunc(slices.Clone(undeclared.Requires), func(c string) bool { return c == CapabilitySSO })
+	if err := ValidateTile(undeclared); err == nil || !strings.Contains(err.Error(), `"tile.sso"`) {
+		t.Errorf("an sso block without requires tile.sso: got %v, want the requires refusal", err)
 	}
 	if err := ValidateTile(okTile()); err != nil {
 		t.Errorf("a plain tile was refused: %v", err)
 	}
 }
 
-// TC-1025-25: a preview sso tile is checked like any other: accepted when
-// valid, refused on a bad redirect path, and refused by must-understand
-// without the registration.
+// TC-1025-25 (its first subtest rewritten by TC-1029-29): a preview sso tile
+// is checked like any other: accepted when valid and refused on a bad
+// redirect path, now that every build at 1.9 knows tile.sso.
 func TestPreviewSSOTile(t *testing.T) {
 	preview := func() Tile {
 		tile := vaultwardenTile()
@@ -754,17 +731,15 @@ func TestPreviewSSOTile(t *testing.T) {
 		tile.ComposeYAML = ""
 		return tile
 	}
-	t.Run("unregistered", func(t *testing.T) {
-		err := ValidateTile(preview())
-		if err == nil || !strings.Contains(err.Error(), `requires unknown capability "tile.sso"`) {
-			t.Fatalf("got %v, want the must-understand refusal", err)
+	t.Run("known at 1.9", func(t *testing.T) {
+		if !KnownCapabilities[CapabilitySSO] {
+			t.Fatalf("%q is not known", CapabilitySSO)
 		}
-	})
-	t.Run("registered", func(t *testing.T) {
-		withSSOKnown(t)
 		if err := ValidateTile(preview()); err != nil {
 			t.Fatalf("a valid preview sso tile was refused: %v", err)
 		}
+	})
+	t.Run("bad redirect", func(t *testing.T) {
 		bad := preview()
 		bad.SSO.RedirectPaths = []string{"/cb*"}
 		err := ValidateTile(bad)
@@ -776,7 +751,6 @@ func TestPreviewSSOTile(t *testing.T) {
 
 // TC-1025-22: the four shipped shapes pass ValidateTile and the CA check.
 func TestShippedSSOShapes(t *testing.T) {
-	withSSOKnown(t)
 	for _, c := range []struct {
 		tile    Tile
 		service string
@@ -820,7 +794,6 @@ func TestSSO_ClientKinds(t *testing.T) {
 // TC-1205-04: the three legal declarations validate, and GroupsShape is true
 // for the groups declaration only.
 func TestValidateTileAcceptsClaimShapes(t *testing.T) {
-	withSSOKnown(t)
 	for _, c := range []struct {
 		why    string
 		base   func() Tile

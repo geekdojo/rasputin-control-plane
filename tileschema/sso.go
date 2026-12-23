@@ -12,13 +12,11 @@ import (
 // block: the app signs people in through the cluster's own sign-in
 // (geekdojo/geekdojo-brain#1025, app-sso.md §2).
 //
-// It is DECLARED here and deliberately NOT recorded in capabilityIntroducedIn,
-// so no build at this head knows it and every one refuses an sso tile through
-// the must-understand loop in ValidateTile. The block describes a deploy that
-// needs platform values, a client and an access gate, which later stories add;
-// a release cut before them would otherwise deploy an sso tile half-configured.
-// The switch-on story (whichever of Identity 7.4 and 7.5 merges second) records
-// it at its own minor.
+// It is recorded in capabilityIntroducedIn at contract 1.9
+// (geekdojo/geekdojo-brain#1029, Identity 7.5), the switch-on: from then on a
+// build knows it, so an sso tile that lists it in requires is validated by
+// validateSSO, and a build before 1.9 still refuses it through the
+// must-understand loop in ValidateTile.
 const CapabilitySSO = "tile.sso"
 
 // SSOClientSecretName is the ${secret:<name>} name that carries an app's OIDC
@@ -337,6 +335,12 @@ func ssoRequiredEnum(field, value string, legal []string) error {
 	}
 	return nil
 }
+
+// CheckSSOPath refuses anything but an exact absolute path from a fixed
+// alphabet, naming field in its error. It is the one home of the rule an sso
+// block's paths obey, which the back-channel logout command an agent posts to
+// checks too (proto.AppLogoutCmd, geekdojo/geekdojo-brain#1029).
+func CheckSSOPath(field, p string) error { return ssoPath(field, p) }
 
 // ssoPath refuses anything but an exact absolute path from a fixed alphabet.
 // No wildcards and no query: Keycloak's wildcard redirect handling was

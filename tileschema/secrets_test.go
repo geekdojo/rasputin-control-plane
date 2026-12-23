@@ -101,8 +101,9 @@ func TestTileSecretsIsAKnownCapability(t *testing.T) {
 	}
 	// It was the THIRD entry, not the first — ADR-0006's own text is stale on
 	// that point and this is where the count is checked rather than restated.
-	// tile.operator-secrets made it four (#780).
-	if len(KnownCapabilities) != 4 {
+	// tile.operator-secrets made it four (#780), and tile.sso five
+	// (geekdojo/geekdojo-brain#1029).
+	if len(KnownCapabilities) != 5 {
 		t.Errorf("KnownCapabilities holds %d entries; if that is deliberate, update this assertion and say why in the PR", len(KnownCapabilities))
 	}
 }

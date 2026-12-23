@@ -186,7 +186,8 @@ var migrations = []string{
 	// sso_off / sso_client_hash: app sign-in's switch and the record of its
 	// client in the identity service (geekdojo/geekdojo-brain#1027). 0 and ''
 	// are true of every existing row: no build before this one wrote a
-	// client, and no row could carry an sso block (tile.sso is not known).
+	// client, and no row could carry an sso block (tile.sso was not known
+	// until contract 1.9, geekdojo/geekdojo-brain#1029).
 	// An upgrade that adds sso to a row without it sets sso_off, so an
 	// older install keeps its own login (UpgradeCompose).
 	`ALTER TABLE apps ADD COLUMN sso_off INTEGER NOT NULL DEFAULT 0`,
