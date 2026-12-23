@@ -117,7 +117,7 @@ func (c *RealClient) do(ctx context.Context, method, path string, body, out any)
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		_ = resp.Body.Close()
 		if key, err = c.replaceKey(ctx, gen); err != nil {
-			return fmt.Errorf("mesh: %s %s: HTTP 401 and the admin key could not be replaced: %w", method, path, err)
+			return fmt.Errorf("mesh: %s %s: %w: %w", method, path, ErrAdminKeyRejected, err)
 		}
 		if resp, err = c.send(ctx, method, path, buf, key); err != nil {
 			return err
@@ -191,6 +191,10 @@ func (c *RealClient) replaceKey(ctx context.Context, gen uint64) (string, error)
 	c.keyGen++
 	return key, nil
 }
+
+// ErrAdminKeyRejected wraps a request Headscale answered 401 whose key could
+// not be replaced.
+var ErrAdminKeyRejected = errors.New("HTTP 401 and the admin key could not be replaced")
 
 // HTTPError carries a non-2xx Headscale response. The Body field is the raw
 // (possibly truncated) response payload, useful for log triage.

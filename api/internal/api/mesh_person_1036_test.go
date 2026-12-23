@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -278,21 +279,78 @@ func TestJobs_RefusesDeviceRemoval_TC1036_17(t *testing.T) {
 	}
 }
 
+// coordinatorErrs is what the real client returns for each way a coordinator
+// can fail to list, by the class its record carries. Each text that could
+// hold a key, a name or an email holds SENTINEL.
+func coordinatorErrs(t *testing.T) map[string]error {
+	t.Helper()
+	answer := func(status int) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, "SENTINEL alice@example.test", status)
+		})
+	}
+	list := func(url string, refresh func(context.Context) (string, error)) error {
+		c, err := mesh.NewRealClient(mesh.RealClientConfig{BaseURL: url, APIKey: "SENTINEL-key", RefreshAPIKey: refresh})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = c.ListNodes(t.Context())
+		return err
+	}
+	rejects, broken, untrusted := httptest.NewServer(answer(401)), httptest.NewServer(answer(500)), httptest.NewUnstartedServer(answer(200))
+	untrusted.Config.ErrorLog = slog.NewLogLogger(slog.DiscardHandler, slog.LevelError)
+	untrusted.StartTLS()
+	gone := httptest.NewServer(answer(200))
+	gone.Close()
+	t.Cleanup(rejects.Close)
+	t.Cleanup(broken.Close)
+	t.Cleanup(untrusted.Close)
+	_, notConfigured := mesh.NewUnavailableClient("SENTINEL").ListNodes(t.Context())
+	return map[string]error{
+		"connect":      list(gone.URL, nil),
+		"tls":          list(untrusted.URL, nil),
+		"key_rejected": list(rejects.URL, nil),
+		"key_rejected, not replaced": list(rejects.URL, func(context.Context) (string, error) {
+			return "", errors.New("docker exec: exit status 1 (output: SENTINEL-key)")
+		}),
+		"http_500":       list(broken.URL, nil),
+		"not_ready":      mesh.ErrMeshNotReady,
+		"not_configured": notConfigured,
+		"transport":      errors.New("SENTINEL"),
+	}
+}
+
 // TC-1036-20: a coordinator that can't be listed is its own 503 on every
-// route, with none of its text; no sign-in joins is an empty list, and a
-// sentence for the client values; nothing installed is 503.
+// route, with none of its text, and one record under the answer's correlation
+// id says which way it failed (F-1036-06); no sign-in joins is an empty list,
+// and a sentence for the client values; nothing installed is 503.
 func TestPersonDevices_CoordinatorAndSetup_TC1036_20(t *testing.T) {
 	routes := [][2]string{{http.MethodGet, "/api/me/devices"}, {http.MethodDelete, "/api/me/devices/d-a"},
 		{http.MethodGet, "/api/accounts/" + meBob + "/devices"}, {http.MethodDelete, "/api/accounts/" + meBob + "/devices/d-b"}}
 	r := newDevRig(t, devIssuer)
-	r.f.meshFake.listErr = errors.New("UPSTREAM-SENTINEL dial tcp: refused")
 	admin := r.f.authenticateAs(t, meAlice, "alice-name", "admin")
-	for _, m := range routes {
-		w := r.do(m[0], m[1], "", admin)
-		e := coded(t, w)
-		if w.Code != http.StatusServiceUnavailable || e.Code != "mesh_coordinator_unavailable" ||
-			e.Error != "The private network isn't answering right now. Try again in a moment." || strings.Contains(w.Body.String(), "SENTINEL") {
-			t.Errorf("%v: %d %s", m, w.Code, w.Body.String())
+	for name, listErr := range coordinatorErrs(t) {
+		class, _, _ := strings.Cut(name, ",")
+		r.f.meshFake.listErr = listErr
+		for _, m := range routes {
+			w := r.do(m[0], m[1], "", admin)
+			e := coded(t, w)
+			if w.Code != http.StatusServiceUnavailable || e.Code != "mesh_coordinator_unavailable" ||
+				e.Error != "The private network isn't answering right now. Try again in a moment." ||
+				strings.Contains(w.Body.String(), "SENTINEL") || strings.Contains(w.Body.String(), class) {
+				t.Errorf("%s, %v: %d %s", name, m, w.Code, w.Body.String())
+			}
+			recs := r.f.logs.withAttr("correlation_id", e.CorrelationID)
+			if len(recs) != 1 {
+				t.Fatalf("%s, %v: %d records under the correlation id, want 1", name, m, len(recs))
+			}
+			a := attrs(recs[0])
+			if a["error_class"] != class || a["cause"] != "list" || a["code"] != "mesh_coordinator_unavailable" {
+				t.Errorf("%s, %v: record %v, want error_class %s", name, m, a, class)
+			}
+			if text := fmt.Sprint(recs[0].Message, a); strings.Contains(text, "SENTINEL") || strings.Contains(text, "alice") {
+				t.Errorf("%s, %v: the record carries upstream text: %s", name, m, text)
+			}
 		}
 	}
 

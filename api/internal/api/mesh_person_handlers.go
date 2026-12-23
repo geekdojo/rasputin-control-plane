@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strconv"
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/accounts"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/auth"
@@ -57,9 +58,31 @@ func (s *Server) devicesReady(w http.ResponseWriter, r *http.Request) bool {
 }
 
 // writeMeshNotAnswering answers a device list the coordinator did not give:
-// 503 with a fixed cause, never the upstream text and never an empty list.
-func (s *Server) writeMeshNotAnswering(w http.ResponseWriter, r *http.Request) {
-	s.writeCodedError(w, r, http.StatusServiceUnavailable, codeMeshCoordinatorUnavailable, msgMeshNotAnswering, slog.String("cause", "list"))
+// 503 with a fixed cause and err's class on its record, never the upstream
+// text and never an empty list.
+func (s *Server) writeMeshNotAnswering(w http.ResponseWriter, r *http.Request, err error) {
+	s.writeCodedError(w, r, http.StatusServiceUnavailable, codeMeshCoordinatorUnavailable, msgMeshNotAnswering,
+		slog.String("cause", "list"), slog.String("error_class", coordinatorErrorClass(err)))
+}
+
+// coordinatorErrorClass is why the coordinator gave no list: what it answered,
+// or meshErrorClass when it did not. Never err's text, which can carry the
+// coordinator's answer or, when a new admin key could not be made, the output
+// of the command that makes one.
+func coordinatorErrorClass(err error) string {
+	var he *mesh.HTTPError
+	answered := errors.As(err, &he)
+	switch {
+	case errors.Is(err, mesh.ErrAdminKeyRejected), answered && he.Status == http.StatusUnauthorized:
+		return "key_rejected"
+	case answered:
+		return "http_" + strconv.Itoa(he.Status)
+	case errors.Is(err, mesh.ErrMeshNotReady):
+		return "not_ready"
+	case errors.Is(err, mesh.ErrMeshUnavailable):
+		return "not_configured"
+	}
+	return meshErrorClass(err)
 }
 
 // writeDevices answers accountID's devices.
@@ -69,7 +92,7 @@ func (s *Server) writeDevices(w http.ResponseWriter, r *http.Request, accountID 
 	}
 	ds, err := s.personDevices.DevicesOf(r.Context(), accountID)
 	if err != nil {
-		s.writeMeshNotAnswering(w, r)
+		s.writeMeshNotAnswering(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, append([]mesh.PersonDevice{}, ds...))
@@ -106,7 +129,7 @@ func (s *Server) removeDevice(w http.ResponseWriter, r *http.Request, accountID,
 	case errors.Is(err, mesh.ErrNotTheirDevice):
 		refused()
 	case errors.Is(err, mesh.ErrCoordinator):
-		s.writeMeshNotAnswering(w, r)
+		s.writeMeshNotAnswering(w, r, err)
 	default:
 		s.writeAccountAnswer(w, r, accounts.KindRemoveMeshDevice, msgInvalidDeviceBody, ans, err)
 	}
