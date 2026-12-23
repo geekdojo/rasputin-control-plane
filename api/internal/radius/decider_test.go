@@ -555,13 +555,14 @@ func TestDecide_OnlyTheSelfNode(t *testing.T) {
 func TestNewDecider_RefusesAMissingCollaborator(t *testing.T) {
 	r := newDrig(t)
 	base := DeciderDeps{Accounts: r.accounts, Clearer: r.accounts, Checker: r.checker, Devices: r.devices,
-		Failures: r.failures, State: r.state, Now: time.Now, Cap: 1, Rand: strings.NewReader(strings.Repeat("x", 64)), Log: r.log.logger()}
+		Failures: r.failures, State: r.state, Sessions: r.store, Now: time.Now, Cap: 1, Rand: strings.NewReader(strings.Repeat("x", 64)), Log: r.log.logger()}
 	for name, mut := range map[string]func(*DeciderDeps){
 		"Accounts": func(d *DeciderDeps) { d.Accounts = nil }, "Clearer": func(d *DeciderDeps) { d.Clearer = nil },
 		"Checker": func(d *DeciderDeps) { d.Checker = nil }, "Devices": func(d *DeciderDeps) { d.Devices = nil },
 		"Failures": func(d *DeciderDeps) { d.Failures = nil }, "State": func(d *DeciderDeps) { d.State = nil },
-		"Now": func(d *DeciderDeps) { d.Now = nil }, "Rand": func(d *DeciderDeps) { d.Rand = nil },
-		"Log": func(d *DeciderDeps) { d.Log = nil }, "Cap": func(d *DeciderDeps) { d.Cap = 0 },
+		"Sessions": func(d *DeciderDeps) { d.Sessions = nil }, "Now": func(d *DeciderDeps) { d.Now = nil },
+		"Rand": func(d *DeciderDeps) { d.Rand = nil },
+		"Log":  func(d *DeciderDeps) { d.Log = nil }, "Cap": func(d *DeciderDeps) { d.Cap = 0 },
 	} {
 		d := base
 		mut(&d)

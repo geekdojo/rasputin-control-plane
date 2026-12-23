@@ -183,7 +183,7 @@ func TestNetworkPasswordDenyList_TC1044_05(t *testing.T) {
 	log := &recLog{}
 	c, err := NewCredentials(CredentialDeps{Accounts: r.ids, Users: r.ids, Lock: &sync.Mutex{}, State: r.store, Deny: unreadable,
 		TrustDir: r.trustDir, CADeps: tlscatest.Deps(), ControlplaneCA: r.cp, ClusterID: credCID, Runner: r.runner, Fresh: r.fresh,
-		Downloads: r.dl, Rand: rand.Reader, Now: time.Now, Log: log.logger()})
+		Downloads: r.dl, SignOff: r.c.d.SignOff, Rand: rand.Reader, Now: time.Now, Log: log.logger()})
 	if err != nil {
 		t.Fatal(err)
 	}

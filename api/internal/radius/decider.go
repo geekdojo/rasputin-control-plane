@@ -153,9 +153,6 @@ type CertificateRequest struct {
 	Serial      *big.Int
 }
 
-// AccountingRequest is an Accounting-Request.
-type AccountingRequest struct{ Device string }
-
 // ErrDeviceNotFound is a device the registry does not hold.
 var ErrDeviceNotFound = errors.New("radius: no such device")
 
@@ -194,6 +191,14 @@ type stateReader interface {
 	Get(ctx context.Context) (State, error)
 }
 
+// sessionRecorder is the live sessions as accounting writes them (*Store,
+// geekdojo/geekdojo-brain#1046).
+type sessionRecorder interface {
+	UpsertSession(ctx context.Context, s Session) error
+	EndSession(ctx context.Context, k SessionKey) error
+	EndNASSessions(ctx context.Context, device, nasIP string) error
+}
+
 // CheckCap is maxConcurrentChecks, the Cap the composition root passes.
 const CheckCap = maxConcurrentChecks
 
@@ -205,6 +210,8 @@ type DeciderDeps struct {
 	Devices  deviceLookup
 	Failures failureStore
 	State    stateReader
+	// Sessions records the live sessions accounting reports.
+	Sessions sessionRecorder
 	// Now is the clock the waits are read against.
 	Now func() time.Time
 	// SelfNodeID is the control plane's own node: the only caller.
@@ -228,7 +235,7 @@ type Decider struct {
 // NewDecider returns a decider over d.
 func NewDecider(d DeciderDeps) (*Decider, error) {
 	if d.Accounts == nil || d.Clearer == nil || d.Checker == nil || d.Devices == nil || d.Failures == nil ||
-		d.State == nil || d.Now == nil || d.Rand == nil || d.Log == nil {
+		d.State == nil || d.Sessions == nil || d.Now == nil || d.Rand == nil || d.Log == nil {
 		return nil, errors.New("radius: NewDecider: a collaborator is missing")
 	}
 	if d.Cap < 1 {
@@ -411,7 +418,7 @@ func (dc *Decider) DecidePassword(ctx context.Context, c Caller, req PasswordReq
 	if reason != "" {
 		return refuse(reason, acct.ID)
 	}
-	return dc.accept(ctx, c, dev, level, req.Inner, acct.ID)
+	return dc.accept(ctx, c, dev, level, req.Inner, acct.ID, "")
 }
 
 // waiting reports whether an account with count failures, the last at last,
@@ -441,10 +448,13 @@ func passwordLevel(acct NetworkAccount, inner bool) (Level, string) {
 }
 
 // accept is the accept for level on dev: the profile's attributes, the
-// session lifetime, and on network access Termination-Action, so the
-// device re-authenticates rather than drops off when the session ends.
-// Network access through the inner tunnel writes the outer session-state.
-func (dc *Decider) accept(ctx context.Context, c Caller, dev Device, level Level, inner bool, accountID string) Decision {
+// session lifetime, on network access Termination-Action, so the device
+// re-authenticates rather than drops off when the session ends, and the
+// Class tag the NAS echoes in accounting, which ties the session to the
+// account and to recordID, the certificate's device record ("" on a
+// password accept; geekdojo/geekdojo-brain#1046). Network access through the
+// inner tunnel writes the outer session-state.
+func (dc *Decider) accept(ctx context.Context, c Caller, dev Device, level Level, inner bool, accountID, recordID string) Decision {
 	attrs, err := dev.Profile.attrsFor(level)
 	if err != nil {
 		return dc.unavailable(ctx, c, "radius: the device's profile holds an attribute RADIUS cannot send", err, "device_id", dev.ID)
@@ -457,6 +467,7 @@ func (dc *Decider) accept(ctx context.Context, c Caller, dev Device, level Level
 			list = ListOuterSessionState
 		}
 	}
+	attrs = append(attrs, Attr{Name: "Class", Value: classTag(level, accountID, recordID)})
 	return Decision{Answer: Answer{Outcome: OutcomeAccept, List: list, Attrs: attrs}, AccountID: accountID}
 }
 
@@ -519,20 +530,47 @@ func (dc *Decider) DecideCertificate(ctx context.Context, c Caller, req Certific
 	}
 	for _, rec := range acct.Devices {
 		if rec.ID == req.Name.Device && req.Serial != nil && rec.Serial.Cmp(req.Serial) == 0 {
-			return dc.accept(ctx, c, dev, LevelJoin, false, acct.ID)
+			return dc.accept(ctx, c, dev, LevelJoin, false, acct.ID, rec.ID)
 		}
 	}
 	return refuse(reasonSerial, acct.ID)
 }
 
-// Account answers an Accounting-Request: recorded, until Identity 9.5 keeps
-// the sessions.
+// Account answers an Accounting-Request and keeps the live sessions
+// (geekdojo/geekdojo-brain#1046): a Start or an Interim-Update carrying this
+// control plane's Class tag records the session; a Stop ends it, with or
+// without Class; an Accounting-On or Accounting-Off ends that NAS's
+// sessions only. Anything else, and a request with a field it can't use,
+// is answered and records nothing. A store write that fails is silence, so
+// the NAS sends the request again on its own.
 func (dc *Decider) Account(ctx context.Context, c Caller, req AccountingRequest) Decision {
 	if c.NodeID != dc.d.SelfNodeID || c.NodeID == "" {
 		return Decision{Answer: Answer{Outcome: OutcomeForbidden}}
 	}
 	dc.seen(ctx, req.Device)
-	return Decision{Answer: Answer{Outcome: OutcomeAccept}}
+	if req.NASIP == "" {
+		return Decision{Answer: Answer{Outcome: OutcomeAccept}}
+	}
+	key := SessionKey{Device: req.Device, NASIP: req.NASIP, SessionID: req.SessionID}
+	var err error
+	switch req.Status {
+	case acctStart, acctInterim:
+		if req.SessionID == "" || !req.Tagged {
+			break
+		}
+		err = dc.d.Sessions.UpsertSession(ctx, Session{SessionKey: key, AccountID: req.AccountID, Level: req.Level,
+			RecordID: req.RecordID, UserName: req.User, Station: req.Station, Updated: dc.d.Now()})
+	case acctStop:
+		if req.SessionID != "" {
+			err = dc.d.Sessions.EndSession(ctx, key)
+		}
+	case acctOn, acctOff:
+		err = dc.d.Sessions.EndNASSessions(ctx, req.Device, req.NASIP)
+	}
+	if err != nil {
+		return dc.unavailable(ctx, c, "radius: record a session from accounting", err, "device_id", req.Device)
+	}
+	return Decision{Answer: Answer{Outcome: OutcomeAccept}, AccountID: req.AccountID}
 }
 
 // The cleared-password warning.

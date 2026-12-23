@@ -219,7 +219,7 @@ func TestNetworkHook_TC1044_18(t *testing.T) {
 	} {
 		f := &hookFake{acct: NetworkAccount{ID: credAlice, Grants: tc.grants, Verifier: secret.New([]byte("phc")), Devices: dev},
 			devices: []string{"0123456789abcdef:0a:linux:1800000000:x"}, readErr: tc.readErr, writeErr: tc.writeErrs}
-		h, err := NewNetworkHook(f, f, &sync.Mutex{})
+		h, err := NewNetworkHook(f, f, &sync.Mutex{}, noSignOff)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -239,12 +239,12 @@ func TestNetworkHook_TC1044_18(t *testing.T) {
 	}
 	for _, kind := range []accounts.RevokeKind{accounts.Disable, accounts.Delete, accounts.RemoveAccess} {
 		f := &hookFake{acct: NetworkAccount{ID: credAlice, Devices: dev, Verifier: secret.New([]byte("phc"))}}
-		h, _ := NewNetworkHook(f, f, &sync.Mutex{})
+		h, _ := NewNetworkHook(f, f, &sync.Mutex{}, noSignOff)
 		if out, err := h.Revoke(testCtx(t), credAlice, kind); err != nil || out.Outcome != hookNotNeeded || f.edits+f.clears != 0 {
 			t.Errorf("%s: %+v %v", kind, out, err)
 		}
 	}
-	if _, err := NewNetworkHook(nil, &hookFake{}, &sync.Mutex{}); err == nil {
+	if _, err := NewNetworkHook(nil, &hookFake{}, &sync.Mutex{}, noSignOff); err == nil {
 		t.Error("NewNetworkHook accepted a nil reader")
 	}
 }

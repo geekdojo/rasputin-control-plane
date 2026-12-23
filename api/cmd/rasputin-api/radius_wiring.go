@@ -100,6 +100,9 @@ type radiusWiring struct {
 		SetRadiusBridge(b apipkg.RadiusBridge)
 		SetRadiusDevices(d apipkg.RadiusDevices)
 	}
+	// disconnects is the one Disconnector (geekdojo/geekdojo-brain#1046),
+	// whose unconfirmed sign-offs join the alerts; nil outside keycloak.
+	disconnects *radius.Disconnector
 	// The device registry (geekdojo/geekdojo-brain#1045): the secrets
 	// service its shared secrets live in, the shipped deny-list directory,
 	// and the secret store's readiness, whose first ready reading converges
@@ -182,6 +185,9 @@ func wireRadius(ctx context.Context, w radiusWiring) error {
 	if dec != nil {
 		alertSources = append(alertSources, dec.Alerts)
 	}
+	if w.disconnects != nil {
+		alertSources = append(alertSources, w.disconnects.Alerts)
+	}
 	w.alerts.SetRadiusAlerts(radius.JoinAlerts(alertSources...))
 	if w.storeReady != nil {
 		w.storeReady.OnFirstReady(ctx, func(ctx context.Context) {
@@ -245,7 +251,7 @@ func radiusDeciderDeps(w radiusWiring, store *radius.Store, devices *radius.Regi
 	}
 	return radius.DeciderDeps{
 		Accounts: accounts, Clearer: w.clearer, Checker: radius.Argon2Checker{}, Devices: devices,
-		Failures: store, State: store, Now: time.Now, SelfNodeID: w.selfNodeID, Cap: radius.CheckCap,
+		Failures: store, State: store, Sessions: store, Now: time.Now, SelfNodeID: w.selfNodeID, Cap: radius.CheckCap,
 		Rand: w.rand, Log: w.log,
 	}, nil
 }
@@ -297,4 +303,40 @@ func resolveRadiusImage(run radius.CmdRunner, dockerBin, ref string, log *slog.L
 		}
 		return runRef, id, nil
 	}
+}
+
+// disconnectorWiring is wireDisconnector's collaborators: the one RADIUS
+// store, the identity service's Admin API session, the secrets service the
+// devices' shared secrets live in and the LAN watcher's snapshot.
+type disconnectorWiring struct {
+	mode    string
+	store   *radius.Store
+	admin   radius.Admin
+	secrets interface {
+		Read(ctx context.Context, a secrets.Actor, r secrets.Ref) (secrets.Secret, error)
+	}
+	lan  func() lanaddr.Snapshot
+	rand io.Reader
+	log  *slog.Logger
+}
+
+// wireDisconnector builds the one Disconnector, which signs a person off the
+// network devices when they lose network access (geekdojo/geekdojo-brain#1046),
+// under keycloak only: with no identity service there is no revocation to
+// follow, and it returns nil. An error is a programming error, fatal to main.
+func wireDisconnector(w disconnectorWiring) (*radius.Disconnector, error) {
+	if w.mode != identityModeKeycloak {
+		return nil, nil
+	}
+	if w.store == nil || w.secrets == nil {
+		return nil, errors.New("radius: the Disconnector has no store or no secrets service")
+	}
+	accounts, err := radius.NewKeycloakAccounts(w.admin, identityRealm, w.rand)
+	if err != nil {
+		return nil, err
+	}
+	return radius.NewDisconnector(radius.DisconnectorDeps{
+		State: w.store, Sessions: w.store, Devices: w.store, Accounts: accounts, Secrets: w.secrets,
+		LAN: w.lan, Now: time.Now, Rand: w.rand, Log: w.log, Reply: radius.DisconnectReplyTimeout,
+	})
 }

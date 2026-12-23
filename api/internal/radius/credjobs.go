@@ -29,6 +29,7 @@ const (
 	causeSign         = "sign"
 	causeEncode       = "encode"
 	causeWrite        = "write"
+	causeSignOff      = "disconnect"
 )
 
 // The credential jobs' failure sentences (ERR-MESSAGE).
@@ -42,6 +43,9 @@ const (
 	sentenceDeviceSave  = "The sign-in service didn't keep the Wi-Fi certificate's record, so no certificate was issued. Try again."
 	sentenceRevokeSave  = "The sign-in service didn't keep the certificate's removal. Try again."
 	sentenceClearSave   = "The sign-in service didn't keep the network password's removal. Try again."
+	// The disconnect steps' (geekdojo/geekdojo-brain#1046, F-1046-10).
+	sentenceRevokeSignOff = "The certificate was removed, but Rasputin couldn't sign that device off the network. Try again."
+	sentenceClearSignOff  = "The network password was cleared, but Rasputin couldn't sign this person off the network devices it was used on. Try again."
 )
 
 // The outcomes the credential jobs record.
@@ -67,7 +71,10 @@ type credDeviceSpec struct {
 
 // Workflows are the four credential workflows. Each Kind is a constant in
 // its literal, so the kind-table scan resolves it. Each one's first step,
-// authorize, takes the job's fresh mark; its second makes the change.
+// authorize, takes the job's fresh mark; its second makes the change. A
+// certificate's revocation and a network password's clear then sign the
+// person off the network devices the removed credential was used on
+// (geekdojo/geekdojo-brain#1046): disconnect.
 func (c *Credentials) Workflows() []jobs.Workflow {
 	steps := func(kind, name string, irreversible bool, do jobs.DoFn) []jobs.WorkflowStep {
 		return []jobs.WorkflowStep{
@@ -82,9 +89,13 @@ func (c *Credentials) Workflows() []jobs.Workflow {
 		{Kind: accounts.KindIssueDeviceCertificate, OnTerminal: c.terminal,
 			Steps: steps(accounts.KindIssueDeviceCertificate, "issue", true, c.issue)},
 		{Kind: accounts.KindRevokeDeviceCertificate, OnTerminal: c.terminal,
-			Steps: steps(accounts.KindRevokeDeviceCertificate, "apply", false, c.revoke)},
+			Steps: append(steps(accounts.KindRevokeDeviceCertificate, "apply", false, c.revoke),
+				jobs.WorkflowStep{Name: "disconnect", Timeout: jobStepTimeout,
+					Do: c.disconnect(accounts.KindRevokeDeviceCertificate, sentenceRevokeSignOff)})},
 		{Kind: accounts.KindClearNetworkPassword, OnTerminal: c.terminal,
-			Steps: steps(accounts.KindClearNetworkPassword, "apply", false, c.clear)},
+			Steps: append(steps(accounts.KindClearNetworkPassword, "apply", false, c.clear),
+				jobs.WorkflowStep{Name: "disconnect", Timeout: jobStepTimeout,
+					Do: c.disconnect(accounts.KindClearNetworkPassword, sentenceClearSignOff)})},
 	}
 }
 
@@ -295,4 +306,31 @@ func (c *Credentials) clear(sc *jobs.StepCtx) (json.RawMessage, error) {
 		return nil, c.fail(sc, kind, causeWrite, sentenceClearSave, err)
 	}
 	return c.done(sc, kind, map[string]string{"outcome": outcomeCleared})
+}
+
+// disconnect is a revocation's and a clear's last step: the person's live
+// sessions the removed credential opened are signed off (SignOff). The
+// record or the verifier is already gone, so mustDisconnect picks exactly
+// those. A re-run sends whatever is still recorded. A failure is one ERROR
+// record and the step's own sentence.
+func (c *Credentials) disconnect(kind, sentence string) jobs.DoFn {
+	return func(sc *jobs.StepCtx) (json.RawMessage, error) {
+		var spec struct {
+			AccountID string `json:"accountId"`
+			DeviceID  string `json:"deviceId,omitempty"`
+		}
+		if err := decodeSpec(sc.Spec, &spec); err != nil || spec.AccountID == "" {
+			return nil, ErrSpec
+		}
+		out, err := c.d.SignOff.SignOff(sc.Ctx, spec.AccountID)
+		if err != nil {
+			return nil, c.fail(sc, kind, causeSignOff, sentence, err)
+		}
+		b, err := json.Marshal(out)
+		if err != nil {
+			return nil, err
+		}
+		jobs.LogStep(c.log, sc, slog.LevelInfo, kind+": "+out.Outcome, "event", kind+".step", "outcome", out.Outcome)
+		return b, nil
+	}
 }

@@ -1,0 +1,20 @@
+{
+  "reply:Class": {
+    "op": ":=",
+    "do_xlat": false,
+    "is_json": false,
+    "value": "rasputin:gear-read:66666666-6666-4666-8666-666666666666:"
+  },
+  "reply:Service-Type": {
+    "op": ":=",
+    "do_xlat": false,
+    "is_json": false,
+    "value": "NAS-Prompt-User"
+  },
+  "reply:Session-Timeout": {
+    "op": ":=",
+    "do_xlat": false,
+    "is_json": false,
+    "value": "604800"
+  }
+}

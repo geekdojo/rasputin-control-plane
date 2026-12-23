@@ -1395,10 +1395,20 @@ func main() {
 	// The network-access CA's leaves are dated and logged as the RADIUS
 	// server's are.
 	radiusCADeps := tlsca.Deps{Now: time.Now, Rand: cryptorand.Reader, LeafClock: clockGate.ok, Log: logger}
+	// The one Disconnector (geekdojo/geekdojo-brain#1046), under keycloak
+	// only: lost network access signs the person off the network devices,
+	// from the revoker's network step and the credential jobs, and its
+	// unconfirmed sign-offs are RADIUS alerts.
+	signOff, err := wireDisconnector(disconnectorWiring{mode: identityW.mode, store: radiusStore, admin: identityW.session,
+		secrets: secretsSvc, lan: lanWatch.Snapshot, rand: cryptorand.Reader, log: logger})
+	if err != nil {
+		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: radius disconnect", "err", err.Error())
+		os.Exit(1)
+	}
 	acct, err := wireAccounts(ctx, accountsDeps{mode: identityW.mode, admin: identityW.session, dbPath: dbPath, mac: mac,
 		console: me.console, moved: authStore, kinds: kindPolicy, runner: runner, listDir: identityDenylists,
 		designations: designations, markers: markersW, firstAdmins: firstAdmins, clock: clockFact, lock: accountsLock,
-		networkHook: networkHookFor(identityW.session, cryptorand.Reader, accountsLock), log: logger})
+		networkHook: networkHookFor(identityW.session, cryptorand.Reader, accountsLock, signOff), log: logger})
 	if err != nil {
 		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: accounts", "err", err.Error())
 		os.Exit(1)
@@ -1408,7 +1418,7 @@ func main() {
 	// keycloak only: their workflows, and their two fresh-sign-in actions
 	// beside the accounts'.
 	netCreds, err := wireNetworkCredentials(ctx, networkCredentialDeps{mode: identityW.mode, admin: identityW.session,
-		users: acct.users, fresh: acct.fresh, lock: accountsLock, store: radiusStore, listDir: identityDenylists,
+		users: acct.users, fresh: acct.fresh, lock: accountsLock, store: radiusStore, signOff: signOff, listDir: identityDenylists,
 		trustDir: trustDir, clusterID: strings.TrimSpace(os.Getenv("RASPUTIN_CLUSTER_ID")), caDeps: radiusCADeps, cpCA: cpCA,
 		runner: runner, rand: cryptorand.Reader, now: time.Now, log: logger})
 	if err != nil {
@@ -2394,6 +2404,8 @@ func main() {
 		identityMode: identityW.mode, admin: identityW.session, clearer: radius.LockedClearer{Users: acct.users, Lock: accountsLock}, srv: srv,
 		// The device registry (#1045).
 		secrets: secretsSvc, listDir: identityDenylists, storeReady: storeFirst,
+		// The unconfirmed sign-offs' warnings (#1046).
+		disconnects: signOff,
 	})); err != nil {
 		log.Fatalf("rasputin-api: %v", err)
 	}

@@ -144,6 +144,9 @@ type credRig struct {
 	listDir  string
 	log      *recLog
 	c        *Credentials
+	// secrets holds the devices' shared secrets the Disconnector reads
+	// (geekdojo/geekdojo-brain#1046).
+	secrets *fakeSecrets
 }
 
 // The rig's people and cluster.
@@ -188,9 +191,16 @@ func newCredRig(t *testing.T) *credRig {
 	}
 	deps := tlscatest.Deps()
 	deps.Log = r.log.logger()
+	r.secrets = newFakeSecrets()
+	signOff, err := NewDisconnector(DisconnectorDeps{State: r.store, Sessions: r.store, Devices: r.store, Accounts: r.ids,
+		Secrets: r.secrets, LAN: loopbackLAN("127.0.0.1"), Now: time.Now, Rand: rand.Reader, Log: r.log.logger(),
+		Reply: 300 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
 	r.c, err = NewCredentials(CredentialDeps{Accounts: r.ids, Users: r.ids, Lock: &sync.Mutex{}, State: r.store, Deny: deny,
 		TrustDir: r.trustDir, CADeps: deps, ControlplaneCA: r.cp, ClusterID: credCID, Runner: runner, Fresh: r.fresh,
-		Downloads: r.dl, Rand: rand.Reader, Now: time.Now, Log: r.log.logger()})
+		Downloads: r.dl, SignOff: signOff, Rand: rand.Reader, Now: time.Now, Log: r.log.logger()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -271,16 +281,21 @@ func (r *credRig) issue(p auth.Principal, platform Platform, name, importPw stri
 
 func ownSpec(sub string) accounts.AccountSpec { return accounts.AccountSpec{AccountID: sub} }
 
-// result decodes the job's last step's result.
+// result decodes the result of the job's change step: its last step
+// before the sign-off (disconnect, geekdojo/geekdojo-brain#1046).
 func (r *credRig) result(j *jobs.Job) map[string]string {
 	r.t.Helper()
 	steps, err := r.jstore.ListSteps(testCtx(r.t), j.ID)
 	if err != nil || len(steps) == 0 {
 		r.t.Fatalf("steps of %s: %v", j.ID, err)
 	}
+	last := steps[len(steps)-1]
+	if last.Name == "disconnect" && len(steps) > 1 {
+		last = steps[len(steps)-2]
+	}
 	var m map[string]string
-	if err := json.Unmarshal(steps[len(steps)-1].Result, &m); err != nil {
-		r.t.Fatalf("result %s: %v", steps[len(steps)-1].Result, err)
+	if err := json.Unmarshal(last.Result, &m); err != nil {
+		r.t.Fatalf("result %s: %v", last.Result, err)
 	}
 	return m
 }

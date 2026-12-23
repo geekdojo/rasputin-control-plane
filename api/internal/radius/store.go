@@ -33,7 +33,9 @@ import (
 // accounts whose network password 100 failures turned off. The registered
 // network devices and the registry's one row, its generation and the LAN
 // addresses it last recorded, are Identity 9.4's
-// (geekdojo/geekdojo-brain#1045); no device's secret is ever in a row. Every
+// (geekdojo/geekdojo-brain#1045); no device's secret is ever in a row. The
+// live sessions accounting recorded are Identity 9.5's
+// (geekdojo/geekdojo-brain#1046, sessions.go). Every
 // statement is idempotent, so a database from an earlier release gains what
 // it lacks on its first open and keeps it on every later one.
 const schema = `
@@ -75,6 +77,21 @@ CREATE TABLE IF NOT EXISTS radius_registry (
     lan_ips    TEXT NOT NULL DEFAULT '[]'
 );
 INSERT OR IGNORE INTO radius_registry (id) VALUES (1);
+CREATE TABLE IF NOT EXISTS radius_sessions (
+    device_id       TEXT NOT NULL,
+    nas_ip          TEXT NOT NULL,
+    acct_session_id TEXT NOT NULL,
+    account_id      TEXT NOT NULL,
+    level           TEXT NOT NULL,
+    record_id       TEXT NOT NULL DEFAULT '',
+    user_name       TEXT NOT NULL DEFAULT '',
+    station         TEXT NOT NULL DEFAULT '',
+    updated_ms      INTEGER NOT NULL,
+    unconfirmed_ms  INTEGER NOT NULL DEFAULT 0,
+    person          TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (device_id, nas_ip, acct_session_id)
+);
+CREATE INDEX IF NOT EXISTS radius_sessions_account ON radius_sessions (account_id);
 `
 
 // The recorded outcomes of a converge.
@@ -406,10 +423,14 @@ func (s *Store) UpdateDevice(ctx context.Context, r DeviceRow) error {
 	})
 }
 
-// DeleteDevice removes id and moves the generation, in one transaction. An
-// absent device is success and moves nothing: the end state holds.
+// DeleteDevice removes id and its recorded sessions and moves the
+// generation, in one transaction. An absent device is success and moves
+// nothing: the end state holds.
 func (s *Store) DeleteDevice(ctx context.Context, id string) error {
 	return s.inTx(ctx, "remove a device", func(tx *sql.Tx) error {
+		if err := deleteDeviceSessions(ctx, tx, id); err != nil {
+			return err
+		}
 		res, err := tx.ExecContext(ctx, `DELETE FROM radius_devices WHERE id = ?`, id)
 		if err != nil {
 			return err
