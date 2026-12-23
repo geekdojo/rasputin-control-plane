@@ -168,6 +168,7 @@ func appSSOWiring(d appSSODeps) (appSSO, error) {
 	}
 	clusterID := d.clusterID
 	sd := apps.SSODeps{Store: d.store, Vault: v, Secrets: d.secrets, StoreState: d.storeState, Log: d.log,
+		BackchannelBase: backchannelBase,
 		RouteHosts: func(name string, exposeLAN bool) []string {
 			tailnet, lan := mesh.AppRouteHosts(clusterID, name, exposeLAN)
 			return []string{tailnet, lan}

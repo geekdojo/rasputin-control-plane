@@ -28,7 +28,7 @@ const (
 	// accountBackchannelURL is where the identity service posts an account
 	// session's logout token: the api's https listener on loopback, as the
 	// console's.
-	accountBackchannelURL = "https://127.0.0.1/api/identity/backchannel/" + accountClient
+	accountBackchannelURL = backchannelBase + accountClient
 )
 
 // accountRedirectURI is the account client's one redirect URI:
