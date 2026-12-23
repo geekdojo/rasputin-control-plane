@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -517,6 +519,120 @@ func TestRadius_ClassifyRadclient(t *testing.T) {
 	}
 	if last := f.log()[len(f.log())-1]; !strings.Contains(last, fakeServerIP+":3799 disconnect s") {
 		t.Errorf("disconnect call = %q", last)
+	}
+}
+
+// radclientStubs lays out a date that repeats one second five times before
+// it reports the next, and a radclient that records what it was given, and
+// whether the second had changed when its first attribute arrived.
+func radclientStubs(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	writeExec(t, filepath.Join(dir, "date"), `[ "$*" = +%s ] || exit 2
+cd "$STUB_DIR" || exit 2
+echo call >>date-calls
+if [ "$(wc -l <date-calls)" -le 5 ]; then echo 1700000000; else : >ticked; echo 1700000001; fi
+`)
+	writeExec(t, filepath.Join(dir, "radclient"), `cd "$STUB_DIR" || exit 2
+printf '%s\n' "$@" >args
+IFS= read -r first
+if [ -e ticked ]; then echo after >fed; else echo before >fed; fi
+{ printf '%s\n' "$first"; cat; } >stdin
+exit "$STUB_EXIT"
+`)
+	return dir
+}
+
+// TC-1036-29: the script holds the request until the clock has ticked, then
+// feeds every attribute unaltered, and exits with radclient's status.
+func TestRadius_RadclientScriptWaitsForTheTick(t *testing.T) {
+	attrs := []string{
+		`User-Name = "a 'quoted' $HOME ` + "`id`" + ` \\ %s user"`,
+		`Message-Authenticator = 0x00`,
+		`NAS-Identifier = "two  spaces "`,
+	}
+	req := RadiusRequest{Code: "auth", Secret: "s3 $x", Attrs: attrs}
+	for _, tc := range []struct {
+		name  string
+		extra []string
+		exit  int
+	}{
+		{"default flags, exit 0", nil, 0},
+		{"default flags, exit 1", nil, 1},
+		{"-x -x, exit 0", []string{"-x", "-x"}, 0},
+		{"-x -x, exit 1", []string{"-x", "-x"}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := radclientStubs(t)
+			argv := radclientArgsWith("192.0.2.1", req, tc.extra)
+			if !strings.Contains(argv[2], radclientPath) {
+				t.Fatalf("the script does not run %s: %s", radclientPath, argv[2])
+			}
+			argv[2] = strings.Replace(argv[2], radclientPath, `"$STUB_DIR/radclient"`, 1)
+
+			ctx, cancel := context.WithTimeout(t.Context(), radiusCallBound)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+			cmd.WaitDelay = time.Second // a killed sh can leave a child holding the output
+			cmd.Env = append(os.Environ(), "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"),
+				"STUB_DIR="+dir, fmt.Sprintf("STUB_EXIT=%d", tc.exit))
+			out, err := cmd.CombinedOutput()
+			if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != tc.exit {
+				t.Errorf("the script ended with %v, want radclient's exit %d; output %q", err, tc.exit, out)
+			}
+
+			read := func(name string) string {
+				b, err := os.ReadFile(filepath.Join(dir, name))
+				if err != nil {
+					t.Fatalf("the stubs' record: %v; output %q", err, out)
+				}
+				return string(b)
+			}
+			if got := read("fed"); got != "after\n" {
+				t.Errorf("radclient got its first attribute %s the second changed, want after", strings.TrimSpace(got))
+			}
+			if got, want := read("stdin"), strings.Join(attrs, "\n")+"\n"; got != want {
+				t.Errorf("radclient read %q, want %q", got, want)
+			}
+			wantArgs := slices.Concat(radclientFlags, tc.extra, []string{"192.0.2.1:1812", req.Code, req.Secret})
+			if got, want := read("args"), strings.Join(wantArgs, "\n")+"\n"; got != want {
+				t.Errorf("radclient's arguments = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// TC-1036-30: the default call and the call with extra flags run one script,
+// and neither the call's bound nor the classifier is loosened.
+func TestRadius_OneRadclientScript(t *testing.T) {
+	req := RadiusRequest{Code: "status", Port: 18121, Secret: "s3", Attrs: []string{`User-Name = "u"`, "NAS-Port = 1"}}
+	plain := radclientArgs("192.0.2.1", req)
+	extra := radclientArgsWith("192.0.2.1", req, []string{"-x", "-x"})
+
+	const flags = " -x -t 5 -r 1 "
+	if got := strings.Replace(plain[2], flags, flags+"-x -x ", 1); got == plain[2] || got != extra[2] {
+		t.Errorf("the scripts differ by more than the extra flags:\n%s\n%s", plain[2], extra[2])
+	}
+	for _, argv := range [][]string{plain, extra} {
+		if !strings.Contains(argv[2], `while [ "$(date +%s)" = "$s" ]`) {
+			t.Errorf("the script does not wait for the clock to tick: %s", argv[2])
+		}
+		want := []string{"sh", "-c", argv[2], "sh", "192.0.2.1:18121", "status", "s3", `User-Name = "u"`, "NAS-Port = 1"}
+		if !slices.Equal(argv, want) {
+			t.Errorf("arguments = %q, want %q", argv, want)
+		}
+	}
+
+	// What the radclient bug prints: the request, no verdict, exit 0.
+	cfg, f := radiusInstalled(t)
+	r := startedRig(t, cfg)
+	f.siblingOut, f.siblingErr = "Sent Status-Server Id 1 from 0.0.0.0:40000 to 172.18.0.2:1812 length 38\n", nil
+	reply, err := r.Radclient(t.Context(), req)
+	if reply != 0 || err == nil || errors.Is(err, ErrNoReply) || !strings.Contains(err.Error(), "gave no answer it names") {
+		t.Errorf("a silent exit 0 = %v, %v, want an unclassified error", reply, err)
+	}
+	if left := f.deadlines[len(f.deadlines)-1]; left <= 5*time.Second || left > 15*time.Second {
+		t.Errorf("the call's bound = %s, want above 5s and at most 15s", left)
 	}
 }
 

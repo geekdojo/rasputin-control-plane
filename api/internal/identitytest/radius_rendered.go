@@ -502,9 +502,7 @@ func radclientArgsWith(host string, req RadiusRequest, extra []string) []string 
 	if port == 0 {
 		port = 1812
 	}
-	script := `server="$1" code="$2" secret="$3"; shift 3; printf '%s\n' "$@" | ` +
-		radclientPath + " " + strings.Join(append(append([]string{}, radclientFlags...), extra...), " ") + ` "$server" "$code" "$secret"`
-	return append([]string{"sh", "-c", script, "sh", net.JoinHostPort(host, strconv.Itoa(port)), req.Code, req.Secret}, req.Attrs...)
+	return append([]string{"sh", "-c", radclientScript(extra...), "sh", net.JoinHostPort(host, strconv.Itoa(port)), req.Code, req.Secret}, req.Attrs...)
 }
 
 // statsLine is one "FreeRADIUS-Total-… = N" line of a statistics reply.
