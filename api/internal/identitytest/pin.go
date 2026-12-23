@@ -79,11 +79,11 @@ const (
 
 	// defaultVaultwardenImage is the app AS-7 signs in through the app door
 	// (geekdojo/geekdojo-brain#1027): Docker Hub's index digest for
-	// vaultwarden/server 1.37.4 (2026-12-21, docker buildx imagetools
-	// inspect). Its name follows the image register's rule
-	// (.github/image-sources.tsv I14), and it is checked by
+	// vaultwarden/server 1.38.0 (F-1027-30, geekdojo/geekdojo-brain#1029,
+	// docker buildx imagetools inspect). Its name follows the image
+	// register's rule (.github/image-sources.tsv I14), and it is checked by
 	// tileschema.ValidateImagePin before the test runs it.
-	defaultVaultwardenImage = "vaultwarden/server:1.37.4@sha256:efb3cde962015fcc036b2ea625242248611943b27212ebf4392841fb30fad055"
+	defaultVaultwardenImage = "vaultwarden/server:1.38.0@sha256:56a42f2a8c00a9cdc4ba9e4bcbbe752799d2fa602544b380aa487ca1013ff950"
 
 	ChromeForTestingRelease = "googlechromelabs/chrome-for-testing:157.0.8103.78"
 	ChromeLinux64SHA256     = "9223832977a13db3646201b1341c1f9cf08afa3ceae92540116d7b0c062364fb"

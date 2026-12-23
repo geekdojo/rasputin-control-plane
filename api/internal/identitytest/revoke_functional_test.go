@@ -97,6 +97,20 @@ func newRevokeRig(t *testing.T, env *Env) *revokeRig {
 // revokeOn is the revoke rig on a console rig already built.
 func revokeOn(t *testing.T, c *consoleRig) *revokeRig {
 	t.Helper()
+	return revokeHooked(t, c, revokeHooks{})
+}
+
+// revokeHooks are the revoker's apps step and a wrapper over its session
+// ender, as main passes the logout relay's (geekdojo/geekdojo-brain#1029);
+// the zero value is NoHook and the bare ender.
+type revokeHooks struct {
+	apps accounts.Hook
+	wrap func(accounts.RevokeSessions) accounts.RevokeSessions
+}
+
+// revokeHooked is revokeOn with hooks.
+func revokeHooked(t *testing.T, c *consoleRig, h revokeHooks) *revokeRig {
+	t.Helper()
 	r := &revokeRig{consoleRig: c}
 	ctx := t.Context()
 	var err error
@@ -125,10 +139,18 @@ func revokeOn(t *testing.T, c *consoleRig) *revokeRig {
 	}
 	r.lock, r.guard, r.users, r.ra = lock, guard, users, ra
 	ender := sessions.Ender{Admin: r.session}
+	var revokeSessions accounts.RevokeSessions = ender
+	if h.wrap != nil {
+		revokeSessions = h.wrap(ender)
+	}
+	var appsStep accounts.Hook = accounts.NoHook{What: "apps"}
+	if h.apps != nil {
+		appsStep = h.apps
+	}
 	if r.rev, err = accounts.NewRevoker(accounts.RevokerDeps{
-		Sessions: ender, Users: users, Guard: guard, Lock: lock, Console: r.sessions, Moved: r.moved,
+		Sessions: revokeSessions, Users: users, Guard: guard, Lock: lock, Console: r.sessions, Moved: r.moved,
 		Removed: r.removed, Facts: r.removed.Facts(),
-		Devices: accounts.NoHook{What: "devices"}, Apps: accounts.NoHook{What: "apps"}, Network: accounts.NoHook{What: "network"},
+		Devices: accounts.NoHook{What: "devices"}, Apps: appsStep, Network: accounts.NoHook{What: "network"},
 		Log: log, StepTimeout: 2 * time.Minute,
 	}); err != nil {
 		t.Fatal(err)

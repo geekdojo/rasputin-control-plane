@@ -30,6 +30,7 @@ import (
 	"html"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/cookiejar"
@@ -96,13 +97,20 @@ type consoleRig struct {
 	// a case points it at its history's Recorder.
 	history consoleHistory
 	session *idclient.Session
-	dbPath  string
-	apiRec  *logkittest.Recorder
+	// idClient is the api's identity client, whose Forwarding a verifier at
+	// either door reaches the identity service through.
+	idClient *idclient.Client
+	dbPath   string
+	apiRec   *logkittest.Recorder
 
 	mu sync.Mutex
 	// backchannel is the URL the console client's back-channel names, set
 	// once the sites listen.
 	backchannel string
+	// appBindings are the app clients a case binds to a sign-in flow beside
+	// the test app, as Bindings does for an app whose record is a hash
+	// (geekdojo/geekdojo-brain#1029).
+	appBindings map[string]flows.Variant
 	// callbackCookies and callbackQueries are what each callback carried.
 	callbackCookies []string
 	callbackQueries []url.Values
@@ -440,7 +448,7 @@ func (l adminEventLog) AdminEvent(_ context.Context, e events.AdminEvent) {
 type consoleApps struct{}
 
 func (consoleApps) AppClient(_ context.Context, id string) (policy.AppClient, bool, error) {
-	return policy.AppClient{}, id == doorTestApp, nil
+	return policy.AppClient{}, id == doorTestApp || slices.Contains(as6Clients, id), nil
 }
 
 // launcherPage is the stub launcher: it sets the two test cookies and
@@ -518,8 +526,10 @@ func (r *consoleRig) inputs() converge.Inputs {
 	first, _ := r.claim.FirstRun(context.Background())
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	bindings := map[string]flows.Variant{doorTestApp: flows.AppClients}
+	maps.Copy(bindings, r.appBindings)
 	return converge.Inputs{InstallName: consoleInstall, ClockSynced: true, FirstRun: first,
-		AppBindings: map[string]flows.Variant{doorTestApp: flows.AppClients},
+		AppBindings: bindings,
 		RedirectURIs: map[string][]string{
 			baselineConsole: {"https://" + ConsoleHost + consoleCallback}, baselineMesh: {callbackOn(ConsoleHost)},
 			"rasputin-reset-home": {"https://" + ConsoleHost + auth.ResetDonePath},
@@ -558,6 +568,7 @@ func newConsoleRig(t *testing.T, env *Env) *consoleRig {
 		t.Fatal(err)
 	}
 	client := productionClient(t, env, apiLeaf)
+	r.idClient = client
 	if r.session, err = idclient.NewSession(idclient.SessionConfig{Login: client, Admin: client, Realm: baselineRealm,
 		ClientID: baselineAdminClient, Log: log}); err != nil {
 		t.Fatal(err)
