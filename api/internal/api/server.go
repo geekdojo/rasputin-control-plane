@@ -118,6 +118,9 @@ type Server struct {
 	// appSSOIssuer is the issuer GET /api/apps/{id}/sso shows a manual
 	// app's owner (geekdojo/geekdojo-brain#1027).
 	appSSOIssuer appSSOIssuer
+	// signInApps answers GET /api/me/apps (SetSignInApps,
+	// geekdojo/geekdojo-brain#1029).
+	signInApps SignInAppsReader
 	// profileReader and profileChanges are Profile's reads and changes
 	// (geekdojo/geekdojo-brain#319); nil answers 503 identity_not_ready.
 	profileReader  ProfileReader
@@ -462,6 +465,7 @@ func (s *Server) routes() *routeMux {
 	gate("GET /api/me", needs(authz.NeedSelf()), s.handleProfileAccount)
 	gate("PATCH /api/me", needs(authz.NeedSelf()).selfRecorded(), s.handleProfileName)
 	gate("GET /api/me/credentials", needs(authz.NeedSelf()), s.handleProfileCredentials)
+	gate("GET /api/me/apps", needs(authz.NeedSelf()), s.handleMyApps)
 	gate("PATCH /api/me/credentials/{id}", needs(authz.NeedSelf()).selfRecorded(), s.handleProfileRename)
 	gate("DELETE /api/me/credentials/{id}", needs(authz.NeedSelf()).selfRecorded(), s.handleProfileRemove)
 	gate("PUT /api/me/require-mfa", needs(authz.NeedSelf()).selfRecorded(), s.handleProfileRequireMFA)

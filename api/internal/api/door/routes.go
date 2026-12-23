@@ -94,6 +94,7 @@ var routes = []Route{
 	{"/api/me/network/certificates/{jobId}/download", post, appOnly, policy.RouteAccount, "the caller's own new Wi-Fi certificate file, once, behind the account session"},
 	{"/api/me", getPatch, appOnly, policy.RouteAccount, "the caller's own account, behind the account session"},
 	{"/api/me/credentials", get, appOnly, policy.RouteAccount, "the caller's own sign-in methods, behind the account session"},
+	{"/api/me/apps", get, appOnly, policy.RouteAccount, "the apps the caller signs in to and what signing out does to each, behind the account session"},
 	{"/api/me/credentials/{id}", patchDel, appOnly, policy.RouteAccount, "renames or removes the caller's own sign-in method, behind the account session"},
 	{"/api/me/require-mfa", put, appOnly, policy.RouteAccount, "the caller's own require-a-second-step setting, behind the account session"},
 	{"/api/me/sessions/end-others", post, appOnly, policy.RouteAccount, "signs the caller out everywhere else, behind the account session"},
