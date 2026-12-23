@@ -372,6 +372,36 @@ func TestNetworkReads_DestroyTheVerifier_TC1047_25(t *testing.T) {
 	}
 }
 
+// TC-1047-28 (the verifier): Mine destroys the verifier it reads, when it
+// answers and when RADIUS's state read fails after the account read
+// (F-1047-24).
+func TestMine_DestroysTheVerifier_TC1047_28(t *testing.T) {
+	const hash = "$argon2id$v=19$m=65536,t=3,p=1$c2FsdA$aGFzaA"
+	store, err := OpenStore(testCtx(t), filepath.Join(t.TempDir(), "rasputin.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	held := secret.New([]byte(hash))
+	c := &Credentials{d: CredentialDeps{Accounts: oneAccount{a: NetworkAccount{ID: credAlice, Grants: []Level{LevelJoin}, Verifier: held}},
+		State: store, Downloads: NewDownloads()}}
+	if v, err := c.Mine(testCtx(t), person(credAlice)); err != nil || !v.PasswordSet {
+		t.Fatalf("mine %+v %v", v, err)
+	}
+	if held.Len() != 0 {
+		t.Error("answered: the verifier was not destroyed")
+	}
+	held = secret.New([]byte(hash))
+	c.d.Accounts = oneAccount{a: NetworkAccount{ID: credAlice, Grants: []Level{LevelJoin}, Verifier: held}}
+	c.d.State = failingStatusStore{Store: store, fail: "get"}
+	if _, err := c.Mine(testCtx(t), person(credAlice)); !errors.Is(err, ErrCheckUnavailable) {
+		t.Fatalf("state down: %v", err)
+	}
+	if held.Len() != 0 {
+		t.Error("state down: the verifier was not destroyed")
+	}
+}
+
 // oneAccount answers every ByID with a, or err.
 type oneAccount struct {
 	a   NetworkAccount

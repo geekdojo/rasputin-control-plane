@@ -179,8 +179,16 @@ export function generateSharedSecret(rand: RandomBytes = cryptoRandomBytes): str
   return out;
 }
 
-/** Saves a downloaded file through an object URL, which it revokes once the save starts. */
+/** Saves a downloaded file through an object URL, which it revokes once the save has had time to start. */
 export type SaveFile = (file: DownloadedFile) => void;
+
+/**
+ * How long the object URL outlives the click. A browser may start reading a
+ * blob download after `click()` returns, and one whose URL is already revoked
+ * drops it; the certificate file can be fetched only once, so the revoke waits
+ * (geekdojo/geekdojo-brain#1047, F-1047-19).
+ */
+export const REVOKE_AFTER_MS = 40_000;
 
 export const saveFile: SaveFile = ({ blob, fileName }) => {
   const url = URL.createObjectURL(blob);
@@ -192,6 +200,6 @@ export const saveFile: SaveFile = ({ blob, fileName }) => {
     a.click();
     a.remove();
   } finally {
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), REVOKE_AFTER_MS);
   }
 };

@@ -12,7 +12,7 @@ import { RADIUS_DOCS_HREF } from '../components/accounts/RadiusToggle';
 import { KEEP_ADMIN_LOGIN, RADIUS_OFF as RADIUS_OFF_LINE, RadiusTab, type RadiusTabDeps } from '../components/accounts/RadiusTab';
 import { MOVED_NOTE, type RadiusDevicesDeps } from '../components/accounts/RadiusDevices';
 import { ACCOUNTS_TABS } from '../components/accounts/routes';
-import { addDevice, editDevice, generateSharedSecret, saveFile, type RadiusDevice, type RadiusView } from '../lib/radius';
+import { addDevice, editDevice, generateSharedSecret, REVOKE_AFTER_MS, saveFile, type RadiusDevice, type RadiusView } from '../lib/radius';
 import { taskHref } from '../lib/task-focus';
 import type { SignInPolicy } from '../lib/accounts-defs';
 import type { DeploymentMode } from '../lib/types';
@@ -477,7 +477,9 @@ describe('TC-1047-03 (DOM) a device row shows secret SET and never a secret', ()
 });
 
 describe('TC-1047-38 (part) saveFile revokes its object URL', () => {
-  test('the blob is saved under its name and the URL revoked', () => {
+  // F-1047-19: the URL outlives the click, so a browser that starts the save
+  // late still reads the one-time file; it is revoked by a later task.
+  test('the blob is saved under its name, and the URL is revoked by a later task, not during the click', () => {
     const made: string[] = [];
     const revoked: string[] = [];
     const U = URL as unknown as { createObjectURL: (b: Blob) => string; revokeObjectURL: (u: string) => void };
@@ -492,14 +494,26 @@ describe('TC-1047-38 (part) saveFile revokes its object URL', () => {
     HTMLAnchorElement.prototype.click = function (this: HTMLAnchorElement) {
       clicked.push(this.download);
     };
+    const later: { fn: () => void; ms: number }[] = [];
+    const realTimeout = globalThis.setTimeout;
+    globalThis.setTimeout = ((fn: () => void, ms: number) => {
+      later.push({ fn, ms });
+      return 0;
+    }) as unknown as typeof setTimeout;
     try {
       saveFile({ blob: new Blob(['x']), fileName: 'laptop.mobileconfig' });
+      assert.deepEqual(clicked, ['laptop.mobileconfig']);
+      assert.deepEqual(revoked, [], 'the URL is still live when saveFile returns');
+      assert.equal(later.length, 1);
+      assert.equal(later[0].ms, REVOKE_AFTER_MS);
+      assert.ok(REVOKE_AFTER_MS > 0);
+      later[0].fn();
     } finally {
+      globalThis.setTimeout = realTimeout;
       U.createObjectURL = real.c;
       U.revokeObjectURL = real.r;
       HTMLAnchorElement.prototype.click = realClick;
     }
-    assert.deepEqual(clicked, ['laptop.mobileconfig']);
     assert.deepEqual(revoked, made);
   });
 });

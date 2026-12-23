@@ -149,6 +149,7 @@ func (c *Credentials) facts(ctx context.Context, sub string) (NetworkAccount, St
 	}
 	st, err := c.d.State.Get(ctx)
 	if err != nil {
+		acct.Verifier.Destroy() // the caller never sees acct, so it cannot destroy it
 		return NetworkAccount{}, State{}, fmt.Errorf("%w: %w", ErrCheckUnavailable, err)
 	}
 	return acct, st, nil

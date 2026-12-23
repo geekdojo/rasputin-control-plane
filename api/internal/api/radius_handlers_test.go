@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/accounts"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/auth"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/authz"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/jobs"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/radius"
 	"github.com/geekdojo/rasputin-control-plane/proto"
@@ -525,6 +527,40 @@ func TestRadiusRoutes_UnwiredAndFailing_TC1047_40(t *testing.T) {
 			if leaked {
 				t.Errorf("%s: a record carries the identity error", c.path)
 			}
+		}
+	}
+
+	// A refused submit on DELETE goes through writeSubmitError: the runner's
+	// refusal keeps its code and sentence, a check that could not finish is
+	// job_check_failed, and anything else is the plain 500 (F-1047-25). The
+	// request carries a body, and no record holds it.
+	const bodyMark = "identitytest-request-body-1047"
+	reads = newFakeReads()
+	f.srv.SetNetworkReads(reads)
+	reads.submit = fmt.Errorf("radius: submit %s: %w", accounts.KindRevokeDeviceCertificate,
+		&authz.KindRefusal{Code: "not_permitted", Sentence: "You can't revoke that Wi-Fi certificate."})
+	w = rhDo(f.handler, http.MethodDelete, "/api/me/network/certificates/alice-phone", `{"note":"`+bodyMark+`"}`, alice)
+	wantRefused(t, "DELETE, the runner refused", w, "job_not_permitted")
+	if e := coded(t, w); e.Error != "You can't revoke that Wi-Fi certificate." ||
+		!rhLoggedAt(f, e.CorrelationID, slog.LevelWarn, "kind", accounts.KindRevokeDeviceCertificate) {
+		t.Errorf("DELETE, the runner refused: %+v", e)
+	}
+	reads.submit = fmt.Errorf("radius: submit %s: %w", accounts.KindRevokeDeviceCertificate, authz.ErrCheckFailed)
+	w = rhDo(f.handler, http.MethodDelete, "/api/me/network/certificates/alice-phone", `{"note":"`+bodyMark+`"}`, alice)
+	if e := coded(t, w); w.Code != http.StatusInternalServerError || e.Code != codeJobCheckFailed ||
+		e.Error != "The job couldn't be checked, so it wasn't started." || !rhLoggedAt(f, e.CorrelationID, slog.LevelError, "kind", accounts.KindRevokeDeviceCertificate) {
+		t.Errorf("DELETE, the check failed: %d %+v", w.Code, e)
+	}
+	f.logs.mu.Lock()
+	defer f.logs.mu.Unlock()
+	for _, r := range f.logs.recs {
+		leaked := strings.Contains(r.Message, bodyMark)
+		r.Attrs(func(a slog.Attr) bool {
+			leaked = leaked || strings.Contains(a.Value.String(), bodyMark)
+			return true
+		})
+		if leaked {
+			t.Errorf("a record logs the request body: %q", r.Message)
 		}
 	}
 }
