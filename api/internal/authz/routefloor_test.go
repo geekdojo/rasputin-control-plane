@@ -15,7 +15,7 @@ var floorSets = []struct {
 	{"operator", For(Subject{Sub: "s-op", Roles: []string{"operator"}})},
 	{"viewer", For(Subject{Sub: "s-view", Roles: []string{"viewer"}})},
 	{"none", For(Subject{Sub: "s-none"})},
-	{"repair", Set{}.with(Repair)},
+	{"repair", repairSet},
 	{"zero", Set{}},
 }
 
