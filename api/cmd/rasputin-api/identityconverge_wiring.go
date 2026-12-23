@@ -247,6 +247,7 @@ func identityConvergeWiring(d identityConvergeDeps) (identityConverge, error) {
 			converge.MigrateWorkflow(runner, identityRealmStepTimeout),
 			converge.ArmWorkflow(armer, identityRealmStepTimeout),
 			signingkey.RotateWorkflow(keeper, d.monitor, identityRealmStepTimeout),
+			signingkey.AcknowledgeWorkflow(keeper, d.monitor, identityRealmStepTimeout),
 		},
 		converger:  conv,
 		migrations: runner,

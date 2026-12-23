@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/jobs"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/secretstore"
@@ -389,18 +390,20 @@ func (s *Service) authorize(ctx context.Context, op string, a Actor, r Ref) erro
 	return s.forbid(ctx, op, a, r, "unknown actor")
 }
 
-// deviceRegistryKind is the one device kind with a registry today: RADIUS's
-// network devices (geekdojo/geekdojo-brain#1045).
-const deviceRegistryKind = "radius"
+// deviceRegistryKinds are the device kinds with a registry: RADIUS's
+// network devices (geekdojo/geekdojo-brain#1045) and the outside apps' client
+// secrets (geekdojo/geekdojo-brain#1032).
+var deviceRegistryKinds = []string{"radius", "outside-apps"}
 
 // authorizeDevice is authorize for a device actor on a device secret: only
-// DeviceActor("radius"), on devices/radius/*, and only to read, create,
-// replace and delete. Exists and every key operation are refused, and so is
-// every other device kind (ERR-CLOSED). A device actor on any other
-// reference never reaches here: it falls through authorize to its refusals.
+// a registry kind's DeviceActor, on its own devices/<kind>/*, and only to
+// read, create, replace and delete. Exists and every key operation are
+// refused, and so is every other device kind and every other kind's tree, in
+// both directions (ERR-CLOSED). A device actor on any other reference never
+// reaches here: it falls through authorize to its refusals.
 func (s *Service) authorizeDevice(ctx context.Context, op string, a Actor, r Ref) error {
 	switch {
-	case a.device != deviceRegistryKind:
+	case !slices.Contains(deviceRegistryKinds, a.device):
 		return s.forbid(ctx, op, a, r, "no device registry of this kind exists")
 	case r.owner != a.device:
 		return s.forbid(ctx, op, a, r, "the secret belongs to another device kind")

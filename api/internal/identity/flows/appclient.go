@@ -119,6 +119,12 @@ type AppMapper struct {
 // AppClientRules is everything an app client's representation owns.
 type AppClientRules struct {
 	ClientID string `json:"clientId"`
+	// Protocol is the client's protocol: "" is openid-connect, and "saml"
+	// is an outside SAML client (RenderSAMLClient). Name is the client's
+	// display name, "" for none. Both are omitempty, so no app client's Hash
+	// changes for them (geekdojo/geekdojo-brain#1032).
+	Protocol string `json:"protocol,omitempty"`
+	Name     string `json:"name,omitempty"`
 	// Switches are the client's boolean fields, by name.
 	Switches map[string]bool `json:"switches"`
 	// Secret is the client's vault reference, "" for a public client.
@@ -177,7 +183,7 @@ func RenderAppClient(a AppClient) AppClientRules {
 	}
 	maps.Copy(r.Attributes, BackchannelAttributes(a.BackchannelURL))
 	if !public {
-		r.Secret = SecretRef(a.AppID)
+		r.Secret = "${vault." + ClientVaultKey(a.ClientID) + "}"
 	}
 	if a.PKCE || public {
 		r.Attributes[attrPKCE] = "S256"
@@ -243,7 +249,12 @@ func AppIDOf(clientID string) (string, bool) {
 
 // VaultKey is appID's client secret's key in the identity service's file
 // vault.
-func VaultKey(appID string) string { return appClientPrefix + appID + "-oidc" }
+func VaultKey(appID string) string { return ClientVaultKey(AppClientID(appID)) }
+
+// ClientVaultKey is client clientID's secret's key in the identity service's
+// file vault: an app client's and an outside client's alike
+// (geekdojo/geekdojo-brain#1032).
+func ClientVaultKey(clientID string) string { return clientID + "-oidc" }
 
 // SecretRef is the vault reference an app client's secret field holds.
 func SecretRef(appID string) string { return "${vault." + VaultKey(appID) + "}" }

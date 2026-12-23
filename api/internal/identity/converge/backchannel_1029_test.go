@@ -24,8 +24,14 @@ func upgradeInputs() Inputs {
 }
 
 // upgradeHash is NewDesired(upgradeInputs()).Hash() as computed at the base
-// SHA 510a7bda, before the back-channel rule moved to flows.
-const upgradeHash = "c3dfb9d5655750279ff03e26c3e3512bc8ae25839fa975bf4918e4ad9d312c67"
+// SHA 510a7bda, before the back-channel rule moved to flows (then
+// c3dfb9d5…), less the retired administering flow and with the network
+// gate admitting gear-read alone (geekdojo/geekdojo-brain#1032; Bryce,
+// 2026-12-23: "gear-administrator no longer exists"): computed at 496f2170
+// with Rules.Flows["rasputin-signin-administering"] deleted and the
+// network-devices gate's pattern set to ^gear-read$, which are the only
+// changes #1032 makes to this desired state.
+const upgradeHash = "eb691a0b299b3f81147ca4a42b345dc42655b6384546e1e2640ce1f21a1366fd"
 
 // TC-1029-10 (the own clients' half) and TC-1029-35: converge holds no
 // back-channel rule of its own; the own clients render through

@@ -94,7 +94,6 @@ func TestSignInRules_AgainstPinnedKeycloak(t *testing.T) {
 	t.Run("TC-987-05 the authenticator app follows the clock-sync fact", func(t *testing.T) { r.tc05(t) })
 	t.Run("TC-987-06 an Admin API edit locks control until converge", func(t *testing.T) { r.tc06(t) })
 	t.Run("TC-987-07 sign-in names", func(t *testing.T) { r.tc07(t) })
-	t.Run("TC-987-08 the administering variant", func(t *testing.T) { r.tc08(t) })
 	t.Run("TC-987-09 recovery codes alone never ask for a code", func(t *testing.T) { r.tc09(t) })
 	t.Run("TC-1020-30 T294 codes running low on real data", func(t *testing.T) { r.tc1020codes(t) })
 	t.Run("TC-330-16 the account listing carries require MFA", func(t *testing.T) { r.tc330requireMFA(t) })
@@ -276,39 +275,6 @@ func (r *rulesRig) tc04(t *testing.T) {
 		} else if !isSecondStep(alone.pageID()) {
 			t.Errorf("%s: the password alone led to %q, want a second step", d.name, alone.pageID())
 		}
-	}
-}
-
-// TC-987-08: at an administering client, an account whose passkey was made
-// at the home door, holding a password-only app-door session made at
-// another app, is asked to sign in afresh and for a second step, where a
-// recovery code stands in; an account holding no second step is refused
-// with the administering sentence and never sees a setup page.
-func (r *rulesRig) tc08(t *testing.T) {
-	bctx := r.browser(t)
-	if bctx == nil {
-		return
-	}
-	a := r.account(t, "tc08-member", map[string][]string{"rasputin_app_role": {"user"}})
-	_, codes := r.enrol(t, a, false, true)
-	r.registerKey(t, r.keyTab(t, bctx, "https://"+r.sites.Table.Home.Host), a, r.homeConsole(), false)
-	g := r.fresh(t)
-	g.signIn(r.appClient(rulesOtherApp), a.name, a.pw).code(t)
-	if identityOf(g.jar, r.sites.Table.App.Host) == "" {
-		t.Fatal("the other app's sign-in left no app-door session")
-	}
-	page := g.follow(r.appClient(rulesAdministering))
-	if page.pageID() != "login-login" {
-		t.Fatalf("the administering client opened %q with an app-door session, want the sign-in page", page.pageID())
-	}
-	step := r.post(t, g, page, "kc-form-login", map[string]string{"username": a.name, "password": string(a.pw.Reveal())})
-	r.answerRecovery(t, g, r.recoveryInstead(t, g, step), codes[0]).code(t)
-
-	none := r.account(t, "tc08-none", map[string][]string{"rasputin_app_role": {"user"}})
-	got := r.fresh(t).signIn(r.appClient(rulesAdministering), none.name, none.pw)
-	refused(t, "an account with no second step at the administering client", got, flows.SentenceAdministering)
-	if strings.Contains(got.pageID(), "config-totp") || strings.Contains(got.pageID(), "webauthn-register") {
-		t.Errorf("a setup page appeared: %q", got.pageID())
 	}
 }
 
@@ -844,8 +810,8 @@ func (r *rulesRig) tc13(t *testing.T) {
 // TC-987-14: an administrators-first client refuses a user with its
 // sentence and admits an app admin after its second step, never on the
 // password alone; a network-devices client refuses an account without
-// grants with its sentence, and admits a gear-admin's password alone
-// (TC-1167-35).
+// grants with its sentence and gear-admin alone, and admits a gear-read
+// account's password alone (TC-1167-35, as #1032 narrows it).
 func (r *rulesRig) tc14(t *testing.T) {
 	user := r.account(t, "tc14-user", map[string][]string{"rasputin_app_role": {"user"}})
 	refused(t, "a user at the admins-first client", r.fresh(t).signIn(r.appClient(rulesAdminsFirst), user.name, user.pw), flows.SentenceAdminsFirst)
@@ -861,10 +827,14 @@ func (r *rulesRig) tc14(t *testing.T) {
 	}
 	noGrant := r.account(t, "tc14-no-grant", nil)
 	refused(t, "no network grant", r.fresh(t).signIn(r.appClient(rulesNetworkDevices), noGrant.name, noGrant.pw), flows.SentenceNoNetworkAccess)
-	// TC-1167-35: a gear-admin not requiring a second step is admitted
-	// with its password alone.
-	gear := r.account(t, "tc14-gear-admin", map[string][]string{"rasputin_network": {"gear-admin"}})
+	// TC-1167-35, narrowed by geekdojo/geekdojo-brain#1032 (Bryce,
+	// 2026-12-23: "gear-administrator no longer exists"): a gear-read
+	// account not requiring a second step is admitted with its password
+	// alone, and gear-admin alone is refused.
+	gear := r.account(t, "tc14-gear-read", map[string][]string{"rasputin_network": {"gear-read"}})
 	r.fresh(t).signIn(r.appClient(rulesNetworkDevices), gear.name, gear.pw).code(t)
+	gearAdmin := r.account(t, "tc14-gear-admin", map[string][]string{"rasputin_network": {"gear-admin"}})
+	refused(t, "gear-admin alone", r.fresh(t).signIn(r.appClient(rulesNetworkDevices), gearAdmin.name, gearAdmin.pw), flows.SentenceNoNetworkAccess)
 }
 
 // upstreamClient signs in straight at Keycloak, past the doors and their

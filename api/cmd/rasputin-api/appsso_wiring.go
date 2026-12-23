@@ -79,6 +79,16 @@ func (l *ssoIdentityLate) EnsureAppClient(ctx context.Context, a flows.AppClient
 	return c.EnsureAppClient(ctx, a)
 }
 
+// EnsureClientRules writes an outside app's client
+// (geekdojo/geekdojo-brain#1032), as EnsureAppClient writes a catalog app's.
+func (l *ssoIdentityLate) EnsureClientRules(ctx context.Context, want flows.AppClientRules) (converge.AppClientOutcome, error) {
+	c := l.conv.Load()
+	if c == nil {
+		return converge.AppClientOutcome{}, errIdentityNotStarted
+	}
+	return c.EnsureClientRules(ctx, want)
+}
+
 func (l *ssoIdentityLate) RemoveAppClient(ctx context.Context, clientID string) error {
 	c := l.conv.Load()
 	if c == nil {
@@ -151,6 +161,9 @@ type appSSODeps struct {
 // appSSO is what appSSOWiring built.
 type appSSO struct {
 	clients *apps.SSOClients
+	// vault is the identity service's file vault, which the outside apps'
+	// secrets share (geekdojo/geekdojo-brain#1032).
+	vault *vault.Vault
 	// late is the identity side, bound by bindIdentity; nil outside
 	// keycloak.
 	late *ssoIdentityLate
@@ -182,7 +195,7 @@ func appSSOWiring(d appSSODeps) (appSSO, error) {
 	if err != nil {
 		return appSSO{}, fmt.Errorf("app sign-in: %w", err)
 	}
-	return appSSO{clients: c, late: late}, nil
+	return appSSO{clients: c, vault: v, late: late}, nil
 }
 
 // bindIdentity binds the identity side once the converger is built, and
@@ -242,14 +255,22 @@ type firstReader interface {
 // the store's first ready reading of this process, or once now on a cluster
 // with no store (HKDF only), bounded by vaultMaterializeTimeout (F-1027-03).
 func (w appSSO) materializeOnStoreReady(ctx context.Context, store firstReader) {
-	run := func(ctx context.Context) {
+	onStoreFirstReady(ctx, store, w.clients.MaterializeAll)
+}
+
+// onStoreFirstReady runs run on the store's first ready reading of this
+// process, or once now with no store (nil), each pass bounded by
+// vaultMaterializeTimeout: the app clients' and the outside apps' vault
+// passes (geekdojo/geekdojo-brain#1027, #1032).
+func onStoreFirstReady(ctx context.Context, store firstReader, run func(context.Context)) {
+	bounded := func(ctx context.Context) {
 		ctx, cancel := context.WithTimeout(ctx, vaultMaterializeTimeout)
 		defer cancel()
-		w.clients.MaterializeAll(ctx)
+		run(ctx)
 	}
 	if store == nil {
-		go run(ctx)
+		go bounded(ctx)
 		return
 	}
-	store.OnFirstReady(ctx, run)
+	store.OnFirstReady(ctx, bounded)
 }

@@ -21,11 +21,17 @@ package identitytest
 
 import (
 	"bytes"
+	"compress/flate"
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -34,8 +40,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
+	"github.com/geekdojo/rasputin-control-plane/api/internal/doors"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/converge"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/signingkey"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/jobs"
@@ -99,6 +108,255 @@ func TestIdentitySystemd_SigningKey(t *testing.T) {
 	t.Run("TC-1033-28 the key survives a restart", func(t *testing.T) { ss.restart(t, admin, before) })
 	t.Run("TC-1033-31 and TC-1033-32 the rotation, then the alert clears on its fact", func(t *testing.T) {
 		ss.rotate(t, admin, before)
+	})
+	t.Run("TC-1032-25 the re-import list and its acknowledgement", func(t *testing.T) { ss.reimportAck(t, admin) })
+	t.Run("TC-1032-40 the api starts and other apps sign in beside one bad row", func(t *testing.T) { ss.badRowRestart(t) })
+}
+
+// badRowRestart is TC-1032-40: an outside server and a SAML device added
+// through their Jobs, and one row a newer release could write, kind proxy;
+// the api restarts to ready with no FATAL; the server's and the device's
+// sign-ins reach the sign-in page at the app door while the bad row's is
+// refused; the APPS read lists the bad row as unreadable, and the remove
+// Job deletes it.
+func (ss *signingStack) badRowRestart(t *testing.T) {
+	table, err := doors.New(consoleCID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	appBase := "https://" + table.App.Host
+	add := func(body string) {
+		t.Helper()
+		status, b := ss.c.call(t, http.MethodPost, "api/identity/clients", body)
+		var acc struct {
+			Job string `json:"job"`
+		}
+		if status != http.StatusAccepted || json.Unmarshal(b, &acc) != nil {
+			t.Fatalf("add %s: %d %s", body, status, b)
+		}
+		ss.awaitJob(t, "TC-1032-40: the add job succeeded", acc.Job)
+	}
+	add(`{"kind":"server","protocol":"oidc","name":"TC-1032 server","client":"public","redirectUris":["` + appBase + `/tc1032/cb"]}`)
+	add(`{"kind":"device","protocol":"saml","name":"TC-1032 device","entityId":"https://fw.tc1032.example/saml","acs":["https://fw.tc1032.example/acs"],"roleAttribute":"role"}`)
+	rw, err := sql.Open("sqlite", "file:"+filepath.Join(ss.dataDir, "rasputin.db")+"?_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rw.Close()
+	const bad = "https://bad.example/saml"
+	if _, err := rw.ExecContext(ss.ctx, `INSERT INTO outside_apps (client_id, name, kind, protocol, shape, state, spec)
+		VALUES (?, 'bad', 'proxy', 'saml', 'role', 'ready', '{"name":"bad","entityId":"https://bad.example/saml","acs":["https://bad.example/acs"]}')`, bad); err != nil {
+		t.Fatalf("write the bad row: %v", err)
+	}
+	var serverID string
+	if err := rw.QueryRowContext(ss.ctx, `SELECT client_id FROM outside_apps WHERE name = 'TC-1032 server'`).Scan(&serverID); err != nil {
+		t.Fatal(err)
+	}
+
+	_ = syscall.Kill(-ss.api.Process.Pid, syscall.SIGTERM)
+	select {
+	case <-ss.apiDone:
+	case <-time.After(60 * time.Second): // bounds the stop only
+		t.Fatal("TC-1032-40: the api did not stop within 60 s of SIGTERM")
+	}
+	ss.startAPI(ss.apiBin)
+	ss.await("TC-1032-40: the restarted api is ready", func() (bool, string) {
+		status, _ := ss.c.call(t, http.MethodGet, "api/identity/clients", "")
+		return status == http.StatusOK, fmt.Sprintf("GET /api/identity/clients = %d", status)
+	})
+	if n := ss.apiLogLines("FATAL"); n != 0 {
+		t.Errorf("the restarted api logged %d FATAL lines", n)
+	}
+	if n := ss.apiLogLines("identity.outside.row_unreadable", "client_id="+bad); n == 0 {
+		t.Error("no row_unreadable ERROR names the bad row")
+	}
+
+	door := ss.client(nil)
+	get := func(what, target string) (int, string) {
+		t.Helper()
+		resp, err := door.Get(target)
+		if err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b)
+	}
+	authn := func(issuer string) string {
+		x := `<samlp:AuthnRequest xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="_tc1032" Version="2.0" IssueInstant="` +
+			time.Now().UTC().Format(time.RFC3339) + `"><saml:Issuer>` + issuer + `</saml:Issuer></samlp:AuthnRequest>`
+		var buf bytes.Buffer
+		w, _ := flate.NewWriter(&buf, flate.DefaultCompression)
+		_, _ = w.Write([]byte(x))
+		_ = w.Close()
+		return appBase + "/realms/" + baselineRealm + "/protocol/saml?" + url.Values{"SAMLRequest": {base64.StdEncoding.EncodeToString(buf.Bytes())}}.Encode()
+	}
+	// The device's binding is stricter than the realm default, so it is
+	// paused until the restarted api's converge finds the rules intact.
+	ss.await("TC-1032-40: the device beside the bad row reaches the sign-in page", func() (bool, string) {
+		status, body := get("the device's AuthnRequest", authn("https://fw.tc1032.example/saml"))
+		return status == http.StatusOK && strings.Contains(body, "kc-form-login"), fmt.Sprintf("status %d", status)
+	})
+	q := url.Values{"client_id": {serverID}, "redirect_uri": {appBase + "/tc1032/cb"}, "response_type": {"code"}, "scope": {"openid"},
+		"state": {"s"}, "code_challenge": {"E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"}, "code_challenge_method": {"S256"}}
+	if status, body := get("the server's authorization request", appBase+"/realms/"+baselineRealm+"/protocol/openid-connect/auth?"+q.Encode()); status != http.StatusOK ||
+		!strings.Contains(body, "kc-form-login") {
+		t.Errorf("the server beside the bad row: %d %.200q, want the sign-in page", status, body)
+	}
+	if status, _ := get("the bad row's AuthnRequest", authn(bad)); status != http.StatusBadRequest {
+		t.Errorf("the bad row's AuthnRequest: %d, want 400 client_door", status)
+	}
+
+	status, b := ss.c.call(t, http.MethodGet, "api/identity/clients", "")
+	var body struct {
+		Outside []struct {
+			ID         string `json:"id"`
+			ClientID   string `json:"clientId"`
+			Unreadable bool   `json:"unreadable"`
+		} `json:"outside"`
+	}
+	if status != http.StatusOK || json.Unmarshal(b, &body) != nil {
+		t.Fatalf("GET /api/identity/clients = %d %s", status, b)
+	}
+	badID := ""
+	for _, o := range body.Outside {
+		if o.ClientID == bad && o.Unreadable {
+			badID = o.ID
+		}
+	}
+	if badID == "" {
+		t.Fatalf("the bad row is not listed unreadable: %s", b)
+	}
+	status, b = ss.c.call(t, http.MethodDelete, "api/identity/clients/"+badID, "")
+	var acc struct {
+		Job string `json:"job"`
+	}
+	if status != http.StatusAccepted || json.Unmarshal(b, &acc) != nil {
+		t.Fatalf("remove the bad row: %d %s", status, b)
+	}
+	ss.awaitJob(t, "TC-1032-40: the remove job succeeded", acc.Job)
+	var n int
+	if err := rw.QueryRowContext(ss.ctx, `SELECT count(*) FROM outside_apps WHERE client_id = ?`, bad).Scan(&n); err != nil || n != 0 {
+		t.Errorf("after the remove: %d rows (%v), want none", n, err)
+	}
+}
+
+// reimportAck is TC-1032-25: two SAML clients and a compromise rotation;
+// the APPS read lists both to re-import and serves the new key's
+// certificate; each acknowledgement is a Job the running api accepts and
+// runs, the second clearing the alert with no converge between.
+func (ss *signingStack) reimportAck(t *testing.T, admin signingkey.Admin) {
+	devices := map[string]string{"tc1032-device-a": "TC-1032 device A", "tc1032-device-b": "TC-1032 device B"}
+	var ids []string
+	for id, name := range devices {
+		resp, err := admin.Admin(ss.ctx, http.MethodPost, "/admin/realms/"+baselineRealm+"/clients", map[string]any{
+			"clientId": id, "name": name, "protocol": "saml", "enabled": true,
+		}, nil)
+		if err != nil {
+			t.Fatalf("create %s: %v", id, err)
+		}
+		ids = append(ids, resp.Location[strings.LastIndex(resp.Location, "/")+1:])
+	}
+	t.Cleanup(func() {
+		for _, id := range ids {
+			_, _ = admin.Admin(context.Background(), http.MethodDelete, "/admin/realms/"+baselineRealm+"/clients/"+url.PathEscape(id), nil, nil)
+		}
+	})
+	status, b := ss.c.call(t, http.MethodPost, "api/identity/signing-key/rotate", `{}`)
+	var conf struct {
+		StateToken string `json:"stateToken"`
+	}
+	if status != http.StatusConflict || json.Unmarshal(b, &conf) != nil || conf.StateToken == "" {
+		t.Fatalf("the rotation without a token: %d %s", status, b)
+	}
+	status, b = ss.c.call(t, http.MethodPost, "api/identity/signing-key/rotate", fmt.Sprintf(`{"stateToken":%q}`, conf.StateToken))
+	var acc struct {
+		Job string `json:"job"`
+	}
+	if status != http.StatusAccepted || json.Unmarshal(b, &acc) != nil {
+		t.Fatalf("the rotation with its token: %d %s", status, b)
+	}
+	ss.awaitJob(t, "TC-1032-25: the rotation job succeeded", acc.Job)
+	ss.awaitConvergeAfter("TC-1032-25: the converge after the rotation", acc.Job)
+
+	listed := func() []string {
+		t.Helper()
+		status, b := ss.c.call(t, http.MethodGet, "api/identity/clients", "")
+		var body struct {
+			Reimport []signingkey.Device `json:"reimport"`
+		}
+		if status != http.StatusOK || json.Unmarshal(b, &body) != nil {
+			t.Fatalf("GET /api/identity/clients = %d %s", status, b)
+		}
+		var out []string
+		for _, d := range body.Reimport {
+			out = append(out, d.ClientID)
+		}
+		slices.Sort(out)
+		return out
+	}
+	if got := listed(); !slices.Equal(got, []string{"tc1032-device-a", "tc1032-device-b"}) {
+		t.Fatalf("reimport %v, want both devices", got)
+	}
+	status, pemBody := ss.c.call(t, http.MethodGet, "api/identity/signing-key/certificate", "")
+	var rec struct {
+		CertSHA256 string `json:"certSha256"`
+	}
+	if err := json.Unmarshal([]byte(ss.setting(signingkey.RecordKey)), &rec); err != nil {
+		t.Fatal(err)
+	}
+	blk, _ := pem.Decode(pemBody)
+	if status != http.StatusOK || blk == nil || blk.Type != "CERTIFICATE" {
+		t.Fatalf("the signing certificate: %d %.200q", status, pemBody)
+	}
+	if sum := sha256.Sum256(blk.Bytes); hex.EncodeToString(sum[:]) != rec.CertSHA256 {
+		t.Errorf("the certificate's sha256 %x, want the record's %s", sum, rec.CertSHA256)
+	}
+
+	ack := func(clientID string) {
+		t.Helper()
+		status, b := ss.c.call(t, http.MethodPost, "api/identity/signing-key/reimported", fmt.Sprintf(`{"clientId":%q}`, clientID))
+		var acc struct {
+			Job string `json:"job"`
+		}
+		if status != http.StatusAccepted || json.Unmarshal(b, &acc) != nil || acc.Job == "" {
+			t.Fatalf("ack %s: %d %s, want 202 with a job", clientID, status, b)
+		}
+		ss.awaitJob(t, "TC-1032-25: the identity.acknowledge_reimport job succeeded", acc.Job)
+	}
+	ack("tc1032-device-a")
+	if got := listed(); !slices.Equal(got, []string{"tc1032-device-b"}) {
+		t.Errorf("after the first ack: reimport %v", got)
+	}
+	if !ss.alerted() {
+		t.Error("the alert cleared with a device still to update")
+	}
+	last := ss.newestConverge()
+	ack("tc1032-device-b")
+	if got := listed(); len(got) != 0 {
+		t.Errorf("after the second ack: reimport %v", got)
+	}
+	if ss.alerted() {
+		t.Error("the alert is still raised after the last ack")
+	}
+	if now := ss.newestConverge(); now != last {
+		t.Errorf("a converge ran between the acks and the clear (%s after %s)", now, last)
+	}
+}
+
+// awaitJob waits for job id to succeed; a failed or cancelled one fails.
+func (ss *signingStack) awaitJob(t *testing.T, fact, id string) {
+	t.Helper()
+	ss.await(fact, func() (bool, string) {
+		status, b := ss.c.call(t, http.MethodGet, "api/jobs/"+id, "")
+		var j jobs.Job
+		if status != http.StatusOK || json.Unmarshal(b, &j) != nil {
+			return false, fmt.Sprintf("GET /api/jobs/%s = %d", id, status)
+		}
+		if j.Status == jobs.StatusFailed || j.Status == jobs.StatusCancelled {
+			t.Fatalf("%s: job %s %s: %q", fact, id, j.Status, j.Error)
+		}
+		return j.Status == jobs.StatusSucceeded, "the job is " + string(j.Status)
 	})
 }
 

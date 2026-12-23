@@ -96,10 +96,13 @@ func TestIdentityConvergeWiring(t *testing.T) {
 		kinds = append(kinds, wf.Kind)
 		system[wf.Kind] = wf.System
 	}
-	if want := []string{converge.ConvergeKind, converge.MigrateKind, converge.ArmKind, signingkey.RotateKind}; !slices.Equal(kinds, want) {
+	// TC-1032-41: the ack kind joins, last.
+	if want := []string{converge.ConvergeKind, converge.MigrateKind, converge.ArmKind, signingkey.RotateKind,
+		signingkey.AcknowledgeKind}; !slices.Equal(kinds, want) {
 		t.Fatalf("registered %v, want %v", kinds, want)
 	}
-	if system[converge.ConvergeKind] || !system[converge.MigrateKind] || !system[converge.ArmKind] || system[signingkey.RotateKind] {
+	if system[converge.ConvergeKind] || !system[converge.MigrateKind] || !system[converge.ArmKind] || system[signingkey.RotateKind] ||
+		system[signingkey.AcknowledgeKind] {
 		t.Errorf("System = %v, want only migrate and arm", system)
 	}
 	entries := w.entries()

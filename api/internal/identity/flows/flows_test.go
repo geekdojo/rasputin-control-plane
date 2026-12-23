@@ -106,15 +106,15 @@ func denies(nodes []Node) []string {
 	return out
 }
 
-// TC-987-24 (revised by TC-1167-29): each variant's flow equals its golden
-// file; Administering has no cookie and one all-account branch; every other
-// variant has the one require-mfa branch; the gates' patterns are as
+// TC-987-24 (revised by TC-1167-29 and TC-1032-02): each variant's flow
+// equals its golden file; every variant has the cookie and the one
+// require-mfa branch; the gates' patterns are as
 // specified; each Deny holds its own sentence; and no
 // level mixes ALTERNATIVE with REQUIRED or CONDITIONAL.
 func TestFlow_VariantsAndStructure(t *testing.T) {
 	gates := map[Variant][2]string{
 		HomeMesh: {appAccessPattern, SentenceNoAppAccess}, AppClients: {appAccessPattern, SentenceNoAppAccess},
-		Administering: {appAccessPattern, SentenceNoAppAccess}, AdminsFirst: {appAdminPattern, SentenceAdminsFirst},
+		AdminsFirst:    {appAdminPattern, SentenceAdminsFirst},
 		NetworkDevices: {networkAccessPattern, SentenceNoNetworkAccess},
 	}
 	for _, v := range Variants {
@@ -127,8 +127,8 @@ func TestFlow_VariantsAndStructure(t *testing.T) {
 				t.Fatalf("the top level starts with %+v, want authenticate, REQUIRED", authenticate)
 			}
 			hasCookie := slices.ContainsFunc(authenticate.Children, func(n Node) bool { return n.Provider == ProviderCookie })
-			if hasCookie == (v == Administering) {
-				t.Errorf("cookie present %v, want %v", hasCookie, v != Administering)
+			if !hasCookie {
+				t.Errorf("cookie absent, want present")
 			}
 			gate, gated := gates[v]
 			if gated != (len(f) == 2) {
@@ -148,13 +148,7 @@ func TestFlow_VariantsAndStructure(t *testing.T) {
 					t.Errorf("the gate reads %s, want %s", g.Children[0].Config["attribute_name"], wantAttr)
 				}
 			}
-			var want []string
-			switch {
-			case v == Administering:
-				want = []string{"every-account"}
-			default:
-				want = []string{"require-mfa"}
-			}
+			want := []string{"require-mfa"}
 			got := branchesOf(t, v)
 			names := slices.Sorted(func(yield func(string) bool) {
 				for k := range got {
@@ -168,12 +162,6 @@ func TestFlow_VariantsAndStructure(t *testing.T) {
 			}
 			for name, b := range got {
 				wantSentence := SentenceRequireMFA
-				if v == Administering {
-					wantSentence = SentenceAdministering
-					if b.Children[0].Provider != ConditionCredential {
-						t.Errorf("the administering branch has an account condition %s, want none", b.Children[0].Provider)
-					}
-				}
 				if s := denies(b.Children); len(s) != 1 || s[0] != wantSentence {
 					t.Errorf("%s denies with %q, want %q", name, s, wantSentence)
 				}
@@ -199,9 +187,6 @@ func TestFlow_VariantsAndStructure(t *testing.T) {
 				t.Errorf("the second steps' door conditions are %v and %v", wa.Children[2].Config, co.Children[2].Config)
 			}
 			wantMarker := SecondStepMarker(v.Door())
-			if v == Administering {
-				wantMarker = MarkerSecondStepAny
-			}
 			if wa.Children[1].Config["attribute_name"] != wantMarker || co.Children[1].Config["attribute_name"] != wantMarker {
 				t.Errorf("the second steps read %s and %s, want %s", wa.Children[1].Config["attribute_name"], co.Children[1].Config["attribute_name"], wantMarker)
 			}
@@ -411,7 +396,7 @@ func TestVariant(t *testing.T) {
 		if got, ok := VariantByAlias(v.Alias()); !ok || got != v {
 			t.Errorf("VariantByAlias(%s) = %v", v.Alias(), got)
 		}
-		if v.Stricter() != (v == Administering || v == AdminsFirst || v == NetworkDevices) {
+		if v.Stricter() != (v == AdminsFirst || v == NetworkDevices) {
 			t.Errorf("%s Stricter %v", v.Alias(), v.Stricter())
 		}
 	}
@@ -421,8 +406,8 @@ func TestVariant(t *testing.T) {
 	if b := Bindings(map[string]Variant{"x": AdminsFirst}); b["x"] != AdminsFirst || b["rasputin-console"] != HomeConsole {
 		t.Errorf("Bindings = %v", b)
 	}
-	if len(Render(Inputs{}).Flows) != 8 {
-		t.Error("Render does not render the seven sign-in flows and the reset flow")
+	if len(Render(Inputs{}).Flows) != 7 {
+		t.Error("Render does not render the six sign-in flows and the reset flow")
 	}
 }
 
@@ -473,10 +458,10 @@ func TestRequiredActions_TC990_23_DefaultDuringFirstRunOnly(t *testing.T) {
 	}
 }
 
-// TC-1167-29: the six sign-in variants other than Administering each hold
+// TC-1167-29 (revised by TC-1032-02): the six sign-in variants each hold
 // exactly one require-mfa deny branch, conditioned on the admin-only
 // rasputin_require_mfa attribute being "true", with no role or grant
-// condition anywhere; Administering keeps every-account; SentenceRequireMFA
+// condition anywhere; SentenceRequireMFA
 // is the sentence the record pins, names no recovery code, and has its theme
 // key; and the attribute is admin-only and single-valued.
 func TestFlow_TC1167_29_RequireMFABranch(t *testing.T) {
@@ -489,12 +474,6 @@ func TestFlow_TC1167_29_RequireMFABranch(t *testing.T) {
 	}
 	for _, v := range Variants {
 		got := branchesOf(t, v)
-		if v == Administering {
-			if _, ok := got["every-account"]; !ok || len(got) != 1 {
-				t.Errorf("administering branches %v, want every-account only", got)
-			}
-			continue
-		}
 		br, ok := got["require-mfa"]
 		if !ok || len(got) != 1 {
 			t.Fatalf("%s branches %v, want require-mfa only", v.Alias(), got)

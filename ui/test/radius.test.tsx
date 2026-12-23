@@ -166,7 +166,7 @@ describe('TC-1047-09 the RADIUS tab comes and goes with the state, without a rel
     cleanups.push(m.unmount);
     const labels = () => Array.from(m.container.querySelectorAll('nav[aria-label="Accounts"] a')).map((a) => [a.textContent, a.getAttribute('href')]);
     assert.deepEqual(labels(), ACCOUNTS_TABS.map((t) => [t.label, t.href]));
-    assert.equal(ACCOUNTS_TABS.length, 6);
+    assert.equal(ACCOUNTS_TABS.length, 7);
     const sockets = () => DrivenSocket.all.filter((s) => s.url.endsWith('/ws/jobs') && !s.closed);
     const end = async (jobId: string) => {
       for (const s of sockets()) s.onmessage?.({ data: JSON.stringify({ type: 'succeeded', jobId, ts: '' }) });

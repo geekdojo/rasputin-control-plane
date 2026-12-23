@@ -17,6 +17,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"path/filepath"
+	"regexp"
 	"sync"
 	"syscall"
 
@@ -61,21 +62,49 @@ func New(d Deps) (*Vault, error) {
 	return &Vault{d: d, log: d.Log.With("component", "identity"), materialized: map[string]bool{}}, nil
 }
 
-// Path is appID's entry.
-func (v *Vault) Path(appID string) string {
-	return filepath.Join(v.d.Dir, v.d.Realm+"_"+flows.VaultKey(appID))
+// outsideClientID is an outside client's id with a secret: ext-<n>
+// (geekdojo/geekdojo-brain#1032).
+var outsideClientID = regexp.MustCompile(`^ext-[1-9][0-9]{0,18}$`)
+
+// validClientID reports whether clientID may name an entry: an app client's
+// app-<appID>, or an outside client's ext-<n>. Nothing else reaches a path.
+func validClientID(clientID string) bool {
+	if appID, ok := flows.AppIDOf(clientID); ok {
+		return proto.ValidAppID(appID)
+	}
+	return outsideClientID.MatchString(clientID)
 }
 
-// Put writes value as appID's entry and marks the app materialized. A failed
-// write is logged at ERROR with the path and errno, and the app stays
-// unmaterialized. The caller still owns value.
+// Path is appID's entry.
+func (v *Vault) Path(appID string) string { return v.ClientPath(flows.AppClientID(appID)) }
+
+// ClientPath is client clientID's entry.
+func (v *Vault) ClientPath(clientID string) string {
+	return filepath.Join(v.d.Dir, v.d.Realm+"_"+flows.ClientVaultKey(clientID))
+}
+
+// Put writes value as appID's entry and marks the app materialized
+// (PutClient).
 func (v *Vault) Put(appID string, value secret.Value) error {
 	if !proto.ValidAppID(appID) {
 		return fmt.Errorf("vault: %q is not an app id", appID)
 	}
-	path := v.Path(appID)
+	return v.PutClient(flows.AppClientID(appID), value)
+}
+
+// PutClient writes value as clientID's entry and marks the client
+// materialized. A failed write is logged at ERROR with the path and errno,
+// and the client stays unmaterialized. The caller still owns value.
+func (v *Vault) PutClient(clientID string, value secret.Value) error {
+	if !validClientID(clientID) {
+		return fmt.Errorf("vault: %q is not a client id with a vault entry", clientID)
+	}
+	path := v.ClientPath(clientID)
 	if err := v.d.Write(path, value.Reveal(), FileMode, v.d.UID, v.d.GID); err != nil {
-		attrs := []any{"event", "identity.vault_write_failed", "app_id", appID, "path", path}
+		attrs := []any{"event", "identity.vault_write_failed", "client_id", clientID, "path", path}
+		if appID, ok := flows.AppIDOf(clientID); ok {
+			attrs = append(attrs, "app_id", appID)
+		}
 		var errno syscall.Errno
 		if errors.As(err, &errno) {
 			attrs = append(attrs, "errno", errno.Error())
@@ -84,29 +113,43 @@ func (v *Vault) Put(appID string, value secret.Value) error {
 		return fmt.Errorf("vault: write %s: %w", path, err)
 	}
 	v.mu.Lock()
-	v.materialized[appID] = true
+	v.materialized[clientID] = true
 	v.mu.Unlock()
 	return nil
 }
 
-// Remove unmarks appID, then removes its entry. A missing entry counts as
-// removed.
+// Remove unmarks appID, then removes its entry (RemoveClient).
 func (v *Vault) Remove(appID string) error {
 	if !proto.ValidAppID(appID) {
 		return fmt.Errorf("vault: %q is not an app id", appID)
 	}
+	return v.RemoveClient(flows.AppClientID(appID))
+}
+
+// RemoveClient unmarks clientID, then removes its entry. A missing entry
+// counts as removed.
+func (v *Vault) RemoveClient(clientID string) error {
+	if !validClientID(clientID) {
+		return fmt.Errorf("vault: %q is not a client id with a vault entry", clientID)
+	}
 	v.mu.Lock()
-	delete(v.materialized, appID)
+	delete(v.materialized, clientID)
 	v.mu.Unlock()
-	if err := v.d.Remove(v.Path(appID)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("vault: remove %s: %w", v.Path(appID), err)
+	if err := v.d.Remove(v.ClientPath(clientID)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("vault: remove %s: %w", v.ClientPath(clientID), err)
 	}
 	return nil
 }
 
 // Materialized reports whether this process has written appID's entry.
 func (v *Vault) Materialized(appID string) bool {
+	return v.MaterializedClient(flows.AppClientID(appID))
+}
+
+// MaterializedClient reports whether this process has written clientID's
+// entry.
+func (v *Vault) MaterializedClient(clientID string) bool {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	return v.materialized[appID]
+	return v.materialized[clientID]
 }

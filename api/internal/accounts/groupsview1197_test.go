@@ -79,7 +79,7 @@ func TestGroupsView_TC1197_22_Page(t *testing.T) {
 		t.Errorf("TC-1197-22: one name's order %+v, %v", page.Apps, err)
 	}
 	// No groups and no apps: two empty lists, never null.
-	v, _ = NewGroupsView(GroupsViewDeps{Groups: viewGroups{}, Record: viewRecord{}, Apps: NoOutsideApps{}})
+	v, _ = NewGroupsView(GroupsViewDeps{Groups: viewGroups{}, Record: viewRecord{}, Apps: StaticGroupApps{}})
 	page, err = v.Page(t.Context())
 	if b, _ := json.Marshal(page); err != nil || string(b) != `{"groups":[],"apps":[]}` {
 		t.Errorf("TC-1197-22: empty %s, %v", b, err)

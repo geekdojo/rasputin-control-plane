@@ -181,6 +181,11 @@ var ssoDeniedNativeSchemes = closedSet([]string{
 	"javascript", "data", "vbscript", "file", "blob", "about", "ftp", "ws", "wss", "http", "https",
 })
 
+// DeniedNativeScheme reports whether scheme is one a native redirect may not
+// use: the one deny list a tile's nativeRedirects and an outside app's
+// declared custom scheme both check (geekdojo/geekdojo-brain#1032).
+func DeniedNativeScheme(scheme string) bool { return ssoDeniedNativeSchemes[scheme] }
+
 // ssoReservedClaims are claim names a role claim may not take: the registered
 // JWT and OIDC claims, the standard-scope claims and rasputin_roles. groups is
 // deliberately absent (app-sso.md §2.2).
@@ -368,7 +373,7 @@ func ssoNativeRedirect(i int, r string) error {
 	if u.Scheme == "" || !strings.Contains(r, "://") {
 		return fmt.Errorf("sso.nativeRedirects[%d] %q has no <scheme>://: write the app's own scheme, as in app.immich:///oauth-callback", i, r)
 	}
-	if ssoDeniedNativeSchemes[u.Scheme] {
+	if DeniedNativeScheme(u.Scheme) {
 		return fmt.Errorf("sso.nativeRedirects[%d] %q uses scheme %q, which is refused: a native redirect uses the app's own custom scheme, and web callbacks go in redirectPaths", i, r, u.Scheme)
 	}
 	if strings.Contains(r, "*") || strings.Contains(r, "#") {

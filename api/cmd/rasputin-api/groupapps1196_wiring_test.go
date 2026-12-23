@@ -67,7 +67,7 @@ func (a roleGroupsAdmin) Admin(ctx context.Context, method, path string, body, o
 // an outside id or a plumbing client is group_app_unknown; an empty list
 // for a group with no privileged role is accepted and runs to changed.
 func TestWireAccounts_TC1196_03_GroupApps(t *testing.T) {
-	apps, err := groupAppSource(fakeShapedApps{}).GroupApps(t.Context())
+	apps, err := groupAppSource(fakeShapedApps{}, nil).GroupApps(t.Context())
 	if err != nil || !reflect.DeepEqual(apps, []accounts.GroupApp{{ClientID: flows.ConsoleClient, Name: "Rasputin", Shape: accounts.ShapeRole}}) {
 		t.Fatalf("TC-1196-03: the wired source lists %+v, %v", apps, err)
 	}

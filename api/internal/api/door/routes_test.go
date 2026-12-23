@@ -2,6 +2,8 @@ package door
 
 import (
 	"bytes"
+	"compress/flate"
+	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -44,7 +46,7 @@ func validTarget(k Kind, rt Route) string {
 	case policy.RouteRegistration:
 		q.Set("client_id", policy.ConsoleClient)
 	case policy.RouteSAML:
-		q.Set("SAMLRequest", "x")
+		q.Set("SAMLRequest", samlRequest("immich", true))
 	}
 	if len(q) == 0 {
 		return path
@@ -292,4 +294,18 @@ func TestDoor_TC992_16_ResetDone(t *testing.T) {
 	if w.Code != http.StatusNotFound || f.reset.count() != 1 || f.up.count() != before {
 		t.Errorf("home door: %d, ResetDone calls %d", w.Code, f.reset.count())
 	}
+}
+
+// samlRequest is a SAMLRequest whose AuthnRequest names issuer: deflated and
+// base64 for the redirect binding, base64 alone for the POST binding.
+func samlRequest(issuer string, deflate bool) string {
+	x := []byte(`<samlp:AuthnRequest xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="_1" Version="2.0"><saml:Issuer>` + issuer + `</saml:Issuer></samlp:AuthnRequest>`)
+	if deflate {
+		var b bytes.Buffer
+		w, _ := flate.NewWriter(&b, flate.DefaultCompression)
+		_, _ = w.Write(x)
+		_ = w.Close()
+		x = b.Bytes()
+	}
+	return base64.StdEncoding.EncodeToString(x)
 }

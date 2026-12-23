@@ -19,6 +19,7 @@ import (
 	"github.com/geekdojo/rasputin-control-plane/api/internal/catalogsync"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/console"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/firewall"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/outside"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/signingkey"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/inventory"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/jobs"
@@ -117,6 +118,12 @@ type Server struct {
 	// signingKey decides the signing key's compromise rotation
 	// (geekdojo/geekdojo-brain#1033); nil answers 503 identity_not_ready.
 	signingKey SigningKeyRotation
+	// outsideApps, reimports, signingCert and modeReader answer the outside
+	// apps' routes (geekdojo/geekdojo-brain#1032), under keycloak only.
+	outsideApps OutsideApps
+	reimports   Reimports
+	signingCert SigningCert
+	modeReader  ModeReader
 	// appSSOIssuer is the issuer GET /api/apps/{id}/sso shows a manual
 	// app's owner (geekdojo/geekdojo-brain#1027).
 	appSSOIssuer appSSOIssuer
@@ -500,6 +507,14 @@ func (s *Server) routes() *routeMux {
 	gate("POST /api/accounts/jobs", anyJob(), s.handleAccountJob)
 	// The signing key's compromise rotation (#1033).
 	gate("POST /api/identity/signing-key/rotate", job(signingkey.RotateKind), s.handleRotateSigningKey)
+	// The outside apps and devices (#1032): the reads under iam, each write
+	// submitting its Job, which the runner records.
+	gate("GET /api/identity/clients", needs(authz.NeedControl(authz.IAM)), s.handleIdentityClients)
+	gate("GET /api/identity/signing-key/certificate", needs(authz.NeedControl(authz.IAM)), s.handleSigningCertificate)
+	gate("POST /api/identity/clients", job(outside.KindAdd), s.handleOutsideAdd)
+	gate("PATCH /api/identity/clients/{id}", job(outside.KindEdit), s.handleOutsideEdit)
+	gate("DELETE /api/identity/clients/{id}", job(outside.KindRemove), s.handleOutsideRemove)
+	gate("POST /api/identity/signing-key/reimported", job(signingkey.AcknowledgeKind), s.handleReimported)
 	// The RADIUS device registry's writes (#1045): each submits its Job,
 	// which the runner records; the remove goes through POST /api/jobs.
 	gate("POST /api/radius/devices", job(radius.KindDeviceAdd), s.handleRadiusDeviceAdd)
