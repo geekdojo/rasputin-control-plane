@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -246,13 +247,15 @@ func TestSetSSOOff(t *testing.T) {
 	}
 }
 
-// TC-1027-34's state: GET's view holds only the five fields, and nothing
-// for an app without sign-in.
+// TC-1027-34's state: GET's view holds only the five fields and, since
+// geekdojo/geekdojo-brain#1029, the declared sign-out, and nothing for an app
+// without sign-in.
 func TestSSOStateOf(t *testing.T) {
 	app := &App{ID: appA, SSO: ownerSecret()}
 	got, ok := SSOStateOf(app, testIssuer)
-	want := SSOState{On: true, Delivery: "env", Client: "owner-secret", Issuer: testIssuer, ClientID: "app-" + appA}
-	if !ok || got != want {
+	want := SSOState{On: true, Delivery: "env", Client: "owner-secret", Issuer: testIssuer, ClientID: "app-" + appA,
+		SignOut: SignOutOf(app.SSO)}
+	if !ok || !reflect.DeepEqual(got, want) {
 		t.Errorf("state %+v %t, want %+v", got, ok, want)
 	}
 	app.SSOOff = true
