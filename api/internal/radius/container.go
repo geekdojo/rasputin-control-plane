@@ -75,6 +75,14 @@ type RunInput struct {
 	BridgeHost string
 }
 
+// The UDP ports RADIUS publishes on each LAN IPv4: authentication and
+// accounting (RFC 2865, RFC 2866). The RADIUS tab shows the same numbers
+// (geekdojo/geekdojo-brain#1047).
+const (
+	AuthPort       = 1812
+	AccountingPort = 1813
+)
+
 // RunArgs is the docker run argument list after "run -d": pure, with no
 // label (WithLabel adds it after hashing). It maps BridgeHost to the host's
 // gateway, so FreeRADIUS reaches the api's node listener. It publishes 1812/udp and
@@ -102,7 +110,8 @@ func RunArgs(in RunInput) ([]string, error) {
 			return nil, fmt.Errorf("%w: %s is not a usable LAN IPv4", errNoLANIPv4, ip)
 		}
 		s := ip.String()
-		args = append(args, "-p", s+":1812:1812/udp", "-p", s+":1813:1813/udp")
+		auth, acct := strconv.Itoa(AuthPort), strconv.Itoa(AccountingPort)
+		args = append(args, "-p", s+":"+auth+":"+auth+"/udp", "-p", s+":"+acct+":"+acct+"/udp")
 		if in.RadSec {
 			args = append(args, "-p", s+":2083:2083/tcp")
 		}

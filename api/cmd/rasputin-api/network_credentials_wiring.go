@@ -131,12 +131,15 @@ func (w networkCredentialsWiring) actions() map[string]auth.Action {
 	return w.creds.Actions()
 }
 
-// install gives the api the three routes' collaborator; when off the routes
+// install gives the api the credential routes' collaborator and the network
+// views (geekdojo/geekdojo-brain#1047), the same one; when off the routes
 // answer 503 identity_not_ready.
 func (w networkCredentialsWiring) install(srv interface {
 	SetNetworkCredentials(apipkg.NetworkCredentials)
+	SetNetworkReads(apipkg.NetworkReads)
 }) {
 	if w.creds != nil {
 		srv.SetNetworkCredentials(w.creds)
+		srv.SetNetworkReads(w.creds)
 	}
 }

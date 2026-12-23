@@ -61,6 +61,12 @@ var accountRoutes = []accountRoute{
 	{pattern: "DELETE /api/me/credentials/{id}", kind: accountSelf, self: (*Server).handleProfileRemove},
 	{pattern: "PUT /api/me/require-mfa", kind: accountSelf, self: (*Server).handleProfileRequireMFA},
 	{pattern: "POST /api/me/sessions/end-others", kind: accountSelf, self: (*Server).handleProfileEndOthers},
+	// A person's own network credentials (geekdojo/geekdojo-brain#1047).
+	{pattern: "GET /api/me/network", kind: accountSelf, self: (*Server).handleMyNetwork},
+	{pattern: "POST /api/me/network/password", kind: accountSelf, self: (*Server).handleNetworkPassword},
+	{pattern: "POST /api/me/network/certificates", kind: accountSelf, self: (*Server).handleNetworkCertificate},
+	{pattern: "DELETE /api/me/network/certificates/{id}", kind: accountSelf, self: (*Server).handleRevokeMyCertificate},
+	{pattern: "POST /api/me/network/certificates/{jobId}/download", kind: accountSelf, self: (*Server).handleNetworkDownload},
 	{pattern: "GET /ws/me", kind: accountSelf, self: (*Server).handleMeWS},
 	{pattern: "GET " + auth.AccountPath, kind: accountPage},
 	{pattern: "GET /_next/{file...}", kind: accountPage},

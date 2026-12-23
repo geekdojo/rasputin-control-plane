@@ -326,9 +326,12 @@ func (c *Converger) renderGeneration(f Facts, netCA *tlsca.CA, leaf tlsca.LeafPa
 	return writeGeneration(c.d.RunDir, genName, g, c.d.Owner, c.d.Chown)
 }
 
-// Disable removes the container, then sets enabled false, then removes
-// every generation, all under the converger's lock. A container that cannot
-// be removed is an error and changes nothing.
+// Disable removes the container, then sets enabled false and clears the
+// recorded converge, then removes every generation, all under the
+// converger's lock. A container that cannot be removed is an error and
+// changes nothing. With the outcome cleared, a later enable reads as
+// starting, with no alert, until its own converge records one
+// (geekdojo/geekdojo-brain#1047, F-1047-07).
 func (c *Converger) Disable(ctx context.Context) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -338,6 +341,10 @@ func (c *Converger) Disable(ctx context.Context) error {
 	}
 	if err := c.d.Store.SetEnabled(ctx, false); err != nil {
 		c.d.Log.ErrorContext(ctx, "radius disable: record disabled", "err", err.Error())
+		return err
+	}
+	if err := c.d.Store.RecordOutcome(ctx, "", "", ""); err != nil {
+		c.d.Log.ErrorContext(ctx, "radius disable: clear the recorded converge", "err", err.Error())
 		return err
 	}
 	if err := removeGenerations(c.d.RunDir, ""); err != nil {

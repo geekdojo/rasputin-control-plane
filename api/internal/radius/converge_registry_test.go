@@ -424,7 +424,7 @@ func TestConverge_SealedAtBoot_TC1045_23(t *testing.T) {
 func TestConverge_KeptGeneration_TC1045_35(t *testing.T) {
 	ctx := testCtx(t)
 	const keptSentence = "RADIUS couldn't read the shared secrets from the secret store, so it is still running with the settings it started with. " +
-		"To apply the current settings once the store is ready, enable RADIUS again."
+		"To apply the current settings once the store is ready, turn Enable RADIUS off and on again in Accounts → SIGN-IN POLICY."
 	c := newRegConverge(t)
 	a := c.reg.deviceID(c.reg.add(udpInput("switch A", "192.168.1.5", regSecret)))
 	c.reg.deviceID(c.reg.add(udpInput("switch B", "192.168.1.6", regSecret2)))

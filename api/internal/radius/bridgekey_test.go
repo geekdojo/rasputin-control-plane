@@ -134,7 +134,7 @@ func TestConverge_RegistersTheBridgeKey_TC1043_26(t *testing.T) {
 	}
 	a := r2.conv.Alerts(ctx, t0)
 	if len(a) != 1 || a[0].Severity != proto.AlertCrit ||
-		a[0].Detail != "RADIUS couldn't register its key with the control plane. To try again, enable RADIUS again." {
+		a[0].Detail != "RADIUS couldn't register its key with the control plane. To try again, turn Enable RADIUS off and on again in Accounts → SIGN-IN POLICY." {
 		t.Errorf("alerts = %+v", a)
 	}
 }
