@@ -45,7 +45,7 @@ type daeServer struct {
 	conn net.PacketConn
 	srv  *radius.PacketServer
 	mode daeMode
-	mu sync.Mutex
+	mu   sync.Mutex
 	// cause is a NAK's Error-Cause; silentIDs are Acct-Session-Ids it never
 	// answers whatever the mode. A case sets them with nakWith and silence:
 	// the packets that read them reach serve over UDP, which the race
