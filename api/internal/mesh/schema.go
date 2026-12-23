@@ -43,8 +43,11 @@ CREATE INDEX IF NOT EXISTS idx_mesh_devices_kind ON mesh_devices(kind);
 CREATE TABLE IF NOT EXISTS mesh_owed_expiries (
     -- One row per account whose access ended and whose signed-in devices are
     -- not all confirmed signed out yet (geekdojo/geekdojo-brain#1036).
-    account_id TEXT PRIMARY KEY,
-    since      INTEGER NOT NULL
+    account_id    TEXT PRIMARY KEY,
+    since         INTEGER NOT NULL,
+    -- 1 once the coordinator's unfinished joins were dropped after the row
+    -- was written, so none of this account's can still be confirmed.
+    joins_dropped INTEGER NOT NULL DEFAULT 0
 );
 `
 

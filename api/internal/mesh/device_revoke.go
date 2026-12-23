@@ -14,8 +14,9 @@ type DeviceExpirer interface {
 }
 
 // DeviceHook is the revocation's devices step (geekdojo/geekdojo-brain#1036):
-// removed access, a disabled account and a deleted one each sign the
-// person's devices out. The devices are expired, never deleted.
+// removed access, a disabled account and a deleted one each drop the
+// coordinator's unfinished joins and sign the person's devices out. The
+// devices are expired, never deleted.
 type DeviceHook struct{ devices DeviceExpirer }
 
 var _ accounts.Hook = (*DeviceHook)(nil)

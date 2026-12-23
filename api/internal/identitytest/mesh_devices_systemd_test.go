@@ -1,14 +1,16 @@
 package identitytest
 
-// TC-1036-01 to TC-1036-07 (geekdojo/geekdojo-brain#1036, Identity 8.2; TS-24
-// and IA-F5): a device joined by signing in belongs to the person who signed
-// in, who sees and removes it, and loses it when their access ends. They run
+// TC-1036-01 to -07 and -33 to -35 (geekdojo/geekdojo-brain#1036, Identity
+// 8.2; TS-24 and IA-F5): a device joined by signing in belongs to the person
+// who signed in, who sees and removes it, and loses it when their access
+// ends, as does a join they had not confirmed yet. They run
 // inside TestIdentitySystemd_MeshPortlessJoin, on its Headscale, its identity
 // service and its clients.
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/netip"
@@ -18,6 +20,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/chromedp/cdproto/network"
+	"github.com/chromedp/chromedp"
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/accounts"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/auth"
@@ -81,6 +86,17 @@ func (p *portless) awaitState(ctx context.Context, s *consoleStack, what, c, sta
 	})
 }
 
+// started is when the coordinator's process last started, from docker.
+func (p *portless) started() string {
+	p.t.Helper()
+	return p.mustDocker("inspect", "--type", "container", "--format", "{{.State.StartedAt}}", p.hs)
+}
+
+// expired reports whether n's registration has ended.
+func (n hsDevice) expired() bool {
+	return n.Expiry != nil && n.Expiry.Seconds > 0 && !time.Unix(n.Expiry.Seconds, 0).After(time.Now())
+}
+
 // removalJobs counts the device removal Jobs ever created.
 func (p *portless) removalJobs(s *consoleStack) int {
 	p.t.Helper()
@@ -94,7 +110,7 @@ func (p *portless) removalJobs(s *consoleStack) int {
 	return n
 }
 
-// deviceRig is what TC-1036-01 to -07 run on.
+// deviceRig is what TC-1036-01 to -07 and -33 to -35 run on.
 type deviceRig struct {
 	p     *portless
 	s     *consoleStack
@@ -189,9 +205,9 @@ func (r *deviceRig) succeeded(what, id string) (jobs.Job, map[string]jobs.JobSte
 }
 
 // revoke submits the account change kind for sub as the administrator,
-// confirms it, and returns its devices step's outcome once the Job
-// succeeded, with every step in later run.
-func (r *deviceRig) revoke(what, kind, sub string, later ...string) accounts.Outcome {
+// confirms it, and returns the Job's id and its devices step's outcome once
+// the Job succeeded, with every step in later run.
+func (r *deviceRig) revoke(what, kind, sub string, later ...string) (string, accounts.Outcome) {
 	t := r.p.t
 	t.Helper()
 	job, _ := r.confirmed(what, r.admin, http.MethodPost, "api/accounts/jobs",
@@ -206,7 +222,109 @@ func (r *deviceRig) revoke(what, kind, sub string, later ...string) accounts.Out
 	if err := json.Unmarshal(steps[accounts.StepDevices].Result, &out); err != nil {
 		t.Fatalf("%s: the devices step's result %s: %v", what, steps[accounts.StepDevices].Result, err)
 	}
+	return job, out
+}
+
+// revokeRestarting is revoke with the coordinator up: it restarts once
+// within the Job, for the ended access, and nothing is left owed.
+func (r *deviceRig) revokeRestarting(what, kind, sub string, later ...string) accounts.Outcome {
+	t := r.p.t
+	t.Helper()
+	before := r.p.started()
+	job, out := r.revoke(what, kind, sub, later...)
+	after := r.p.started()
+	t.Logf("%s: the coordinator started at %s before the Job and %s after", what, before, after)
+	if after == before {
+		t.Errorf("%s: the coordinator did not restart", what)
+	}
+	all := r.s.logLines("event=mesh.config_restart", "job_id="+job)
+	if ended := r.s.logLines("event=mesh.config_restart", "job_id="+job, "an account's access ended"); len(all) != 1 || len(ended) != 1 {
+		t.Errorf("%s: the Job's restarts are %q, want one, for the ended access", what, all)
+	}
+	if ids := alertIDs(t, r.admin); slices.Contains(ids, owedExpiryAlert) {
+		t.Errorf("%s: the alerts are %v after the Job, want no %s", what, ids, owedExpiryAlert)
+	}
 	return out
+}
+
+// heldJoin is a client whose person has signed in and is at Headscale's
+// confirmation page, with its button not pressed.
+type heldJoin struct {
+	name, c string
+	tb      *tab
+	path    string // the confirmation page's path, which its form posts to
+	form    url.Values
+	cookies []*http.Cookie
+}
+
+// hold signs the second person in on a new client named name and stops at
+// the confirmation page, reading the token and the cookie its button sends.
+func (r *deviceRig) hold(bctx context.Context, name string, pw secret.Value) heldJoin {
+	p := r.p
+	t := p.t
+	t.Helper()
+	h := heldJoin{name: name, c: p.client(name), form: url.Values{}}
+	h.tb, _, _ = p.browserToConfirm(bctx, p.startJoin(r.ctx, r.s, h.c, "https://"+consoleCID+".local", name), meshSecondUser, pw)
+	h.path = evalT[string](h.tb, `new URL(document.querySelector('form[method="POST"]').action).pathname`)
+	for k, v := range evalT[map[string]string](h.tb, `Object.fromEntries(new FormData(document.querySelector('form[method="POST"]')))`) {
+		h.form.Set(k, v)
+	}
+	cctx, cancel := context.WithTimeout(h.tb.ctx, stepTimeout)
+	defer cancel()
+	res, err := chromedp.Call(cctx, network.GetCookies, network.GetCookiesParams{URLs: []string{"https://" + consoleCID + ".local" + h.path}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range res.Cookies {
+		h.cookies = append(h.cookies, &http.Cookie{Name: c.Name, Value: c.Value})
+	}
+	if len(h.form) == 0 || len(h.cookies) == 0 {
+		t.Fatalf("client %s's confirmation page holds %d form values and %d cookies, want its token in both", name, len(h.form), len(h.cookies))
+	}
+	return h
+}
+
+// checkGone confirms h at Headscale's own listener and then with the page's
+// button: each answers 410, and no device joins.
+func (r *deviceRig) checkGone(what string, h heldJoin) {
+	p := r.p
+	t := p.t
+	t.Helper()
+	req, err := http.NewRequestWithContext(r.ctx, http.MethodPost, "https://"+portlessListen+h.path, strings.NewReader(h.form.Encode()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	for _, c := range h.cookies {
+		req.AddCookie(c)
+	}
+	resp, err := p.meshClient(r.s).Do(req)
+	if err != nil {
+		t.Fatalf("%s: confirm at Headscale's own listener: %v", what, err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusGone {
+		t.Errorf("%s: confirming at Headscale's own listener answered %d, want 410", what, resp.StatusCode)
+	}
+	m := h.tb.mark()
+	h.tb.submit(chromedp.Click(chromedp.CSS(confirmButton)), "press Confirm registration")
+	var pressed int64
+	reqs, _ := h.tb.since(m)
+	for _, q := range reqs {
+		if q.document && q.method == http.MethodPost {
+			pressed = q.status
+		}
+	}
+	if pressed != http.StatusGone {
+		t.Errorf("%s: the page's button answered %d, want 410", what, pressed)
+	}
+	t.Logf("%s: confirming client %s answered %d at Headscale's own listener and %d at the console's address", what, h.name, resp.StatusCode, pressed)
+	if n, there := p.hsDevices()[h.name]; there {
+		t.Errorf("%s: Headscale lists client %s as %+v", what, h.name, n)
+	}
+	if st := p.status(h.c).BackendState; st == "Running" {
+		t.Errorf("%s: client %s is Running", what, h.name)
+	}
 }
 
 // devices is GET path's device ids, sorted.
@@ -236,7 +354,8 @@ func (r *deviceRig) join(bctx context.Context, name string, pw secret.Value) str
 	return c
 }
 
-// personDevices runs TC-1036-01 to -07, in the order their states need.
+// personDevices runs TC-1036-01, -05, -06, -07, -04 with -33, -34, -35, -02
+// and -03: the order their states need.
 func (r *deviceRig) personDevices() {
 	p, s, ctx := r.p, r.s, r.ctx
 	t := p.t
@@ -256,7 +375,10 @@ func (r *deviceRig) personDevices() {
 	second, secondPw := s.account(t, r.session, meshSecondUser, "")
 	defer secondPw.Destroy()
 	t.Cleanup(func() {
-		if _, err := r.session.Admin(context.Background(), http.MethodDelete, "/admin/realms/"+baselineRealm+"/users/"+second, nil, nil); err != nil {
+		// TC-1036-35 deletes the account, so it is usually gone by now.
+		_, err := r.session.Admin(context.Background(), http.MethodDelete, "/admin/realms/"+baselineRealm+"/users/"+second, nil, nil)
+		var ie *idclient.Error
+		if err != nil && (!errors.As(err, &ie) || ie.Status != http.StatusNotFound) {
 			t.Errorf("delete the fixture %s: %v", second, err)
 		}
 	})
@@ -333,15 +455,17 @@ func (r *deviceRig) personDevices() {
 		t.Error("TC-1036-07: Headscale still lists i")
 	}
 
-	// TC-1036-04: the second person joins again, and loses the device with
-	// their access, in the same Job.
+	// TC-1036-04 and -33: the second person joins again, and is at the
+	// confirmation page of one more join. Both end with their access, in the
+	// same Job.
 	j := r.join(bctx, "j", secondPw)
 	idJ, jIP := p.deviceID("j"), p.status(j).Self.TailscaleIPs[0]
 	p.awaitPeer(ctx, s, r.a, jIP)
 	if out := p.cli(r.a, "ping", "--until-direct=false", "-c", "5", "--timeout=10s", jIP); !strings.Contains(out, "pong from j") {
 		t.Errorf("TC-1036-04: tailscale ping from A to J before the change: %s", out)
 	}
-	out := r.revoke("TC-1036-04", accounts.KindRevokeAccess, second, accounts.StepApps, accounts.StepNetwork, accounts.StepWithdraw)
+	k := r.hold(bctx, "k", secondPw)
+	out := r.revokeRestarting("TC-1036-04", accounts.KindRevokeAccess, second, accounts.StepApps, accounts.StepNetwork, accounts.StepWithdraw)
 	if !slices.Equal(out.Targets, []accounts.TargetResult{{Target: idJ, Result: accounts.Delivered}}) {
 		t.Errorf("TC-1036-04: the devices step recorded %+v, want %s delivered", out, idJ)
 	}
@@ -352,15 +476,40 @@ func (r *deviceRig) personDevices() {
 		t.Errorf("TC-1036-04: client J still answers A: %s", pong)
 	}
 
+	r.checkGone("TC-1036-33", k)
+
+	// TC-1036-34: the same for a disabled account, the coordinator up.
+	if err := r.users.SetAppRole(ctx, second, accounts.AppUser); err != nil {
+		t.Fatalf("give the second person access again: %v", err)
+	}
+	l := r.hold(bctx, "l", secondPw)
+	r.revokeRestarting("TC-1036-34", accounts.KindDisable, second, accounts.StepApps, accounts.StepNetwork)
+	r.checkGone("TC-1036-34", l)
+
+	// TC-1036-35: the same for a deleted one, whose earlier device stays
+	// listed, signed out.
+	if err := r.users.SetEnabled(ctx, second, true); err != nil {
+		t.Fatalf("enable the second person again: %v", err)
+	}
+	m := r.hold(bctx, "m", secondPw)
+	r.revokeRestarting("TC-1036-35", accounts.KindDelete, second, accounts.StepApps, accounts.StepNetwork, accounts.StepWithdraw)
+	r.checkGone("TC-1036-35", m)
+	if n, ok := p.hsDevices()["j"]; !ok || !n.expired() {
+		t.Errorf("TC-1036-35: J's node is %+v (listed %v), want it kept with an expiry in the past", n, ok)
+	}
+
 	// TC-1036-02: the first person is disabled while the coordinator is
 	// down; a reconcile after it is back finishes the device's sign-out.
 	if st := p.status(r.c).BackendState; st != "Running" {
 		t.Fatalf("TC-1036-02: client C is %s before the outage, want Running", st)
 	}
 	p.mustDocker("stop", p.hs)
-	out = r.revoke("TC-1036-02", accounts.KindDisable, r.first, accounts.StepApps, accounts.StepNetwork)
-	if out.Outcome != "pending" {
-		t.Errorf("TC-1036-02: the devices step recorded %+v, want pending", out)
+	_, out = r.revoke("TC-1036-02", accounts.KindDisable, r.first, accounts.StepApps, accounts.StepNetwork)
+	if out.Outcome != "pending" || !slices.Equal(out.Targets, []accounts.TargetResult{{Target: "coordinator", Result: accounts.Unreachable}}) {
+		t.Errorf("TC-1036-02: the devices step recorded %+v, want pending with the coordinator unreachable", out)
+	}
+	if up := p.mustDocker("inspect", "--type", "container", "--format", "{{.State.Running}}", p.hs); up != "false" {
+		t.Errorf("TC-1036-02: the coordinator's running state is %s after the Job, want false", up)
 	}
 	if ids := alertIDs(t, r.admin); !slices.Contains(ids, owedExpiryAlert) {
 		t.Errorf("TC-1036-02: the alerts are %v, want %s", ids, owedExpiryAlert)
@@ -370,17 +519,21 @@ func (r *deviceRig) personDevices() {
 		code, err := p.callbackStatus(ctx, s, "https://"+portlessListen)
 		return err == nil && code == http.StatusBadRequest, fmt.Sprintf("/oidc/callback %d %v", code, err)
 	})
+	startedAt := p.started()
 	status, b := r.admin.call(t, http.MethodPost, "api/mesh/reconcile", "")
 	var rec jobs.Job
 	if status/100 != 2 || json.Unmarshal(b, &rec) != nil || rec.ID == "" {
 		t.Fatalf("TC-1036-02: POST /api/mesh/reconcile = %d %s, want a Job", status, b)
 	}
 	r.succeeded("TC-1036-02", rec.ID)
+	if now := p.started(); now != startedAt {
+		t.Errorf("TC-1036-02: the coordinator started at %s before the reconcile and %s after, want no restart", startedAt, now)
+	}
 	p.awaitState(ctx, s, "TC-1036-02: client C needs a sign-in", r.c, "NeedsLogin")
 	if ids := alertIDs(t, r.admin); slices.Contains(ids, owedExpiryAlert) {
 		t.Errorf("TC-1036-02: the alerts are still %v after the reconcile", ids)
 	}
-	if n, ok := p.hsDevices()["c"]; !ok || n.Expiry == nil || n.Expiry.Seconds <= 0 || time.Unix(n.Expiry.Seconds, 0).After(time.Now()) {
+	if n, ok := p.hsDevices()["c"]; !ok || !n.expired() {
 		t.Errorf("TC-1036-02: C's node is %+v (listed %v), want it kept with an expiry in the past", n, ok)
 	}
 

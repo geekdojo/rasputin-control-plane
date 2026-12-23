@@ -498,8 +498,9 @@ func TestIdentitySystemd_MeshPortlessJoin(t *testing.T) {
 		t.Errorf("TC-1035-22: tailscale ping from B to A after the restart: %s", out)
 	}
 
-	// TC-1036-01 to -07: whose a joined device is, its removal, and its loss
-	// with its person's access (geekdojo/geekdojo-brain#1036).
+	// TC-1036-01 to -07 and -33 to -35: whose a joined device is, its
+	// removal, and its loss with its person's access, as of a join not
+	// confirmed yet (geekdojo/geekdojo-brain#1036).
 	(&deviceRig{p: p, s: s, ctx: ctx, admin: cc, by: adminID, a: a, b: bc, c: c, d: d, h: hc,
 		first: userID, firstPw: userPw, users: users, session: admin}).personDevices()
 

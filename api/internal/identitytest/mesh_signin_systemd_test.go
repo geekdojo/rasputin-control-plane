@@ -320,11 +320,23 @@ func (s *consoleStack) harnessEnv(name string) *Env {
 	return e
 }
 
+// confirmButton is the button on Headscale's confirmation page.
+const confirmButton = `form[method="POST"] button[type="submit"]`
+
 // browserJoin is a person's join in the pinned Chrome: client c's AuthURL,
 // the sign-in at the home door as name, Headscale's callback and its
 // confirmation page. It returns the authorization request Chrome sent and
 // the state_ and nonce_ cookies it held on the way.
 func (p *portless) browserJoin(ctx context.Context, s *consoleStack, bctx context.Context, authURL, name string, pw secret.Value) (request, []*network.Cookie) {
+	p.t.Helper()
+	tb, auth, csrf := p.browserToConfirm(bctx, authURL, name, pw)
+	tb.submit(chromedp.Click(chromedp.CSS(confirmButton)), "press Confirm registration")
+	return auth, csrf
+}
+
+// browserToConfirm is browserJoin up to Headscale's confirmation page, which
+// the returned tab shows with its button not pressed.
+func (p *portless) browserToConfirm(bctx context.Context, authURL, name string, pw secret.Value) (*tab, request, []*network.Cookie) {
 	t := p.t
 	t.Helper()
 	tb := newTab(t, bctx, "https://"+consoleCID+".local")
@@ -355,8 +367,7 @@ func (p *portless) browserJoin(ctx context.Context, s *consoleStack, bctx contex
 	if path := evalT[string](tb, `location.pathname`); !strings.HasPrefix(path, "/register/confirm/") {
 		t.Fatalf("the sign-in led to %s, want Headscale's confirmation page", path)
 	}
-	tb.submit(chromedp.Click(chromedp.CSS(`form[method="POST"] button[type="submit"]`)), "press Confirm registration")
-	return auth, csrf
+	return tb, auth, csrf
 }
 
 // checkAuthRequest is TC-1035-23's authorization request: prompt=login,

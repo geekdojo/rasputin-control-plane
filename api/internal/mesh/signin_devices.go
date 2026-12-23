@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/accounts"
@@ -120,12 +121,15 @@ func (s *Service) RemoveDeviceOf(ctx context.Context, sub, id string) (removed b
 	return true, nil
 }
 
-// ExpireDevicesOf signs every device of sub out of the private network, for
-// an account whose access ended. The owed row is written first and removed
-// only once every device is confirmed signed out, so what the coordinator
-// did not answer for is finished by a later mesh.reconcile. That is the
-// outcome pending, not an error: the Job's later steps still run. It is an
-// error only when the owed row can't be written.
+// ExpireDevicesOf ends sub's place on the private network, for an account
+// whose access ended: the coordinator's unfinished joins are dropped, then
+// every device of sub is signed out. The order is fixed. A join confirmed
+// while the coordinator stops is a device by the time the devices are
+// listed, and one not confirmed by then is gone. The owed row is written
+// first and removed only once the drop and every sign-out are confirmed, so
+// what the coordinator did not answer for is finished by a later
+// mesh.reconcile. That is the outcome pending, not an error: the Job's later
+// steps still run. It is an error only when the owed row can't be written.
 func (s *Service) ExpireDevicesOf(ctx context.Context, sub string) (accounts.Outcome, error) {
 	if s.ownerID(sub) == "" {
 		return accounts.Outcome{Outcome: expiryNone}, nil
@@ -138,9 +142,9 @@ func (s *Service) ExpireDevicesOf(ctx context.Context, sub string) (accounts.Out
 			"event", "mesh.device_expiry_unrecorded", "account_id", sub, "err", err.Error())
 		return accounts.Outcome{}, err
 	}
-	targets, err := s.expireOwed(ctx, sub)
+	targets, err := s.expireOwed(ctx, sub, s.dropJoins(ctx, log.With("account_id", sub)))
 	if err != nil {
-		log.ErrorContext(ctx, "a person's devices are not all signed out of the private network; mesh.reconcile finishes it",
+		log.ErrorContext(ctx, "a person's place on the private network is not confirmed ended; mesh.reconcile finishes it",
 			"event", "mesh.device_expiry_owed", "account_id", sub, "err", err.Error())
 		return accounts.Outcome{Outcome: expiryPending, Targets: targets}, nil
 	}
@@ -150,16 +154,35 @@ func (s *Service) ExpireDevicesOf(ctx context.Context, sub string) (accounts.Out
 	return accounts.Outcome{Outcome: expiryEnded, Targets: targets}, nil
 }
 
+// dropJoins drops the coordinator's unfinished joins and marks every owed
+// row with it: each row was written after its account's access ended, so the
+// one drop covers them all. The caller holds expiryMu.
+func (s *Service) dropJoins(ctx context.Context, log *slog.Logger) error {
+	dropped, err := s.sup.DropPendingJoins(ctx)
+	switch {
+	case !dropped:
+		return fmt.Errorf("mesh: the unfinished joins are not confirmed dropped: %w", err)
+	case err != nil:
+		log.WarnContext(ctx, "the private network's coordinator dropped its unfinished joins and is not confirmed healthy again", "err", err.Error())
+	}
+	return s.store.MarkJoinsDropped(ctx)
+}
+
 // expireOwed expires each of sub's devices and removes sub's owed row once
-// all are confirmed. A device that fails does not stop the others. The
-// caller holds expiryMu.
-func (s *Service) expireOwed(ctx context.Context, sub string) ([]accounts.TargetResult, error) {
+// all are confirmed and the unfinished joins were dropped; dropErr is why
+// they were not. Neither a failed drop nor a device that fails stops the
+// others. The caller holds expiryMu.
+func (s *Service) expireOwed(ctx context.Context, sub string, dropErr error) ([]accounts.TargetResult, error) {
+	coordinator := accounts.TargetResult{Target: targetCoordinator, Result: accounts.Unreachable}
 	ds, err := s.DevicesOf(ctx, sub)
 	if err != nil {
-		return []accounts.TargetResult{{Target: targetCoordinator, Result: accounts.Unreachable}}, err
+		return []accounts.TargetResult{coordinator}, errors.Join(dropErr, err)
 	}
 	var targets []accounts.TargetResult
 	var errs []error
+	if dropErr != nil {
+		targets, errs = append(targets, coordinator), append(errs, dropErr)
+	}
 	for _, d := range ds {
 		res := accounts.Delivered
 		if err := s.Client().ExpireNode(ctx, d.ID); err != nil {
@@ -175,9 +198,10 @@ func (s *Service) expireOwed(ctx context.Context, sub string) ([]accounts.Target
 }
 
 // FinishOwedExpiries signs out the devices of every account with an owed
-// row. It acts on the rows alone, never on elapsed time, and returns how
-// many it finished and how many are still owed. Without a sign-in issuer it
-// can tell nobody's device, so every row stays.
+// row, dropping the coordinator's unfinished joins once first when some row
+// still needs it. It acts on the rows alone, never on elapsed time, and
+// returns how many it finished and how many are still owed. Without a
+// sign-in issuer it can tell nobody's device, so every row stays.
 func (s *Service) FinishOwedExpiries(ctx context.Context) (finished, owed int, err error) {
 	s.expiryMu.Lock()
 	defer s.expiryMu.Unlock()
@@ -189,10 +213,18 @@ func (s *Service) FinishOwedExpiries(ctx context.Context) (finished, owed int, e
 		return 0, len(rows), nil
 	}
 	log := s.deviceLog(ctx)
+	var dropErr error
+	if slices.ContainsFunc(rows, func(r OwedExpiry) bool { return !r.JoinsDropped }) {
+		dropErr = s.dropJoins(ctx, log)
+	}
 	for _, r := range rows {
-		if _, err := s.expireOwed(ctx, r.AccountID); err != nil {
+		rowErr := dropErr
+		if r.JoinsDropped {
+			rowErr = nil
+		}
+		if _, err := s.expireOwed(ctx, r.AccountID, rowErr); err != nil {
 			owed++
-			log.WarnContext(ctx, "a person's devices are still not all signed out of the private network; the next mesh.reconcile retries",
+			log.WarnContext(ctx, "a person's place on the private network is still not confirmed ended; the next mesh.reconcile retries",
 				"account_id", r.AccountID, "err", err.Error())
 			continue
 		}

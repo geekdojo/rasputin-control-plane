@@ -505,21 +505,34 @@ func (s *Store) DeleteDevice(ctx context.Context, hsID string) error {
 type OwedExpiry struct {
 	AccountID string
 	Since     time.Time
+	// JoinsDropped says the coordinator's unfinished joins were dropped after
+	// the account's access last ended.
+	JoinsDropped bool
 }
 
-// PutOwedExpiry records that accountID's devices are owed an expiry. A row
+// PutOwedExpiry records that accountID's devices are owed an expiry, and
+// that the coordinator's unfinished joins are still to be dropped. A row
 // already there keeps its since.
 func (s *Store) PutOwedExpiry(ctx context.Context, accountID string, since time.Time) error {
 	if _, err := s.db.ExecContext(ctx, `INSERT INTO mesh_owed_expiries (account_id, since) VALUES (?, ?)
-		ON CONFLICT(account_id) DO NOTHING`, accountID, ms(since)); err != nil {
+		ON CONFLICT(account_id) DO UPDATE SET joins_dropped = 0`, accountID, ms(since)); err != nil {
 		return fmt.Errorf("mesh: record an owed expiry: %w", err)
+	}
+	return nil
+}
+
+// MarkJoinsDropped records, on every owed row, that the coordinator's
+// unfinished joins were dropped.
+func (s *Store) MarkJoinsDropped(ctx context.Context) error {
+	if _, err := s.db.ExecContext(ctx, `UPDATE mesh_owed_expiries SET joins_dropped = 1`); err != nil {
+		return fmt.Errorf("mesh: record the dropped joins: %w", err)
 	}
 	return nil
 }
 
 // ListOwedExpiries is every owed expiry, oldest first.
 func (s *Store) ListOwedExpiries(ctx context.Context) ([]OwedExpiry, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT account_id, since FROM mesh_owed_expiries ORDER BY since, account_id`)
+	rows, err := s.db.QueryContext(ctx, `SELECT account_id, since, joins_dropped FROM mesh_owed_expiries ORDER BY since, account_id`)
 	if err != nil {
 		return nil, fmt.Errorf("mesh: list the owed expiries: %w", err)
 	}
@@ -528,7 +541,7 @@ func (s *Store) ListOwedExpiries(ctx context.Context) ([]OwedExpiry, error) {
 	for rows.Next() {
 		var o OwedExpiry
 		var since int64
-		if err := rows.Scan(&o.AccountID, &since); err != nil {
+		if err := rows.Scan(&o.AccountID, &since, &o.JoinsDropped); err != nil {
 			return nil, fmt.Errorf("mesh: read an owed expiry: %w", err)
 		}
 		o.Since = fromMs(since)

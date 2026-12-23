@@ -227,6 +227,9 @@ func (s *failingSupervisor) Start(context.Context) error                 { retur
 func (s *failingSupervisor) Stop(context.Context) error                  { return nil }
 func (s *failingSupervisor) Healthy(context.Context) (bool, error)       { return true, nil }
 func (s *failingSupervisor) ReconcileAppRecords(map[string]string) error { return nil }
+func (s *failingSupervisor) DropPendingJoins(context.Context) (bool, error) {
+	return false, s.err
+}
 
 // ============================================================================
 // embedded NATS (publish only — Service jobs use it for change events)
