@@ -31,6 +31,30 @@ export interface AppSSOState {
    * administrator has signed in once, then closed. Absent for other apps.
    */
   adminsFirst?: 'open' | 'closed';
+  /** What signing a person out does to this app's own session (geekdojo/geekdojo-brain#1029). */
+  signOut: SignOut;
+}
+
+/**
+ * An app's declared sign-out, as the api serves it
+ * (geekdojo/geekdojo-brain#1029). lines are the sentences to show, verbatim:
+ * the page writes none of its own.
+ */
+export interface SignOut {
+  /** now: told at once; next_refresh: at its next refresh; own_session: it keeps its own session. */
+  reach: 'now' | 'next_refresh' | 'own_session';
+  lines: string[];
+}
+
+/** GET /api/me/apps: one app the caller signs in to with their Rasputin account. */
+export interface MyApp {
+  name: string;
+  signOut: SignOut;
+}
+
+/** The apps the caller signs in to, for Profile's and Your account's APPS block. */
+export async function fetchMyApps(): Promise<MyApp[]> {
+  return (await jsonFetch<MyApp[] | null>('/api/me/apps')) ?? [];
 }
 
 export function ssoPath(appId: string): string {

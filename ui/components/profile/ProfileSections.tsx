@@ -18,6 +18,7 @@ import { NetworkSection } from './NetworkSection';
 import { AccessBanner } from './AccessBanner';
 import { codesLowBanner } from './copy';
 import { AccountSection } from './AccountSection';
+import { AppsSection } from './AppsSection';
 import { PreUpdateSignIn } from './PreUpdateSignIn';
 import { RequireSecondStep } from './RequireSecondStep';
 import { SessionsSection } from './SessionsSection';
@@ -69,6 +70,7 @@ export function ProfileSections({
         </>
       )}
       {network && !needsPassword && <NetworkSection client={network.client} saveFile={network.saveFile} go={go} tick={reads.tick} />}
+      <AppsSection />
       <SessionsSection browsers={account?.browsers ?? null} client={client} go={go} canEnd={!needsPassword} />
     </>
   );

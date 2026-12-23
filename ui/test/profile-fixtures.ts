@@ -71,7 +71,7 @@ export const pathOf = (c: Call) => new URL(c.url, 'http://localhost').pathname;
 
 /**
  * Answers Profile's two reads from account() and credentials() at each call,
- * then tries over for everything else.
+ * and its apps read with none, after trying over first.
  */
 export function profileRoute(
   account: () => unknown = () => ACCOUNT,
@@ -83,6 +83,9 @@ export function profileRoute(
     if (o) return o;
     if (c.method === 'GET' && pathOf(c) === '/api/me') return json(200, account());
     if (c.method === 'GET' && pathOf(c) === '/api/me/credentials') return json(200, credentials());
+    // The apps the person signs in to (geekdojo/geekdojo-brain#1029): none,
+    // so the APPS block is absent; TC-1029-33 answers it itself.
+    if (c.method === 'GET' && pathOf(c) === '/api/me/apps') return json(200, []);
     return undefined;
   };
 }
