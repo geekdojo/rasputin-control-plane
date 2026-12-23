@@ -37,6 +37,9 @@ func (s *Server) handleMyApps(w http.ResponseWriter, r *http.Request) {
 	p, _ := auth.PrincipalFrom(r.Context())
 	list, err := s.signInApps.For(r.Context(), p.Sub)
 	if err != nil {
+		// The error can carry the identity read of the caller's account,
+		// which names that account in its path, so only the fixed cause is
+		// logged.
 		s.writeCodedError(w, r, http.StatusServiceUnavailable, codeAppsUnread, msgAppsUnread, slog.String("cause", "read"))
 		return
 	}
