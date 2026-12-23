@@ -29,6 +29,22 @@ const (
 	GroupsMapperName = "rasputin groups"
 )
 
+// GroupsAttr is the user attribute holding, for the app client clientID, the
+// names of the person's groups that list it: GroupsAttrPrefix + clientID.
+func GroupsAttr(clientID string) string { return GroupsAttrPrefix + clientID }
+
+// GroupsMapper is the one rasputin groups mapper for the client clientID: a
+// User Attribute mapper sending GroupsAttr(clientID) as the groups claim. A
+// groups-shaped app client renders it (claimMapper) and accounts'
+// EnsureGroupsClient writes it, from this one definition, so the two can
+// never disagree and the sweep never flaps (geekdojo/geekdojo-brain#1205).
+func GroupsMapper(clientID string) AppMapper {
+	return AppMapper{
+		Name: GroupsMapperName, Protocol: "openid-connect", ProtocolMapper: "oidc-usermodel-attribute-mapper",
+		Config: GroupsMapperConfig(GroupsAttr(clientID)),
+	}
+}
+
 // GroupsMapperConfig is the rasputin groups mapper's config for the
 // attribute attr: a User Attribute mapper writing it, every value, as the
 // groups claim in the ID token, the access token, userinfo and

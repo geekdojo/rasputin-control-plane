@@ -65,7 +65,7 @@ func vaultwardenTile() Tile {
 		"SSL_CERT_DIR: /etc/ssl/certs",
 	)
 	t.SSO = &SSO{
-		Delivery: "env", Client: "confidential", URLs: "single", AccountKey: "sub",
+		Delivery: "env", Client: "confidential", URLs: "single", AccountKey: "sub", ClaimShape: "role",
 		RedirectPaths:         []string{"/identity/connect/oidc-signin"},
 		Scopes:                []string{"email", "profile", "offline_access"},
 		MinAccessTokenSeconds: 600,
@@ -81,7 +81,7 @@ func immichTile() Tile {
 	t.Requires = []string{CapabilitySSO}
 	t.ComposeYAML = caCompose("immich-server", "NODE_EXTRA_CA_CERTS: /etc/rasputin/ca.pem")
 	t.SSO = &SSO{
-		Delivery: "manual", Client: "public", PKCE: true, URLs: "request", AccountKey: "sub",
+		Delivery: "manual", Client: "public", PKCE: true, URLs: "request", AccountKey: "sub", ClaimShape: "role",
 		RedirectPaths:   []string{"/auth/login", "/user-settings"},
 		NativeRedirects: []string{"app.immich:///oauth-callback"},
 		Role:            &SSORole{Claim: "immich_role", Shape: "string"},
@@ -100,7 +100,7 @@ func audiobookshelfTile() Tile {
 	t.OperatorSecrets = []OperatorSecret{{Name: SSOClientSecretName, Label: "OpenID client secret"}}
 	t.ComposeYAML = caCompose("audiobookshelf", "NODE_EXTRA_CA_CERTS: /etc/rasputin/ca.pem")
 	t.SSO = &SSO{
-		Delivery: "manual", Client: "owner-secret", URLs: "request", AccountKey: "sub",
+		Delivery: "manual", Client: "owner-secret", URLs: "request", AccountKey: "sub", ClaimShape: "role",
 		RedirectPaths:   []string{"/auth/openid/callback", "/auth/openid/mobile-redirect"},
 		NativeRedirects: []string{"audiobookshelf://oauth"},
 		Role:            &SSORole{Claim: "groups", Shape: "list"},
@@ -116,7 +116,7 @@ func homeAssistantTile() Tile {
 	t.Requires = []string{CapabilitySSO}
 	t.ComposeYAML = caCompose("homeassistant")
 	t.SSO = &SSO{
-		Delivery: "manual", Client: "public", PKCE: true, URLs: "request", AccountKey: "username",
+		Delivery: "manual", Client: "public", PKCE: true, URLs: "request", AccountKey: "username", ClaimShape: "role",
 		RedirectPaths: []string{"/auth/oidc/callback"},
 		Role:          &SSORole{Claim: "roles", Shape: "list"},
 	}
@@ -298,6 +298,26 @@ func ssoRefusals() []ssoRefusal {
 		x.ID = "plain-platform"
 		x.ComposeYAML = "services:\n  app:\n    environment:\n      ISSUER: ${RASPUTIN_PLATFORM_ISSUER}\n"
 	}, "RASPUTIN_PLATFORM_ISSUER", "no sso block")
+
+	// TC-1205-01: a missing or blank claim shape is refused with the
+	// required-enum sentence.
+	for _, v := range []string{"", "   "} {
+		v := v
+		add("TC-1205-01", fmt.Sprintf("claimShape %q", v), vw, func(x *Tile) { x.SSO.ClaimShape = v },
+			"sso.claimShape is required", "groups|role", "no default")
+	}
+	// TC-1205-02: an unknown claim shape is refused and named.
+	for _, v := range []string{"groups,role", "Groups", "both"} {
+		v := v
+		add("TC-1205-02", fmt.Sprintf("claimShape %q", v), vw, func(x *Tile) { x.SSO.ClaimShape = v },
+			fmt.Sprintf("sso.claimShape %q is not one of", v), "groups|role", "there is no default")
+	}
+	// TC-1205-03: groups together with a role block is a doubled shape.
+	add("TC-1205-03", "claimShape groups with a role block", vw, func(x *Tile) {
+		x.SSO.ClaimShape = "groups"
+		x.SSO.Role = &SSORole{Claim: "groups", Shape: "list"}
+	}, `sso.claimShape is "groups" but sso.role is also declared`, "an app receives one shape",
+		"remove sso.role", `declare claimShape "role"`)
 	return rows
 }
 
@@ -532,7 +552,9 @@ func TestValidateTileAcceptsSSOShapes(t *testing.T) {
 	}
 }
 
-// TC-1025-12: no JSON field anywhere under SSO is named groups (C13).
+// TC-1025-12: no JSON field anywhere under SSO is named groups. The shape is
+// declared by claimShape (geekdojo/geekdojo-brain#1205), never by a field of
+// that name, so one claim still never carries two meanings.
 func TestSSOHasNoGroupsField(t *testing.T) {
 	for _, line := range wireSurface(reflect.TypeOf(SSO{})) {
 		path, _, _ := strings.Cut(line, " ")
@@ -669,7 +691,7 @@ func TestParseFetchedBundleRefusesTheSSOTileAlone(t *testing.T) {
 	if len(rejected) != 1 || rejected[0].ID != "vaultwarden" {
 		t.Fatalf("want one rejection for vaultwarden, got %+v", rejected)
 	}
-	for _, w := range []string{`"tile.sso"`, "contract 1.7"} {
+	for _, w := range []string{`"tile.sso"`, "contract 1.8"} {
 		if !strings.Contains(rejected[0].Reason, w) {
 			t.Errorf("Reason %q does not contain %q", rejected[0].Reason, w)
 		}
@@ -708,7 +730,7 @@ func TestSSOTileIsRefusedByMustUnderstandAtThisHead(t *testing.T) {
 	if KnownCapabilities[CapabilitySSO] {
 		t.Fatalf("%q is known at this head; the switch-on story edits this assertion when it records it", CapabilitySSO)
 	}
-	want := `requires unknown capability "tile.sso", which this control plane (contract 1.7) does not know: refusing this tile rather than loading it without it`
+	want := `requires unknown capability "tile.sso", which this control plane (contract 1.8) does not know: refusing this tile rather than loading it without it`
 	wildcard := vaultwardenTile()
 	wildcard.SSO.RedirectPaths = []string{"/cb*"}
 	for name, tile := range map[string]Tile{"valid": vaultwardenTile(), "wildcard redirect": wildcard} {
@@ -792,5 +814,35 @@ func TestSSO_ClientKinds(t *testing.T) {
 			t.Errorf("client %q: public %t owner %t vault %t, want %t %t %t", c.client,
 				s.PublicClient(), s.OwnerSecretClient(), s.VaultBackedClient(), c.public, c.owner, c.vaultBacked)
 		}
+	}
+}
+
+// TC-1205-04: the three legal declarations validate, and GroupsShape is true
+// for the groups declaration only.
+func TestValidateTileAcceptsClaimShapes(t *testing.T) {
+	withSSOKnown(t)
+	for _, c := range []struct {
+		why    string
+		base   func() Tile
+		mut    func(*Tile)
+		groups bool
+	}{
+		{"(a) groups with no role block", vaultwardenTile, func(x *Tile) { x.SSO.ClaimShape = SSOClaimShapeGroups; x.SSO.Role = nil }, true},
+		{"(b) role with a role block", immichTile, func(x *Tile) { x.SSO.ClaimShape = SSOClaimShapeRole }, false},
+		{"(c) role with no role block", vaultwardenTile, func(x *Tile) { x.SSO.ClaimShape = SSOClaimShapeRole; x.SSO.Role = nil }, false},
+	} {
+		t.Run(c.why, func(t *testing.T) {
+			tile := c.base()
+			c.mut(&tile)
+			if err := ValidateTile(tile); err != nil {
+				t.Fatalf("TC-1205-04 %s was refused: %v", c.why, err)
+			}
+			if got := tile.SSO.GroupsShape(); got != c.groups {
+				t.Errorf("TC-1205-04 %s: GroupsShape() = %t, want %t", c.why, got, c.groups)
+			}
+		})
+	}
+	if (SSO{}).GroupsShape() {
+		t.Error("an undeclared shape reports GroupsShape")
 	}
 }

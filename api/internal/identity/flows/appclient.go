@@ -72,6 +72,10 @@ type AppClient struct {
 	// AccessTokenSeconds is the tile's minAccessTokenSeconds; 0 keeps the
 	// realm's.
 	AccessTokenSeconds int
+	// GroupsShape says the tile declares the groups claim shape: the client
+	// sends the person's group names for this app (GroupsMapper) and no role,
+	// and RoleClaim and RoleShape are ignored (geekdojo/geekdojo-brain#1205).
+	GroupsShape bool
 	// AdminsFirst binds the client to the administrators-first flow instead
 	// of the app-client flow: its tile makes its first user its
 	// administrator and no first sign-in has been recorded
@@ -100,8 +104,9 @@ type AppClientRules struct {
 	Attributes     map[string]string `json:"attributes"`
 	DefaultScopes  []string          `json:"defaultScopes"`
 	OptionalScopes []string          `json:"optionalScopes"`
-	// Mappers are the client's own protocol mappers: exactly the one role
-	// mapper (claimMapper).
+	// Mappers are the client's own protocol mappers: exactly the one claim
+	// mapper (claimMapper), the role mapper or, for a groups-shaped app, the
+	// rasputin groups mapper.
 	Mappers []AppMapper `json:"mappers"`
 	// Binding is the browser flow the client signs in by.
 	Binding Variant `json:"binding"`
@@ -167,10 +172,14 @@ func RenderAppClient(a AppClient) AppClientRules {
 }
 
 // claimMapper is the client's one claim mapper: each app gets exactly one
-// claim shape (Bryce, 2026-12-21). A tile that declares a role keeps its
-// claim and shape; one that declares none gets DefaultRoleClaim as a string.
-// The groups shape is geekdojo/geekdojo-brain#1205's branch here.
+// claim shape (Bryce, 2026-12-21). A groups-shaped app gets GroupsMapper and
+// no role mapper, whatever RoleClaim holds (geekdojo/geekdojo-brain#1205).
+// Otherwise a tile that declares a role keeps its claim and shape, and one
+// that declares none gets DefaultRoleClaim as a string.
 func claimMapper(a AppClient) AppMapper {
+	if a.GroupsShape {
+		return GroupsMapper(a.ClientID)
+	}
 	claim, list := DefaultRoleClaim, false
 	if a.RoleClaim != "" {
 		claim, list = a.RoleClaim, a.RoleShape == "list"

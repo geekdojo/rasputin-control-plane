@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/geekdojo/rasputin-control-plane/api/internal/accounts"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/apps"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/converge"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/flows"
@@ -50,7 +51,18 @@ type ssoIdentityLate struct {
 	conv  atomic.Pointer[converge.Converger]
 	ready atomic.Pointer[func(context.Context) error]
 	lag   atomic.Pointer[func(context.Context) (int, int, error)]
+	// rows, sync and drain are the groups' side of an app's client
+	// (geekdojo/geekdojo-brain#1205), bound by bindGroupApps once the
+	// accounts are built: the record of each group's apps, the sync of what
+	// they receive, and the drain whose pass's end runs it.
+	rows  atomic.Pointer[accounts.GroupApps]
+	sync  atomic.Pointer[accounts.GroupAppSync]
+	drain atomic.Pointer[drainMarker]
 }
+
+// drainMarker marks the sign-in history drain dirty, so a pass runs and the
+// sinks due at its end run (identityEvents).
+type drainMarker interface{ markDirty() }
 
 // bind installs the built collaborators.
 func (l *ssoIdentityLate) bind(conv *converge.Converger, ready func(context.Context) error, lagging func(context.Context) (int, int, error)) {
@@ -73,6 +85,28 @@ func (l *ssoIdentityLate) RemoveAppClient(ctx context.Context, clientID string) 
 		return errIdentityNotStarted
 	}
 	return c.RemoveAppClient(ctx, clientID)
+}
+
+// RemoveClient removes the client's group-app rows (apps.GroupAppRows).
+// Unbound, it refuses, so an app delete stops rather than leave rows.
+func (l *ssoIdentityLate) RemoveClient(ctx context.Context, clientID string) error {
+	rows := l.rows.Load()
+	if rows == nil {
+		return errIdentityNotStarted
+	}
+	return rows.RemoveClient(ctx, clientID)
+}
+
+// GroupsClientCreated makes the group-app sync due and marks the drain, so
+// the pass that follows runs it (F-1205-01). Unbound it does nothing: the
+// sync is due on the first pass after start, which reads every app.
+func (l *ssoIdentityLate) GroupsClientCreated(context.Context, string) {
+	sync, drain := l.sync.Load(), l.drain.Load()
+	if sync == nil || drain == nil {
+		return
+	}
+	sync.ClientCreated()
+	(*drain).markDirty()
 }
 
 func (l *ssoIdentityLate) Generation() uint64 {
@@ -141,7 +175,7 @@ func appSSOWiring(d appSSODeps) (appSSO, error) {
 	var late *ssoIdentityLate
 	if d.mode == identityModeKeycloak {
 		late = &ssoIdentityLate{}
-		sd.Clients, sd.Ready, sd.Migrated = late, late, late
+		sd.Clients, sd.Ready, sd.Migrated, sd.GroupApps = late, late, late, late
 	}
 	c, err := apps.NewSSOClients(sd)
 	if err != nil {
@@ -170,6 +204,25 @@ func (w appSSO) bindIdentity(conv identityConverge, monitor interface {
 	}
 	wf := w.clients.SSOConvergeWorkflow()
 	return &wf, &scheduler.Entry{Kind: apps.SSOConvergeKind, Interval: storeAuditCheckEvery, Due: trig.Due}, nil
+}
+
+// bindGroupApps binds the groups' side of the app clients under keycloak:
+// the accounts' one record of each group's apps, its sync, and the drain
+// that runs the sync (geekdojo/geekdojo-brain#1205). It binds before the
+// runner recovers any job, so no delete reads it unbound. Outside keycloak
+// it does nothing; under keycloak a nil collaborator is an error, fatal to
+// main.
+func (w appSSO) bindGroupApps(rows *accounts.GroupApps, sync *accounts.GroupAppSync, drain drainMarker) error {
+	if w.late == nil {
+		return nil
+	}
+	if rows == nil || sync == nil || drain == nil {
+		return errors.New("app sign-in: the group apps are nil under keycloak")
+	}
+	w.late.rows.Store(rows)
+	w.late.sync.Store(sync)
+	w.late.drain.Store(&drain)
+	return nil
 }
 
 // register registers app.sso_reopen_window in every mode: outside keycloak

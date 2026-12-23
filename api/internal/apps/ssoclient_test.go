@@ -41,6 +41,8 @@ type ssoRig struct {
 	clients  *logClients
 	ready    *logReady
 	migrated *logMigrated
+	// groupApps is the groups' side of the client (#1205).
+	groupApps *logGroupApps
 	// storeState is the secret store's state SweepKey reads.
 	storeState *fakeStoreState
 	// failRecord fails the record write of this value.
@@ -139,6 +141,8 @@ type logClients struct {
 	ensureErr error
 	removeErr error
 	gen       uint64
+	// created is what each Ensure reports as AppClientOutcome.Created.
+	created bool
 }
 
 func (c *logClients) EnsureAppClient(_ context.Context, a flows.AppClient) (converge.AppClientOutcome, error) {
@@ -147,7 +151,7 @@ func (c *logClients) EnsureAppClient(_ context.Context, a flows.AppClient) (conv
 	if app, err := c.r.store.Get(context.Background(), a.AppID); err == nil && app != nil {
 		c.factSeen = append(c.factSeen, app.SSOFirstExchange)
 	}
-	return converge.AppClientOutcome{}, c.ensureErr
+	return converge.AppClientOutcome{Created: c.created}, c.ensureErr
 }
 func (c *logClients) RemoveAppClient(_ context.Context, id string) error {
 	c.r.log("delete " + id)
@@ -156,6 +160,22 @@ func (c *logClients) RemoveAppClient(_ context.Context, id string) error {
 	return err
 }
 func (c *logClients) Generation() uint64 { return c.gen }
+
+// logGroupApps is the groups' side of an app's client: each row delete and
+// each created groups client, in the call log.
+type logGroupApps struct {
+	r         *ssoRig
+	removeErr error
+}
+
+func (g *logGroupApps) RemoveClient(_ context.Context, clientID string) error {
+	g.r.log("group apps remove " + clientID)
+	return g.removeErr
+}
+
+func (g *logGroupApps) GroupsClientCreated(_ context.Context, clientID string) {
+	g.r.log("groups client created " + clientID)
+}
 
 type logReady struct {
 	r   *ssoRig
@@ -182,6 +202,7 @@ func newSSORig(t *testing.T, identityOff bool) *ssoRig {
 	r.clients = &logClients{r: r}
 	r.ready = &logReady{r: r}
 	r.migrated = &logMigrated{r: r, applied: 2, want: 2}
+	r.groupApps = &logGroupApps{r: r}
 	r.storeState = &fakeStoreState{}
 	d := SSODeps{Store: rigStore{r}, Vault: r.vault, Secrets: r.secrets, StoreState: r.storeState, Log: log,
 		RouteHosts: func(name string, lan bool) []string {
@@ -191,7 +212,7 @@ func newSSORig(t *testing.T, identityOff bool) *ssoRig {
 			return []string{name + ".c1.ts.net", ""}
 		}}
 	if !identityOff {
-		d.Clients, d.Ready, d.Migrated = r.clients, r.ready, r.migrated
+		d.Clients, d.Ready, d.Migrated, d.GroupApps = r.clients, r.ready, r.migrated, r.groupApps
 	}
 	svc, err := NewSSOClients(d)
 	if err != nil {
@@ -570,7 +591,10 @@ func TestTeardown_TC1027_01_Order(t *testing.T) {
 	if _, err := r.run(r.svc.teardownStep(), appA); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"ready", "record removing", "delete app-" + appA, "ready", "delete app-" + appA, "vault remove", "record "}
+	// geekdojo/geekdojo-brain#1205: the group-app rows go last, once the
+	// client is gone.
+	want := []string{"ready", "record removing", "delete app-" + appA, "ready", "delete app-" + appA, "vault remove", "record ",
+		"group apps remove app-" + appA}
 	if got := r.callLog(); !slices.Equal(got, want) {
 		t.Errorf("calls %v, want %v", got, want)
 	}
@@ -789,8 +813,9 @@ func TestSSOClient_TC1027_28_VaultWriteFails(t *testing.T) {
 
 // TC-1027-42: an older install (sso, sso_off, record ”) and a row with only
 // previous_sso never touch Clients, Secrets or Ready through deploy or
-// delete, identity up or off; the only vault call is a local Remove; the
-// sweep selects neither.
+// delete, identity up or off; the only vault call is a local Remove, and
+// the only other call the delete's local group-app row delete (identity up,
+// geekdojo/geekdojo-brain#1205); the sweep selects neither.
 func TestNeverHadAClient_TC1027_42(t *testing.T) {
 	for _, off := range []bool{false, true} {
 		r := newSSORig(t, off)
@@ -808,7 +833,7 @@ func TestNeverHadAClient_TC1027_42(t *testing.T) {
 			}
 		}
 		for _, c := range r.callLog() {
-			if c != "vault remove" {
+			if c != "vault remove" && (off || !strings.HasPrefix(c, "group apps remove app-")) {
 				t.Errorf("off=%t: call %q", off, c)
 			}
 		}

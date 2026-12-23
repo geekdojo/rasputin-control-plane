@@ -63,6 +63,7 @@ tiles[].tile.ramFloorMB int
 tiles[].tile.requires []string
 tiles[].tile.sso *tileschema.SSO
 tiles[].tile.sso.accountKey string
+tiles[].tile.sso.claimShape string
 tiles[].tile.sso.client string
 tiles[].tile.sso.crossSitePosts []string
 tiles[].tile.sso.delivery string

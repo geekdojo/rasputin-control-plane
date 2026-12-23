@@ -38,7 +38,7 @@ package tileschema
 // not bump the minor over the latest tileschema tag.
 const (
 	ContractMajor = 1
-	ContractMinor = 7
+	ContractMinor = 8
 	ContractPatch = 0
 )
 

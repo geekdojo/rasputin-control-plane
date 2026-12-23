@@ -137,7 +137,7 @@ func TestAppSSO_TS33_StoreStopped(t *testing.T) {
 	newSSO := func(v *vault.Vault) *apps.SSOClients {
 		s, err := apps.NewSSOClients(apps.SSODeps{Store: appStore, Vault: v, Secrets: src, StoreState: ts33StoreState{},
 			RouteHosts: func(string, bool) []string { return []string{AppSiteHost} },
-			Clients:    r.conv, Ready: doorReady{}, Migrated: m, Log: env.log})
+			Clients:    r.conv, Ready: doorReady{}, Migrated: m, GroupApps: noGroupApps1205{}, Log: env.log})
 		if err != nil {
 			t.Fatal(err)
 		}

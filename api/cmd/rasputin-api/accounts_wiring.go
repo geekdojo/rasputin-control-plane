@@ -82,7 +82,11 @@ type accountsDeps struct {
 	// networkHook builds the revoker's network step over the accounts'
 	// Users (geekdojo/geekdojo-brain#1044); nil is NoHook, as before.
 	networkHook func(*accounts.Users) (accounts.Hook, error)
-	log         *slog.Logger
+	// tiles are the catalog apps whose tiles declare a claim shape
+	// (*apps.SSOClients), which a group can be offered
+	// (geekdojo/geekdojo-brain#1205).
+	tiles shapedApps
+	log   *slog.Logger
 }
 
 // accountsRunner is the job runner as the accounts submit to it
@@ -169,6 +173,9 @@ type accountsWiring struct {
 	// appSync gives each member of a group what the apps it lists receive
 	// (geekdojo/geekdojo-brain#1196), on the drain as on the group Jobs.
 	appSync *accounts.GroupAppSync
+	// groupApps is the one record of each group's apps, which an app's
+	// delete removes its client's rows from (geekdojo/geekdojo-brain#1205).
+	groupApps *accounts.GroupApps
 }
 
 // signInAccounts are the accounts' parts of the console's sign-in
@@ -207,7 +214,7 @@ func wireAccounts(ctx context.Context, d accountsDeps) (accountsWiring, error) {
 	}
 	if d.admin == nil || d.mac == nil || d.console == nil || d.moved == nil || d.kinds == nil || d.runner == nil || d.log == nil ||
 		d.designations == nil || d.markers == nil || d.lock == nil || d.dbPath == "" || d.listDir == "" ||
-		d.firstAdmins == nil || d.clock == nil {
+		d.firstAdmins == nil || d.clock == nil || d.tiles == nil {
 		return accountsWiring{}, errors.New("accounts: a collaborator is nil under keycloak")
 	}
 	var removed removedList
@@ -319,7 +326,7 @@ func wireAccounts(ctx context.Context, d accountsDeps) (accountsWiring, error) {
 	if err != nil {
 		return accountsWiring{}, err
 	}
-	groupApps := groupAppSource()
+	groupApps := groupAppSource(d.tiles)
 	appSync, err := accounts.NewGroupAppSync(accounts.GroupAppSyncDeps{Users: users, Record: groupAppRecord, Apps: groupApps,
 		Lock: lock, Log: d.log})
 	if err != nil {
@@ -419,7 +426,7 @@ func wireAccounts(ctx context.Context, d accountsDeps) (accountsWiring, error) {
 		grantWaiting: grantWaiting, lock: lock, facts: facts, checker: checker,
 		repairResets: repairResets, repairReset: repairReset,
 		acks: acks, directory: directory, groups: groupsView, notifier: accounts.NewNotifier(), claims: claims, policy: accountsPolicy(checker),
-		codes: codes, groupSink: groupSink, integrity: integrity, appSync: appSync,
+		codes: codes, groupSink: groupSink, integrity: integrity, appSync: appSync, groupApps: groupAppRecord,
 		signIn: signInAccounts{firstAdmins: d.firstAdmins, firstAdmin: firstAdmin, setup: mfaSetup, codesSetup: codesSetup,
 			requireMFA: requireMFA, roles: users}}, nil
 }
@@ -467,12 +474,13 @@ func (w accountsWiring) drainSinks(sinks convergeSinks) convergeSinks {
 
 // groupAppSource is the apps a group can list (geekdojo/geekdojo-brain#1196):
 // Rasputin's console, which takes a role Rasputin computes (rasputin_roles),
-// so choosing it answers why it can't be chosen; and the outside apps,
-// none until Identity 7.6 (geekdojo/geekdojo-brain#1032). No app of the
-// groups shape is listed until the tiles declare theirs (#1205).
-func groupAppSource() accounts.GroupAppSource {
+// so choosing it answers why it can't be chosen; the catalog apps, by the
+// claim shape their tiles declare (tiles, geekdojo/geekdojo-brain#1205); and
+// the outside apps, none until Identity 7.6 (geekdojo/geekdojo-brain#1032).
+func groupAppSource(tiles shapedApps) accounts.GroupAppSource {
 	return accounts.GroupAppSources{
 		accounts.StaticGroupApps{{ClientID: flows.ConsoleClient, Name: "Rasputin", Shape: accounts.ShapeRole}},
+		catalogGroupApps{tiles: tiles},
 		accounts.NoOutsideApps{},
 	}
 }

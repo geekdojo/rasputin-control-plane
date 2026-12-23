@@ -189,7 +189,7 @@ func TestAppSSO_AdminsFirst_AgainstPinnedKeycloak(t *testing.T) {
 	}
 	sso, err = apps.NewSSOClients(apps.SSODeps{Store: afFeedStore{Store: appStore, feed: feed}, Vault: v, Secrets: afNoSecrets{},
 		StoreState: ts33StoreState{}, RouteHosts: func(string, bool) []string { return []string{AppSiteHost} },
-		Clients: probe, Ready: doorReady{}, Migrated: m, Log: ssoLog})
+		Clients: probe, Ready: doorReady{}, Migrated: m, GroupApps: noGroupApps1205{}, Log: ssoLog})
 	if err != nil {
 		t.Fatal(err)
 	}

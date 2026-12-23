@@ -87,6 +87,12 @@ func (s *GroupAppSync) AdminEvent(_ context.Context, e events.AdminEvent) {
 	}
 }
 
+// ClientCreated makes a run due: a groups-shaped app's client was created in
+// the identity service, first or again after its sign-in was switched off
+// and on, so the members of each group that lists it are owed its group
+// names (F-1205-01). The caller marks the drain, whose pass's end runs it.
+func (s *GroupAppSync) ClientCreated() { s.setDue() }
+
 // PassStarted does nothing.
 func (s *GroupAppSync) PassStarted(context.Context, uint64) {}
 

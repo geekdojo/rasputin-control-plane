@@ -137,8 +137,9 @@ func groupAppRefusal(clients []string, apps map[string]GroupApp) *authz.Refusal 
 }
 
 // groupsAttr is the user attribute holding, for the client clientID, the
-// names of the person's groups that list it.
-func groupsAttr(clientID string) string { return flows.GroupsAttrPrefix + clientID }
+// names of the person's groups that list it: flows' one definition, which a
+// groups-shaped app client's render reads too (geekdojo/geekdojo-brain#1205).
+func groupsAttr(clientID string) string { return flows.GroupsAttr(clientID) }
 
 // countedGroupApps is the one rule of which record rows count, which the
 // sync (wantGroupsAttrs) and the groups read (GroupsView) share

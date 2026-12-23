@@ -84,6 +84,19 @@ type ssoStore interface {
 	SetSSOFirstExchange(ctx context.Context, id string, seen bool) (changed bool, err error)
 }
 
+// GroupAppRows is the groups' side of an app's client
+// (geekdojo/geekdojo-brain#1205), the composition root's adapter over the
+// accounts' record and sync: RemoveClient removes the client's rows from the
+// api's record of the apps each group lists (*accounts.GroupApps), when the
+// app is deleted; GroupsClientCreated hears that a groups-shaped app's client
+// was created in the identity service, its record now a hash, which makes
+// the sync of what each group's apps receive due, so the members of a group
+// that lists the app get its group names at once (F-1205-01).
+type GroupAppRows interface {
+	RemoveClient(ctx context.Context, clientID string) error
+	GroupsClientCreated(ctx context.Context, clientID string)
+}
+
 // SSODeps are SSOClients' collaborators. NewSSOClients refuses a nil one.
 type SSODeps struct {
 	Store ssoStore
@@ -100,11 +113,14 @@ type SSODeps struct {
 	RouteHosts func(appName string, exposeLAN bool) []string
 	// Clients is the identity service's client writer, nil outside
 	// keycloak; Ready and Migrated are its readiness and its migrations'
-	// record, required with it.
-	Clients  AppClientManager
-	Ready    identityReady
-	Migrated migrationLag
-	Log      *slog.Logger
+	// record, required with it. GroupApps is required with it too: no group
+	// can list an app outside keycloak, so with Clients nil it may be nil
+	// (geekdojo/geekdojo-brain#1205).
+	Clients   AppClientManager
+	Ready     identityReady
+	Migrated  migrationLag
+	GroupApps GroupAppRows
+	Log       *slog.Logger
 }
 
 // SSOClients is the sign-in client's service: the job steps, the sweep, the
@@ -122,6 +138,8 @@ func NewSSOClients(d SSODeps) (*SSOClients, error) {
 		return nil, errors.New("apps: NewSSOClients: a collaborator is nil")
 	case d.Clients != nil && (d.Ready == nil || d.Migrated == nil):
 		return nil, errors.New("apps: NewSSOClients: Clients needs Ready and Migrated")
+	case d.Clients != nil && d.GroupApps == nil:
+		return nil, errors.New("apps: NewSSOClients: Clients needs GroupApps")
 	}
 	return &SSOClients{d: d, log: d.Log.With("component", "apps")}, nil
 }
@@ -142,6 +160,7 @@ const (
 	errVaultWrite    ssoRefusal = "This app's sign-in secret could not be handed to the cluster's sign-in service, so it was not deployed."
 	errVaultRemove   ssoRefusal = "This app's sign-in secret could not be removed from the cluster's sign-in service, so it was not deleted. Try again."
 	errReadApp       ssoRefusal = "This app's record could not be read, so its sign-in settings were not changed."
+	errGroupApps     ssoRefusal = "This app's group choices could not be removed, so it was not deleted. Try again."
 )
 
 // clientHash reports whether a client record is a hash: a client the
@@ -172,7 +191,7 @@ func (s *SSOClients) appClient(app *App) flows.AppClient {
 	sso := app.SSO
 	a := flows.AppClient{ClientID: flows.AppClientID(app.ID), AppID: app.ID, PKCE: sso.PKCE,
 		NativeRedirects: sso.NativeRedirects, Scopes: sso.Scopes, AccessTokenSeconds: sso.MinAccessTokenSeconds,
-		AdminsFirst: adminsFirst(app)}
+		AdminsFirst: adminsFirst(app), GroupsShape: sso.GroupsShape()}
 	switch {
 	case sso.PublicClient():
 		a.Kind = flows.KindPublic
@@ -322,12 +341,23 @@ func (s *SSOClients) converge(ctx context.Context, app *App, jobID string) error
 		}
 	}
 	ac := s.appClient(app)
-	if _, err := s.d.Clients.EnsureAppClient(ctx, ac); err != nil {
+	out, err := s.d.Clients.EnsureAppClient(ctx, ac)
+	if err != nil {
 		s.log.LogAttrs(ctx, slog.LevelError, "This app's sign-in client could not be written.",
 			append(ssoAttrs("apps.sso_client_failed", app, jobID), slog.String("err", err.Error()))...)
 		return errEnsure
 	}
-	return s.record(ctx, app, flows.RenderAppClient(ac).Hash(), jobID)
+	if err := s.record(ctx, app, flows.RenderAppClient(ac).Hash(), jobID); err != nil {
+		return err
+	}
+	// F-1205-01: a groups-shaped client created (or created again, after
+	// sign-in was switched off and on) is listed from now on, its record a
+	// hash, so the members of each group that lists it are owed its group
+	// names. Told after the record, so the sync it makes due reads the app.
+	if out.Created && ac.GroupsShape {
+		s.d.GroupApps.GroupsClientCreated(ctx, ac.ClientID)
+	}
+	return nil
 }
 
 // deferred is why the identity service cannot take a write now, "" when it
@@ -428,17 +458,42 @@ func (s *SSOClients) teardownStep() jobs.WorkflowStep {
 		if app == nil {
 			return json.Marshal(map[string]string{"appId": spec.AppID, "client": "already-gone"})
 		}
+		ctx := jobs.ContextWithJobID(sc.Ctx, sc.JobID)
+		state := "none"
 		if app.SSOClient == "" {
 			if err := s.d.Vault.Remove(app.ID); err != nil {
 				return nil, errVaultRemove
 			}
-			return json.Marshal(map[string]string{"appId": app.ID, "client": "none"})
+		} else {
+			if err := s.teardown(ctx, app, sc.JobID); err != nil {
+				return nil, err
+			}
+			state = "removed"
 		}
-		if err := s.teardown(jobs.ContextWithJobID(sc.Ctx, sc.JobID), app, sc.JobID); err != nil {
+		if err := s.removeGroupApps(ctx, app, sc.JobID); err != nil {
 			return nil, err
 		}
-		return json.Marshal(map[string]string{"appId": app.ID, "client": "removed"})
+		return json.Marshal(map[string]string{"appId": app.ID, "client": state})
 	}}
+}
+
+// removeGroupApps removes the rows of app's client from every group's apps,
+// once its client is gone and before its row is: a deleted app is listed by
+// no group (geekdojo/geekdojo-brain#1205). Switching sign-in off never calls
+// it, so the administrator's choices survive that. With GroupApps nil
+// (outside keycloak, where no row can exist) it does nothing. A failed
+// delete stops the app delete, and a retry finds the client gone and deletes
+// the rows again, which is idempotent.
+func (s *SSOClients) removeGroupApps(ctx context.Context, app *App, jobID string) error {
+	if s.d.GroupApps == nil {
+		return nil
+	}
+	if err := s.d.GroupApps.RemoveClient(ctx, flows.AppClientID(app.ID)); err != nil {
+		s.log.LogAttrs(ctx, slog.LevelError, "This app's group choices could not be removed.",
+			append(ssoAttrs("apps.group_apps_remove_failed", app, jobID), slog.String("err", err.Error()))...)
+		return errGroupApps
+	}
+	return nil
 }
 
 // sweepWanted is an app the sweep converges: one that signs in, or one whose
@@ -624,6 +679,34 @@ func (s *SSOClients) PausedFact(ctx context.Context) (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+// ShapedApp is one app whose client the identity service holds and whose
+// tile declares its claim shape: its client id, its name and the declared
+// shape (tileschema.SSOClaimShapeGroups or SSOClaimShapeRole).
+type ShapedApp struct {
+	ClientID, Name, Shape string
+}
+
+// ShapedApps lists every app whose record is a hash (its client exists in the
+// identity service) and whose sso block declares a claim shape: the catalog
+// apps a group can be offered (geekdojo/geekdojo-brain#1205). An app that
+// declares no shape, a stored block from before the field, is left off,
+// never guessed. A store read that fails is returned, which fails the whole
+// group-app read (ERR-CLOSED).
+func (s *SSOClients) ShapedApps(ctx context.Context) ([]ShapedApp, error) {
+	all, err := s.d.Store.List(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("apps: list the apps a group can choose: %w", err)
+	}
+	var out []ShapedApp
+	for _, app := range all {
+		if app.SSO == nil || app.SSO.ClaimShape == "" || !clientHash(app.SSOClient) {
+			continue
+		}
+		out = append(out, ShapedApp{ClientID: flows.AppClientID(app.ID), Name: app.Name, Shape: app.SSO.ClaimShape})
+	}
+	return out, nil
 }
 
 // requireSSO refuses a nil SSOClients for the named workflow kind: without

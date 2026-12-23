@@ -77,9 +77,15 @@ func PlatformEnvKeys() []string { return slices.Clone(platformEnvKeys) }
 // SSO is a tile's app sign-in declaration (app-sso.md §2.1). Every field is a
 // declaration about the app; none holds a value, so nothing here is secret.
 //
-// There is no groups field (C13): a tile client never receives the
-// administrator's groups, so one claim never carries two meanings.
+// The block declares one claim shape per app in ClaimShape: the app receives
+// the administrator's group names or a role, never both (Bryce, 2026-12-21,
+// geekdojo/geekdojo-brain#1196, which supersedes C13's "no groups field"
+// here). One claim still never carries two meanings.
 type SSO struct {
+	// ClaimShape is which claim shape the app receives: SSOClaimShapeGroups
+	// (the group names chosen for it) or SSOClaimShapeRole (its role, named by
+	// Role or the default claim). It is required and has no default.
+	ClaimShape string `json:"claimShape"`
 	// Delivery is how the client settings reach the app: env through the
 	// compose, or manual where the owner pastes them into the app.
 	Delivery string `json:"delivery"`
@@ -143,6 +149,16 @@ const (
 	ssoClientOwnerSecret  = "owner-secret"
 )
 
+// The two claim shapes an sso block may declare in ClaimShape
+// (geekdojo/geekdojo-brain#1205).
+const (
+	// SSOClaimShapeGroups: the app receives the group names the administrator
+	// chose for it, as a groups claim, and no role.
+	SSOClaimShapeGroups = "groups"
+	// SSOClaimShapeRole: the app receives its role claim, and no groups.
+	SSOClaimShapeRole = "role"
+)
+
 // The closed sets, each an ordered slice for the message and a set derived
 // from it for the check, as backup.go does.
 var (
@@ -153,6 +169,7 @@ var (
 	ssoRoleShapes     = []string{"list", "string"}
 	ssoAccountKeys    = []string{"sub", "username"}
 	ssoCrossSitePosts = []string{"auth", "logout"}
+	ssoClaimShapes    = []string{SSOClaimShapeGroups, SSOClaimShapeRole}
 
 	validSSOScope         = closedSet(ssoScopes)
 	validSSORoleShape     = closedSet(ssoRoleShapes)
@@ -206,10 +223,15 @@ func validateSSO(t Tile, tokens []SecretToken) error {
 		{"client", s.Client, ssoClients},
 		{"urls", s.URLs, ssoURLModes},
 		{"accountKey", s.AccountKey, ssoAccountKeys},
+		{"claimShape", s.ClaimShape, ssoClaimShapes},
 	} {
 		if err := ssoRequiredEnum(f.field, f.value, f.legal); err != nil {
 			return err
 		}
+	}
+	if s.ClaimShape == SSOClaimShapeGroups && s.Role != nil {
+		return fmt.Errorf("sso.claimShape is %q but sso.role is also declared: an app receives one shape, group names or a role, never both, so remove sso.role or declare claimShape %q",
+			SSOClaimShapeGroups, SSOClaimShapeRole)
 	}
 
 	manualClient := s.Client == ssoClientPublic || s.Client == ssoClientOwnerSecret
@@ -370,6 +392,10 @@ func validatePlatformRefs(t Tile) error {
 	}
 	return nil
 }
+
+// GroupsShape reports whether the block declares the groups claim shape: the
+// app receives group names and no role (geekdojo/geekdojo-brain#1205).
+func (s SSO) GroupsShape() bool { return s.ClaimShape == SSOClaimShapeGroups }
 
 // PublicClient reports whether the block declares a public client: one with
 // no secret, which signs in with PKCE alone (geekdojo/geekdojo-brain#1027).

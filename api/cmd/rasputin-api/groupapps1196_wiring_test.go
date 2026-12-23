@@ -62,12 +62,12 @@ func (a roleGroupsAdmin) Admin(ctx context.Context, method, path string, body, o
 }
 
 // TC-1196-03: production wiring lists exactly Rasputin's console, as
-// role-shaped; choosing it is refused at request time and in the step with
+// role-shaped, when no catalog app declares a shape (TC-1205-20 adds them); choosing it is refused at request time and in the step with
 // the shared takes-role sentence naming Rasputin, and nothing is submitted;
 // an outside id or a plumbing client is group_app_unknown; an empty list
 // for a group with no privileged role is accepted and runs to changed.
 func TestWireAccounts_TC1196_03_GroupApps(t *testing.T) {
-	apps, err := groupAppSource().GroupApps(t.Context())
+	apps, err := groupAppSource(fakeShapedApps{}).GroupApps(t.Context())
 	if err != nil || !reflect.DeepEqual(apps, []accounts.GroupApp{{ClientID: flows.ConsoleClient, Name: "Rasputin", Shape: accounts.ShapeRole}}) {
 		t.Fatalf("TC-1196-03: the wired source lists %+v, %v", apps, err)
 	}

@@ -76,8 +76,10 @@ func declaredRight(p map[string]any, attr string) bool {
 // EnsureGroupsClient makes the client clientID able to receive group names:
 // the profile declares rasputin_groups_<clientId> admin-only and multivalued
 // (a declaration with other permissions is replaced), and the client's
-// rasputin groups mapper sends it as groups (flows.GroupsMapperConfig),
-// created or replaced, never duplicated. No other mapper is touched. Both
+// rasputin groups mapper sends it as groups (flows.GroupsMapper, the one
+// definition a groups-shaped app client's render shares, so the tile sweep
+// and this write agree; geekdojo/geekdojo-brain#1205), created or replaced,
+// never duplicated. No other mapper is touched. Both
 // are read back: a missing one is ErrNotKept.
 func (u *Users) EnsureGroupsClient(ctx context.Context, clientID string) error {
 	attr := groupsAttr(clientID)
@@ -96,11 +98,12 @@ func (u *Users) EnsureGroupsClient(ctx context.Context, clientID string) error {
 	if err != nil {
 		return err
 	}
+	want := flows.GroupsMapper(clientID)
 	cfg := map[string]any{}
-	for k, v := range flows.GroupsMapperConfig(attr) {
+	for k, v := range want.Config {
 		cfg[k] = v
 	}
-	m := map[string]any{"name": flows.GroupsMapperName, "protocol": "openid-connect", "protocolMapper": "oidc-usermodel-attribute-mapper",
+	m := map[string]any{"name": want.Name, "protocol": want.Protocol, "protocolMapper": want.ProtocolMapper,
 		"consentRequired": false, "config": cfg}
 	path := u.groupsMappersPath(uuid)
 	if i := slices.IndexFunc(ms, func(x map[string]any) bool { return x["name"] == flows.GroupsMapperName }); i >= 0 {
@@ -118,21 +121,22 @@ func (u *Users) EnsureGroupsClient(ctx context.Context, clientID string) error {
 	if _, ms, err = u.clientMappers(ctx, clientID); err != nil {
 		return fmt.Errorf("accounts: read the change back: %w", err)
 	}
-	if !declaredRight(p, attr) || !slices.ContainsFunc(ms, groupsMapperKept(attr)) {
+	if !declaredRight(p, attr) || !slices.ContainsFunc(ms, groupsMapperKept(want)) {
 		return ErrNotKept
 	}
 	return nil
 }
 
-// groupsMapperKept matches the rasputin groups mapper as written for attr:
-// the read config holds every key the mapper sends, with its value.
-func groupsMapperKept(attr string) func(map[string]any) bool {
+// groupsMapperKept matches the rasputin groups mapper want as written: its
+// name and protocol mapper, and a read config holding every key want sends,
+// with its value.
+func groupsMapperKept(want flows.AppMapper) func(map[string]any) bool {
 	return func(m map[string]any) bool {
 		cfg, _ := m["config"].(map[string]any)
-		if m["name"] != flows.GroupsMapperName || m["protocolMapper"] != "oidc-usermodel-attribute-mapper" {
+		if m["name"] != want.Name || m["protocolMapper"] != want.ProtocolMapper {
 			return false
 		}
-		for k, v := range flows.GroupsMapperConfig(attr) {
+		for k, v := range want.Config {
 			if cfg[k] != v {
 				return false
 			}

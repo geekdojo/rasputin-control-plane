@@ -72,6 +72,19 @@ func (g *GroupApps) Delete(ctx context.Context, groupID string) error {
 	return g.Set(ctx, groupID, nil)
 }
 
+// RemoveClient removes clientID's row from every group, when its app is
+// deleted (geekdojo/geekdojo-brain#1205); every other client's rows stay. A
+// client no group lists is not an error; an empty client id is.
+func (g *GroupApps) RemoveClient(ctx context.Context, clientID string) error {
+	if clientID == "" {
+		return errors.New("group apps: no client id")
+	}
+	if _, err := g.db.ExecContext(ctx, `DELETE FROM group_apps WHERE client_id = ?`, clientID); err != nil {
+		return fmt.Errorf("group apps: remove a client: %w", err)
+	}
+	return nil
+}
+
 // All is every group's listed client ids, each set sorted. A group with no
 // rows is not in it.
 func (g *GroupApps) All(ctx context.Context) (map[string][]string, error) {
