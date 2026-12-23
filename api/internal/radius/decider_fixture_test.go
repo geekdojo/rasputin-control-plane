@@ -338,7 +338,7 @@ func (r *drig) build() {
 	r.t.Helper()
 	d, err := NewDecider(DeciderDeps{
 		Accounts: r.accounts, Clearer: r.accounts, Checker: r.checker, Devices: r.devices,
-		Failures: r.failures, State: r.state, Now: func() time.Time { return r.now },
+		Failures: r.failures, State: r.state, Sessions: r.store, Now: func() time.Time { return r.now },
 		SelfNodeID: selfNode, Cap: r.cap, Rand: rand.Reader, Log: r.log.logger(),
 	})
 	if err != nil {

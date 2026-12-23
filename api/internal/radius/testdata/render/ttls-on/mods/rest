@@ -40,11 +40,14 @@ rest {
 		}
 	}
 
+	# The accounting route: the session's status, ids, user and the Class
+	# tag every accept carries, and the NAS address it came from, so the
+	# api keeps the live sessions it may sign off (Identity 9.5).
 	accounting {
 		uri = "https://home1.local:8443/radius/v1/accounting"
 		method = "post"
 		body = "post"
-		data = "device=%{urlquote:%{client:shortname}}"
+		data = "device=%{urlquote:%{client:shortname}}&status=%{urlquote:%{Acct-Status-Type}}&session=%{urlquote:%{Acct-Session-Id}}&station=%{urlquote:%{Calling-Station-Id}}&user=%{urlquote:%{User-Name}}&class=%{urlquote:%{Class}}&src=%{urlquote:%{Packet-Src-IP-Address}}"
 		timeout = 4
 		tls {
 			ca_info_file = ${certdir}/controlplane-ca.pem

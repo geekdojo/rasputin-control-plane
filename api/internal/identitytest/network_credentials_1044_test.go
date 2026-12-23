@@ -76,9 +76,13 @@ func netCredentials(d netCredDeps) (*radius.Credentials, *radius.Downloads, erro
 		return nil, nil, err
 	}
 	dl := radius.NewDownloads()
+	signOff, err := storeDisconnector(d.store, reader, d.rand, d.log)
+	if err != nil {
+		return nil, nil, err
+	}
 	c, err := radius.NewCredentials(radius.CredentialDeps{Accounts: reader, Users: users, Lock: d.lock, State: d.store, Deny: deny,
 		TrustDir: d.trustDir, CADeps: tlsca.Deps{Now: d.now, Rand: d.rand, Log: d.log}, ControlplaneCA: d.cpCA,
-		ClusterID: "identitytest", Runner: d.runner, Fresh: accounts.NewFresh(), Downloads: dl, Rand: d.rand, Now: d.now, Log: d.log})
+		ClusterID: "identitytest", Runner: d.runner, Fresh: accounts.NewFresh(), Downloads: dl, SignOff: signOff, Rand: d.rand, Now: d.now, Log: d.log})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -464,7 +468,11 @@ func tc1044_31(ctx context.Context, b *bridgeRig, s *RenderedServer) error {
 	if err != nil {
 		return err
 	}
-	hook, err := radius.NewNetworkHook(reader, users, &sync.Mutex{})
+	signOff, err := storeDisconnector(s.Store(), reader, b.rig.cfg.Rand, b.log)
+	if err != nil {
+		return err
+	}
+	hook, err := radius.NewNetworkHook(reader, users, &sync.Mutex{}, signOff)
 	if err != nil {
 		return err
 	}

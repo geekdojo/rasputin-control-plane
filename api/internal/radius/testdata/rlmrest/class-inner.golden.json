@@ -1,0 +1,20 @@
+{
+  "outer.session-state:Class": {
+    "op": ":=",
+    "do_xlat": false,
+    "is_json": false,
+    "value": "rasputin:join:11111111-1111-4111-8111-111111111111:"
+  },
+  "outer.session-state:Session-Timeout": {
+    "op": ":=",
+    "do_xlat": false,
+    "is_json": false,
+    "value": "604800"
+  },
+  "outer.session-state:Termination-Action": {
+    "op": ":=",
+    "do_xlat": false,
+    "is_json": false,
+    "value": "RADIUS-Request"
+  }
+}

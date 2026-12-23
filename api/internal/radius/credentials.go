@@ -114,6 +114,9 @@ type CredentialDeps struct {
 	Runner         credRunner
 	Fresh          freshMarks
 	Downloads      *Downloads
+	// SignOff ends the sessions a revoked certificate or a cleared network
+	// password opened (geekdojo/geekdojo-brain#1046).
+	SignOff signOffer
 	// Rand draws keys, ids, salts and the file's encryption; Now dates the
 	// device records.
 	Rand io.Reader
@@ -133,7 +136,7 @@ type Credentials struct {
 func NewCredentials(d CredentialDeps) (*Credentials, error) {
 	if d.Accounts == nil || d.Users == nil || d.Lock == nil || d.State == nil || d.Deny == nil || d.TrustDir == "" ||
 		d.CADeps.Log == nil || d.ControlplaneCA == nil || d.ClusterID == "" || d.Runner == nil || d.Fresh == nil ||
-		d.Downloads == nil || d.Rand == nil || d.Now == nil || d.Log == nil {
+		d.Downloads == nil || d.SignOff == nil || d.Rand == nil || d.Now == nil || d.Log == nil {
 		return nil, errors.New("radius: NewCredentials: a collaborator is missing")
 	}
 	return &Credentials{d: d, holds: &holds{m: map[string]held{}}, log: d.Log.With("component", "radius")}, nil

@@ -54,7 +54,10 @@ type DeviceRecord struct {
 // NetworkAccount is what the decider reads of an account. Verifier is held
 // as a secret from the moment it is decoded (ADR-0009).
 type NetworkAccount struct {
-	ID       string
+	ID string
+	// Username is the account's sign-in name, which a warning names the
+	// person by (geekdojo/geekdojo-brain#1046).
+	Username string
 	Enabled  bool
 	Grants   []Level
 	Verifier secret.Value
@@ -67,13 +70,14 @@ type NetworkAccount struct {
 func (a *NetworkAccount) UnmarshalJSON(b []byte) error {
 	var rep struct {
 		ID         string                       `json:"id"`
+		Username   string                       `json:"username"`
 		Enabled    bool                         `json:"enabled"`
 		Attributes map[string][]json.RawMessage `json:"attributes"`
 	}
 	if err := json.Unmarshal(b, &rep); err != nil {
 		return err
 	}
-	*a = NetworkAccount{ID: rep.ID, Enabled: rep.Enabled}
+	*a = NetworkAccount{ID: rep.ID, Username: rep.Username, Enabled: rep.Enabled}
 	for _, raw := range rep.Attributes[AttrNetworkGrants] {
 		var s string
 		if json.Unmarshal(raw, &s) == nil {

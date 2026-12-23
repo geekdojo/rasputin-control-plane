@@ -70,8 +70,13 @@ func netCredFixture(t *testing.T, mode, cid string) (networkCredentialDeps, *net
 		t.Fatal(err)
 	}
 	r := &netFakeRunner{}
+	signOff := testDisconnector(t, store)
+	if mode != identityModeKeycloak {
+		signOff = nil
+	}
 	return networkCredentialDeps{mode: mode, admin: radiusFakeAdmin{}, users: users, fresh: accounts.NewFresh(), lock: &sync.Mutex{},
-		store: store, listDir: lists, trustDir: trust, clusterID: cid, caDeps: tlscatest.Deps(),
+		signOff: signOff,
+		store:   store, listDir: lists, trustDir: trust, clusterID: cid, caDeps: tlscatest.Deps(),
 		cpCA: tlscatest.Controlplane(t, filepath.Join(dir, "cp")), runner: r, rand: rand.Reader, now: time.Now,
 		log: slog.New(slog.DiscardHandler)}, r
 }
@@ -149,7 +154,10 @@ func TestWireNetworkCredentials_TC1044_25(t *testing.T) {
 	if _, ok := plain.network.(accounts.NoHook); !ok {
 		t.Errorf("with no networkHook the step is %T", plain.network)
 	}
-	ad.networkHook = networkHookFor(radiusFakeAdmin{}, rand.Reader, ad.lock)
+	if _, err := networkHookFor(radiusFakeAdmin{}, rand.Reader, ad.lock, nil)(nil); err == nil {
+		t.Error("TC-1046-26: networkHookFor accepted no Disconnector")
+	}
+	ad.networkHook = networkHookFor(radiusFakeAdmin{}, rand.Reader, ad.lock, testDisconnector(t, nil))
 	hooked, err := wireAccounts(t.Context(), ad)
 	if err != nil {
 		t.Fatal(err)
@@ -218,9 +226,9 @@ func mainWiring(t *testing.T) {
 		t.Errorf("main opens the RADIUS store %d times, want once", opens)
 	}
 	for typ, want := range map[string]map[string]string{
-		"radiusWiring":          {"store": "radiusStore", "clearer": "radius.LockedClearer{Users: acct.users, Lock: accountsLock}"},
-		"networkCredentialDeps": {"store": "radiusStore", "lock": "accountsLock", "fresh": "acct.fresh", "users": "acct.users"},
-		"accountsDeps":          {"lock": "accountsLock", "networkHook": "networkHookFor(identityW.session, cryptorand.Reader, accountsLock)"},
+		"radiusWiring":          {"store": "radiusStore", "clearer": "radius.LockedClearer{Users: acct.users, Lock: accountsLock}", "disconnects": "signOff"},
+		"networkCredentialDeps": {"store": "radiusStore", "lock": "accountsLock", "fresh": "acct.fresh", "users": "acct.users", "signOff": "signOff"},
+		"accountsDeps":          {"lock": "accountsLock", "networkHook": "networkHookFor(identityW.session, cryptorand.Reader, accountsLock, signOff)"},
 	} {
 		for k, v := range want {
 			if got := fields[typ][k]; got != v {

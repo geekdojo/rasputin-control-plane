@@ -30,9 +30,11 @@ the log holds "Ready to process requests".
 
   So a "no reply" verdict is the server refusing, not a broken test path.
 - **Each pending CI-R case fails today for its written reason.** CI-R1 to CI-R12 are the cases
-  in `projects/rasputin/design/identity/radius.md` §14. `TestRadius_CIR` runs those still
-  unwritten (CI-R10 and CI-R12) as pending cases. A pending case passes only when it fails with
-  its recorded reason:
+  in `projects/rasputin/design/identity/radius.md` §14. Every one is written today, so none is
+  pending; CI-R10, the last, came with Identity 9.5
+  ([geekdojo-brain#1046](https://github.com/geekdojo/geekdojo-brain/issues/1046)). `TestRadius_CIR`
+  would run a case not yet written as a pending case, which passes only when it fails with its
+  recorded reason:
   - `ErrNoReply`;
   - `ErrRadSecFailed`, when the RadSec connection to the published 2083 is closed or refused
     before the server sends any TLS record.

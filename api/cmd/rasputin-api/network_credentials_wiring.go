@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"sync"
@@ -28,14 +29,20 @@ const networkDenyPolicy = "passwordBlacklist(" + flows.DenylistFile + ")"
 
 // networkHookFor is the revoker's network step over the identity service:
 // a change of a person's network grants removes the device records and the
-// network password they no longer allow, under the one accounts lock.
-func networkHookFor(admin radius.Admin, rand io.Reader, lock sync.Locker) func(*accounts.Users) (accounts.Hook, error) {
+// network password they no longer allow, under the one accounts lock, and
+// lost access signs the person off the network devices through signOff,
+// the one Disconnector (geekdojo/geekdojo-brain#1046). wireAccounts calls it
+// under keycloak only, where signOff is always built.
+func networkHookFor(admin radius.Admin, rand io.Reader, lock sync.Locker, signOff *radius.Disconnector) func(*accounts.Users) (accounts.Hook, error) {
 	return func(users *accounts.Users) (accounts.Hook, error) {
+		if signOff == nil {
+			return nil, errors.New("radius: the network step has no Disconnector")
+		}
 		reader, err := radius.NewKeycloakAccounts(admin, identityRealm, rand)
 		if err != nil {
 			return nil, err
 		}
-		return radius.NewNetworkHook(reader, users, lock)
+		return radius.NewNetworkHook(reader, users, lock, signOff)
 	}
 }
 
@@ -50,12 +57,15 @@ type networkCredentialRunner interface {
 // and fresh are the accounts' (wireAccounts), lock the one accounts lock,
 // store the one RADIUS store.
 type networkCredentialDeps struct {
-	mode      string
-	admin     radius.Admin
-	users     *accounts.Users
-	fresh     *accounts.Fresh
-	lock      sync.Locker
-	store     *radius.Store
+	mode  string
+	admin radius.Admin
+	users *accounts.Users
+	fresh *accounts.Fresh
+	lock  sync.Locker
+	store *radius.Store
+	// signOff is the one Disconnector, which a certificate's revocation and
+	// a network password's clear sign the person off through (#1046).
+	signOff   *radius.Disconnector
 	listDir   string
 	trustDir  string
 	clusterID string
@@ -86,6 +96,9 @@ func wireNetworkCredentials(ctx context.Context, d networkCredentialDeps) (netwo
 		d.log.InfoContext(ctx, "network credentials off: no cluster id", "component", "radius", "setting", "RASPUTIN_CLUSTER_ID")
 		return networkCredentialsWiring{}, nil
 	}
+	if d.signOff == nil {
+		return networkCredentialsWiring{}, errors.New("radius: the network credentials have no Disconnector")
+	}
 	reader, err := radius.NewKeycloakAccounts(d.admin, identityRealm, d.rand)
 	if err != nil {
 		return networkCredentialsWiring{}, err
@@ -97,7 +110,7 @@ func wireNetworkCredentials(ctx context.Context, d networkCredentialDeps) (netwo
 	creds, err := radius.NewCredentials(radius.CredentialDeps{
 		Accounts: reader, Users: d.users, Lock: d.lock, State: d.store, Deny: deny,
 		TrustDir: d.trustDir, CADeps: d.caDeps, ControlplaneCA: d.cpCA, ClusterID: d.clusterID,
-		Runner: d.runner, Fresh: d.fresh, Downloads: radius.NewDownloads(),
+		Runner: d.runner, Fresh: d.fresh, Downloads: radius.NewDownloads(), SignOff: d.signOff,
 		Rand: d.rand, Now: d.now, Log: d.log,
 	})
 	if err != nil {

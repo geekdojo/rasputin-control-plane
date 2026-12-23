@@ -190,7 +190,7 @@ func TestDecidePassword_IdentityUnavailable_TC1043_12(t *testing.T) {
 				t.Fatal(err)
 			}
 			d, err := NewDecider(DeciderDeps{Accounts: k, Clearer: r.accounts, Checker: r.checker, Devices: r.devices,
-				Failures: r.failures, State: r.state, Now: r.dec.d.Now, SelfNodeID: selfNode, Cap: 1, Rand: fixedRand(2), Log: r.log.logger()})
+				Failures: r.failures, State: r.state, Sessions: r.store, Now: r.dec.d.Now, SelfNodeID: selfNode, Cap: 1, Rand: fixedRand(2), Log: r.log.logger()})
 			if err != nil {
 				t.Fatal(err)
 			}

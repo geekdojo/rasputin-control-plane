@@ -377,7 +377,7 @@ func newBridgeRig(t *testing.T, rig *RadiusRig, env *Env) *bridgeRig {
 	b.dec, err = radius.NewDecider(radius.DeciderDeps{
 		Accounts: keycloak, Clearer: users, Checker: radius.Argon2Checker{},
 		// The fixed devices, and a case's registry beside them (#1045).
-		Devices: s.Lookup(), Failures: s.Store(), State: s.Store(), Now: b.clock.Now,
+		Devices: s.Lookup(), Failures: s.Store(), State: s.Store(), Sessions: s.Store(), Now: b.clock.Now,
 		SelfNodeID: bridgeSelfNode, Cap: radius.CheckCap, Rand: rig.cfg.Rand, Log: b.log,
 	})
 	if err != nil {

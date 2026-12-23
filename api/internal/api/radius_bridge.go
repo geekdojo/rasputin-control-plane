@@ -190,7 +190,9 @@ func (s *Server) handleRadiusCertificate(w http.ResponseWriter, r *http.Request)
 	s.writeRadiusDecision(w, r, caller, device, d)
 }
 
-// handleRadiusAccounting is POST /radius/v1/accounting, answered 204.
+// handleRadiusAccounting is POST /radius/v1/accounting, answered 204. Its
+// session fields are read by radius.ParseAccounting, which never refuses:
+// a field it can't use records nothing (geekdojo/geekdojo-brain#1046).
 func (s *Server) handleRadiusAccounting(w http.ResponseWriter, r *http.Request) {
 	r, caller, form, ok := s.radiusRequest(w, r)
 	if !ok {
@@ -201,7 +203,7 @@ func (s *Server) handleRadiusAccounting(w http.ResponseWriter, r *http.Request) 
 		s.radiusInvalid(w, r, "no valid device id")
 		return
 	}
-	d := s.radius.Account(r.Context(), caller, radius.AccountingRequest{Device: device})
+	d := s.radius.Account(r.Context(), caller, radius.ParseAccounting(device, form.Get))
 	s.writeRadiusDecision(w, r, caller, device, d)
 }
 

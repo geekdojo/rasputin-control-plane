@@ -154,16 +154,6 @@ func papRequest(user, password string, extra ...string) RadiusRequest {
 	}, extra...)}
 }
 
-// radclientBody sends req from a sibling container; an answer is nil.
-func radclientBody(what string, req RadiusRequest) func(context.Context, *RadiusRig) error {
-	return func(ctx context.Context, r *RadiusRig) error {
-		if _, err := r.Radclient(ctx, req); err != nil {
-			return fmt.Errorf("%s: %w", what, err)
-		}
-		return nil
-	}
-}
-
 // ciRCases is CI-R1 to CI-R12. The pending rows probe the stock server from
 // a source it does not know, so today it ignores them.
 var ciRCases = []ciRCase{
@@ -228,9 +218,8 @@ var ciRCases = []ciRCase{
 	{
 		id:     "CI-R10",
 		proves: "a Disconnect ACK from a FreeRADIUS DAE responder is recorded",
-		owner:  ownerIdentity95, pending: true, want: ErrNoReply,
-		body: radclientBody("a Disconnect-Request to the server's 3799", RadiusRequest{Code: "disconnect", Port: 3799, Secret: nasSecret,
-			Attrs: []string{`User-Name = "identitytest-user"`}}),
+		owner:  ownerIdentity95,
+		tcs:    []tcCase{{"TC-1046-28", tc1046_28}},
 	},
 	{
 		id:     "CI-R11",
@@ -562,6 +551,9 @@ type renderedRegistry struct {
 	dir    string
 	close  func()
 	cp     *tlsca.CA
+	// svc is the secrets service the device secrets are held in, which the
+	// Disconnector reads them from (CI-R10, geekdojo/geekdojo-brain#1046).
+	svc *secrets.Service
 }
 
 // noChildren records nothing: the case runs the converge the child would.
@@ -688,7 +680,7 @@ func newRenderedRegistry(ctx context.Context, s *RenderedServer) (*renderedRegis
 	for _, wf := range reg.Workflows() {
 		runner.Register(wf)
 	}
-	rr := &renderedRegistry{s: s, reg: reg, runner: runner, ledger: ledger, dir: dir, close: closeAll, cp: cp}
+	rr := &renderedRegistry{s: s, reg: reg, runner: runner, ledger: ledger, dir: dir, close: closeAll, cp: cp, svc: svc}
 	s.SetRegistry(reg)
 	done := func() error {
 		var errs []error
