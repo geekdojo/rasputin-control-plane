@@ -46,6 +46,7 @@ import (
 	"github.com/geekdojo/rasputin-control-plane/api/internal/execrun"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/firewall"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/blankmarker"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/logoutrelay"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/ids"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/inventory"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/jobs"
@@ -1405,15 +1406,34 @@ func main() {
 		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: radius disconnect", "err", err.Error())
 		os.Exit(1)
 	}
+	// The logout relay's register (#1029): the revoker's session ender
+	// records each sign-out's job in it, and its apps step reads it.
+	logoutReg := newLogoutRegister(identityW.mode, doorsOn)
 	acct, err := wireAccounts(ctx, accountsDeps{mode: identityW.mode, admin: identityW.session, dbPath: dbPath, mac: mac,
 		console: me.console, moved: authStore, kinds: kindPolicy, runner: runner, listDir: identityDenylists, tiles: appSSOW.clients,
 		designations: designations, markers: markersW, firstAdmins: firstAdmins, clock: clockFact, lock: accountsLock,
-		networkHook: networkHookFor(identityW.session, cryptorand.Reader, accountsLock, signOff), log: logger})
+		networkHook: networkHookFor(identityW.session, cryptorand.Reader, accountsLock, signOff),
+		appsHook:    logoutReg.appsHook(), wrapSessions: logoutReg.wrapSessions(), signInApps: signInAppsFor(appsStore), log: logger})
 	if err != nil {
 		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: accounts", "err", err.Error())
 		os.Exit(1)
 	}
 	acct.register(runner)
+	// The logout relay itself (#1029): an app's back-channel path, and its
+	// delivery job.
+	var logoutTargets logoutrelay.Targets
+	if acct.signInApps != nil {
+		logoutTargets = acct.signInApps
+	}
+	logoutHandler, err := logoutRelayWiring(ctx, logoutRelayDeps{reg: logoutReg, table: doorTable, client: identityW.client,
+		targets: logoutTargets, runner: runner, bus: busSrv.Conn(), silence: invStore, now: time.Now, log: logger})
+	if err != nil {
+		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: logout relay", "err", err.Error())
+		os.Exit(1)
+	}
+	if logoutHandler != nil {
+		authSvc.SetAppBackchannel(logoutHandler)
+	}
 	// A person's network password and device certificates (#1044), under
 	// keycloak only: their workflows, and their two fresh-sign-in actions
 	// beside the accounts'.
@@ -2178,6 +2198,9 @@ func main() {
 	srv.SetConsole(consoleStore)
 	if acct.resetter != nil { // the administrator's password reset (#992), under keycloak only
 		srv.SetResetter(acct.resetter)
+	}
+	if acct.signInApps != nil { // Profile's APPS block (#1029), under keycloak only
+		srv.SetSignInApps(acct.signInApps)
 	}
 	acct.installWaiting(srv)                                   // how many people wait for access (#990), under keycloak only
 	acct.installRequests(srv)                                  // every account change (#994), under keycloak only

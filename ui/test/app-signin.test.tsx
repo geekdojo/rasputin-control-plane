@@ -1,7 +1,11 @@
 // The DOM must exist before react-dom loads: keep this import first.
 import { button, click, json, render, stubFetch, type Call, type Rendered } from './dom';
 import { assertAbsent } from './dom-assert';
+import { UI_ROOT } from './forbidden-list';
+import { assertVendorNeutral } from './vendor-words';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { afterEach, describe, test } from 'node:test';
 import type { ReactElement } from 'react';
 import type { App, Node } from '../lib/types';
@@ -22,7 +26,10 @@ const SENTENCE =
 const ssoPath = `/api/apps/${APP_ID}/sso`;
 
 function state(over: Partial<AppSSOState>): AppSSOState {
-  return { on: true, delivery: 'env', client: 'confidential', issuer: ISSUER, clientId: `app-${APP_ID}`, ...over };
+  return {
+    on: true, delivery: 'env', client: 'confidential', issuer: ISSUER, clientId: `app-${APP_ID}`,
+    signOut: { reach: 'now', lines: [] }, ...over,
+  };
 }
 
 // fakeApi answers GET /sso with s, and POST /sso with a 409 confirm_needed
@@ -205,4 +212,66 @@ describe('Apps drawer administrators first (TC-1028-12)', () => {
     assert.ok(!text.includes(OPEN_LINE) && !text.includes(REOPEN_LINE), `no window reads ${text}`);
     assertAbsent(reopenButton(r.container), 'an app with no window offers a reopen');
   });
+});
+
+// TC-1029-31: the drawer shows the api's sign-out lines verbatim and in
+// order while sign-in is on, and none while it is off; no line in the drawer
+// names the identity service's parts or says "signed out of all apps"
+// (geekdojo/geekdojo-brain#1029).
+describe('Apps drawer sign-out (TC-1029-31)', () => {
+  const NOW = 'Signing out ends its session now.';
+  const NOT_AFFECTED = 'Not affected: App passwords and API keys.';
+  const OWN = 'Its own session continues until it ends there: 30 days.';
+  function lines(root: HTMLElement): string[] {
+    return Array.from(root.querySelectorAll('p, div'))
+      .map((e) => e.textContent ?? '')
+      .filter((t) => [NOW, NOT_AFFECTED, OWN].includes(t));
+  }
+
+  test('sign-in on renders the served lines, in order and verbatim', async () => {
+    const f = fakeApi(state({ signOut: { reach: 'now', lines: [NOW, NOT_AFFECTED] } }));
+    const r = await mount(<AppSignIn appId={APP_ID} appName="notes" />, f);
+    const text = r.container.textContent ?? '';
+    assert.ok(text.indexOf(NOW) >= 0 && text.indexOf(NOT_AFFECTED) > text.indexOf(NOW), `the drawer reads ${text}`);
+    assert.deepEqual([...new Set(lines(r.container))], [NOW, NOT_AFFECTED]);
+    assertVendorNeutral(text);
+  });
+
+  test('an own-session line renders verbatim', async () => {
+    const f = fakeApi(state({ signOut: { reach: 'own_session', lines: [OWN] } }));
+    const r = await mount(<AppSignIn appId={APP_ID} appName="notes" />, f);
+    assert.ok(r.container.textContent?.includes(OWN));
+  });
+
+  test('sign-in off renders no sign-out line', async () => {
+    const f = fakeApi(state({ on: false, signOut: { reach: 'now', lines: [NOW, NOT_AFFECTED] } }));
+    const r = await mount(<AppSignIn appId={APP_ID} appName="notes" />, f);
+    const text = r.container.textContent ?? '';
+    assert.ok(!text.includes(NOW) && !text.includes(NOT_AFFECTED), `an app with sign-in off reads ${text}`);
+  });
+
+  test('lib/app-sso.ts holds no sign-out sentence of its own', () => {
+    const src = readFileSync(path.join(UI_ROOT, 'lib', 'app-sso.ts'), 'utf8');
+    assert.ok(!src.includes('Signing out') && !src.includes('Not affected'), 'lib/app-sso.ts writes a sign-out sentence');
+  });
+});
+
+// TC-1029-32 (F-1028-11): with sign-in off, neither the administrators-first
+// line nor the reopen button renders; with it on, they show as before.
+describe('Apps drawer administrators first while off (TC-1029-32)', () => {
+  const OPEN_LINE = 'Sign in to it first: until an app administrator has signed in once, only app administrators can.';
+  const REOPEN = 'REOPEN FOR ADMINISTRATORS FIRST';
+  const has = (root: HTMLElement) => ({
+    line: root.textContent?.includes(OPEN_LINE) ?? false,
+    button: Array.from(root.querySelectorAll('button')).some((b) => b.textContent?.trim() === REOPEN),
+  });
+  for (const on of [false, true]) {
+    for (const w of ['open', 'closed'] as const) {
+      test(`sign-in ${on ? 'on' : 'off'}, window ${w}`, async () => {
+        const f = fakeApi(state({ on, adminsFirst: w }));
+        const r = await mount(<AppSignIn appId={APP_ID} appName="notes" />, f);
+        assert.deepEqual(has(r.container), { line: on && w === 'open', button: on && w === 'closed' });
+      });
+    }
+  }
 });

@@ -63,6 +63,7 @@ var accountRoutes = []accountRoute{
 	{pattern: "GET /api/me", kind: accountSelf, self: (*Server).handleProfileAccount},
 	{pattern: "PATCH /api/me", kind: accountSelf, self: (*Server).handleProfileName},
 	{pattern: "GET /api/me/credentials", kind: accountSelf, self: (*Server).handleProfileCredentials},
+	{pattern: "GET /api/me/apps", kind: accountSelf, self: (*Server).handleMyApps},
 	{pattern: "PATCH /api/me/credentials/{id}", kind: accountSelf, self: (*Server).handleProfileRename},
 	{pattern: "DELETE /api/me/credentials/{id}", kind: accountSelf, self: (*Server).handleProfileRemove},
 	{pattern: "PUT /api/me/require-mfa", kind: accountSelf, self: (*Server).handleProfileRequireMFA},

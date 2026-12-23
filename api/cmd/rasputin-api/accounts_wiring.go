@@ -10,6 +10,7 @@ import (
 	"github.com/geekdojo/rasputin-control-plane/api/internal/accounts"
 	apipkg "github.com/geekdojo/rasputin-control-plane/api/internal/api"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/api/door/policy"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/apps"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/auth"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/authz"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/events"
@@ -82,6 +83,14 @@ type accountsDeps struct {
 	// networkHook builds the revoker's network step over the accounts'
 	// Users (geekdojo/geekdojo-brain#1044); nil is NoHook, as before.
 	networkHook func(*accounts.Users) (accounts.Hook, error)
+	// appsHook is the revoker's apps step and wrapSessions wraps its session
+	// ender, both the logout relay's (geekdojo/geekdojo-brain#1029); nil is
+	// NoHook and the bare ender, as before. signInApps builds the apps a
+	// person signs in to over the accounts' Users, which the consequence
+	// sentences and Profile's APPS block read; nil is NoAppSignIns.
+	appsHook     accounts.Hook
+	wrapSessions func(accounts.RevokeSessions) accounts.RevokeSessions
+	signInApps   func(*accounts.Users) (*apps.SignInApps, error)
 	// tiles are the catalog apps whose tiles declare a claim shape
 	// (*apps.SSOClients), which a group can be offered
 	// (geekdojo/geekdojo-brain#1205).
@@ -128,6 +137,10 @@ type accountsWiring struct {
 	// (geekdojo/geekdojo-brain#1044).
 	fresh   *accounts.Fresh
 	network accounts.Hook
+	// signInApps is the apps each person signs in to, which GET
+	// /api/me/apps answers and the logout relay resolves its targets from
+	// (geekdojo/geekdojo-brain#1029); nil when not built.
+	signInApps *apps.SignInApps
 	// more are fresh-sign-in actions another package owns, which actions
 	// adds: the network credentials' (geekdojo/geekdojo-brain#1044).
 	more map[string]auth.Action
@@ -251,11 +264,19 @@ func wireAccounts(ctx context.Context, d accountsDeps) (accountsWiring, error) {
 			return accountsWiring{}, err
 		}
 	}
+	var appsStep accounts.Hook = accounts.NoHook{What: "apps"}
+	if d.appsHook != nil {
+		appsStep = d.appsHook
+	}
+	var revokeSessions accounts.RevokeSessions = ender
+	if d.wrapSessions != nil {
+		revokeSessions = d.wrapSessions(ender)
+	}
 	rev, err := accounts.NewRevoker(accounts.RevokerDeps{
-		Sessions: ender, Users: users, Guard: guard, Lock: lock, Console: d.console, Moved: d.moved,
+		Sessions: revokeSessions, Users: users, Guard: guard, Lock: lock, Console: d.console, Moved: d.moved,
 		Removed: removed, Facts: facts,
-		// Identity 8.2 and 7.5 each replace one of these.
-		Devices: accounts.NoHook{What: "devices"}, Apps: accounts.NoHook{What: "apps"}, Network: network,
+		// Identity 8.2 replaces Devices.
+		Devices: accounts.NoHook{What: "devices"}, Apps: appsStep, Network: network,
 		Log: d.log, StepTimeout: accountsStepTimeout,
 	})
 	if err != nil {
@@ -341,11 +362,19 @@ func wireAccounts(ctx context.Context, d accountsDeps) (accountsWiring, error) {
 	if err != nil {
 		return accountsWiring{}, err
 	}
-	// No tile declares its app sign-in yet (Identity 7.5,
-	// geekdojo/geekdojo-brain#1025 and #1029), so no sentence names an app.
+	// The apps that keep their own session name themselves in the
+	// consequence sentences (geekdojo/geekdojo-brain#1029).
 	// Deleting a group reads its members (#1021).
 	// Adding an app to a group reads its roles and the record (#1196).
-	acks, err := accounts.NewAcks(accounts.AcksDeps{Facts: roleAccounts, Apps: accounts.NoAppSignIns{}, Groups: users,
+	var appSignIns accounts.AppSignIns = accounts.NoAppSignIns{}
+	var signIn *apps.SignInApps
+	if d.signInApps != nil {
+		if signIn, err = d.signInApps(users); err != nil {
+			return accountsWiring{}, err
+		}
+		appSignIns = apps.ConsequenceApps{Apps: signIn}
+	}
+	acks, err := accounts.NewAcks(accounts.AcksDeps{Facts: roleAccounts, Apps: appSignIns, Groups: users,
 		GroupRoles: users, GroupAppRows: groupAppRecord})
 	if err != nil {
 		return accountsWiring{}, err
@@ -419,7 +448,7 @@ func wireAccounts(ctx context.Context, d accountsDeps) (accountsWiring, error) {
 	if err != nil {
 		return accountsWiring{}, err
 	}
-	return accountsWiring{revoker: rev, access: access, removed: removed, sessions: ender,
+	return accountsWiring{revoker: rev, access: access, removed: removed, sessions: ender, signInApps: signIn,
 		resetter: resetter, resetAction: action, reset: reset,
 		users: users, first: first, waiting: waiting, observer: observer, granter: granter,
 		requests: requests, freshAction: freshAction, changes: changes, definitions: definitions, fresh: fresh, network: network,

@@ -86,8 +86,8 @@ func TestOperatorSecretsTileIsRefusedByAReaderWithoutTheCapability(t *testing.T)
 	if !KnownCapabilities[CapabilityOperatorSecrets] {
 		t.Fatalf("%q is not in KnownCapabilities", CapabilityOperatorSecrets)
 	}
-	if len(KnownCapabilities) != 4 {
-		t.Fatalf("KnownCapabilities holds %d entries, want 4", len(KnownCapabilities))
+	if len(KnownCapabilities) != 5 {
+		t.Fatalf("KnownCapabilities holds %d entries, want 5", len(KnownCapabilities))
 	}
 
 	delete(KnownCapabilities, CapabilityOperatorSecrets)

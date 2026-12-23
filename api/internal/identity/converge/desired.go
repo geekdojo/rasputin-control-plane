@@ -97,10 +97,12 @@ type Inputs struct {
 }
 
 // The client attributes converge owns: the back-channel logout URL, and,
-// while one is set, the session id it requires in every logout token.
+// while one is set, the session id it requires in every logout token. The
+// rule lives in flows (flows.BackchannelAttributes), which the app clients
+// render through too (geekdojo/geekdojo-brain#1029); these are its names.
 const (
-	AttrBackchannelURL     = "backchannel.logout.url"
-	AttrBackchannelSession = "backchannel.logout.session.required"
+	AttrBackchannelURL     = flows.AttrBackchannelURL
+	AttrBackchannelSession = flows.AttrBackchannelSession
 )
 
 // Desired is every field converge owns, with its value. Its JSON is
@@ -170,22 +172,11 @@ func NewDesired(in Inputs) Desired {
 	d.ResetHomeURL, d.ResetAppURL = in.ResetHomeURL, in.ResetAppURL
 	d.ClientAttributes = map[string]map[string]string{}
 	for _, c := range RasputinClients {
-		d.ClientAttributes[c] = clientAttributes(in.BackchannelLogoutURLs[c])
+		d.ClientAttributes[c] = flows.BackchannelAttributes(in.BackchannelLogoutURLs[c])
 	}
 	d.flowsIn = flows.Inputs{InstallName: in.InstallName, ClockSynced: in.ClockSynced, AppBindings: in.AppBindings, FirstRun: in.FirstRun}
 	d.Rules = flows.Render(d.flowsIn)
 	return d
-}
-
-// clientAttributes are a client's owned attributes for its back-channel
-// logout URL u. Without one the URL is held absent and the session flag is
-// left as the identity service has it (its own default, which only matters
-// once a URL is set).
-func clientAttributes(u string) map[string]string {
-	if u == "" {
-		return map[string]string{AttrBackchannelURL: ""}
-	}
-	return map[string]string{AttrBackchannelURL: u, AttrBackchannelSession: "true"}
 }
 
 // consoleOrigin is the one https origin the console's redirect URIs share,

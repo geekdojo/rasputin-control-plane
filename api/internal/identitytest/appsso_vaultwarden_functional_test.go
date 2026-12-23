@@ -147,7 +147,7 @@ func (r *rulesRig) startVaultwarden(t *testing.T, clientID string, sec secret.Va
 	env := []byte(strings.Join([]string{
 		"DOMAIN=https://" + vaultwardenHost,
 		// The tile's compose gives /data a volume; this container's data is
-		// thrown away with it, and 1.37.4 refuses to start on unmounted
+		// thrown away with it, and 1.38.0 refuses to start on unmounted
 		// storage unless told that is meant.
 		"I_REALLY_WANT_VOLATILE_STORAGE=true",
 		"ROCKET_ADDRESS=127.0.0.1", "ROCKET_PORT=" + strconv.Itoa(port),
@@ -396,6 +396,9 @@ func (r *rulesRig) tcVaultwarden(t *testing.T, p *Package, ac flows.AppClient, s
 		}
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		req.Header.Set("Device-Type", "9")
+		// Vaultwarden 1.38 requires a client version on every token request;
+		// this is a supported web client's.
+		req.Header.Set("Bitwarden-Client-Version", "2026.12.0")
 		resp, err := vw.client(r.env).Do(req)
 		if err != nil {
 			t.Fatal(err)

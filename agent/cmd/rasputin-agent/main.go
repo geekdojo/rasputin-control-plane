@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/geekdojo/rasputin-control-plane/agent/internal/applogout"
 	"github.com/geekdojo/rasputin-control-plane/agent/internal/apprelay"
 	"github.com/geekdojo/rasputin-control-plane/agent/internal/atrest"
 	"github.com/geekdojo/rasputin-control-plane/agent/internal/bmc"
@@ -59,6 +60,13 @@ import (
 var AgentVersion = "0.0.1-dev"
 
 const heartbeatInterval = 10 * time.Second
+
+// logoutPostTimeout bounds one back-channel logout post to an app on this
+// node's loopback (geekdojo/geekdojo-brain#1029). It only bounds that I/O
+// call: an app that has not answered in it is far outside normal, and the
+// relay records it as unreachable. It is under the api's bus request bound,
+// so the api hears the agent's answer rather than a timeout.
+const logoutPostTimeout = 10 * time.Second
 
 func main() {
 	// One-shot commands (help, version, verify-artifact) run and exit before
@@ -479,6 +487,17 @@ func main() {
 				return fmt.Errorf("register app relay handler: %w", err)
 			}
 			log.Printf("rasputin-agent: subscribed to %s", proto.AppRelaySubject(nodeID))
+			return nil
+		})
+		// The back-channel logout relay (geekdojo/geekdojo-brain#1029): the
+		// api sends a verified logout token for an app on this node, and the
+		// agent posts it unchanged to the app's loopback port.
+		logoutClient := proto.NewLogoutClient(logoutPostTimeout)
+		subscribe(func(c *nats.Conn) error {
+			if _, err := applogout.RegisterHandlers(c, nodeID, logoutClient, logger); err != nil {
+				return fmt.Errorf("register app logout handler: %w", err)
+			}
+			log.Printf("rasputin-agent: subscribed to %s", proto.AppLogoutSubject(nodeID))
 			return nil
 		})
 

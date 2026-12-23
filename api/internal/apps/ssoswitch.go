@@ -91,6 +91,9 @@ type SSOState struct {
 	// seen its first sign-in, then "closed"; absent for any other app
 	// (geekdojo/geekdojo-brain#1028).
 	AdminsFirst string `json:"adminsFirst,omitempty"`
+	// SignOut is what signing a person out does to the app's own session,
+	// the one declared value (SignOutOf, geekdojo/geekdojo-brain#1029).
+	SignOut SignOut `json:"signOut"`
 }
 
 // The administrators-first window's two states, as SSOState names them.
@@ -106,7 +109,7 @@ func SSOStateOf(app *App, issuer string) (SSOState, bool) {
 		return SSOState{}, false
 	}
 	st := SSOState{On: signInOn(app), Delivery: app.SSO.Delivery, Client: app.SSO.Client,
-		Issuer: issuer, ClientID: flows.AppClientID(app.ID)}
+		Issuer: issuer, ClientID: flows.AppClientID(app.ID), SignOut: SignOutOf(app.SSO)}
 	switch {
 	case adminsFirst(app):
 		st.AdminsFirst = AdminsFirstOpen

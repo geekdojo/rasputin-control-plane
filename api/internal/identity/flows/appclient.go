@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -34,6 +35,26 @@ const (
 	attrLogout   = "post.logout.redirect.uris"
 	attrLifespan = "access.token.lifespan"
 )
+
+// The back-channel logout attributes a client owns (OIDC Back-Channel Logout
+// 1.0): the URL the identity service posts a logout token to, and, while one
+// is set, the session id it requires in every logout token.
+const (
+	AttrBackchannelURL     = "backchannel.logout.url"
+	AttrBackchannelSession = "backchannel.logout.session.required"
+)
+
+// BackchannelAttributes are a client's owned attributes for its back-channel
+// logout URL u, the one rule the own clients (converge) and the app clients
+// (RenderAppClient) render through (geekdojo/geekdojo-brain#1029). Without a
+// URL it is held absent and the session flag is left as the identity service
+// has it (its own default, which only matters once a URL is set).
+func BackchannelAttributes(u string) map[string]string {
+	if u == "" {
+		return map[string]string{AttrBackchannelURL: ""}
+	}
+	return map[string]string{AttrBackchannelURL: u, AttrBackchannelSession: "true"}
+}
 
 // appClientPrefix starts every app client's id: app-<appID>.
 const appClientPrefix = "app-"
@@ -81,6 +102,10 @@ type AppClient struct {
 	// administrator and no first sign-in has been recorded
 	// (geekdojo/geekdojo-brain#1028).
 	AdminsFirst bool
+	// BackchannelURL is where the identity service posts the client's logout
+	// token, the api's relay route for this client; "" for an app whose tile
+	// declares no back-channel logout (geekdojo/geekdojo-brain#1029).
+	BackchannelURL string
 }
 
 // AppMapper is one protocol mapper as the Admin API represents it.
@@ -150,6 +175,7 @@ func RenderAppClient(a AppClient) AppClientRules {
 	if a.AdminsFirst {
 		r.Binding = AdminsFirst
 	}
+	maps.Copy(r.Attributes, BackchannelAttributes(a.BackchannelURL))
 	if !public {
 		r.Secret = SecretRef(a.AppID)
 	}

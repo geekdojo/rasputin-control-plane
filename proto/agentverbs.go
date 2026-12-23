@@ -142,6 +142,19 @@ var verbMinAgentVersion = map[string]string{
 	// DEPLOYING (api/internal/apps). It is above docker.deploy_secrets'
 	// floor, so that one check also covers a compose with secrets.
 	AppDeployPlatformVerb: "2026.12.1-dev.251",
+	// app.backchannel_logout (geekdojo/geekdojo-brain#1029): entered when the
+	// verb was authored, before its release existed, as the NEXT release run
+	// after v2026.12.0 (the newest published control-plane release at the
+	// time, and a STABLE one; `gh release list`), on base 2026.12.1 for the
+	// reason docker.deploy_platform's is. If a release was cut between this
+	// entry and the one that ships the verb, confirm with `git tag
+	// --contains` once the release exists and correct the floor.
+	//
+	// Load-bearing: a relayed sign-out to an app on a node below this floor
+	// draws no responder, and the relay step turns that silence into "the
+	// agent is too old to deliver sign-outs" through inventory's
+	// ExplainNoResponder.
+	AppLogoutVerb: "2026.12.1-dev.251",
 }
 
 // RestoreReplayMinAgentVersion is the first agent release whose

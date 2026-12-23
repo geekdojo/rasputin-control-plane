@@ -120,7 +120,11 @@ type SSODeps struct {
 	Ready     identityReady
 	Migrated  migrationLag
 	GroupApps GroupAppRows
-	Log       *slog.Logger
+	// BackchannelBase is the api's relay route an app client's back-channel
+	// URL is this plus its client id, for an app whose tile declares
+	// back-channel logout (geekdojo/geekdojo-brain#1029).
+	BackchannelBase string
+	Log             *slog.Logger
 }
 
 // SSOClients is the sign-in client's service: the job steps, the sweep, the
@@ -202,6 +206,9 @@ func (s *SSOClients) appClient(app *App) flows.AppClient {
 	}
 	if sso.Role != nil {
 		a.RoleClaim, a.RoleShape = sso.Role.Claim, sso.Role.Shape
+	}
+	if sso.Logout != nil {
+		a.BackchannelURL = s.d.BackchannelBase + flows.AppClientID(app.ID)
 	}
 	for _, host := range s.d.RouteHosts(app.Name, app.ExposeLAN) {
 		if host == "" {

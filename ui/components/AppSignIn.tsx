@@ -6,6 +6,8 @@
 // settings in, the two values to paste. No secret is ever shown here. For an
 // app whose first user becomes its administrator it also shows the
 // administrators-first window, and reopens it (geekdojo/geekdojo-brain#1028).
+// While sign-in is on it says what signing a person out does to the app
+// (geekdojo/geekdojo-brain#1029).
 
 import { ClipboardList } from 'lucide-react';
 import { useEffect, useState } from 'react';
@@ -129,8 +131,16 @@ export function AppSignIn({ appId, appName }: { appId: string; appName: string }
         </div>
       )}
       {secretLine && <Hint style={{ marginTop: 6 }}>{secretLine}</Hint>}
-      {state.adminsFirst === 'open' && <Hint style={{ marginTop: 6 }}>{WINDOW_OPEN_LINE}</Hint>}
-      {state.adminsFirst === 'closed' && (
+      {/* What signing out does to this app, in the api's own sentences (geekdojo/geekdojo-brain#1029). */}
+      {state.on &&
+        (state.signOut?.lines ?? []).map((line) => (
+          <Hint key={line} style={{ marginTop: 6 }}>
+            {line}
+          </Hint>
+        ))}
+      {/* The window means nothing while the app uses its own login (F-1028-11). */}
+      {state.on && state.adminsFirst === 'open' && <Hint style={{ marginTop: 6 }}>{WINDOW_OPEN_LINE}</Hint>}
+      {state.on && state.adminsFirst === 'closed' && (
         <div style={{ marginTop: 8 }}>
           <Btn small disabled={busy} onClick={() => void reopen()}>
             REOPEN FOR ADMINISTRATORS FIRST

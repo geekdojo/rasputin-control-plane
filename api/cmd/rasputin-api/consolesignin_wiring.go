@@ -32,7 +32,7 @@ const (
 	// consoleBackchannelURL is where the identity service posts a logout
 	// token: the api's own https listener on loopback, which keycloak.service
 	// reaches and trusts (the api leaf names 127.0.0.1).
-	consoleBackchannelURL = "https://127.0.0.1/api/identity/backchannel/" + flows.ConsoleClient
+	consoleBackchannelURL = backchannelBase + flows.ConsoleClient
 )
 
 // consoleHost is the console's own name, <cluster-id>.local, or "" on a

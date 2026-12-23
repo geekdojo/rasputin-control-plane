@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -188,11 +189,15 @@ func TestAppSSO_TC1027_34_GetCarriesNoSecret(t *testing.T) {
 			got = append(got, k)
 		}
 		slices.Sort(got)
-		if !slices.Equal(got, []string{"client", "clientId", "delivery", "issuer", "on"}) {
+		// signOut joined the five keys with geekdojo/geekdojo-brain#1029
+		// (TC-1029-13, which proves its value).
+		if !slices.Equal(got, []string{"client", "clientId", "delivery", "issuer", "on", "signOut"}) {
 			t.Errorf("%s: keys %v", id, got)
 		}
 		var state apps.SSOState
-		if err := json.Unmarshal(w.Body.Bytes(), &state); err != nil || state != want {
+		err := json.Unmarshal(w.Body.Bytes(), &state)
+		state.SignOut = apps.SignOut{}
+		if err != nil || !reflect.DeepEqual(state, want) {
 			t.Errorf("%s: %+v, want %+v", id, state, want)
 		}
 		if body := strings.ToLower(w.Body.String()); strings.Contains(body, "vault") || strings.Contains(body, "secret:") {

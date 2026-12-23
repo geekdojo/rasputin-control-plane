@@ -94,11 +94,10 @@ var (
 // for each declared name, store it, and hand it to the app as the owner's key.
 // Nothing would show that it went wrong. See CapabilityOperatorSecrets.
 //
-// tile.sso is declared (CapabilitySSO, geekdojo/geekdojo-brain#1025) and deliberately NOT yet known:
-// it is absent from the capability history, so every build at this head
-// refuses an sso tile rather than deploying it without platform values, a
-// client or an access gate. The switch-on story, whichever of Identity 7.4
-// and 7.5 merges second, records it.
+// tile.sso is the fifth (CapabilitySSO, geekdojo/geekdojo-brain#1025),
+// switched on at 1.9 (geekdojo/geekdojo-brain#1029). A control plane that
+// predates it refuses an sso tile rather than deploying it without platform
+// values, a client, an access gate or the back-channel sign-out relay.
 //
 // Since geekdojo/geekdojo-brain#897 it is BUILT from the capability history
 // in contract.go, which records the minor each capability arrived in; add a
