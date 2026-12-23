@@ -505,8 +505,8 @@ jobs:
       # a negative control that proves a violation is recorded.
       # RASPUTIN_CONSOLE_FUNCTIONAL=required turns a missing export or browser
       # into a failure; the step above runs the same test, where it skips.
-      # The same export is the UI the console stack test's api serves
-      # (TestIdentitySystemd_ConsoleSignIn, geekdojo/geekdojo-brain#989).
+      # The console stack test (TestIdentitySystemd_ConsoleSignIn,
+      # geekdojo/geekdojo-brain#989) runs in backend-systemd, which builds its own copy.
       - name: build the console export
         working-directory: ui
         run: |
