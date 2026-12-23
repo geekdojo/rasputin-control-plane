@@ -201,7 +201,7 @@ func TestConsoleConvergeInputs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	on := consoleConvergeInputs(true, "ci.local", table)
+	on := consoleConvergeInputs(true, "ci.local", table, "")
 	if !slices.Equal(on.redirectURIs["rasputin-console"], []string{"https://ci.local/api/auth/callback"}) ||
 		on.backchannel["rasputin-console"] != "https://127.0.0.1/api/identity/backchannel/rasputin-console" {
 		t.Errorf("doors on: %+v", on)
@@ -219,7 +219,7 @@ func TestConsoleConvergeInputs(t *testing.T) {
 		on.resetApp != auth.ResetStartURL(table.App, "rasputin-reset-app", appReturn) {
 		t.Errorf("doors on, resets: %+v", on)
 	}
-	for _, off := range []consoleInputs{consoleConvergeInputs(false, "ci.local", table), consoleConvergeInputs(true, "", table)} {
+	for _, off := range []consoleInputs{consoleConvergeInputs(false, "ci.local", table, ""), consoleConvergeInputs(true, "", table, "")} {
 		if len(off.redirectURIs) != 0 || len(off.backchannel) != 0 || off.redirectURIs == nil || off.backchannel == nil ||
 			off.resetHome != "" || off.resetApp != "" {
 			t.Errorf("doors off: %+v, want empty maps", off)

@@ -375,7 +375,6 @@ func (s *Service) callback(w http.ResponseWriter, r *http.Request, d side) {
 	}
 	if res.Cookie.Len() > 0 {
 		if d.kind == SessionConsole {
-			s.runLoginHook(r.Context(), res.Name)
 			if res.Admin {
 				s.runAdminSignInHook(r.Context())
 			}

@@ -784,7 +784,12 @@ func main() {
 		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: mesh data gate", "err", err.Error())
 		os.Exit(1)
 	}
-	mw, err := wireMesh(meshStateDir, cpCA, defaultLogin, meshDockerDeps{gate: meshGate, log: logger})
+	// The sign-in door table (geekdojo/geekdojo-brain#983), built once from
+	// the cluster id. Read here, before the mesh, because the self-hosted
+	// Headscale signs people in at the home door (geekdojo/geekdojo-brain#1035).
+	doorTable, doorErr := doorTableFromEnv()
+	meshSignInCfg := meshSignInConfig(identityW.mode, doorTable, doorErr, consoleHost())
+	mw, err := wireMesh(meshStateDir, cpCA, defaultLogin, meshDockerDeps{gate: meshGate, log: logger, signIn: meshSignInCfg})
 	if err != nil {
 		log.Fatalf("rasputin-api: mesh: %v", err)
 	}
@@ -815,12 +820,11 @@ func main() {
 		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: node trust", "err", err.Error())
 		os.Exit(1)
 	}
-	// The sign-in door table (geekdojo/geekdojo-brain#983), built once from
-	// the cluster id, and the one predicate that withholds the app door while
-	// an app holds a reserved name or the apps list cannot be read. The same
-	// table and predicate go to the mesh projection here, and to the
-	// nameserver, the door leaves and :443's certificate selection below.
-	doorTable, doorErr := doorTableFromEnv()
+	// The door table (read above, before the mesh) and the one predicate that
+	// withholds the app door while an app holds a reserved name or the apps
+	// list cannot be read. The same table and predicate go to the mesh
+	// projection here, and to the nameserver, the door leaves and :443's
+	// certificate selection below.
 	doorsOn := wireDoorTable(ctx, logger, doorTable, doorErr)
 	appDoor := appDoorWithholding{ctx: ctx, apps: appsStore, log: logger}
 	appDoorHost := ""
@@ -1046,18 +1050,6 @@ func main() {
 	if err != nil {
 		log.Fatalf("rasputin-api: auth service: %v", err)
 	}
-	// On every successful console sign-in, ensure a matching Headscale user
-	// exists, named by the account's sign-in name. EnsureUser is idempotent + cached,
-	// so this costs at most one HTTP round-trip on cold start per user;
-	// the mock backend turns it into a single map write. Errors are logged
-	// inside runLoginHook and never block the login response — auth stays
-	// usable when mesh/Headscale are unhealthy.
-	// Use meshSvc.Client() (not a captured client) so this picks up the real
-	// Headscale client once the self-hosted bring-up swaps it in; before that
-	// it returns ErrMeshNotReady, which the hook logs and ignores.
-	authSvc.SetLoginHook(func(ctx context.Context, name string) error {
-		return meshSvc.Client().EnsureUser(ctx, name)
-	})
 	authSvc.Start(ctx)
 	defer authSvc.Stop()
 
@@ -1454,7 +1446,7 @@ func main() {
 	// identity.converge, identity.migrate and identity.arm (#981), under keycloak only.
 	identityConv, err := identityConvergeWiring(identityConvergeDeps{mode: identityW.mode, session: identityW.session, monitor: identityState.monitor,
 		ledger: jobStore, settings: setupStore, createArmed: atrest.CreateSecretFile, stat: os.Stat,
-		console: consoleConvergeInputs(doorsOn, consoleHost(), doorTable), firstRun: authStore.FirstRun, appBindings: appSSOW.clients.Bindings,
+		console: consoleConvergeInputs(doorsOn, consoleHost(), doorTable, meshCallbackURL(mw.docker, meshSignInCfg)), firstRun: authStore.FirstRun, appBindings: appSSOW.clients.Bindings,
 		clock: clockFact, rand: cryptorand.Reader, now: time.Now, log: logger})
 	if err != nil {
 		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: identity converge", "err", err.Error())
@@ -1479,6 +1471,20 @@ func main() {
 	}
 	if ssoSweep != nil {
 		runner.Register(*ssoSweep)
+	}
+	// The private network's sign-in converge, mesh.signin_converge, for a
+	// self-hosted Headscale with sign-in set (#1035).
+	var meshSignInW meshSignIn
+	if meshSignInCfg != nil && mw.docker != nil {
+		meshSignInW, err = meshSignInWiring(meshSignInDeps{sup: mw.docker, signIn: meshSignInCfg, session: identityW.session,
+			monitor: identityState.monitor, ledger: jobStore, now: time.Now, log: logger})
+		if err != nil {
+			logger.Log(ctx, logkit.LevelFatal, "rasputin-api: mesh sign-in", "err", err.Error())
+			os.Exit(1)
+		}
+	}
+	if meshSignInW.workflow != nil {
+		runner.Register(*meshSignInW.workflow)
 	}
 	// Every recorded app client's vault entry, on the store's first ready
 	// reading, or once now with no store (F-1027-03).
@@ -1754,8 +1760,7 @@ func main() {
 	// persistent marker and never reseeds, so a baseline rule the operator
 	// later deletes does not resurrect. Errors are logged and swallowed — a
 	// seeding failure must never break node registration. Wired here (not in
-	// the inventory package) to avoid an inventory→firewall import cycle,
-	// mirroring auth.SetLoginHook → mesh.EnsureUser above.
+	// the inventory package) to avoid an inventory→firewall import cycle.
 	invSvc.SetOnNodeAdded(func(hookCtx context.Context, n *proto.Node) {
 		// Firewall-only: seed the stock-equivalent baseline rules.
 		if n.Role == proto.RoleFirewall {
@@ -2087,7 +2092,7 @@ func main() {
 			storage.DueFunc(backupStore, setupStore, true),
 		),
 		secWatch.entry,
-	}...), append(append(append(obsCollectorEntries, storeAud.entries()...), storeRecov.entries()...), append(append(append(identityState.entries(), entriesOf(adminEntry)...), identityConv.entries()...), append(append(entriesOf(identityMv.entry), entriesOf(identityRefs.entry)...), entriesOf(ssoSweepEntry)...)...)...)...))
+	}...), append(append(append(obsCollectorEntries, storeAud.entries()...), storeRecov.entries()...), append(append(append(identityState.entries(), entriesOf(adminEntry)...), identityConv.entries()...), append(append(append(entriesOf(identityMv.entry), entriesOf(identityRefs.entry)...), entriesOf(ssoSweepEntry)...), entriesOf(meshSignInW.entry)...)...)...)...))
 	sched.Start(ctx)
 	// The recoveries' readings on the fact of this start (F-874-02).
 	storeRecov.start(ctx)
@@ -2372,6 +2377,9 @@ func main() {
 	// OFF BUS vs OFFLINE (#401): the same join /api/nodes reads.
 	alertsSvc.SetMeshMembership(meshSvc.Membership)
 	alertsSvc.SetAppDoorReachAlerts(meshSvc.AppDoorReachAlerts)
+	if fn := meshSignInW.alerts(); fn != nil {
+		alertsSvc.SetMeshSignInAlerts(fn)
+	}
 	// The RADIUS server (geekdojo/geekdojo-brain#1042): off by default; its
 	// workflows, server leaf, alert and LAN-change converge, and the decider
 	// behind the node listener's RADIUS routes (geekdojo/geekdojo-brain#1043).
@@ -3531,8 +3539,8 @@ func wireMockMesh(stateDir, defaultLogin string) (meshWiring, error) {
 // The controlplane CA goes to every node whoever runs Headscale: it also signs
 // the api's own HTTPS leaf and the app leaves. The container lifecycle is
 // theirs (noop supervisor) unless they explicitly asked us to drive it. Eager:
-// the client is constructed up front (EnsureUser still runs in the background
-// Start).
+// the client is constructed up front (the default user's bring-up still runs
+// in the background Start).
 func wireExternalMesh(stateDir string, cpCA *tlsca.CA, defaultLogin, url, key string, md meshDockerDeps) (meshWiring, error) {
 	cfg := mesh.RealClientConfig{BaseURL: url, APIKey: key}
 	var operatorCA []byte
@@ -3566,6 +3574,8 @@ func wireExternalMesh(stateDir string, cpCA *tlsca.CA, defaultLogin, url, key st
 	}
 	var sup mesh.Supervisor = mesh.NewNoopSupervisor()
 	if strings.ToLower(envOr("RASPUTIN_HEADSCALE_SUPERVISOR", "noop")) == "docker" {
+		// An external Headscale is the operator's to sign people in to.
+		md.signIn = nil
 		ds, derr := newDockerSupervisor(stateDir, cpCA, md)
 		if derr != nil {
 			return meshWiring{}, derr
@@ -3654,6 +3664,9 @@ func newDockerSupervisor(stateDir string, cpCA *tlsca.CA, md meshDockerDeps) (*m
 		// Bare cluster id → the MagicDNS base domain "<cluster-id>.internal".
 		ClusterID: strings.TrimSpace(os.Getenv("RASPUTIN_CLUSTER_ID")),
 		MeshCA:    cpCA,
+		// Sign-in at the home door (geekdojo/geekdojo-brain#1035), nil
+		// outside keycloak or with no accepted cluster id.
+		SignIn: md.signIn,
 	}
 	log.Printf("rasputin-api: mesh supervisor = docker (state=%s, tls=%v)",
 		cfg.StateDir, cfg.MeshCA != nil)

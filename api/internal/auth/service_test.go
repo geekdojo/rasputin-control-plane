@@ -2,11 +2,9 @@ package auth
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
-	"time"
 )
 
 // ============================================================================
@@ -115,81 +113,4 @@ func TestStart_Stop_NoPanic(t *testing.T) {
 	defer cancel()
 	f.svc.Start(ctx)
 	f.svc.Stop()
-}
-
-// ============================================================================
-// LoginHook
-// ============================================================================
-
-func TestSetLoginHook_NoHookIsNoop(t *testing.T) {
-	f := newAuthFixture(t)
-	// Should not panic, should not block; with no hook installed there's
-	// no observable effect, so the test asserts the negative (returns).
-	f.svc.runLoginHook(context.Background(), "alice")
-}
-
-func TestSetLoginHook_FiresWithUserAndContext(t *testing.T) {
-	f := newAuthFixture(t)
-	type call struct {
-		name string
-		ctx  context.Context
-	}
-	got := make(chan call, 1)
-	f.svc.SetLoginHook(func(ctx context.Context, name string) error {
-		got <- call{name: name, ctx: ctx}
-		return nil
-	})
-
-	// Use a distinctive ctx key so we can confirm the hook receives the
-	// caller's context (not a fresh background one).
-	type k int
-	ctx := context.WithValue(context.Background(), k(0), "marker")
-	f.svc.runLoginHook(ctx, "alice")
-
-	select {
-	case c := <-got:
-		if c.name != "alice" {
-			t.Errorf("hook name: got %q want alice", c.name)
-		}
-		if c.ctx.Value(k(0)) != "marker" {
-			t.Errorf("hook did not receive caller context value")
-		}
-	case <-time.After(time.Second):
-		t.Fatal("hook never fired")
-	}
-}
-
-func TestSetLoginHook_ErrorDoesNotPropagate(t *testing.T) {
-	f := newAuthFixture(t)
-	f.svc.SetLoginHook(func(ctx context.Context, _ string) error {
-		return errors.New("downstream-down")
-	})
-	// runLoginHook returns nothing; the panic that this guards against is
-	// the most important assertion.
-	f.svc.runLoginHook(context.Background(), "alice")
-}
-
-func TestSetLoginHook_Replaceable(t *testing.T) {
-	f := newAuthFixture(t)
-	var aCount, bCount int
-	f.svc.SetLoginHook(func(ctx context.Context, _ string) error { aCount++; return nil })
-	f.svc.SetLoginHook(func(ctx context.Context, _ string) error { bCount++; return nil })
-	f.svc.runLoginHook(context.Background(), "alice")
-	if aCount != 0 {
-		t.Errorf("replaced hook should not fire; aCount=%d", aCount)
-	}
-	if bCount != 1 {
-		t.Errorf("replacement hook should fire exactly once; bCount=%d", bCount)
-	}
-}
-
-func TestSetLoginHook_NilUninstalls(t *testing.T) {
-	f := newAuthFixture(t)
-	var fired bool
-	f.svc.SetLoginHook(func(ctx context.Context, _ string) error { fired = true; return nil })
-	f.svc.SetLoginHook(nil)
-	f.svc.runLoginHook(context.Background(), "alice")
-	if fired {
-		t.Error("nil SetLoginHook did not uninstall")
-	}
 }

@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
 	"os"
@@ -366,5 +367,41 @@ func TestParsePage_ThemeMarker(t *testing.T) {
 	p, err = ParsePage([]byte(`<html><body data-page-id="login-login"></body></html>`))
 	if err != nil || p.Theme != "" {
 		t.Fatalf("ParsePage = %+v, %v; want no theme", p, err)
+	}
+}
+
+// WalkToCallback (geekdojo/geekdojo-brain#1035, used by TC-1035-26): from an
+// authorization request another client made, it signs in and returns that
+// client's callback redirect unfollowed, with the jar holding the cookies
+// the answers set; a refused sign-in is the RefusedError.
+func TestWalkToCallback(t *testing.T) {
+	f := newFake(t, scenario{afterPost: redirectWithCode})
+	q := url.Values{"client_id": {"harness-public"}, "redirect_uri": {redirectURI}, "response_type": {"code"}, "scope": {"openid"},
+		"state": {"theirs"}, "nonce": {"n"}, "code_challenge": {"c"}, "code_challenge_method": {"S256"}, "prompt": {"login"}}
+	authURL := f.srv.URL + "/realms/harness/protocol/openid-connect/auth?" + q.Encode()
+	jar, _ := cookiejar.New(nil)
+	pw := secret.New([]byte(fakePW))
+	loc, err := WalkToCallback(t.Context(), f.srv.Client().Transport, jar, authURL, "harness-user", pw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := loc.Scheme + "://" + loc.Host + loc.Path; got != redirectURI || loc.Query().Get("code") != sentinelCode || loc.Query().Get("state") != "theirs" {
+		t.Errorf("WalkToCallback returned %s, want the callback with the code and the request's state", loc.Redacted())
+	}
+	u, _ := url.Parse(f.srv.URL)
+	if cs := jar.Cookies(u); len(cs) != 1 || cs[0].Name != "AUTH_SESSION_ID" {
+		t.Errorf("the jar holds %v, want the identity service's session cookie", cs)
+	}
+	refused := newFake(t, scenario{afterPost: func(w http.ResponseWriter, _ *http.Request, _ string) {
+		_, _ = io.WriteString(w, fixture(t, "login-error"))
+	}})
+	jar2, _ := cookiejar.New(nil)
+	_, err = WalkToCallback(t.Context(), refused.srv.Client().Transport, jar2, strings.Replace(authURL, f.srv.URL, refused.srv.URL, 1), "harness-user", pw)
+	var re *RefusedError
+	if !errors.As(err, &re) {
+		t.Errorf("a refused sign-in: %v, want a RefusedError", err)
+	}
+	if _, err := WalkToCallback(t.Context(), nil, jar, authURL, "harness-user", pw); err == nil {
+		t.Error("a nil transport is accepted")
 	}
 }

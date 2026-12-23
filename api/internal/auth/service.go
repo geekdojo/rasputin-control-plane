@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -57,8 +56,7 @@ type Service struct {
 	// rec takes the signout record of each sign-out that ended a session.
 	rec Recorder
 
-	hookMu    sync.RWMutex
-	loginHook LoginHook
+	hookMu sync.RWMutex
 	// adminHook runs after a sign-in that minted a session holding admin
 	// (SetAdminSignInHook).
 	adminHook func(ctx context.Context)
@@ -98,17 +96,6 @@ type Service struct {
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 }
-
-// LoginHook runs after a successful console sign-in, before the session
-// cookie is written, with the account's preferred_username. It is invoked
-// synchronously so callers that depend on its side effects (mesh.EnsureUser
-// provisioning a Headscale user) can rely on them having happened when
-// /api/auth/me returns. Its error is logged and never blocks the sign-in:
-// auth stays usable when downstream subsystems are unhealthy.
-//
-// auth does not import mesh; the wiring lives in cmd/main, which is where
-// both subsystems already meet.
-type LoginHook func(ctx context.Context, name string) error
 
 const (
 	// sessionLifetime bounds a console session (register rows E3 and C72)
@@ -322,15 +309,6 @@ func (s *Service) signin() *SignIn {
 // RequireSession.
 func (s *Service) Origins() *OriginAllowlist { return s.origins }
 
-// SetLoginHook installs (or replaces) the post-login hook. Safe to call
-// before or after Start; concurrent with Service operation. Pass nil to
-// uninstall.
-func (s *Service) SetLoginHook(h LoginHook) {
-	s.hookMu.Lock()
-	s.loginHook = h
-	s.hookMu.Unlock()
-}
-
 // SetAdminSignInHook installs (or replaces) the hook that runs after a
 // console sign-in mints a session holding the admin role: an administrator's
 // normal sign-in, the fact that ends a break-glass repair session and
@@ -350,24 +328,6 @@ func (s *Service) runAdminSignInHook(ctx context.Context) {
 	s.hookMu.RUnlock()
 	if hook != nil {
 		hook(ctx)
-	}
-}
-
-// runLoginHook invokes the installed hook with a request-scoped context.
-// Its error is logged at the auth boundary so handlers don't have to think
-// about it. No-op when no hook is installed.
-func (s *Service) runLoginHook(ctx context.Context, name string) {
-	s.hookMu.RLock()
-	hook := s.loginHook
-	s.hookMu.RUnlock()
-	if hook == nil {
-		return
-	}
-	if err := hook(ctx, name); err != nil {
-		if si := s.signin(); si != nil {
-			si.log.LogAttrs(ctx, slog.LevelWarn, "The sign-in's follow-up step failed; the sign-in proceeds.",
-				slog.String("event", "signin.hook_failed"), slog.String("err", err.Error()))
-		}
 	}
 }
 

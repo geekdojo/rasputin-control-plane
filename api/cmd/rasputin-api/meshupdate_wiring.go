@@ -45,6 +45,9 @@ func headscaleStateDir(meshStateDir string) string { return filepath.Join(meshSt
 type meshDockerDeps struct {
 	gate mesh.DataGate
 	log  *slog.Logger
+	// signIn is the self-hosted supervisor's sign-in, nil for none
+	// (meshSignInConfig, geekdojo/geekdojo-brain#1035).
+	signIn *mesh.SignInConfig
 }
 
 // meshDataGateWiring builds the gate over the supervisor's data under

@@ -168,6 +168,10 @@ type Service struct {
 	// appDoorReachAlerts, when set, reports app sign-in with no private
 	// network record (mesh.Service.AppDoorReachAlerts). Nil means no such alert.
 	appDoorReachAlerts func(ctx context.Context, now time.Time) []proto.Alert
+	// meshSignInAlerts, when set, reports sign-in set up for the private
+	// network while its coordinator cannot sign anyone in
+	// (mesh.SignInWatch.Alerts). Nil means no such alert.
+	meshSignInAlerts func(ctx context.Context, now time.Time) []proto.Alert
 	// signinNameAlerts, when set, reports the home sign-in name's state
 	// (signinname.Responder.Alerts). Nil means no such alert.
 	signinNameAlerts func(now time.Time) []proto.Alert
@@ -310,6 +314,9 @@ func (s *Service) List(ctx context.Context) ([]proto.Alert, error) {
 	}
 	if s.appDoorReachAlerts != nil {
 		out = append(out, s.appDoorReachAlerts(ctx, now)...)
+	}
+	if s.meshSignInAlerts != nil {
+		out = append(out, s.meshSignInAlerts(ctx, now)...)
 	}
 	if s.signinNameAlerts != nil {
 		out = append(out, s.signinNameAlerts(now)...)

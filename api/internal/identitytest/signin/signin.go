@@ -189,7 +189,12 @@ func (c *Client) PasswordCodeFlow(ctx context.Context, user string, password sec
 		"code_challenge_method": {"S256"},
 		"prompt":                {"login"},
 	}
-	code, err := f.walk(ctx, c.cfg.Issuer+"/protocol/openid-connect/auth?"+q.Encode(), user, password)
+	loc, err := f.walk(ctx, c.cfg.Issuer+"/protocol/openid-connect/auth?"+q.Encode(), user, password,
+		func(loc *url.URL) bool { return strings.HasPrefix(loc.String(), c.cfg.RedirectURI) })
+	if err != nil {
+		return Result{PageIDs: f.pages, Themes: f.themes}, err
+	}
+	code, err := f.callback(loc)
 	if err != nil {
 		return Result{PageIDs: f.pages, Themes: f.themes}, err
 	}
@@ -203,52 +208,76 @@ func (c *Client) PasswordCodeFlow(ctx context.Context, user string, password sec
 	return Result{PageIDs: f.pages, Themes: f.themes, Claims: claims}, nil
 }
 
-// walk follows redirects and pages from start until a redirect to
-// RedirectURI, and returns its code.
-func (f *flow) walk(ctx context.Context, start, user string, password secret.Value) (string, error) {
+// WalkToCallback signs user in with password from authURL, an authorization
+// request some other client made (Headscale's, geekdojo/geekdojo-brain#1035),
+// and returns the first redirect after the sign-in form's post whose host is
+// not authURL's: the redirect to that client's callback, not followed. Its
+// state is not checked, since the client that made the request holds it, and
+// jar keeps the cookies every answer set, for the caller to replay the
+// callback with.
+func WalkToCallback(ctx context.Context, transport http.RoundTripper, jar http.CookieJar, authURL, user string, password secret.Value) (*url.URL, error) {
+	if transport == nil || jar == nil {
+		return nil, errors.New("signin: WalkToCallback needs a transport and a cookie jar")
+	}
+	start, err := url.Parse(authURL)
+	if err != nil {
+		return nil, fmt.Errorf("signin: the authorization URL: %w", err)
+	}
+	f := &flow{
+		c: &Client{cfg: Config{Logger: slog.New(slog.DiscardHandler)}},
+		http: &http.Client{Transport: transport, Jar: jar,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+	}
+	defer f.http.CloseIdleConnections()
+	return f.walk(ctx, authURL, user, password, func(loc *url.URL) bool { return f.posted && loc.Host != start.Host })
+}
+
+// walk follows redirects and pages from start until a redirect done
+// accepts, and returns it.
+func (f *flow) walk(ctx context.Context, start, user string, password secret.Value, done func(*url.URL) bool) (*url.URL, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, start, nil)
 	if err != nil {
-		return "", fmt.Errorf("signin: authorization request: %w", err)
+		return nil, fmt.Errorf("signin: authorization request: %w", err)
 	}
 	for range maxHops {
 		resp, err := f.http.Do(req)
 		if err != nil {
-			return "", fmt.Errorf("signin: %s %s: %w", req.Method, redact(req.URL), err)
+			return nil, fmt.Errorf("signin: %s %s: %w", req.Method, redact(req.URL), err)
 		}
 		body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		_ = resp.Body.Close() // the body is read; a failed close only drops the connection
 		if err != nil {
-			return "", fmt.Errorf("signin: read %s: %w", redact(req.URL), err)
+			return nil, fmt.Errorf("signin: read %s: %w", redact(req.URL), err)
 		}
 		switch {
 		case resp.StatusCode >= 300 && resp.StatusCode < 400:
 			loc, err := resp.Location()
 			if err != nil {
-				return "", fmt.Errorf("signin: a %d from %s with no usable Location: %w", resp.StatusCode, redact(req.URL), err)
+				return nil, fmt.Errorf("signin: a %d from %s with no usable Location: %w", resp.StatusCode, redact(req.URL), err)
 			}
-			if strings.HasPrefix(loc.String(), f.c.cfg.RedirectURI) {
-				return f.callback(loc)
+			if done(loc) {
+				return loc, nil
 			}
 			if req, err = http.NewRequestWithContext(ctx, http.MethodGet, loc.String(), nil); err != nil {
-				return "", fmt.Errorf("signin: follow the redirect: %w", err)
+				return nil, fmt.Errorf("signin: follow the redirect: %w", err)
 			}
 		case resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnauthorized:
 			// Keycloak serves a refused sign-in's page with 200 or 4xx.
 			page, err := ParsePage(body)
 			if err != nil {
-				return "", err
+				return nil, err
 			}
 			f.pages = append(f.pages, page.ID)
 			f.themes = append(f.themes, page.Theme)
 			f.c.cfg.Logger.Debug("sign-in page", "page_id", page.ID, "status", resp.StatusCode)
 			if req, err = f.next(ctx, resp.Request.URL, page, user, password); err != nil {
-				return "", err
+				return nil, err
 			}
 		default:
-			return "", fmt.Errorf("signin: %s answered %d", redact(req.URL), resp.StatusCode)
+			return nil, fmt.Errorf("signin: %s answered %d", redact(req.URL), resp.StatusCode)
 		}
 	}
-	return "", fmt.Errorf("%w within %d hops", ErrNoRedirect, maxHops)
+	return nil, fmt.Errorf("%w within %d hops", ErrNoRedirect, maxHops)
 }
 
 // next is the request a page leads to.

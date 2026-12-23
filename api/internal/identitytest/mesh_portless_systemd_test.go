@@ -18,6 +18,7 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
@@ -25,6 +26,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -41,7 +43,9 @@ import (
 	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/chromedp"
 
+	"github.com/geekdojo/rasputin-control-plane/api/internal/accounts"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/api"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/doors"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/functest"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/mesh"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/mesh/meshstable"
@@ -84,6 +88,8 @@ type portless struct {
 	keys   string // the directory the clients read their keys from
 	made   []string
 	b      tsSelf
+	ca     *tlsca.CA // the stack's controlplane CA
+	db     *sql.DB   // rasputin.db, read-only, opened on first use
 }
 
 // tsSelf is one client's own node, from tailscale status --json.
@@ -138,6 +144,7 @@ func TestIdentitySystemd_MeshPortlessJoin(t *testing.T) {
 		"RASPUTIN_HEADSCALE_CONTAINER=" + p.hs}, "\n")
 	t.Setenv(ConsoleAPIEnvEnv, env)
 
+	start := time.Now()
 	s, ctx, admin := startConsoleStack(t, consoleStackOpts{beforeAPI: p.layOutStable})
 	if s == nil {
 		return
@@ -163,6 +170,27 @@ func TestIdentitySystemd_MeshPortlessJoin(t *testing.T) {
 		return true, ""
 	})
 
+	// TC-1035-27: the upgrade from the previous release. The re-create above
+	// made the container without an oidc block (TC-1037-03 and -04 cover
+	// the machinery); the first Job that writes the secret makes the one
+	// in-place restart that reads it, and the provider is built.
+	first := p.awaitLiveJob(ctx, s, start)
+	if first.Output.Secret != "written" {
+		t.Errorf("TC-1035-27: the first live %s Job's output is %+v, want secret written", mesh.SignInKind, first.Output)
+	}
+	if n := len(s.logLines("event=mesh.container_recreate")); n != 1 {
+		t.Errorf("TC-1035-27: the api logged %d mesh.container_recreate records, want 1", n)
+	}
+	if all, job := s.logLines("event=mesh.config_restart"), s.logLines("event=mesh.config_restart", "job_id="+first.ID); len(all) != 1 || len(job) != 1 {
+		t.Errorf("TC-1035-27: the config restarts so far are %q, want one, made by Job %s", all, first.ID)
+	}
+	if b, err := os.ReadFile(cfgPath); err != nil || !strings.Contains(string(b), "\noidc:\n") {
+		t.Errorf("TC-1035-27: config.yaml holds no oidc block after the secret was written (%v)", err)
+	}
+	if code, err := p.callbackStatus(ctx, s, "https://"+portlessListen); err != nil || code != http.StatusBadRequest {
+		t.Errorf("TC-1035-27: /oidc/callback answered %d (%v), want 400: the provider is built", code, err)
+	}
+
 	// TC-1039-21: client A joins at the port-less address with a key the
 	// console minted.
 	adminID, adminPw := s.account(t, admin, portlessAdmin, "admin")
@@ -176,6 +204,10 @@ func TestIdentitySystemd_MeshPortlessJoin(t *testing.T) {
 	s.awaitGrantDrained(gctx, admin, adminID)
 	gcancel()
 	cc := s.consoleClient(s.signInGoAs(ctx, netip.MustParseAddr("127.0.0.6"), portlessAdmin, adminPw))
+	// TC-1035-28: a console sign-in makes no coordinator user.
+	if u, ok := p.userNamed(p.hs, portlessAdmin); ok {
+		t.Errorf("TC-1035-28: after the console sign-in Headscale lists the user %+v", u)
+	}
 	var key []byte
 	p.await(ctx, s, "POST /api/mesh/keys answers 201 with a key", func() (bool, string) {
 		status, body := cc.call(t, http.MethodPost, "api/mesh/keys", `{"name":"so8d client a","expiresIn":"1h"}`)
@@ -275,19 +307,149 @@ func TestIdentitySystemd_MeshPortlessJoin(t *testing.T) {
 	}
 	p.awaitPeer(ctx, s, d, aIP)
 
-	// TC-1039-25: the registration page, port-less, under C31.
-	c := p.client("c")
-	p.mustDocker("exec", "-d", c, "tailscale", "--socket="+tsSocket, "up", "--login-server=https://ci.local", "--hostname=c")
-	var authURL string
-	p.await(ctx, s, "client C prints its AuthURL", func() (bool, string) {
-		authURL = p.status(c).AuthURL
-		return authURL != "", "no AuthURL yet"
+	// TC-1035-23: a user-role fixture's device joins by signing in at the
+	// home door, through the relay (H-PROXY, T335).
+	userID, userPw := s.account(t, admin, meshSignInUser, "")
+	defer userPw.Destroy()
+	t.Cleanup(func() {
+		if _, err := admin.Admin(context.Background(), http.MethodDelete, "/admin/realms/"+baselineRealm+"/users/"+userID, nil, nil); err != nil {
+			t.Errorf("delete the fixture %s: %v", userID, err)
+		}
 	})
+	appRole(t, admin, userID, "user")
+	// TC-1035-24 needs the fixture's address to be one the identity service
+	// hands a client: only the confirmed email leaves the realm
+	// (flows.AttrConfirmedEmail; the email scope's one mapper,
+	// migrations.ConfirmedEmailMapper). An administrator confirms it the
+	// product's way.
+	users, err := accounts.NewUsers(accounts.UsersDeps{Admin: admin, Realm: baselineRealm, ConsoleClient: baselineConsole})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := users.ConfirmEmail(ctx, userID); err != nil {
+		t.Fatalf("confirm the fixture's email: %v", err)
+	}
+	c := p.client("c")
+	cURL := p.startJoin(ctx, s, c, "https://ci.local", "c")
+	// TC-1035-33 (sign-in live): the registration page sends the browser
+	// to the home door.
+	if resp, err := s.client(nil).Get(cURL); err != nil {
+		t.Errorf("GET %s: %v", cURL, err)
+	} else {
+		_ = resp.Body.Close()
+		if loc, _ := resp.Location(); resp.StatusCode != http.StatusFound || loc == nil || loc.Host != "sso-"+consoleCID+".local" {
+			t.Errorf("TC-1035-33: with sign-in live %s answered %d to %v, want 302 to the home door", cURL, resp.StatusCode, loc)
+		}
+	}
+	bctx := s.browser(ctx)
+	auth, csrf := p.browserJoin(ctx, s, bctx, cURL, meshSignInUser, userPw)
+	checkAuthRequest(t, auth)
+	checkLaxCookies(t, csrf)
+	p.await(ctx, s, "client C is Running after its sign-in", func() (bool, string) {
+		st := p.status(c).BackendState
+		return st == "Running", st
+	})
+
+	// TC-1035-24: the node belongs to the person, by issuer and subject,
+	// and carries the person's name and confirmed email. The realm's profile
+	// has one name field, firstName (flows.ApplyProfile removes lastName), so
+	// the fixture's full name is "Console".
+	table, err := doors.New(consoleCID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantID := table.Home.Issuer + "/" + userID
+	var owner hsUser
+	for _, u := range p.users(p.hs) {
+		if u.ProviderID == wantID {
+			owner = u
+		}
+	}
+	if owner.Name != meshSignInUser || owner.Email != meshSignInUser+"@console.invalid" || owner.DisplayName != "Console" {
+		t.Errorf("TC-1035-24: the user with provider id %s is %+v, want the fixture's sign-in name, confirmed email and name", wantID, owner)
+	}
+	for _, n := range p.nodes(p.hs) {
+		if n.GivenName == "c" && n.User.ID != owner.ID {
+			t.Errorf("TC-1035-24: client C's node belongs to %+v, want %+v", n.User, owner)
+		}
+	}
+
+	// TC-1035-25: the realm gate refuses a join by someone with no app
+	// access, and Headscale makes nothing.
+	noneID, nonePw := s.account(t, admin, meshSignInNone, "")
+	defer nonePw.Destroy()
+	t.Cleanup(func() {
+		if _, err := admin.Admin(context.Background(), http.MethodDelete, "/admin/realms/"+baselineRealm+"/users/"+noneID, nil, nil); err != nil {
+			t.Errorf("delete the fixture %s: %v", noneID, err)
+		}
+	})
+	usersBefore, nodesBefore := len(p.users(p.hs)), len(p.nodes(p.hs))
+	e := p.client("e")
+	checkNoAccess(t, p.refusedNoAccess(ctx, s, p.startJoin(ctx, s, e, "https://ci.local", "e"), meshSignInNone, nonePw))
+	if u, n := len(p.users(p.hs)), len(p.nodes(p.hs)); u != usersBefore || n != nodesBefore {
+		t.Errorf("TC-1035-25: Headscale holds %d users and %d nodes after the refused join, want %d and %d", u, n, usersBefore, nodesBefore)
+	}
+
+	// TC-1035-20: a harness coordinator rendered through SignInConfig with
+	// the issuer required at start, so it is healthy only once it reached
+	// and trusted the issuer from inside its container.
+	sec := meshSecret(t, admin)
+	he := s.harnessEnv("mesh-harness")
+	hURL, _, err := he.HeadscaleWith(ctx, HeadscaleOpts{ServerURL: "https://" + consoleCID + ".local", ListenHost: harnessListenHost,
+		MeshCA: p.ca, SignIn: harnessSignIn(t), Secret: sec})
+	sec.Destroy()
+	if err != nil {
+		t.Fatalf("TC-1035-20: the harness coordinator with only_start_if_oidc_is_available: %v", err)
+	}
+	if code, err := p.callbackStatus(ctx, s, hURL); err != nil || code != http.StatusBadRequest {
+		t.Errorf("TC-1035-20: the harness's /oidc/callback answered %d (%v), want 400", code, err)
+	}
+
+	// TC-1035-26: Headscale's own allowed_groups refuses a person the realm
+	// gate passes, when the role is not listed.
+	f := p.clientAt("f", harnessListenHost)
+	hu, err := url.Parse(hURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fURL := p.startJoin(ctx, s, f, "https://ci.local:"+hu.Port(), "f")
+	if code := p.replayRefused(ctx, s, hURL, fURL, meshSignInUser, userPw); code != http.StatusUnauthorized {
+		t.Errorf("TC-1035-26: the harness answered the replayed callback %d, want 401", code)
+	}
+	if logs, _ := p.docker("logs", he.HeadscaleContainer()); !strings.Contains(logs, "unauthorised group") {
+		t.Errorf("TC-1035-26: the harness's Headscale logged no unauthorised group refusal:\n%s", grepLines(logs, "oidc"))
+	}
+	if u, n := p.users(he.HeadscaleContainer()), p.nodes(he.HeadscaleContainer()); len(u) != 0 || len(n) != 0 {
+		t.Errorf("TC-1035-26: the harness holds users %+v and nodes %+v, want none", u, n)
+	}
+
+	// TC-1035-21: the coordinator starts with the identity service down.
+	// It serves, without a sign-in provider, and the api warns.
+	if out, err := s.cfg.Run(ctx, "systemctl", "stop", s.pair.KCUnit); err != nil {
+		t.Fatalf("systemctl stop %s: %v: %s", s.pair.KCUnit, err, out)
+	}
+	p.mustDocker("restart", p.hs)
+	p.await(ctx, s, "the api's Headscale is healthy without its provider and the api warns", func() (bool, string) {
+		code, err := p.callbackStatus(ctx, s, "https://"+portlessListen)
+		if err != nil || code != http.StatusNotFound {
+			return false, fmt.Sprintf("/oidc/callback %d %v", code, err)
+		}
+		ids := alertIDs(t, cc)
+		return slices.Contains(ids, meshPausedAlert), fmt.Sprintf("alerts %v", ids)
+	})
+	p.await(ctx, s, "client A is Running after the coordinator's restart", func() (bool, string) {
+		st := p.status(a).BackendState
+		return st == "Running", st
+	})
+
+	// TC-1035-33 (TC-1039-25 re-homed): with no provider, Headscale serves
+	// the command-line registration page, port-less, under C31.
+	g := p.client("g")
+	authURL := p.startJoin(ctx, s, g, "https://ci.local", "g")
 	if !regexp.MustCompile(`^https://ci\.local/register/[^/:?]+$`).MatchString(authURL) {
-		t.Errorf("client C's AuthURL is %q, want https://ci.local/register/<id>", authURL)
+		t.Errorf("client G's AuthURL is %q, want https://ci.local/register/<id>", authURL)
 	}
 	p.checkRegisterPage(s, authURL)
-	bctx := s.browser(ctx)
 	tb := newTab(t, bctx, "https://"+consoleCID+".local")
 	m := tb.mark()
 	tb.step(chromedp.Navigate(authURL), "open "+authURL)
@@ -306,6 +468,34 @@ func TestIdentitySystemd_MeshPortlessJoin(t *testing.T) {
 	}
 	if doc == nil || doc.status != http.StatusOK {
 		t.Errorf("Chromium's load of %s: %+v, want 200", authURL, doc)
+	}
+
+	// TC-1035-22: the identity service comes back; the api restarts the
+	// coordinator once, with no manual step, and the warning clears.
+	back := time.Now()
+	if out, err := s.cfg.Run(ctx, "systemctl", "start", s.pair.KCUnit); err != nil {
+		t.Fatalf("systemctl start %s: %v: %s", s.pair.KCUnit, err, out)
+	}
+	p.awaitLiveJob(ctx, s, back)
+	if code, err := p.callbackStatus(ctx, s, "https://"+portlessListen); err != nil || code != http.StatusBadRequest {
+		t.Errorf("TC-1035-22: /oidc/callback answered %d (%v) after the recovery, want 400", code, err)
+	}
+	p.await(ctx, s, "the paused warning is gone", func() (bool, string) {
+		ids := alertIDs(t, cc)
+		return !slices.Contains(ids, meshPausedAlert), fmt.Sprintf("alerts %v", ids)
+	})
+	hc := p.client("h")
+	p.browserJoin(ctx, s, bctx, p.startJoin(ctx, s, hc, "https://ci.local", "h"), meshSignInUser, userPw)
+	p.await(ctx, s, "client H is Running after its sign-in", func() (bool, string) {
+		st := p.status(hc).BackendState
+		return st == "Running", st
+	})
+	if st := p.status(a).BackendState; st != "Running" {
+		t.Errorf("TC-1035-22: client A is %s after the restart, want Running", st)
+	}
+	p.awaitPeer(ctx, s, bc, aIP)
+	if out := p.cli(bc, "ping", "--until-direct=false", "-c", "5", "--timeout=10s", aIP); !strings.Contains(out, "pong from a") {
+		t.Errorf("TC-1035-22: tailscale ping from B to A after the restart: %s", out)
 	}
 
 	// TC-1039-26: no other Headscale path on :443, and :80 never upgrades.
@@ -360,6 +550,7 @@ func (p *portless) layOutStable(t *testing.T, dataDir string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	p.ca = ca
 	state := filepath.Join(dataDir, "mesh", "headscale")
 	conf, data, certs := filepath.Join(state, "config"), filepath.Join(state, "data"), filepath.Join(state, "certs")
 	for _, d := range []string{conf, data, certs} {
@@ -379,6 +570,7 @@ func (p *portless) layOutStable(t *testing.T, dataDir string) {
 	if _, err := ca.MintLeafToDisk(certs, spec); err != nil {
 		t.Fatal(err)
 	}
+	p.bridgeForward(net.JoinHostPort("127.0.0.1", cmpOr(os.Getenv(ConsolePortEnv), "443")))
 	if err := os.WriteFile(filepath.Join(conf, "config.yaml"), meshstable.Config("https://ci.local:18080", true), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -458,9 +650,16 @@ func (p *portless) writeKey(name string, key []byte) {
 // 127.0.0.1 and only the controlplane CA trusted, and returns its container.
 func (p *portless) client(name string) string {
 	p.t.Helper()
+	return p.clientAt(name, "127.0.0.1")
+}
+
+// clientAt is client with ci.local at ip: the harness coordinator listens
+// on its own loopback address (geekdojo/geekdojo-brain#1035).
+func (p *portless) clientAt(name, ip string) string {
+	p.t.Helper()
 	c := p.prefix + "-" + name
 	p.made = append(p.made, c)
-	p.mustDocker("run", "-d", "--name", c, "--network", "host", "--add-host", "ci.local:127.0.0.1",
+	p.mustDocker("run", "-d", "--name", c, "--network", "host", "--add-host", "ci.local:"+ip,
 		"-e", "SSL_CERT_FILE=/certs/ca.pem", "-e", "TS_DEBUG_NOISE_DIAL=1",
 		"-v", filepath.Join(p.trust, "mesh-ca.pem")+":/certs/ca.pem:ro", "-v", p.keys+":/keys:ro",
 		"--entrypoint", "tailscaled", TailscaleImage,

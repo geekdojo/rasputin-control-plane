@@ -34,8 +34,7 @@ type Service struct {
 	// onNodeAdded, if set, is invoked AFTER a brand-new node row is inserted
 	// (the existing==nil first-registration path only). It must not block
 	// registration: handleRegistered logs-and-swallows any error. Wired in
-	// main.go to avoid an inventory→firewall import cycle — mirrors the
-	// auth.Service.SetLoginHook → mesh.EnsureUser pattern.
+	// main.go to avoid an inventory→firewall import cycle.
 	onNodeAdded func(ctx context.Context, n *proto.Node)
 
 	// onRegistered, if set, is invoked after EVERY successful registration —

@@ -1,7 +1,6 @@
 package auth
 
 import (
-	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
@@ -313,13 +312,11 @@ func TestSignIn_CallbackNoRecord(t *testing.T) {
 }
 
 // TC-989-13: a valid return mints one session row holding sub, sid, roles,
-// name and the cookie's hash, sets the cookie, answers 303 /login and runs
-// the login hook once with preferred_username; a store error answers 500
-// with ERROR and no cookie.
+// name and the cookie's hash, sets the cookie and answers 303 /login; a
+// store error answers 500 with ERROR and no cookie. The login hook it once
+// also checked is retired (geekdojo/geekdojo-brain#1035, TC-1035-19).
 func TestSignIn_CallbackSuccess(t *testing.T) {
 	r := newSigninRig(t)
-	var hooked []string
-	r.f.svc.SetLoginHook(func(_ context.Context, name string) error { hooked = append(hooked, name); return nil })
 	w := r.signIn(t, nil)
 	c := sessionFrom(w)
 	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/login" || c == nil {
@@ -334,9 +331,6 @@ func TestSignIn_CallbackSuccess(t *testing.T) {
 	}
 	if sub != rigSub || sid != rigSID || roles != `["admin"]` || name != "alice" || hash != hashOf(c.Value) {
 		t.Errorf("row %q %q %q %q %q", sub, sid, roles, name, hash)
-	}
-	if !slices.Equal(hooked, []string{"alice"}) {
-		t.Errorf("hook ran with %v, want [alice] once", hooked)
 	}
 
 	t.Run("store fault", func(t *testing.T) {
