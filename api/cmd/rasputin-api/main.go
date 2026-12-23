@@ -2245,7 +2245,6 @@ func main() {
 	netCreds.install(srv)               // a person's network credentials (#1044), under keycloak only
 	acct.installAccountsPage(srv)       // the Accounts page's reads, socket and reset acknowledgement (#1020), under keycloak only
 	identityConv.installSigningKey(srv) // the signing key's compromise rotation (#1033), under keycloak only
-	// The outside apps and devices (#1032), under keycloak only.
 	outsideW.install(ctx, srv, identityConv.keeper, setupStore, storeFirst)
 	if acct.directory != nil && identityState.monitor != nil { // the Accounts page's status strip (#1020)
 		srv.SetAccountsStatus(apipkg.AccountsStatusDeps{Identity: identityState.monitor, Doors: accountsDoors(doorM),
