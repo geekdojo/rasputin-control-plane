@@ -310,11 +310,14 @@ func (s *Service) MarkCompleted(ctx context.Context) error {
 
 // DecideInstallReport records an administrator's answer to the first-install
 // report prompt, and reports whether this call recorded it. by must hold
-// control under System, or the call returns ErrInstallReportNotPermitted and
+// setup.install_report, or the call returns ErrInstallReportNotPermitted and
 // writes nothing; the zero decision returns ErrInvalidInstallReport. The first decision wins: a cluster that is not pending
 // (never eligible, or already decided) gets false and no write.
+// opInstallReport is the operation DecideInstallReport needs.
+var opInstallReport = authz.OperationNamed("setup.install_report")
+
 func (s *Service) DecideInstallReport(ctx context.Context, by authz.Submitter, d InstallReportDecision) (bool, error) {
-	if !by.Capabilities().Permits(authz.NeedControl(authz.System)) {
+	if !by.Capabilities().HasOp(opInstallReport) {
 		return false, ErrInstallReportNotPermitted
 	}
 	if d.choice == "" {

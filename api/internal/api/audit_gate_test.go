@@ -127,7 +127,7 @@ func TestAuditGate_TC322_28_RouteMarkers(t *testing.T) {
 			t.Errorf("%s: marker %d (%v), want none", p, r.marker, ok)
 		}
 	}
-	for p, want := range map[string]string{"GET /api/audit-records": "control:iam", "GET /api/me/audit-records": "self"} {
+	for p, want := range map[string]string{"GET /api/audit-records": "op:audit.read", "GET /api/me/audit-records": "op:me.read"} {
 		if r, ok := m.Rule(p); !ok || r.label() != want {
 			t.Errorf("%s: %q, want %s", p, r.label(), want)
 		}
@@ -161,7 +161,7 @@ func TestAuditGate_TC322_29_Refusals(t *testing.T) {
 		{"job", "sub-vic", f.do(t, http.MethodPost, "/api/bmc/n1/power/cycle", "", viewer)},
 		{"anyJob", "", serve322(direct(f, "POST /api/jobs", anyJob(), none), http.MethodPost, "/api/jobs", nil)},
 		{"repair", audit.ActorBreakGlass, serve322(direct(f, "POST /api/repair/t322",
-			routeRule{kind: ruleNeed, need: authz.NeedControl(authz.Nodes), repair: true}, repair), http.MethodPost, "/api/repair/t322", nil)},
+			routeRule{kind: ruleNeed, ops: []authz.Operation{authz.OperationNamed("node.remove")}, repair: true}, repair), http.MethodPost, "/api/repair/t322", nil)},
 	} {
 		if c.w.Code != http.StatusForbidden {
 			t.Errorf("%s: %d %s", c.name, c.w.Code, c.w.Body.String())
@@ -200,7 +200,7 @@ func newT322Routes(t *testing.T, f *apiFixture) *t322Routes {
 			g.sawLead.Store(true)
 		}
 	}
-	f.srv.gate(g.m, "POST /api/t322/{id}", needs(authz.NeedControl(authz.Nodes)), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	f.srv.gate(g.m, "POST /api/t322/{id}", needs("node.remove"), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		g.ran.Add(1)
 		lead(r, "started")
 		if s := int(g.status.Load()); s == http.StatusConflict {
@@ -209,12 +209,12 @@ func newT322Routes(t *testing.T, f *apiFixture) *t322Routes {
 			w.WriteHeader(s)
 		}
 	}))
-	f.srv.gate(g.m, "PUT /api/me/t322/{id}", needs(authz.NeedSelf()), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	f.srv.gate(g.m, "PUT /api/me/t322/{id}", needs("me.edit"), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		g.ran.Add(1)
 		lead(r, "started")
 		w.WriteHeader(http.StatusOK)
 	}))
-	f.srv.gate(g.m, "GET /ws/t322/{nodeId}", needs(authz.NeedControl(authz.BMC)).recordedRead(), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	f.srv.gate(g.m, "GET /ws/t322/{nodeId}", needs("bmc.sol").recordedRead(), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		g.ran.Add(1) // the socket would be accepted here
 		lead(r, "opened")
 	}))
@@ -371,7 +371,7 @@ func TestAuditGate_TC322_35_RunnerUnavailable(t *testing.T) {
 func seed(t *testing.T, f *apiFixture, id, actor, subject string, src netip.Addr) {
 	t.Helper()
 	if err := f.audit.Record(context.Background(), audit.Record{ID: id, Class: audit.ClassRoute, Outcome: audit.OutcomeSucceeded,
-		Actor: actor, Subject: subject, Action: "t322", Source: src, Capability: string(authz.Nodes)}); err != nil {
+		Actor: actor, Subject: subject, Action: "t322", Source: src, Capability: "node.remove"}); err != nil {
 		t.Fatal(err)
 	}
 }

@@ -1301,6 +1301,12 @@ func (s *consoleStack) checkJobRefusals(cookie string) {
 	if status, b := call(http.MethodGet, "api/nodes", ""); status != http.StatusOK {
 		t.Errorf("GET /api/nodes = %d %s, want 200 for a viewer", status, b)
 	}
+	// TC-1285-25 (the real gate's viewer half): node removal needs
+	// node.remove, which a viewer doesn't hold.
+	if status, b := call(http.MethodDelete, "api/nodes/x", ""); status != http.StatusForbidden ||
+		!refusedWith(b, "route_not_permitted", "You don't have permission to do this.") {
+		t.Errorf("TC-1285-25: DELETE /api/nodes/x = %d %s, want 403 route_not_permitted with the permission sentence", status, b)
+	}
 	for _, tc := range []struct{ method, path, body, code string }{
 		{http.MethodGet, "api/mesh/keys", "", "route_not_permitted"},
 		{http.MethodPost, "api/bmc/ci-node/power/cycle", "", "job_not_permitted"},

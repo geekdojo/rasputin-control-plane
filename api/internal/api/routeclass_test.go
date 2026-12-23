@@ -22,10 +22,10 @@ func TestAuthorize_TC1002_17_FailsClosed(t *testing.T) {
 		who    *auth.Principal
 		passes bool
 	}{
-		{"(a) no principal, view", needs(authz.NeedView()), nil, false},
+		{"(a) no principal, a read", needs("nodes.read"), nil, false},
 		{"(b) the zero rule, admin", routeRule{}, &admin, false},
 		{"(c) a job rule with no kinds, admin", job(), &admin, false},
-		{"(d) admin, control under bmc", needs(authz.NeedControl(authz.BMC)), &admin, true},
+		{"(d) admin, bmc.configure", needs("bmc.configure"), &admin, true},
 		{"(e) anyJob, no role", anyJob(), &noRole, true},
 		{"anyJob, no principal", anyJob(), nil, false},
 		{"a job rule, no principal", job("node.update"), nil, false},
@@ -62,9 +62,11 @@ func TestAuthorize_TC1002_17_FailsClosed(t *testing.T) {
 // The labels the route table test and the refusal record read.
 func TestRouteRule_Labels(t *testing.T) {
 	for want, r := range map[string]routeRule{
-		"view":                    needs(authz.NeedView()),
-		"control:bmc":             needs(authz.NeedControl(authz.BMC)),
-		"self":                    needs(authz.NeedSelf()),
+		"op:nodes.read":           needs("nodes.read"),
+		"op:bmc.configure":        needs("bmc.configure"),
+		"op:me.read":              needs("me.read"),
+		"repair:op:repair":        repairNeeds(),
+		"repair:job:a.b":          repairJob("a.b"),
 		"job:app.edit,app.revert": job("app.edit", "app.revert"),
 		"anyjob":                  anyJob(),
 		"none":                    {},
@@ -73,18 +75,18 @@ func TestRouteRule_Labels(t *testing.T) {
 			t.Errorf("label = %q, want %q", got, want)
 		}
 	}
-	if got := needs(authz.Requirement{}).label(); got != "none" {
-		t.Errorf("a need with no class: %q, want none", got)
+	if got := needs("no.such.operation").label(); got != "none" {
+		t.Errorf("a need naming no operation: %q, want none", got)
 	}
-	if needs(authz.Requirement{}).check(authz.For(authz.Subject{Sub: "s", Roles: []string{"admin"}})) == nil {
-		t.Error("a need with no class passed")
+	if needs("no.such.operation").check(authz.For(authz.Subject{Sub: "s", Roles: []string{"admin"}})) == nil {
+		t.Error("a need naming no operation passed")
 	}
 }
 
 // A route refusal's record carries the rule's need and never the person.
 func TestAuthorize_RefusalRecordCarriesTheNeed(t *testing.T) {
 	f := newAPIFixture(t)
-	h := f.srv.authorize(needs(authz.NeedControl(authz.Mesh)), http.NotFoundHandler())
+	h := f.srv.authorize(needs("mesh.keys.read"), http.NotFoundHandler())
 	req := httptest.NewRequest(http.MethodGet, "/api/mesh/keys", nil)
 	req.Pattern = "GET /api/mesh/keys"
 	req = req.WithContext(auth.WithPrincipal(req.Context(), auth.Principal{Sub: "sub-vic-91", Name: "vic", Roles: []string{"viewer"}}))
@@ -95,7 +97,7 @@ func TestAuthorize_RefusalRecordCarriesTheNeed(t *testing.T) {
 	if len(recs) != 1 {
 		t.Fatalf("%d refusal records, want 1", len(recs))
 	}
-	if a := attrs(recs[0]); a["need"] != "control:mesh" || a["route"] != "GET /api/mesh/keys" || a["code"] != codeRouteNotPermitted {
+	if a := attrs(recs[0]); a["need"] != "op:mesh.keys.read" || a["route"] != "GET /api/mesh/keys" || a["code"] != codeRouteNotPermitted {
 		t.Errorf("refusal attrs = %v", a)
 	}
 }

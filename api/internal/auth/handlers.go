@@ -94,13 +94,16 @@ func (s *Service) accountSide() side {
 // ----- status / me / logout -----------------------------------------------
 
 // meView is the signed-in person as the console and "Your account" read
-// it. Capabilities is what the session may do (authz.Set.List: a fixed
-// order, never null); it reports and decides nothing.
+// it. Operations is what the session may do (authz.Set.Operations: by
+// number, never null); it reports and decides nothing.
 type meView struct {
-	Sub          string   `json:"sub"`
-	Name         string   `json:"name"`
-	Roles        []string `json:"roles"`
-	Capabilities []string `json:"capabilities"`
+	Sub   string   `json:"sub"`
+	Name  string   `json:"name"`
+	Roles []string `json:"roles"`
+	// Operations is every operation the session holds, by number
+	// (authz.For; capabilities.md §3.1): the console's only rendering
+	// input. It is never null.
+	Operations []authz.OperationRef `json:"operations"`
 	// Session is the session's kind: console, or account at the app door
 	// (geekdojo/geekdojo-brain#319).
 	Session SessionKind `json:"session"`
@@ -130,7 +133,7 @@ func viewOf(p Principal) meView {
 	if p.Session.Kind.Account() {
 		kind = SessionAccount
 	}
-	v := meView{Sub: p.Sub, Name: p.Name, Roles: nonNil(p.Roles), Capabilities: p.Capabilities().List(), Session: kind}
+	v := meView{Sub: p.Sub, Name: p.Name, Roles: nonNil(p.Roles), Operations: p.Capabilities().Operations(), Session: kind}
 	if r, ok := authz.TopRole(p.Roles); ok {
 		role := string(r)
 		v.Role = &role

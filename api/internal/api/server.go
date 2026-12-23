@@ -12,7 +12,6 @@ import (
 	"github.com/geekdojo/rasputin-control-plane/api/internal/alerts"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/apps"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/auth"
-	"github.com/geekdojo/rasputin-control-plane/api/internal/authz"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/bmc"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/breakglass"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/busauth"
@@ -443,12 +442,12 @@ func (s *Server) routes() *routeMux {
 	mux.HandleFunc("POST /api/auth/break-glass", s.handleBreakGlass)
 	mux.HandleFunc("GET /api/repair/ways", s.handleRepairWays)
 
-	// Authenticated. Every session route is registered through gate with its
-	// class (routeclass.go, geekdojo/geekdojo-brain#1002): view, control
-	// under a capability, self, or the floor of the Job kinds it submits.
-	// The router refuses a person who lacks it before the handler runs, and
-	// routes_matrix_test.go holds the table every class here is checked
-	// against.
+	// Authenticated. Every session route is registered through gate with the
+	// operation it declares (routeclass.go, geekdojo/geekdojo-brain#1002,
+	// #1285): one read, change or self operation, or the floor of the Job
+	// kinds it submits. The router refuses a person who lacks it before the
+	// handler runs, and routes_matrix_test.go holds the table every
+	// declaration here is checked against.
 	gate := func(pattern string, rule routeRule, h http.HandlerFunc) { s.gate(mux, pattern, rule, h) }
 
 	// The break-glass repair session's routes (geekdojo/geekdojo-brain#321):
@@ -462,39 +461,39 @@ func (s *Server) routes() *routeMux {
 	gate("POST /api/jobs", anyJob(), s.handleCreateJob)
 	// The audit record (#322): a route whose only change is the Job it
 	// submits is self-recorded, so the runner records it once.
-	gate("POST /api/accounts/{id}/reset-password", needs(authz.NeedControl(authz.IAM)).selfRecorded(), s.handleResetPassword)
+	gate("POST /api/accounts/{id}/reset-password", needs("accounts.reset_password").selfRecorded(), s.handleResetPassword)
 	// A person adds a sign-in method to their own account (#1150).
-	gate("POST /api/me/sign-in-methods", needs(authz.NeedSelf()), s.handleAddSignInMethod)
+	gate("POST /api/me/sign-in-methods", needs("me.add_sign_in_method"), s.handleAddSignInMethod)
 	// Profile: a person's own account, read and changed (#319). Each route
 	// takes no account id; the caller's principal is the account.
-	gate("GET /api/me", needs(authz.NeedSelf()), s.handleProfileAccount)
-	gate("PATCH /api/me", needs(authz.NeedSelf()).selfRecorded(), s.handleProfileName)
-	gate("GET /api/me/credentials", needs(authz.NeedSelf()), s.handleProfileCredentials)
-	gate("GET /api/me/apps", needs(authz.NeedSelf()), s.handleMyApps)
-	gate("PATCH /api/me/credentials/{id}", needs(authz.NeedSelf()).selfRecorded(), s.handleProfileRename)
-	gate("DELETE /api/me/credentials/{id}", needs(authz.NeedSelf()).selfRecorded(), s.handleProfileRemove)
-	gate("PUT /api/me/require-mfa", needs(authz.NeedSelf()).selfRecorded(), s.handleProfileRequireMFA)
-	gate("POST /api/me/sessions/end-others", needs(authz.NeedSelf()).selfRecorded(), s.handleProfileEndOthers)
+	gate("GET /api/me", needs("me.read"), s.handleProfileAccount)
+	gate("PATCH /api/me", needs("me.edit").selfRecorded(), s.handleProfileName)
+	gate("GET /api/me/credentials", needs("me.read"), s.handleProfileCredentials)
+	gate("GET /api/me/apps", needs("me.read"), s.handleMyApps)
+	gate("PATCH /api/me/credentials/{id}", needs("accounts.rename_credential").selfRecorded(), s.handleProfileRename)
+	gate("DELETE /api/me/credentials/{id}", needs("accounts.remove_credential").selfRecorded(), s.handleProfileRemove)
+	gate("PUT /api/me/require-mfa", needs("accounts.set_require_mfa").selfRecorded(), s.handleProfileRequireMFA)
+	gate("POST /api/me/sessions/end-others", needs("me.edit").selfRecorded(), s.handleProfileEndOthers)
 	// A person's own network credentials (geekdojo/geekdojo-brain#1044). The
 	// password and certificate requests change nothing but the Job their
 	// fresh sign-in submits, which records itself; the download hands out a
 	// key, so the gate records it (F-1044-04).
-	gate("POST /api/me/network/password", needs(authz.NeedSelf()).selfRecorded(), s.handleNetworkPassword)
-	gate("POST /api/me/network/certificates", needs(authz.NeedSelf()).selfRecorded(), s.handleNetworkCertificate)
-	gate("POST /api/me/network/certificates/{jobId}/download", needs(authz.NeedSelf()), s.handleNetworkDownload)
+	gate("POST /api/me/network/password", needs("accounts.set_network_password").selfRecorded(), s.handleNetworkPassword)
+	gate("POST /api/me/network/certificates", needs("accounts.issue_device_certificate").selfRecorded(), s.handleNetworkCertificate)
+	gate("POST /api/me/network/certificates/{jobId}/download", needs("me.read"), s.handleNetworkDownload)
 	// A person's own private-network devices, and how to add one; an
-	// administrator reads and removes anyone's under iam (#1036). A removal's
+	// administrator reads and removes anyone's (#1036). A removal's
 	// only change is the Job it submits.
-	gate("GET /api/me/devices", needs(authz.NeedSelf()), s.handleMyDevices)
-	gate("DELETE /api/me/devices/{id}", needs(authz.NeedSelf()).selfRecorded(), s.handleRemoveMyDevice)
-	gate("GET /api/mesh/client", needs(authz.NeedSelf()), s.handleMeshClient)
-	gate("GET /api/accounts/{id}/devices", needs(authz.AccountsRead()), s.handlePersonDevices)
-	gate("DELETE /api/accounts/{id}/devices/{deviceId}", needs(authz.NeedControl(authz.IAM)).selfRecorded(), s.handleRemovePersonDevice)
-	// A person's own access changed: read me again (#1022). Self, so it
-	// passes the control lock.
-	gate("GET /ws/me", needs(authz.NeedSelf()), s.handleMeWS)
+	gate("GET /api/me/devices", needs("me.read"), s.handleMyDevices)
+	gate("DELETE /api/me/devices/{id}", needs("me.edit").selfRecorded(), s.handleRemoveMyDevice)
+	gate("GET /api/mesh/client", needs("me.read"), s.handleMeshClient)
+	gate("GET /api/accounts/{id}/devices", needs("accounts.read"), s.handlePersonDevices)
+	gate("DELETE /api/accounts/{id}/devices/{deviceId}", needs("accounts.remove_mesh_device").selfRecorded(), s.handleRemovePersonDevice)
+	// A person's own access changed: read me again (#1022). me.read carries
+	// the self flag, so it passes the control lock.
+	gate("GET /ws/me", needs("me.read"), s.handleMeWS)
 	// Every account change (#994): the request names its kind, so the
-	// router checks Self and the runner decides the kind.
+	// router checks jobs.submit and the runner decides the kind.
 	gate("POST /api/accounts/jobs", anyJob(), s.handleAccountJob)
 	// The signing key's compromise rotation (#1033).
 	gate("POST /api/identity/signing-key/rotate", job(signingkey.RotateKind), s.handleRotateSigningKey)
@@ -503,53 +502,53 @@ func (s *Server) routes() *routeMux {
 	gate("POST /api/radius/devices", job(radius.KindDeviceAdd), s.handleRadiusDeviceAdd)
 	gate("POST /api/radius/devices/{id}", job(radius.KindDeviceEdit), s.handleRadiusDeviceEdit)
 	// A RadSec device's gear file hands out a key, so the gate records it.
-	gate("POST /api/radius/devices/{jobId}/certificate", needs(authz.NeedControl(authz.IAM)), s.handleRadiusDeviceCertificate)
-	gate("GET /api/accounts/waiting", needs(authz.AccountsRead()), s.handleWaiting)
-	// The audit record's reads (#322): everyone's under iam, one's own
-	// under self.
-	gate("GET /api/audit-records", needs(authz.NeedControl(authz.IAM)), s.handleAuditRecords)
-	gate("GET /api/me/audit-records", needs(authz.NeedSelf()), s.handleMyAuditRecords)
+	gate("POST /api/radius/devices/{jobId}/certificate", needs("radius.device_add"), s.handleRadiusDeviceCertificate)
+	gate("GET /api/accounts/waiting", needs("accounts.read"), s.handleWaiting)
+	// The audit record's reads (#322): everyone's under audit.read, one's
+	// own under me.read.
+	gate("GET /api/audit-records", needs("audit.read"), s.handleAuditRecords)
+	gate("GET /api/me/audit-records", needs("me.read"), s.handleMyAuditRecords)
 	// The Accounts page's reads and its socket (#1020).
-	gate("GET /api/accounts", needs(authz.AccountsRead()), s.handleAccountsList)
-	gate("GET /api/accounts/status", needs(authz.AccountsRead()), s.handleAccountsStatus)
-	gate("GET /api/accounts/groups", needs(authz.AccountsRead()), s.handleAccountsGroups)
-	gate("GET /ws/accounts", needs(authz.AccountsRead()), s.handleAccountsWS)
+	gate("GET /api/accounts", needs("accounts.read"), s.handleAccountsList)
+	gate("GET /api/accounts/status", needs("accounts.read"), s.handleAccountsStatus)
+	gate("GET /api/accounts/groups", needs("accounts.read"), s.handleAccountsGroups)
+	gate("GET /ws/accounts", needs("accounts.read"), s.handleAccountsWS)
 	// The definitions' reads (#1021).
-	gate("GET /api/accounts/roles", needs(authz.AccountsRead()), s.handleAccountsRoles)
-	gate("GET /api/accounts/policy", needs(authz.AccountsRead()), s.handleAccountsPolicy)
-	gate("GET /api/accounts/claims", needs(authz.AccountsRead()), s.handleAccountsClaims)
+	gate("GET /api/accounts/roles", needs("accounts.read"), s.handleAccountsRoles)
+	gate("GET /api/accounts/policy", needs("accounts.read"), s.handleAccountsPolicy)
+	gate("GET /api/accounts/claims", needs("accounts.read"), s.handleAccountsClaims)
 	// The RADIUS tab's read and a person's network view (#1047).
-	gate("GET /api/radius", needs(authz.AccountsRead()), s.handleRadius)
-	gate("GET /api/accounts/{id}/network", needs(authz.AccountsRead()), s.handleAccountNetwork)
+	gate("GET /api/radius", needs("accounts.read"), s.handleRadius)
+	gate("GET /api/accounts/{id}/network", needs("accounts.read"), s.handleAccountNetwork)
 	// A person's own network view and certificate revocation
 	// (geekdojo/geekdojo-brain#1047); the revocation is its Job, which the
 	// runner records.
-	gate("GET /api/me/network", needs(authz.NeedSelf()), s.handleMyNetwork)
-	gate("DELETE /api/me/network/certificates/{id}", needs(authz.NeedSelf()).selfRecorded(), s.handleRevokeMyCertificate)
-	gate("GET /api/jobs", needs(authz.NeedView()), s.handleListJobs)
-	gate("GET /api/jobs/{id}", needs(authz.NeedView()), s.handleGetJob)
-	gate("GET /api/jobs/{id}/steps", needs(authz.NeedView()), s.handleListSteps)
-	gate("GET /api/jobs/{id}/events", needs(authz.NeedView()), s.handleListEvents)
+	gate("GET /api/me/network", needs("me.read"), s.handleMyNetwork)
+	gate("DELETE /api/me/network/certificates/{id}", needs("me.edit").selfRecorded(), s.handleRevokeMyCertificate)
+	gate("GET /api/jobs", needs("jobs.read"), s.handleListJobs)
+	gate("GET /api/jobs/{id}", needs("jobs.read"), s.handleGetJob)
+	gate("GET /api/jobs/{id}/steps", needs("jobs.read"), s.handleListSteps)
+	gate("GET /api/jobs/{id}/events", needs("jobs.read"), s.handleListEvents)
 
-	gate("GET /api/nodes", needs(authz.NeedView()), s.handleListNodes)
-	gate("GET /api/nodes/{id}", needs(authz.NeedView()), s.handleGetNode)
-	gate("GET /api/nodes/{id}/removal-impact", needs(authz.NeedView()), s.handleGetNodeRemovalImpact)
-	gate("DELETE /api/nodes/{id}", needs(authz.NeedControl(authz.Nodes)), s.handleDeleteNode)
+	gate("GET /api/nodes", needs("nodes.read"), s.handleListNodes)
+	gate("GET /api/nodes/{id}", needs("nodes.read"), s.handleGetNode)
+	gate("GET /api/nodes/{id}/removal-impact", needs("nodes.read"), s.handleGetNodeRemovalImpact)
+	gate("DELETE /api/nodes/{id}", needs("node.remove"), s.handleDeleteNode)
 
-	gate("GET /api/metrics/{id}", needs(authz.NeedView()), s.handleGetMetrics)
+	gate("GET /api/metrics/{id}", needs("metrics.read"), s.handleGetMetrics)
 
-	gate("GET /api/firewall/intents", needs(authz.NeedView()), s.handleListIntents)
-	gate("POST /api/firewall/intents", needs(authz.NeedControl(authz.Firewall)).selfRecorded(), s.handleCreateIntent)
-	gate("PATCH /api/firewall/intents/{id}", needs(authz.NeedControl(authz.Firewall)).selfRecorded(), s.handleUpdateIntent)
-	gate("DELETE /api/firewall/intents/{id}", needs(authz.NeedControl(authz.Firewall)).selfRecorded(), s.handleDeleteIntent)
-	gate("GET /api/firewall/state", needs(authz.NeedView()), s.handleGetFirewallState)
+	gate("GET /api/firewall/intents", needs("firewall.read"), s.handleListIntents)
+	gate("POST /api/firewall/intents", needs("firewall.intent_add").selfRecorded(), s.handleCreateIntent)
+	gate("PATCH /api/firewall/intents/{id}", needs("firewall.intent_edit").selfRecorded(), s.handleUpdateIntent)
+	gate("DELETE /api/firewall/intents/{id}", needs("firewall.intent_remove").selfRecorded(), s.handleDeleteIntent)
+	gate("GET /api/firewall/state", needs("firewall.read"), s.handleGetFirewallState)
 	gate("POST /api/firewall/apply", job("firewall.apply"), s.handleApplyFirewall)
 	gate("POST /api/firewall/reconcile", job("firewall.reconcile"), s.handleReconcileFirewall)
 
-	gate("GET /api/apps", needs(authz.NeedView()), s.handleListApps)
-	gate("POST /api/apps", needs(authz.NeedControl(authz.AppsHost)), s.handleCreateApp)
-	gate("GET /api/apps/{id}", needs(authz.NeedView()), s.handleGetApp)
-	gate("PATCH /api/apps/{id}", needs(authz.NeedControl(authz.Apps)), s.handleUpdateApp)
+	gate("GET /api/apps", needs("apps.read"), s.handleListApps)
+	gate("POST /api/apps", needs("app.create_custom"), s.handleCreateApp)
+	gate("GET /api/apps/{id}", needs("apps.read"), s.handleGetApp)
+	gate("PATCH /api/apps/{id}", needs("app.set_lan_exposure"), s.handleUpdateApp)
 	gate("DELETE /api/apps/{id}", job("app.delete"), s.handleDeleteApp)
 	gate("POST /api/apps/{id}/deploy", job("app.deploy"), s.handleDeployApp)
 	gate("POST /api/apps/{id}/stop", job("app.stop"), s.handleStopApp)
@@ -559,50 +558,50 @@ func (s *Server) routes() *routeMux {
 	gate("PUT /api/apps/{id}/compose", job("app.upgrade", "app.edit", "app.revert"), s.handlePutAppCompose)
 	// geekdojo/geekdojo-brain#399: the uninstall prompt's facts, and the path
 	// for volumes earlier uninstalls left behind.
-	gate("GET /api/apps/{id}/volumes", needs(authz.NeedView()), s.handleAppVolumes)
+	gate("GET /api/apps/{id}/volumes", needs("apps.read"), s.handleAppVolumes)
 	// geekdojo/geekdojo-brain#291 phase 2: restore one app's data from a
 	// backup generation. Explicit, per app, operator-initiated.
-	gate("GET /api/apps/{id}/restore-sources", needs(authz.NeedView()), s.handleAppRestoreSources)
+	gate("GET /api/apps/{id}/restore-sources", needs("apps.read"), s.handleAppRestoreSources)
 	gate("POST /api/apps/{id}/restore", job(storage.RestoreAppJobKind), s.handleAppRestore)
 	// geekdojo/geekdojo-brain#604: the app's owner-supplied secrets,
 	// write-only. GET reports which are set; PUT sets one.
-	gate("GET /api/apps/{id}/secrets", needs(authz.NeedView()), s.handleListOperatorSecrets)
-	gate("PUT /api/apps/{id}/secrets/{name}", needs(authz.NeedControl(authz.Secrets)), s.handlePutOperatorSecret)
+	gate("GET /api/apps/{id}/secrets", needs("apps.read"), s.handleListOperatorSecrets)
+	gate("PUT /api/apps/{id}/secrets/{name}", needs("app.set_secret"), s.handlePutOperatorSecret)
 	// geekdojo/geekdojo-brain#1027: the app's sign-in, read and switched.
-	gate("GET /api/apps/{id}/sso", needs(authz.NeedView()), s.handleGetAppSSO)
+	gate("GET /api/apps/{id}/sso", needs("apps.read"), s.handleGetAppSSO)
 	gate("POST /api/apps/{id}/sso", job(apps.SSOSwitchKind), s.handlePostAppSSO)
-	gate("GET /api/volumes/orphans", needs(authz.NeedView()), s.handleListOrphanVolumes)
-	gate("POST /api/volumes/orphans/reclaim", needs(authz.NeedControl(authz.Apps)), s.handleReclaimOrphanVolumes)
-	gate("GET /api/catalog", needs(authz.NeedView()), s.handleListCatalog)
+	gate("GET /api/volumes/orphans", needs("apps.read"), s.handleListOrphanVolumes)
+	gate("POST /api/volumes/orphans/reclaim", needs("volumes.reclaim_orphans"), s.handleReclaimOrphanVolumes)
+	gate("GET /api/catalog", needs("catalog.read"), s.handleListCatalog)
 	// Registered BEFORE the {id} route for readability; Go's mux prefers the
 	// more specific pattern regardless, and "_status" cannot be a tile id.
-	gate("GET /api/catalog/_status", needs(authz.NeedView()), s.handleCatalogStatus)
-	gate("POST /api/catalog/_refresh", needs(authz.NeedControl(authz.Apps)), s.handleCatalogRefresh)
-	gate("GET /api/catalog/{id}", needs(authz.NeedView()), s.handleGetCatalogTile)
-	gate("POST /api/catalog/{id}/install", needs(authz.NeedControl(authz.Apps)), s.handleInstallCatalogTile)
+	gate("GET /api/catalog/_status", needs("catalog.read"), s.handleCatalogStatus)
+	gate("POST /api/catalog/_refresh", needs("catalog.refresh"), s.handleCatalogRefresh)
+	gate("GET /api/catalog/{id}", needs("catalog.read"), s.handleGetCatalogTile)
+	gate("POST /api/catalog/{id}/install", needs("catalog.install"), s.handleInstallCatalogTile)
 
 	// Bundle bytes are content-addressed: the SHA-256 in the path is the
 	// capability. Agents have no session cookie in v0; the tailnet is
 	// the network boundary. List / upload / delete still require auth
 	// because they read or mutate the bundle catalog. (v1 adds per-node
 	// mTLS so the agent can authenticate; see updates.md.)
-	gate("GET /api/bundles", needs(authz.NeedView()), s.handleListBundles)
-	gate("POST /api/bundles", needs(authz.NeedControl(authz.Updates)), s.handleUploadBundle)
+	gate("GET /api/bundles", needs("updates.read"), s.handleListBundles)
+	gate("POST /api/bundles", needs("bundles.upload"), s.handleUploadBundle)
 	mux.HandleFunc("GET /api/bundles/{sha}", s.handleGetBundle)        // unauthenticated
 	mux.HandleFunc("GET /api/bundles/{sha}/sig", s.handleGetBundleSig) // unauthenticated
-	gate("DELETE /api/bundles/{sha}", needs(authz.NeedControl(authz.Updates)), s.handleDeleteBundle)
+	gate("DELETE /api/bundles/{sha}", needs("bundles.delete"), s.handleDeleteBundle)
 	gate("POST /api/updates", job("node.update"), s.handleCreateUpdate)
 	gate("POST /api/updates/system", job("system.update"), s.handleCreateSystemUpdate)
-	gate("POST /api/updates/system/plan", needs(authz.NeedControl(authz.Updates)), s.handleSystemUpdatePlan)
-	gate("GET /api/updates", needs(authz.NeedView()), s.handleListUpdates)
-	gate("POST /api/updates/check", needs(authz.NeedControl(authz.Updates)), s.handleCheckUpdates)
-	gate("POST /api/updates/pull", needs(authz.NeedControl(authz.Updates)), s.handlePullUpdate)
+	gate("POST /api/updates/system/plan", needs("updates.plan_system"), s.handleSystemUpdatePlan)
+	gate("GET /api/updates", needs("updates.read"), s.handleListUpdates)
+	gate("POST /api/updates/check", needs("updates.check"), s.handleCheckUpdates)
+	gate("POST /api/updates/pull", needs("updates.pull"), s.handlePullUpdate)
 
 	// Backup targets (design/storage.md §4.8). GET candidates is a read-only
 	// agent RPC the picker calls before any job exists; POST targets submits
 	// the backup.target.claim saga, which is the only path that formats a disk.
-	gate("GET /api/backup/candidates", needs(authz.NeedView()), s.handleListBackupCandidates)
-	gate("GET /api/backup/targets", needs(authz.NeedView()), s.handleListBackupTargets)
+	gate("GET /api/backup/candidates", needs("backup.read"), s.handleListBackupCandidates)
+	gate("GET /api/backup/targets", needs("backup.read"), s.handleListBackupTargets)
 	gate("POST /api/backup/targets", job(storage.ClaimJobKind), s.handleClaimBackupTarget)
 
 	// Backup RUNS (design/storage.md §4.1). GET runs is the ledger, failures
@@ -613,78 +612,78 @@ func (s *Server) routes() *routeMux {
 	// The backup INGEST and restore EGRESS endpoints are not on this
 	// listener: a node moves members only on the node listener, by its
 	// registered agent key (obsIngestRoutes).
-	gate("GET /api/backup/runs", needs(authz.NeedView()), s.handleListBackupRuns)
+	gate("GET /api/backup/runs", needs("backup.read"), s.handleListBackupRuns)
 	gate("POST /api/backup/runs", job(storage.RunJobKind), s.handleStartBackupRun)
-	gate("GET /api/backup/restores", needs(authz.NeedView()), s.handleListRestores)
-	gate("GET /api/backup/schedule", needs(authz.NeedView()), s.handleGetBackupSchedule)
-	gate("PUT /api/backup/schedule", needs(authz.NeedControl(authz.System)), s.handleSetBackupSchedule)
+	gate("GET /api/backup/restores", needs("backup.read"), s.handleListRestores)
+	gate("GET /api/backup/schedule", needs("backup.read"), s.handleGetBackupSchedule)
+	gate("PUT /api/backup/schedule", needs("backup.set_schedule"), s.handleSetBackupSchedule)
 
-	gate("GET /api/mesh/state", needs(authz.NeedView()), s.handleMeshState)
-	gate("GET /api/mesh/devices", needs(authz.NeedView()), s.handleListMeshDevices)
-	gate("DELETE /api/mesh/devices/{hsId}", needs(authz.NeedControl(authz.Mesh)), s.handleDeleteMeshDevice)
+	gate("GET /api/mesh/state", needs("mesh.read"), s.handleMeshState)
+	gate("GET /api/mesh/devices", needs("mesh.read"), s.handleListMeshDevices)
+	gate("DELETE /api/mesh/devices/{hsId}", needs("mesh.device_remove"), s.handleDeleteMeshDevice)
 	// A recorded read: it reveals the private network's pre-auth keys (#322).
-	gate("GET /api/mesh/keys", needs(authz.NeedControl(authz.Mesh)).recordedRead(), s.handleListMeshKeys)
-	gate("POST /api/mesh/keys", needs(authz.NeedControl(authz.Mesh)), s.handleCreateMeshKey)
-	gate("PATCH /api/mesh/keys/{id}", needs(authz.NeedControl(authz.Mesh)), s.handleUpdateMeshKey)
-	gate("DELETE /api/mesh/keys/{id}", needs(authz.NeedControl(authz.Mesh)), s.handleDeleteMeshKey)
-	gate("GET /api/mesh/routes", needs(authz.NeedView()), s.handleListMeshRoutes)
-	gate("POST /api/mesh/routes", needs(authz.NeedControl(authz.Mesh)), s.handleCreateMeshRoute)
-	gate("PATCH /api/mesh/routes/{id}", needs(authz.NeedControl(authz.Mesh)), s.handleUpdateMeshRoute)
-	gate("DELETE /api/mesh/routes/{id}", needs(authz.NeedControl(authz.Mesh)), s.handleDeleteMeshRoute)
+	gate("GET /api/mesh/keys", needs("mesh.keys.read").recordedRead(), s.handleListMeshKeys)
+	gate("POST /api/mesh/keys", needs("mesh.key_add"), s.handleCreateMeshKey)
+	gate("PATCH /api/mesh/keys/{id}", needs("mesh.key_edit"), s.handleUpdateMeshKey)
+	gate("DELETE /api/mesh/keys/{id}", needs("mesh.key_remove"), s.handleDeleteMeshKey)
+	gate("GET /api/mesh/routes", needs("mesh.read"), s.handleListMeshRoutes)
+	gate("POST /api/mesh/routes", needs("mesh.route_add"), s.handleCreateMeshRoute)
+	gate("PATCH /api/mesh/routes/{id}", needs("mesh.route_edit"), s.handleUpdateMeshRoute)
+	gate("DELETE /api/mesh/routes/{id}", needs("mesh.route_remove"), s.handleDeleteMeshRoute)
 	gate("POST /api/mesh/apply", job("mesh.apply"), s.handleMeshApply)
 	gate("POST /api/mesh/reconcile", job("mesh.reconcile"), s.handleMeshReconcile)
 	gate("POST /api/mesh/enroll/{nodeId}", job("mesh.enroll_node"), s.handleMeshEnrollNode)
-	gate("GET /api/mesh/enroll-defaults/{nodeId}", needs(authz.NeedView()), s.handleMeshEnrollDefaults)
+	gate("GET /api/mesh/enroll-defaults/{nodeId}", needs("mesh.read"), s.handleMeshEnrollDefaults)
 
 	// Bus join tokens — the per-node credential agents present to the
 	// auth-callout. Authed (an operator mints/revokes them).
-	gate("GET /api/bus/tokens", needs(authz.NeedView()), s.handleListBusTokens)
-	gate("POST /api/bus/tokens", needs(authz.NeedControl(authz.Nodes)), s.handleMintBusToken)
-	gate("DELETE /api/bus/tokens/{id}", needs(authz.NeedControl(authz.Nodes)), s.handleRevokeBusToken)
+	gate("GET /api/bus/tokens", needs("bus.read"), s.handleListBusTokens)
+	gate("POST /api/bus/tokens", needs("bus.token_add"), s.handleMintBusToken)
+	gate("DELETE /api/bus/tokens/{id}", needs("bus.token_remove"), s.handleRevokeBusToken)
 	// Bus TLS: read-only status of the automatic mode ladder and the pin (#448).
-	gate("GET /api/bus/tls", needs(authz.NeedView()), s.handleGetBusTLS)
+	gate("GET /api/bus/tls", needs("bus.read"), s.handleGetBusTLS)
 
-	gate("POST /api/setup/install-name", needs(authz.NeedControl(authz.System)), s.handleSetupInstallName)
-	gate("POST /api/setup/mode", needs(authz.NeedControl(authz.Firewall)), s.handleSetupMode)
+	gate("POST /api/setup/install-name", needs("setup.set_install_name"), s.handleSetupInstallName)
+	gate("POST /api/setup/mode", needs("setup.set_mode"), s.handleSetupMode)
 	gate("POST /api/setup/mesh", job("mesh.enroll_node"), s.handleSetupMesh)
-	gate("POST /api/setup/complete", needs(authz.NeedControl(authz.System)), s.handleSetupComplete)
-	gate("POST /api/setup/install-report", needs(authz.NeedControl(authz.System)), s.handleSetupInstallReport)
+	gate("POST /api/setup/complete", needs("setup.complete"), s.handleSetupComplete)
+	gate("POST /api/setup/install-report", needs("setup.install_report"), s.handleSetupInstallReport)
 
-	gate("GET /api/settings/dns-forwarding", needs(authz.NeedView()), s.handleGetDNSForwarding)
-	gate("POST /api/settings/dns-forwarding", needs(authz.NeedControl(authz.System)), s.handleSetDNSForwarding)
+	gate("GET /api/settings/dns-forwarding", needs("settings.read"), s.handleGetDNSForwarding)
+	gate("POST /api/settings/dns-forwarding", needs("settings.set_dns_forwarding"), s.handleSetDNSForwarding)
 
 	// Operator SSH key — the one key the Add-node wizard prefills (public-key
 	// material; authed because it's operator configuration).
-	gate("GET /api/enroll/operator-key", needs(authz.NeedView()), s.handleGetOperatorKey)
-	gate("PUT /api/enroll/operator-key", needs(authz.NeedControl(authz.Nodes)), s.handlePutOperatorKey)
+	gate("GET /api/enroll/operator-key", needs("settings.read"), s.handleGetOperatorKey)
+	gate("PUT /api/enroll/operator-key", needs("enroll.set_operator_key"), s.handlePutOperatorKey)
 
 	// Console root password (#587): chosen in the first-run wizard, changed
 	// from Settings, applied to every node by console.root_push. Authed —
 	// the wizard registers the operator's passkey before this step. The GET
 	// never returns the hash; see console_handlers.go.
-	gate("GET /api/console/root-password", needs(authz.NeedView()), s.handleGetConsoleRootPassword)
-	gate("PUT /api/console/root-password", needs(authz.NeedControl(authz.Nodes)), s.handlePutConsoleRootPassword)
+	gate("GET /api/console/root-password", needs("settings.read"), s.handleGetConsoleRootPassword)
+	gate("PUT /api/console/root-password", needs("console.set_root_password"), s.handlePutConsoleRootPassword)
 	gate("POST /api/console/root-password/push", job(console.PushKind), s.handlePushConsoleRootPassword)
 
-	gate("GET /api/bmc", needs(authz.NeedView()), s.handleListBMCStates)
-	gate("GET /api/bmc/backends", needs(authz.NeedView()), s.handleBMCBackends)
-	gate("GET /api/bmc/config", needs(authz.NeedView()), s.handleBMCGetConfig)
-	gate("POST /api/bmc/config", needs(authz.NeedControl(authz.BMC)), s.handleBMCSetConfig)
-	gate("POST /api/bmc/probe", needs(authz.NeedControl(authz.BMC)), s.handleBMCProbe)
-	gate("POST /api/bmc/csr", needs(authz.NeedControl(authz.BMC)), s.handleBMCSignCSR)
-	gate("GET /api/bmc/{nodeId}/status", needs(authz.NeedView()), s.handleBMCStatus)
+	gate("GET /api/bmc", needs("bmc.read"), s.handleListBMCStates)
+	gate("GET /api/bmc/backends", needs("bmc.read"), s.handleBMCBackends)
+	gate("GET /api/bmc/config", needs("bmc.read"), s.handleBMCGetConfig)
+	gate("POST /api/bmc/config", needs("bmc.configure"), s.handleBMCSetConfig)
+	gate("POST /api/bmc/probe", needs("bmc.probe"), s.handleBMCProbe)
+	gate("POST /api/bmc/csr", needs("bmc.sign_csr"), s.handleBMCSignCSR)
+	gate("GET /api/bmc/{nodeId}/status", needs("bmc.read"), s.handleBMCStatus)
 	gate("POST /api/bmc/{nodeId}/power/{verb}", job("bmc.power"), s.handleBMCPower)
 	// A recorded read: the SoL console's opened and closed (#322).
-	gate("GET /ws/bmc/{nodeId}/sol", needs(authz.NeedControl(authz.BMC)).recordedRead(), s.handleBMCSOL)
+	gate("GET /ws/bmc/{nodeId}/sol", needs("bmc.sol").recordedRead(), s.handleBMCSOL)
 
-	gate("GET /api/alerts", needs(authz.NeedView()), s.handleListAlerts)
-	gate("POST /api/alerts/{id}/ack", needs(authz.NeedControl(authz.System)), s.handleAlertAck)
-	gate("POST /api/alerts/{id}/dismiss", needs(authz.NeedControl(authz.System)), s.handleAlertDismiss)
+	gate("GET /api/alerts", needs("alerts.read"), s.handleListAlerts)
+	gate("POST /api/alerts/{id}/ack", needs("alerts.ack"), s.handleAlertAck)
+	gate("POST /api/alerts/{id}/dismiss", needs("alerts.dismiss"), s.handleAlertDismiss)
 
-	gate("GET /api/obs/status", needs(authz.NeedView()), s.handleObsStatus)
-	gate("GET /api/obs/logs", needs(authz.NeedView()), s.handleObsLogs)
-	gate("GET /api/obs/series", needs(authz.NeedView()), s.handleObsSeries)
-	gate("GET /api/obs/containers", needs(authz.NeedView()), s.handleObsContainers)
+	gate("GET /api/obs/status", needs("obs.read"), s.handleObsStatus)
+	gate("GET /api/obs/logs", needs("obs.read"), s.handleObsLogs)
+	gate("GET /api/obs/series", needs("obs.read"), s.handleObsSeries)
+	gate("GET /api/obs/containers", needs("obs.read"), s.handleObsContainers)
 	// The write half of the obs surface. Both are async (they return a
 	// job) — a cold enable pulls ~500 MB. See obs/jobs.go.
 	gate("POST /api/obs/enable", job("obs.enable"), s.handleObsEnable)
@@ -696,17 +695,17 @@ func (s *Server) routes() *routeMux {
 	// (panel saves) and we forward all of them.
 	// sameOriginFraming is the one relaxation of the frame-ancestors 'none'
 	// every other response carries; see its comment.
-	gate("/observability/", needs(authz.NeedView()), sameOriginFraming(http.HandlerFunc(s.handleObservabilityProxy)).ServeHTTP)
+	gate("/observability/", needs("obs.read"), sameOriginFraming(http.HandlerFunc(s.handleObservabilityProxy)).ServeHTTP)
 
-	gate("GET /ws/jobs", needs(authz.NeedView()), s.bridgeSubject(proto.AllJobsFilter))
-	gate("GET /ws/inventory", needs(authz.NeedView()), s.bridgeSubject(proto.AllInventoryFilter))
-	gate("GET /ws/firewall", needs(authz.NeedView()), s.bridgeSubject(proto.AllFirewallChangesFilter))
-	gate("GET /ws/apps", needs(authz.NeedView()), s.bridgeSubject(proto.AllAppsFilter))
-	gate("GET /ws/updates", needs(authz.NeedView()), s.bridgeSubject(proto.AllUpdatesFilter))
-	gate("GET /ws/updates/system", needs(authz.NeedView()), s.bridgeSubject(proto.AllSystemUpdatesFilter))
-	gate("GET /ws/mesh", needs(authz.NeedView()), s.bridgeSubject(proto.AllMeshChangesFilter))
-	gate("GET /ws/bmc", needs(authz.NeedView()), s.bridgeSubject(proto.AllBMCChangesFilter))
-	gate("GET /ws/alerts", needs(authz.NeedView()), s.bridgeSubject(proto.AlertsChangesSubject))
+	gate("GET /ws/jobs", needs("jobs.read"), s.bridgeSubject(proto.AllJobsFilter))
+	gate("GET /ws/inventory", needs("nodes.read"), s.bridgeSubject(proto.AllInventoryFilter))
+	gate("GET /ws/firewall", needs("firewall.read"), s.bridgeSubject(proto.AllFirewallChangesFilter))
+	gate("GET /ws/apps", needs("apps.read"), s.bridgeSubject(proto.AllAppsFilter))
+	gate("GET /ws/updates", needs("updates.read"), s.bridgeSubject(proto.AllUpdatesFilter))
+	gate("GET /ws/updates/system", needs("updates.read"), s.bridgeSubject(proto.AllSystemUpdatesFilter))
+	gate("GET /ws/mesh", needs("mesh.read"), s.bridgeSubject(proto.AllMeshChangesFilter))
+	gate("GET /ws/bmc", needs("bmc.read"), s.bridgeSubject(proto.AllBMCChangesFilter))
+	gate("GET /ws/alerts", needs("alerts.read"), s.bridgeSubject(proto.AlertsChangesSubject))
 
 	// Web UI: the mux fallback. "/" is the least-specific pattern, so every
 	// /api, /ws, /healthz and /observability route above wins; only paths

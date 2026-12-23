@@ -107,7 +107,7 @@ func TestService_TC324_05_Create(t *testing.T) {
 	s := recs[0]
 	want := audit.Record{ID: "fwi:cid-1:pf1:create:started", Class: audit.ClassFirewallIntent, Outcome: audit.OutcomeStarted,
 		Actor: "acct-1", Via: "rasputin-console", TargetKind: "firewall-intent", TargetID: "pf1",
-		Action: "firewall.intent.create", Ref: "cid-1", Source: webReq.Source, Capability: "firewall"}
+		Action: "firewall.intent.create", Ref: "cid-1", Source: webReq.Source, Capability: "control"}
 	got := s
 	got.Detail = nil
 	if fmt.Sprint(got) != fmt.Sprint(want) {

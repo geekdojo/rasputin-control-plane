@@ -134,10 +134,10 @@ func newPreRig(t *testing.T) *preRig {
 	}
 	mux := http.NewServeMux()
 	r.svc.RegisterRoutes(mux)
-	// An admin-gated route: it answers 403 to a principal without IAM.
+	// An admin-gated route: it answers 403 to a principal without accounts.read.
 	mux.Handle("GET /admin-only", r.svc.RequireSession(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		p, _ := auth.PrincipalFrom(req.Context())
-		if !p.Capabilities().Has(authz.IAM) {
+		if !p.Capabilities().HasOp(authz.OperationNamed("accounts.read")) {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
@@ -380,3 +380,27 @@ func TestPreUpdate_TC1005_22_RemovalEndsIt(t *testing.T) {
 type discardRecorder struct{}
 
 func (discardRecorder) Record(context.Context, audit.Record) error { return nil }
+
+// TC-1285-17 (the pre-update clause): a pre-update session lists exactly
+// For's operations for its account's Sub and Roles, which it carries, and
+// preUpdate is present.
+func TestPreUpdate_TC1285_17_Operations(t *testing.T) {
+	r := newPreRig(t)
+	if err := r.admins.RecordFirstAdmin(t.Context(), r.sub); err != nil {
+		t.Fatal(err)
+	}
+	w := r.do(http.MethodGet, "/api/auth/me", old(oldToken))
+	var me struct {
+		Sub        string               `json:"sub"`
+		Roles      []string             `json:"roles"`
+		Operations []authz.OperationRef `json:"operations"`
+		PreUpdate  *struct{}            `json:"preUpdate"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &me); err != nil || w.Code != http.StatusOK {
+		t.Fatalf("me: %d %s", w.Code, w.Body.String())
+	}
+	want := authz.For(authz.Subject{Sub: me.Sub, Roles: me.Roles}).Operations()
+	if me.Sub != r.sub || !slices.Equal(me.Roles, []string{"admin"}) || !slices.Equal(me.Operations, want) || me.PreUpdate == nil {
+		t.Errorf("pre-update me %+v, want For's %v and preUpdate", me, want)
+	}
+}

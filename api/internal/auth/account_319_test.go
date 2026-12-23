@@ -223,7 +223,7 @@ func TestAccountSignIn_TC319_37_ByData(t *testing.T) {
 
 // TC-319-38: the first-ever sign-in during first run at the app door
 // claims nothing and gives nothing: its session is an account session with
-// no roles and capabilities exactly [self].
+// no roles and exactly the self task's operations.
 func TestAccountCallback_TC319_38_NoConsolePowers(t *testing.T) {
 	a := newAccountRig(t)
 	a.first.set(true, nil)
@@ -246,9 +246,8 @@ func TestAccountCallback_TC319_38_NoConsolePowers(t *testing.T) {
 		t.Fatalf("resolved %+v %v %v, want Kind account and Roles nil", p, ok, err)
 	}
 	code, me := meOn(t, a.ah, rigApp, c)
-	caps, _ := me["capabilities"].([]any)
-	if code != http.StatusOK || len(caps) != 1 || caps[0] != "self" || me["session"] != "account" {
-		t.Errorf("me %d %v, want capabilities [self] and session account", code, me)
+	if code != http.StatusOK || !sameOps(me["operations"], selfCaps) || me["session"] != "account" {
+		t.Errorf("me %d %v, want the self operations and session account", code, me)
 	}
 }
 
@@ -646,7 +645,7 @@ func TestWatchedSessions_TC319_46_BothStores(t *testing.T) {
 }
 
 // TC-319-47: me at each door: session console or account; at the app door
-// an administrator's role is admin as read, capabilities stay [self] and
+// an administrator's role is admin as read, operations stay the self task's and
 // roles empty; while the identity is not ready role and appAccess are
 // absent and the reader is not called.
 func TestMe_TC319_47_AccountRole(t *testing.T) {
@@ -664,9 +663,8 @@ func TestMe_TC319_47_AccountRole(t *testing.T) {
 	}
 	ac := accountCookie(t, a.f, Principal{Sub: rigSub, Name: "alice"})
 	_, me := meOn(t, a.ah, rigApp, ac)
-	caps, _ := me["capabilities"].([]any)
 	roles, _ := me["roles"].([]any)
-	if me["session"] != "account" || me["role"] != "admin" || len(caps) != 1 || caps[0] != "self" || len(roles) != 0 ||
+	if me["session"] != "account" || me["role"] != "admin" || !sameOps(me["operations"], selfCaps) || len(roles) != 0 ||
 		me["appAccess"] != AppAccessAdmin {
 		t.Errorf("account me %v", me)
 	}

@@ -82,182 +82,183 @@ var idorProbes = map[string]func(t *testing.T){
 	"GET /api/mesh/client":        probeMeshClientIDOR,
 }
 
-// wantClass is every gated pattern at this change and its class, written out
-// literally (TC-1002-04, F-1002-04): view, control:<capability>, self,
-// job:<kinds>, or anyjob.
+// wantClass is every gated pattern at this change and the operation it
+// declares, written out literally (TC-1002-04, F-1002-04;
+// geekdojo/geekdojo-brain#1285): op:<operation>, job:<kinds>, anyjob, or a
+// repair: rule.
 var wantClass = map[string]string{
 	// TC-1047-32: a person's own network view and revocation.
-	"GET /api/me/network":                      "self",
-	"DELETE /api/me/network/certificates/{id}": "self",
+	"GET /api/me/network":                      "op:me.read",
+	"DELETE /api/me/network/certificates/{id}": "op:me.edit",
 	// TC-1047-25: the RADIUS tab's read and a person's network view.
-	"GET /api/radius":                "control:iam",
-	"GET /api/accounts/{id}/network": "control:iam",
+	"GET /api/radius":                "op:accounts.read",
+	"GET /api/accounts/{id}/network": "op:accounts.read",
 	// geekdojo/geekdojo-brain#321: the break-glass repair session's routes.
-	"GET /api/repair/state":    "repair:control:repair",
-	"POST /api/repair/end":     "repair:control:repair",
+	"GET /api/repair/state":    "repair:op:repair",
+	"POST /api/repair/end":     "repair:op:repair",
 	"POST /api/repair/restart": "repair:job:identity.restart",
 	// TC-321-48: C1's reset (PR 2).
 	"POST /api/repair/reset": "repair:job:accounts.repair_reset",
 	"POST /api/jobs":         "anyjob",
 	// TC-992-22: the administrator's password reset (geekdojo/geekdojo-brain#992).
-	"POST /api/accounts/{id}/reset-password": "control:iam",
+	"POST /api/accounts/{id}/reset-password": "op:accounts.reset_password",
 	"POST /api/accounts/jobs":                "anyjob",
 	// TC-1033-25: the signing key's compromise rotation (geekdojo/geekdojo-brain#1033).
 	"POST /api/identity/signing-key/rotate": "job:identity.rotate_signing_key",
 	// The RADIUS device registry's writes (geekdojo/geekdojo-brain#1045).
 	"POST /api/radius/devices":                     "job:radius.device_add",
 	"POST /api/radius/devices/{id}":                "job:radius.device_edit",
-	"POST /api/radius/devices/{jobId}/certificate": "control:iam",
+	"POST /api/radius/devices/{jobId}/certificate": "op:radius.device_add",
 	// TC-1150-13: a person adds a sign-in method to their own account.
-	"POST /api/me/sign-in-methods": "self",
+	"POST /api/me/sign-in-methods": "op:me.add_sign_in_method",
 	// TC-1022-23: a person's own access changed (geekdojo/geekdojo-brain#1022).
-	"GET /ws/me": "self",
+	"GET /ws/me": "op:me.read",
 	// TC-319-10: Profile (geekdojo/geekdojo-brain#319).
-	"GET /api/me":                      "self",
-	"PATCH /api/me":                    "self",
-	"GET /api/me/credentials":          "self",
-	"GET /api/me/apps":                 "self",
-	"PATCH /api/me/credentials/{id}":   "self",
-	"DELETE /api/me/credentials/{id}":  "self",
-	"PUT /api/me/require-mfa":          "self",
-	"POST /api/me/sessions/end-others": "self",
+	"GET /api/me":                      "op:me.read",
+	"PATCH /api/me":                    "op:me.edit",
+	"GET /api/me/credentials":          "op:me.read",
+	"GET /api/me/apps":                 "op:me.read",
+	"PATCH /api/me/credentials/{id}":   "op:accounts.rename_credential",
+	"DELETE /api/me/credentials/{id}":  "op:accounts.remove_credential",
+	"PUT /api/me/require-mfa":          "op:accounts.set_require_mfa",
+	"POST /api/me/sessions/end-others": "op:me.edit",
 	// TC-1044-24: a person's own network credentials (geekdojo/geekdojo-brain#1044).
-	"POST /api/me/network/password":                      "self",
-	"POST /api/me/network/certificates":                  "self",
-	"POST /api/me/network/certificates/{jobId}/download": "self",
+	"POST /api/me/network/password":                      "op:accounts.set_network_password",
+	"POST /api/me/network/certificates":                  "op:accounts.issue_device_certificate",
+	"POST /api/me/network/certificates/{jobId}/download": "op:me.read",
 	// TC-1036-18, -19: a person's private-network devices (geekdojo/geekdojo-brain#1036).
-	"GET /api/me/devices":                          "self",
-	"DELETE /api/me/devices/{id}":                  "self",
-	"GET /api/mesh/client":                         "self",
-	"GET /api/accounts/{id}/devices":               "control:iam",
-	"DELETE /api/accounts/{id}/devices/{deviceId}": "control:iam",
+	"GET /api/me/devices":                          "op:me.read",
+	"DELETE /api/me/devices/{id}":                  "op:me.edit",
+	"GET /api/mesh/client":                         "op:me.read",
+	"GET /api/accounts/{id}/devices":               "op:accounts.read",
+	"DELETE /api/accounts/{id}/devices/{deviceId}": "op:accounts.remove_mesh_device",
 	// TC-990-25: how many people wait for access (geekdojo/geekdojo-brain#990).
-	"GET /api/accounts/waiting": "control:iam",
+	"GET /api/accounts/waiting": "op:accounts.read",
 	// TC-322-28: the audit record's reads (geekdojo/geekdojo-brain#322).
-	"GET /api/audit-records":    "control:iam",
-	"GET /api/me/audit-records": "self",
+	"GET /api/audit-records":    "op:audit.read",
+	"GET /api/me/audit-records": "op:me.read",
 	// TC-1020-19: the Accounts page's reads and its socket.
-	"GET /api/accounts":                      "control:iam",
-	"GET /api/accounts/status":               "control:iam",
-	"GET /api/accounts/groups":               "control:iam",
-	"GET /ws/accounts":                       "control:iam",
-	"GET /api/accounts/roles":                "control:iam",
-	"GET /api/accounts/policy":               "control:iam",
-	"GET /api/accounts/claims":               "control:iam",
-	"GET /api/jobs":                          "view",
-	"GET /api/jobs/{id}":                     "view",
-	"GET /api/jobs/{id}/steps":               "view",
-	"GET /api/jobs/{id}/events":              "view",
-	"GET /api/nodes":                         "view",
-	"GET /api/nodes/{id}":                    "view",
-	"GET /api/nodes/{id}/removal-impact":     "view",
-	"DELETE /api/nodes/{id}":                 "control:nodes",
-	"GET /api/metrics/{id}":                  "view",
-	"GET /api/firewall/intents":              "view",
-	"POST /api/firewall/intents":             "control:firewall",
-	"PATCH /api/firewall/intents/{id}":       "control:firewall",
-	"DELETE /api/firewall/intents/{id}":      "control:firewall",
-	"GET /api/firewall/state":                "view",
+	"GET /api/accounts":                      "op:accounts.read",
+	"GET /api/accounts/status":               "op:accounts.read",
+	"GET /api/accounts/groups":               "op:accounts.read",
+	"GET /ws/accounts":                       "op:accounts.read",
+	"GET /api/accounts/roles":                "op:accounts.read",
+	"GET /api/accounts/policy":               "op:accounts.read",
+	"GET /api/accounts/claims":               "op:accounts.read",
+	"GET /api/jobs":                          "op:jobs.read",
+	"GET /api/jobs/{id}":                     "op:jobs.read",
+	"GET /api/jobs/{id}/steps":               "op:jobs.read",
+	"GET /api/jobs/{id}/events":              "op:jobs.read",
+	"GET /api/nodes":                         "op:nodes.read",
+	"GET /api/nodes/{id}":                    "op:nodes.read",
+	"GET /api/nodes/{id}/removal-impact":     "op:nodes.read",
+	"DELETE /api/nodes/{id}":                 "op:node.remove",
+	"GET /api/metrics/{id}":                  "op:metrics.read",
+	"GET /api/firewall/intents":              "op:firewall.read",
+	"POST /api/firewall/intents":             "op:firewall.intent_add",
+	"PATCH /api/firewall/intents/{id}":       "op:firewall.intent_edit",
+	"DELETE /api/firewall/intents/{id}":      "op:firewall.intent_remove",
+	"GET /api/firewall/state":                "op:firewall.read",
 	"POST /api/firewall/apply":               "job:firewall.apply",
 	"POST /api/firewall/reconcile":           "job:firewall.reconcile",
-	"GET /api/apps":                          "view",
-	"POST /api/apps":                         "control:apps.host",
-	"GET /api/apps/{id}":                     "view",
-	"PATCH /api/apps/{id}":                   "control:apps",
+	"GET /api/apps":                          "op:apps.read",
+	"POST /api/apps":                         "op:app.create_custom",
+	"GET /api/apps/{id}":                     "op:apps.read",
+	"PATCH /api/apps/{id}":                   "op:app.set_lan_exposure",
 	"DELETE /api/apps/{id}":                  "job:app.delete",
 	"POST /api/apps/{id}/deploy":             "job:app.deploy",
 	"POST /api/apps/{id}/stop":               "job:app.stop",
 	"PUT /api/apps/{id}/compose":             "job:app.upgrade,app.edit,app.revert",
-	"GET /api/apps/{id}/volumes":             "view",
-	"GET /api/apps/{id}/restore-sources":     "view",
+	"GET /api/apps/{id}/volumes":             "op:apps.read",
+	"GET /api/apps/{id}/restore-sources":     "op:apps.read",
 	"POST /api/apps/{id}/restore":            "job:backup.restore_app",
-	"GET /api/apps/{id}/secrets":             "view",
-	"PUT /api/apps/{id}/secrets/{name}":      "control:secrets",
-	"GET /api/apps/{id}/sso":                 "view",
+	"GET /api/apps/{id}/secrets":             "op:apps.read",
+	"PUT /api/apps/{id}/secrets/{name}":      "op:app.set_secret",
+	"GET /api/apps/{id}/sso":                 "op:apps.read",
 	"POST /api/apps/{id}/sso":                "job:app.sso",
-	"GET /api/volumes/orphans":               "view",
-	"POST /api/volumes/orphans/reclaim":      "control:apps",
-	"GET /api/catalog":                       "view",
-	"GET /api/catalog/_status":               "view",
-	"POST /api/catalog/_refresh":             "control:apps",
-	"GET /api/catalog/{id}":                  "view",
-	"POST /api/catalog/{id}/install":         "control:apps",
-	"GET /api/bundles":                       "view",
-	"POST /api/bundles":                      "control:updates",
-	"DELETE /api/bundles/{sha}":              "control:updates",
+	"GET /api/volumes/orphans":               "op:apps.read",
+	"POST /api/volumes/orphans/reclaim":      "op:volumes.reclaim_orphans",
+	"GET /api/catalog":                       "op:catalog.read",
+	"GET /api/catalog/_status":               "op:catalog.read",
+	"POST /api/catalog/_refresh":             "op:catalog.refresh",
+	"GET /api/catalog/{id}":                  "op:catalog.read",
+	"POST /api/catalog/{id}/install":         "op:catalog.install",
+	"GET /api/bundles":                       "op:updates.read",
+	"POST /api/bundles":                      "op:bundles.upload",
+	"DELETE /api/bundles/{sha}":              "op:bundles.delete",
 	"POST /api/updates":                      "job:node.update",
 	"POST /api/updates/system":               "job:system.update",
-	"POST /api/updates/system/plan":          "control:updates",
-	"GET /api/updates":                       "view",
-	"POST /api/updates/check":                "control:updates",
-	"POST /api/updates/pull":                 "control:updates",
-	"GET /api/backup/candidates":             "view",
-	"GET /api/backup/targets":                "view",
+	"POST /api/updates/system/plan":          "op:updates.plan_system",
+	"GET /api/updates":                       "op:updates.read",
+	"POST /api/updates/check":                "op:updates.check",
+	"POST /api/updates/pull":                 "op:updates.pull",
+	"GET /api/backup/candidates":             "op:backup.read",
+	"GET /api/backup/targets":                "op:backup.read",
 	"POST /api/backup/targets":               "job:backup.target.claim",
-	"GET /api/backup/runs":                   "view",
+	"GET /api/backup/runs":                   "op:backup.read",
 	"POST /api/backup/runs":                  "job:backup.run",
-	"GET /api/backup/restores":               "view",
-	"GET /api/backup/schedule":               "view",
-	"PUT /api/backup/schedule":               "control:system",
-	"GET /api/mesh/state":                    "view",
-	"GET /api/mesh/devices":                  "view",
-	"DELETE /api/mesh/devices/{hsId}":        "control:mesh",
-	"GET /api/mesh/keys":                     "control:mesh",
-	"POST /api/mesh/keys":                    "control:mesh",
-	"PATCH /api/mesh/keys/{id}":              "control:mesh",
-	"DELETE /api/mesh/keys/{id}":             "control:mesh",
-	"GET /api/mesh/routes":                   "view",
-	"POST /api/mesh/routes":                  "control:mesh",
-	"PATCH /api/mesh/routes/{id}":            "control:mesh",
-	"DELETE /api/mesh/routes/{id}":           "control:mesh",
+	"GET /api/backup/restores":               "op:backup.read",
+	"GET /api/backup/schedule":               "op:backup.read",
+	"PUT /api/backup/schedule":               "op:backup.set_schedule",
+	"GET /api/mesh/state":                    "op:mesh.read",
+	"GET /api/mesh/devices":                  "op:mesh.read",
+	"DELETE /api/mesh/devices/{hsId}":        "op:mesh.device_remove",
+	"GET /api/mesh/keys":                     "op:mesh.keys.read",
+	"POST /api/mesh/keys":                    "op:mesh.key_add",
+	"PATCH /api/mesh/keys/{id}":              "op:mesh.key_edit",
+	"DELETE /api/mesh/keys/{id}":             "op:mesh.key_remove",
+	"GET /api/mesh/routes":                   "op:mesh.read",
+	"POST /api/mesh/routes":                  "op:mesh.route_add",
+	"PATCH /api/mesh/routes/{id}":            "op:mesh.route_edit",
+	"DELETE /api/mesh/routes/{id}":           "op:mesh.route_remove",
 	"POST /api/mesh/apply":                   "job:mesh.apply",
 	"POST /api/mesh/reconcile":               "job:mesh.reconcile",
 	"POST /api/mesh/enroll/{nodeId}":         "job:mesh.enroll_node",
-	"GET /api/mesh/enroll-defaults/{nodeId}": "view",
-	"GET /api/bus/tokens":                    "view",
-	"POST /api/bus/tokens":                   "control:nodes",
-	"DELETE /api/bus/tokens/{id}":            "control:nodes",
-	"GET /api/bus/tls":                       "view",
-	"POST /api/setup/install-name":           "control:system",
-	"POST /api/setup/mode":                   "control:firewall",
+	"GET /api/mesh/enroll-defaults/{nodeId}": "op:mesh.read",
+	"GET /api/bus/tokens":                    "op:bus.read",
+	"POST /api/bus/tokens":                   "op:bus.token_add",
+	"DELETE /api/bus/tokens/{id}":            "op:bus.token_remove",
+	"GET /api/bus/tls":                       "op:bus.read",
+	"POST /api/setup/install-name":           "op:setup.set_install_name",
+	"POST /api/setup/mode":                   "op:setup.set_mode",
 	"POST /api/setup/mesh":                   "job:mesh.enroll_node",
-	"POST /api/setup/complete":               "control:system",
-	"POST /api/setup/install-report":         "control:system",
-	"GET /api/settings/dns-forwarding":       "view",
-	"POST /api/settings/dns-forwarding":      "control:system",
-	"GET /api/enroll/operator-key":           "view",
-	"PUT /api/enroll/operator-key":           "control:nodes",
-	"GET /api/console/root-password":         "view",
-	"PUT /api/console/root-password":         "control:nodes",
+	"POST /api/setup/complete":               "op:setup.complete",
+	"POST /api/setup/install-report":         "op:setup.install_report",
+	"GET /api/settings/dns-forwarding":       "op:settings.read",
+	"POST /api/settings/dns-forwarding":      "op:settings.set_dns_forwarding",
+	"GET /api/enroll/operator-key":           "op:settings.read",
+	"PUT /api/enroll/operator-key":           "op:enroll.set_operator_key",
+	"GET /api/console/root-password":         "op:settings.read",
+	"PUT /api/console/root-password":         "op:console.set_root_password",
 	"POST /api/console/root-password/push":   "job:console.root_push",
-	"GET /api/bmc":                           "view",
-	"GET /api/bmc/backends":                  "view",
-	"GET /api/bmc/config":                    "view",
-	"POST /api/bmc/config":                   "control:bmc",
-	"POST /api/bmc/probe":                    "control:bmc",
-	"POST /api/bmc/csr":                      "control:bmc",
-	"GET /api/bmc/{nodeId}/status":           "view",
+	"GET /api/bmc":                           "op:bmc.read",
+	"GET /api/bmc/backends":                  "op:bmc.read",
+	"GET /api/bmc/config":                    "op:bmc.read",
+	"POST /api/bmc/config":                   "op:bmc.configure",
+	"POST /api/bmc/probe":                    "op:bmc.probe",
+	"POST /api/bmc/csr":                      "op:bmc.sign_csr",
+	"GET /api/bmc/{nodeId}/status":           "op:bmc.read",
 	"POST /api/bmc/{nodeId}/power/{verb}":    "job:bmc.power",
-	"GET /ws/bmc/{nodeId}/sol":               "control:bmc",
-	"GET /api/alerts":                        "view",
-	"POST /api/alerts/{id}/ack":              "control:system",
-	"POST /api/alerts/{id}/dismiss":          "control:system",
-	"GET /api/obs/status":                    "view",
-	"GET /api/obs/logs":                      "view",
-	"GET /api/obs/series":                    "view",
-	"GET /api/obs/containers":                "view",
+	"GET /ws/bmc/{nodeId}/sol":               "op:bmc.sol",
+	"GET /api/alerts":                        "op:alerts.read",
+	"POST /api/alerts/{id}/ack":              "op:alerts.ack",
+	"POST /api/alerts/{id}/dismiss":          "op:alerts.dismiss",
+	"GET /api/obs/status":                    "op:obs.read",
+	"GET /api/obs/logs":                      "op:obs.read",
+	"GET /api/obs/series":                    "op:obs.read",
+	"GET /api/obs/containers":                "op:obs.read",
 	"POST /api/obs/enable":                   "job:obs.enable",
 	"POST /api/obs/disable":                  "job:obs.disable",
-	"/observability/":                        "view",
-	"GET /ws/jobs":                           "view",
-	"GET /ws/inventory":                      "view",
-	"GET /ws/firewall":                       "view",
-	"GET /ws/apps":                           "view",
-	"GET /ws/updates":                        "view",
-	"GET /ws/updates/system":                 "view",
-	"GET /ws/mesh":                           "view",
-	"GET /ws/bmc":                            "view",
-	"GET /ws/alerts":                         "view",
+	"/observability/":                        "op:obs.read",
+	"GET /ws/jobs":                           "op:jobs.read",
+	"GET /ws/inventory":                      "op:nodes.read",
+	"GET /ws/firewall":                       "op:firewall.read",
+	"GET /ws/apps":                           "op:apps.read",
+	"GET /ws/updates":                        "op:updates.read",
+	"GET /ws/updates/system":                 "op:updates.read",
+	"GET /ws/mesh":                           "op:mesh.read",
+	"GET /ws/bmc":                            "op:bmc.read",
+	"GET /ws/alerts":                         "op:alerts.read",
 }
 
 // unsafeMethods are the methods a view route must not carry.
@@ -315,8 +316,8 @@ func ruleProblems(p string, rule routeRule, admin authz.Set) []string {
 	case ruleNone:
 		out = append(out, p+": the zero rule")
 	case ruleNeed:
-		if rule.need.Class == authz.ClassView && slices.Contains(unsafeMethods, method) {
-			out = append(out, p+": view on an unsafe method")
+		if readOnly(rule) && slices.Contains(unsafeMethods, method) {
+			out = append(out, p+": a read operation on an unsafe method")
 		}
 	case ruleJob, ruleAnyJob:
 		if read {
@@ -340,16 +341,25 @@ func ruleProblems(p string, rule routeRule, admin authz.Set) []string {
 		}
 	}
 	if under(path, "/api/me") || under(path, "/ws/me") {
-		if rule.kind != ruleNeed || rule.need != authz.NeedSelf() {
-			out = append(out, p+": an /api/me or /ws/me route not classed self")
+		if !rule.passesAsSelf() {
+			out = append(out, p+": an /api/me or /ws/me route not declaring a self operation")
 		}
 	}
 	if read && (under(path, "/api/accounts") || under(path, "/ws/accounts")) {
-		if rule.kind != ruleNeed || rule.need != authz.AccountsRead() {
-			out = append(out, p+": an Accounts read not classed AccountsRead")
+		if rule.kind != ruleNeed || rule.label() != "op:accounts.read" {
+			out = append(out, p+": an Accounts read not declaring accounts.read")
 		}
 	}
 	return out
+}
+
+// readOnly reports whether every operation rule declares carries the read
+// flag.
+func readOnly(rule routeRule) bool {
+	return len(rule.ops) > 0 && !slices.ContainsFunc(rule.ops, func(o authz.Operation) bool {
+		read, _ := authz.OperationFlags(o)
+		return !read
+	})
 }
 
 // under reports whether path is root or below it.
@@ -361,7 +371,7 @@ func idorProblems(m *routeMux, probes map[string]func(t *testing.T)) []string {
 	var out []string
 	self := map[string]bool{}
 	for _, p := range m.Patterns() {
-		if r, ok := m.Rule(p); ok && r.kind == ruleNeed && r.need == authz.NeedSelf() {
+		if r, ok := m.Rule(p); ok && r.passesAsSelf() {
 			self[p] = true
 			if probes[p] == nil {
 				out = append(out, p+": a self route with no IDOR probe in idorProbes")
@@ -410,7 +420,7 @@ func mentions(problems []string, pattern string) bool {
 // repair routes).
 func TestRouteClasses_TC1002_02_EveryRouteIsClassified(t *testing.T) {
 	f := routeFixture(t)
-	m := synthMux(t, f, map[string]*routeRule{"POST /api/new-thing": nil, "GET /api/nodes": rulePtr(needs(authz.NeedView()))})
+	m := synthMux(t, f, map[string]*routeRule{"POST /api/new-thing": nil, "GET /api/nodes": rulePtr(needs("nodes.read"))})
 	if got := classProblems(m, openRoutes, signinSessionRoutes); !mentions(got, "POST /api/new-thing") || mentions(got, "GET /api/nodes") {
 		t.Errorf("synthetic mux: %v, want only the unclassified route reported (beside the stale pins)", got)
 	}
@@ -427,14 +437,14 @@ func TestRouteClasses_TC1002_02_EveryRouteIsClassified(t *testing.T) {
 // pattern, and passes the right ones.
 func TestRouteClasses_TC1002_13_Misclasses(t *testing.T) {
 	f := newAPIFixture(t)
-	view, sys := rulePtr(needs(authz.NeedView())), rulePtr(needs(authz.NeedControl(authz.System)))
+	view, sys := rulePtr(needs("mesh.read")), rulePtr(needs("setup.complete"))
 	bad := map[string]map[string]*routeRule{
-		"(a) a rule on an open route":  {"GET /healthz": view},
-		"(b) view on an unsafe method": {"POST /api/b": view, "PUT /api/b": view, "PATCH /api/b": view, "DELETE /api/b": view},
-		"(c) a job rule on a GET":      {"GET /api/c": rulePtr(job("app.deploy"))},
+		"(a) a rule on an open route":    {"GET /healthz": view},
+		"(b) a read on an unsafe method": {"POST /api/b": view, "PUT /api/b": view, "PATCH /api/b": view, "DELETE /api/b": view},
+		"(c) a job rule on a GET":        {"GET /api/c": rulePtr(job("app.deploy"))},
 		"(d) /api/me not self": {"GET /api/me": view, "PATCH /api/me": view, "GET /api/me/credentials": view,
 			"GET /ws/me": view},
-		"(e) Accounts reads not AccountsRead": {"GET /api/accounts": view, "GET /api/accounts/{id}": sys, "GET /ws/accounts": view},
+		"(e) Accounts reads not accounts.read": {"GET /api/accounts": view, "GET /api/accounts/{id}": sys, "GET /ws/accounts": view},
 		"(f) a job route an admin's floor refuses": {"POST /api/f1": rulePtr(job("identity.migrate")),
 			"POST /api/f2": rulePtr(job("no.such.kind")), "POST /api/f3": rulePtr(job("os.identity_rollback"))},
 	}
@@ -449,15 +459,15 @@ func TestRouteClasses_TC1002_13_Misclasses(t *testing.T) {
 	// (g) a rule on a sign-in pattern.
 	m := newRouteMux()
 	m.signin = map[string]bool{"GET /api/auth/me": true}
-	f.srv.gate(m, "GET /api/auth/me", needs(authz.NeedSelf()), http.NotFoundHandler())
+	f.srv.gate(m, "GET /api/auth/me", needs("me.read"), http.NotFoundHandler())
 	if got := classProblems(m, openRoutes, signinSessionRoutes); !mentions(got, "GET /api/auth/me") {
 		t.Errorf("(g) a rule on a sign-in pattern not reported: %v", got)
 	}
 	// Not reported.
 	good := synthMux(t, f, map[string]*routeRule{
 		"GET /api/mesh/state": view, "GET /ws/mesh": view,
-		"GET /api/me/credentials": rulePtr(needs(authz.NeedSelf())),
-		"GET /api/accounts":       rulePtr(needs(authz.AccountsRead())),
+		"GET /api/me/credentials": rulePtr(needs("me.read")),
+		"GET /api/accounts":       rulePtr(needs("accounts.read")),
 	})
 	if got := classProblems(good, openRoutes, nil); len(got) != 0 {
 		t.Errorf("well-classed routes reported: %v", got)
@@ -520,7 +530,7 @@ func TestRouteClasses_TC1002_03_SelfRoutesHaveIDORProbes(t *testing.T) {
 		}
 	}
 
-	self := synthMux(t, f, map[string]*routeRule{"GET /api/me/credentials": rulePtr(needs(authz.NeedSelf()))})
+	self := synthMux(t, f, map[string]*routeRule{"GET /api/me/credentials": rulePtr(needs("me.read"))})
 	if got := idorProblems(self, nil); !mentions(got, "GET /api/me/credentials") {
 		t.Errorf("a self route without a probe: %v, want it reported", got)
 	}
@@ -553,26 +563,31 @@ var matrixRoles = []struct {
 func wantOutcome(t *testing.T, label string, caps authz.Set) (bool, string) {
 	t.Helper()
 	switch {
-	case label == "view":
-		return caps.Has(authz.View), codeRouteNotPermitted
-	case label == "self", label == "anyjob":
-		return caps.Has(authz.Self), codeRouteNotPermitted
-	case strings.HasPrefix(label, "control:"):
-		c, ok := authz.ParseCapability(strings.TrimPrefix(label, "control:"))
-		if !ok {
-			t.Fatalf("label %q names no capability", label)
+	case label == "anyjob":
+		return caps.HasOp(authz.OperationNamed("jobs.submit")), codeRouteNotPermitted
+	case strings.HasPrefix(label, "op:"):
+		o := authz.OperationNamed(strings.TrimPrefix(label, "op:"))
+		if o == 0 {
+			t.Fatalf("label %q names no operation", label)
 		}
-		return caps.Has(c), codeRouteNotPermitted
+		return caps.HasOp(o), codeRouteNotPermitted
 	case strings.HasPrefix(label, "job:"):
+		// Any one kind's floor passing is enough; otherwise the first
+		// refusal answers.
+		first := ""
 		for _, k := range strings.Split(strings.TrimPrefix(label, "job:"), ",") {
 			var kr *authz.KindRefusal
-			if err := caps.PermitsKindRoute(k); errors.As(err, &kr) {
-				return false, "job_" + kr.Code
+			err := caps.PermitsKindRoute(k)
+			if err == nil {
+				return true, ""
+			}
+			if errors.As(err, &kr) && first == "" {
+				first = "job_" + kr.Code
 			}
 		}
-		return true, ""
+		return false, first
 	}
-	t.Fatalf("label %q is not a class", label)
+	t.Fatalf("label %q is not a rule", label)
 	return false, ""
 }
 
@@ -708,7 +723,7 @@ func TestRouteClasses_TC1002_01_SerialConsole(t *testing.T) {
 	}
 	needs := 0
 	for _, r := range f.records(slog.LevelWarn, "api: request refused") {
-		if attrs(r)["need"] == "control:bmc" {
+		if attrs(r)["need"] == "op:bmc.sol" {
 			needs++
 		}
 	}
@@ -901,7 +916,8 @@ func TestRouteClasses_TC1002_10_SetupModeAndIntents(t *testing.T) {
 }
 
 // TC-1002-11: a person with no role holds only self. Reads, streams and the
-// observability proxy are refused; /api/auth/me reports ["self"]; and
+// observability proxy are refused; /api/auth/me reports the self task's
+// operations alone (geekdojo/geekdojo-brain#1285); and
 // POST /api/jobs for a self kind on their own account passes the router.
 func TestRouteClasses_TC1002_11_NoRole(t *testing.T) {
 	f := routeFixture(t)
@@ -921,10 +937,11 @@ func TestRouteClasses_TC1002_11_NoRole(t *testing.T) {
 	}
 	w := f.do(t, http.MethodGet, "/api/auth/me", "", nora)
 	var me struct {
-		Capabilities []string `json:"capabilities"`
+		Operations []authz.OperationRef `json:"operations"`
 	}
-	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &me) != nil || !slices.Equal(me.Capabilities, []string{"self"}) {
-		t.Errorf("no role /api/auth/me = %d %s, want 200 with capabilities [self]", w.Code, w.Body.String())
+	want := authz.For(authz.Subject{Sub: "sub-nora"}).Operations()
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &me) != nil || !slices.Equal(me.Operations, want) {
+		t.Errorf("no role /api/auth/me = %d %s, want 200 with the self operations %v", w.Code, w.Body.String(), want)
 	}
 	w = f.do(t, http.MethodPost, "/api/jobs", `{"kind":"accounts.rename_credential","spec":{"accountId":"sub-nora"}}`, nora)
 	if w.Code != http.StatusBadRequest {
@@ -963,7 +980,7 @@ func TestRouteClasses_TC1002_18_RefusalLogging(t *testing.T) {
 		t.Fatalf("%d refusal records, want 2", len(recs))
 	}
 	if a := attrs(recs[0]); a["correlation_id"] != coded(t, sol).CorrelationID || a["route"] != "GET /ws/bmc/{nodeId}/sol" ||
-		a["code"] != codeRouteNotPermitted || a["need"] != "control:bmc" {
+		a["code"] != codeRouteNotPermitted || a["need"] != "op:bmc.sol" {
 		t.Errorf("serial console refusal attrs = %v", a)
 	}
 	if a := attrs(recs[1]); a["correlation_id"] != coded(t, compose).CorrelationID || a["route"] != "PUT /api/apps/{id}/compose" ||

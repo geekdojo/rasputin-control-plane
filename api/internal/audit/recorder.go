@@ -368,18 +368,24 @@ type Page struct {
 }
 
 // List is AR §4.5's read, narrowed here and failing closed: a reader holding
-// iam who did not ask for their own gets every record; a reader with an
-// account who holds self, or asked for their own, gets the records where
+// audit.read who did not ask for their own gets every record; a reader with
+// an account who holds me.read, or asked for their own, gets the records where
 // they are the actor or the subject; anyone else gets an empty page. In the
 // narrowed read, a record whose actor is not the reader carries no source
 // and no source class (F-322-04): a person is never shown the address of the
 // administrator who acted on them. A store error wraps ErrUnavailable.
+// The operations List reads (geekdojo/geekdojo-brain#1285).
+var (
+	opAuditRead = authz.OperationNamed("audit.read")
+	opMeRead    = authz.OperationNamed("me.read")
+)
+
 func (r *Recorder) List(ctx context.Context, rd Reader, q Query) (Page, error) {
 	var f Filter
 	switch {
-	case !rd.Own && rd.Caps.Permits(authz.NeedControl(authz.IAM)):
+	case !rd.Own && rd.Caps.HasOp(opAuditRead):
 		f.All = true
-	case rd.Account != "" && (rd.Own || rd.Caps.Permits(authz.NeedSelf())):
+	case rd.Account != "" && (rd.Own || rd.Caps.HasOp(opMeRead)):
 		f.Account = rd.Account
 	default:
 		return Page{Records: []Entry{}}, nil

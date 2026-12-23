@@ -14,14 +14,15 @@ import {
   type Me,
 } from '../lib/access';
 import type { CurrentUser } from '../lib/auth';
-import { ADMIN_CAPS, OPERATOR_CAPS, VIEWER_CAPS } from './me-fixtures';
+import { ADMIN_OPS, NONE_OPS, OPERATOR_OPS, VIEWER_OPS, opsWithout } from './me-fixtures';
 
-function me(capabilities: unknown, extra: Partial<CurrentUser> = {}): CurrentUser {
-  return { sub: 's', name: 'n', roles: [], role: null, ...extra, capabilities } as CurrentUser;
+function me(operations: unknown, extra: Partial<CurrentUser> = {}): CurrentUser {
+  return { sub: 's', name: 'n', roles: [], role: null, ...extra, operations } as CurrentUser;
 }
 
 // TC-319-26/27 (geekdojo/geekdojo-brain#319): Profile is /profile, not a
-// Settings tab, and /settings itself needs view (it goes on to CLUSTER).
+// Settings tab, and /settings itself needs settings.read (it goes on to
+// CLUSTER).
 const TABS = [
   { label: 'ACCOUNTS', href: '/settings/accounts' },
   { label: 'CLUSTER', href: '/settings/cluster' },
@@ -45,23 +46,23 @@ const refused = (name: string, m: Me): Row => ({ name, me: m, shell: 'account', 
 
 // TC-1022-04: every surface against the role-by-surface table.
 const TABLE: Row[] = [
-  { name: 'admin', me: me(ADMIN_CAPS, { role: 'admin' }), shell: 'console', banner: true, tabs: ALL_TABS, allowed: ROUTES },
-  { name: 'operator', me: me(OPERATOR_CAPS, { role: 'operator' }), shell: 'console', banner: false, tabs: READ_TABS, allowed: READ_ROUTES },
-  { name: 'viewer', me: me(VIEWER_CAPS, { role: 'viewer' }), shell: 'console', banner: false, tabs: READ_TABS, allowed: READ_ROUTES },
-  { name: 'no role', me: me(['self']), shell: 'account', banner: false, tabs: [], allowed: ['/profile'] },
+  { name: 'admin', me: me(ADMIN_OPS, { role: 'admin' }), shell: 'console', banner: true, tabs: ALL_TABS, allowed: ROUTES },
+  { name: 'operator', me: me(OPERATOR_OPS, { role: 'operator' }), shell: 'console', banner: false, tabs: READ_TABS, allowed: READ_ROUTES },
+  { name: 'viewer', me: me(VIEWER_OPS, { role: 'viewer' }), shell: 'console', banner: false, tabs: READ_TABS, allowed: READ_ROUTES },
+  { name: 'no role', me: me(NONE_OPS), shell: 'account', banner: false, tabs: [], allowed: ['/profile'] },
   {
     name: 'pre-update',
-    me: me(ADMIN_CAPS, { role: 'admin', preUpdate: { needsPassword: true } }),
+    me: me(ADMIN_OPS, { role: 'admin', preUpdate: { needsPassword: true } }),
     shell: 'console',
     banner: true,
     tabs: ALL_TABS,
     allowed: ROUTES,
   },
-  refused('unknown-only', me(['VIEW', 'iam ', 'admin', 'apps.hosts'])),
-  refused('capabilities missing', { sub: 's', name: 'n', roles: [], role: null } as unknown as CurrentUser),
-  refused('capabilities null', me(null)),
-  refused('capabilities a string', me('view')),
-  refused('capabilities a number', me(7)),
+  refused('unknown-only', me([{ no: 900, name: 'VIEW' }, { no: 2, name: 'nodes.read ' }, { no: 2, name: 'admin' }])),
+  refused('operations missing', { sub: 's', name: 'n', roles: [], role: null } as unknown as CurrentUser),
+  refused('operations null', me(null)),
+  refused('operations a string', me('nodes.read')),
+  refused('operations a number', me(7)),
   { name: 'null me', me: null, shell: 'none', banner: false, tabs: [], allowed: [] },
 ];
 
@@ -83,15 +84,15 @@ describe('TC-1022-04 access.ts against the role-by-surface table', () => {
     });
   }
 
-  test('an unlisted path needs view, matched on a segment boundary', () => {
-    const viewer = me(VIEWER_CAPS);
+  test('a page prefix matches on a segment boundary', () => {
+    const viewer = me(VIEWER_OPS);
     assert.equal(routeAllowed(viewer, '/settings/accountsx'), true, '/settings/accountsx is not /settings/accounts');
     assert.equal(routeAllowed(viewer, '/settings/accounts/roles'), false);
-    assert.equal(routeAllowed(me(['self']), '/settings/cluster'), false);
+    assert.equal(routeAllowed(me(NONE_OPS), '/settings/cluster'), false);
   });
 
   test('the banner needs incomplete, known setup and is never on /setup', () => {
-    const admin = me(ADMIN_CAPS);
+    const admin = me(ADMIN_OPS);
     assert.equal(firstRunBannerShown(admin, { completed: true }, '/'), false);
     assert.equal(firstRunBannerShown(admin, null, '/'), false);
     assert.equal(firstRunBannerShown(admin, { completed: false }, '/setup'), false);
@@ -111,23 +112,23 @@ describe('TC-1022-26 waitingShown is the ACCOUNTS tab rule', () => {
 });
 
 describe('landingFor, roleBadge and sameAccess', () => {
-  test('landing: Profile without view, never reading setup; else / or /setup', async () => {
+  test('landing: Profile without a read-flag operation, never reading setup; else / or /setup', async () => {
     let reads = 0;
     const completed = (v: boolean) => async () => {
       reads++;
       return v;
     };
-    assert.equal(await landingFor(me(['self']), completed(true)), '/profile');
+    assert.equal(await landingFor(me(NONE_OPS), completed(true)), '/profile');
     assert.equal(reads, 0, 'a role-less landing read the setup state');
-    assert.equal(await landingFor(me(ADMIN_CAPS), completed(true)), '/');
-    assert.equal(await landingFor(me(VIEWER_CAPS), completed(false)), '/setup');
+    assert.equal(await landingFor(me(ADMIN_OPS), completed(true)), '/');
+    assert.equal(await landingFor(me(VIEWER_OPS), completed(false)), '/setup');
   });
 
-  test('TC-319-26 routeNeed: /profile needs self, and bare /settings needs view', () => {
-    assert.equal(routeNeed('/profile'), 'self');
-    assert.equal(routeNeed('/settings'), 'view');
+  test('TC-319-26 routeNeed: /profile needs me.read, and bare /settings needs settings.read', () => {
+    assert.equal(routeNeed('/profile'), 'me.read');
+    assert.equal(routeNeed('/settings'), 'settings.read');
     assert.equal(PROFILE_PATH, '/profile');
-    assert.equal(routeAllowed(me(['self']), '/settings'), false, 'the account shell renders NoAccess at /settings');
+    assert.equal(routeAllowed(me(NONE_OPS), '/settings'), false, 'the account shell renders NoAccess at /settings');
   });
 
   test('roleBadge names the three roles and nothing else', () => {
@@ -137,18 +138,19 @@ describe('landingFor, roleBadge and sameAccess', () => {
     for (const r of [null, undefined, 'root', 'Admin', 7]) assert.equal(roleBadge(r), null, String(r));
   });
 
-  test('sameAccess compares known capabilities, role and name', () => {
-    const a = me(ADMIN_CAPS, { role: 'admin', name: 'x' });
-    assert.equal(sameAccess(a, me([...ADMIN_CAPS].reverse(), { role: 'admin', name: 'x' })), true, 'order');
-    assert.equal(sameAccess(a, me([...ADMIN_CAPS, 'bogus'], { role: 'admin', name: 'x' })), true, 'unknown ignored');
-    assert.equal(sameAccess(a, me(ADMIN_CAPS.filter((c) => c !== 'iam'), { role: 'admin', name: 'x' })), false, 'a capability');
-    assert.equal(sameAccess(a, me(ADMIN_CAPS, { role: 'operator', name: 'x' })), false, 'role');
-    assert.equal(sameAccess(a, me(ADMIN_CAPS, { role: 'admin', name: 'y' })), false, 'name');
+  // TC-1285-24: sameAccess compares operation sets, role, name and appAccess.
+  test('sameAccess compares known operations, role and name', () => {
+    const a = me(ADMIN_OPS, { role: 'admin', name: 'x' });
+    assert.equal(sameAccess(a, me([...ADMIN_OPS].reverse(), { role: 'admin', name: 'x' })), true, 'order');
+    assert.equal(sameAccess(a, me([...ADMIN_OPS, { no: 999, name: 'bogus' }], { role: 'admin', name: 'x' })), true, 'unknown ignored');
+    assert.equal(sameAccess(a, me(opsWithout(ADMIN_OPS, 'accounts.read'), { role: 'admin', name: 'x' })), false, 'an operation');
+    assert.equal(sameAccess(a, me(ADMIN_OPS, { role: 'operator', name: 'x' })), false, 'role');
+    assert.equal(sameAccess(a, me(ADMIN_OPS, { role: 'admin', name: 'y' })), false, 'name');
     // TC-319-26: a change of app access is a change (the banner swaps).
-    const u = me(['self'], { name: 'x', appAccess: 'none' });
-    assert.equal(sameAccess(u, me(['self'], { name: 'x', appAccess: 'user' })), false, 'appAccess');
-    assert.equal(sameAccess(u, me(['self'], { name: 'x' })), false, 'appAccess read, then not');
-    assert.equal(sameAccess(u, me(['self'], { name: 'x', appAccess: 'none' })), true, 'the same appAccess');
+    const u = me(NONE_OPS, { name: 'x', appAccess: 'none' });
+    assert.equal(sameAccess(u, me(NONE_OPS, { name: 'x', appAccess: 'user' })), false, 'appAccess');
+    assert.equal(sameAccess(u, me(NONE_OPS, { name: 'x' })), false, 'appAccess read, then not');
+    assert.equal(sameAccess(u, me(NONE_OPS, { name: 'x', appAccess: 'none' })), true, 'the same appAccess');
     assert.equal(sameAccess(a, null), false);
     assert.equal(sameAccess(null, null), true);
   });

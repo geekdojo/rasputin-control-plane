@@ -55,6 +55,7 @@ import (
 	"github.com/geekdojo/rasputin-control-plane/api/internal/api/door/policy"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/auth"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/auth/idtoken"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/authz"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/dbutil"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/doors"
 	idclient "github.com/geekdojo/rasputin-control-plane/api/internal/identity/client"
@@ -897,7 +898,7 @@ func TestConsole_AgainstPinnedKeycloak(t *testing.T) {
 	t.Run("TC-989-35 IA-F7 no token in rasputin.db", func(t *testing.T) { r.tc35(t) })
 	t.Run("TC-989-38 T161 the upstream shapes", func(t *testing.T) { r.tc38(t) })
 	t.Run("TC-989-39 the sentinel scan", func(t *testing.T) { r.tc39(t, pw) })
-	t.Run("TC-1000-20 TC-1000-21 IA-F6 TS-20 console tokens and capabilities", func(t *testing.T) { r.tc1000(t, id, pw) })
+	t.Run("TC-1000-20 TC-1000-21 TC-1285-25 IA-F6 TS-20 console tokens and operations", func(t *testing.T) { r.tc1000(t, id, pw) })
 	// Identity 4.12's account changes (geekdojo/geekdojo-brain#994), last:
 	// they layer the accounts on this rig.
 	t.Run("Identity 4.12 account changes", func(t *testing.T) { accountsCases(t, r) })
@@ -1278,10 +1279,13 @@ func (r *consoleRig) tc39(t *testing.T, pw secret.Value) {
 // It runs last: TC-989-38 requires rasputin_roles on every captured ID
 // token, and the role-less fixture's token carries none.
 //
-// TC-1000-21: capabilities come from console roles alone, and app access
-// adds none. The viewer fixture's /api/auth/me is exactly [view self]; a
-// role-less fixture holding rasputin_app_role=user signs in through the
-// console's real route and gets exactly [self].
+// TC-1000-21, rewritten as TC-1285-25's me half
+// (geekdojo/geekdojo-brain#1285): operations come from console roles alone,
+// and app access adds none. The viewer fixture's /api/auth/me lists exactly
+// the viewer role's operations as {no, name}; a role-less fixture holding
+// rasputin_app_role=user signs in through the console's real route and gets
+// exactly the self task's. The real gate's half runs on the systemd console
+// stacks (console_systemd_test.go, mesocket_systemd_test.go).
 //
 // TC-1000-20: every captured console ID token carries no groups,
 // rasputin_app_role, resource_access or realm_access, no claim_* key and
@@ -1297,17 +1301,17 @@ func (r *consoleRig) tc1000(t *testing.T, viewerID string, viewerPW secret.Value
 		name string
 		pw   secret.Value
 		from string
-		want []string
+		want []authz.OperationRef
 	}{
-		{"console-fixture", viewerPW, "127.0.0.60", []string{"view", "self"}},
-		{roleless, pw, "127.0.0.61", []string{"self"}},
+		{"console-fixture", viewerPW, "127.0.0.60", roleOps("viewer")},
+		{roleless, pw, "127.0.0.61", roleOps()},
 	} {
 		status, body := me(t, r.signInGo(t, c.from, c.name, c.pw))
 		if status != http.StatusOK {
 			t.Fatalf("TC-1000-21 %s: /api/auth/me = %d", c.name, status)
 		}
-		if got := stringList(body["capabilities"]); !slices.Equal(got, c.want) {
-			t.Errorf("TC-1000-21 %s: capabilities %v, want exactly %v", c.name, body["capabilities"], c.want)
+		if got := opsOf(body["operations"]); len(got) == 0 || !slices.Equal(got, c.want) {
+			t.Errorf("TC-1000-21 TC-1285-25 %s: operations %v, want exactly %v", c.name, body["operations"], c.want)
 		}
 	}
 

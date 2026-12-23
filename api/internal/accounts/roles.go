@@ -7,9 +7,9 @@ import (
 )
 
 // The ROLES tab's matrix (geekdojo/geekdojo-brain#1021, ui.md §2.3): every
-// console role, and no role, against every capability, each cell derived
-// from authz.For, so the matrix can't disagree with what the api enforces
-// and a role or capability added there appears with no UI edit. The UI
+// console role, and no role, against the first draft's capabilities, each
+// cell derived from authz.For, so the matrix can't disagree with what the
+// api enforces. The UI
 // describes the roles it knows from its own role choices; a role's label
 // here is the fallback for one it doesn't.
 
@@ -28,28 +28,10 @@ type CapabilityColumn struct {
 }
 
 // RoleTable is the matrix: its roles, highest first and then no role, and
-// its capabilities in authz's order.
+// its capability columns in RoleMatrix's order.
 type RoleTable struct {
 	Roles        []RoleRow          `json:"roles"`
 	Capabilities []CapabilityColumn `json:"capabilities"`
-}
-
-// capabilityLabels are the capabilities' labels, as the ROLES tab heads its
-// columns.
-var capabilityLabels = map[authz.Capability]string{
-	authz.View:     "View the cluster",
-	authz.Apps:     "Catalog apps",
-	authz.AppsHost: "Custom apps and host access",
-	authz.Updates:  "System updates",
-	authz.Secrets:  "App secrets",
-	authz.Nodes:    "Nodes",
-	authz.Firewall: "Firewall",
-	authz.Mesh:     "Private network",
-	authz.BMC:      "Board management",
-	authz.IAM:      "Accounts and roles",
-	authz.System:   "Cluster settings",
-	authz.Self:     "Own account",
-	authz.Repair:   "Repair after a lockout",
 }
 
 // noRoleLabel is the row of an account holding no console role.
@@ -63,16 +45,34 @@ func roleLabel(role string) string {
 	return strings.ToUpper(role[:1]) + role[1:]
 }
 
-// RoleMatrix builds the matrix from authz.RoleNames, authz.Capabilities
-// and authz.For.
+// RoleMatrix builds the matrix from authz.RoleNames and authz.For. Its 13
+// columns are the first draft's capabilities, each a local list of the tasks
+// it stands for, so the tab reads as it did before checks named operations
+// (geekdojo/geekdojo-brain#1285) until story 11.6 replaces it: a role holds a
+// column when it holds every operation of the column's tasks. It is the one
+// reader of the task table outside authz (TC-1285-06), and display only.
 func RoleMatrix() RoleTable {
+	columns := []struct {
+		name, label string
+		tasks       []authz.Task
+	}{
+		{"view", "View the cluster", []authz.Task{authz.TaskView}},
+		{"apps", "Catalog apps", []authz.Task{authz.TaskApps}},
+		{"apps.host", "Custom apps and host access", []authz.Task{authz.TaskAppsHost}},
+		{"updates", "System updates", []authz.Task{authz.TaskUpdates}},
+		{"secrets", "App secrets", []authz.Task{authz.TaskSecrets}},
+		{"nodes", "Nodes", []authz.Task{authz.TaskNodes}},
+		{"firewall", "Firewall", []authz.Task{authz.TaskFirewall}},
+		{"mesh", "Private network", []authz.Task{authz.TaskMesh}},
+		{"bmc", "Board management", []authz.Task{authz.TaskBMC}},
+		{"iam", "Accounts and roles", []authz.Task{authz.TaskIAM, authz.TaskIdentity, authz.TaskRadius}},
+		{"system", "Cluster settings", []authz.Task{authz.TaskSystem}},
+		{"self", "Own account", []authz.Task{authz.TaskSelf}},
+		{"repair", "Repair after a lockout", []authz.Task{authz.TaskRepair}},
+	}
 	out := RoleTable{}
-	for _, c := range authz.Capabilities() {
-		label := capabilityLabels[c]
-		if label == "" {
-			label = string(c)
-		}
-		out.Capabilities = append(out.Capabilities, CapabilityColumn{Name: string(c), Label: label})
+	for _, c := range columns {
+		out.Capabilities = append(out.Capabilities, CapabilityColumn{Name: c.name, Label: c.label})
 	}
 	for _, r := range append(authz.RoleNames(), "") {
 		var roles []string
@@ -80,7 +80,13 @@ func RoleMatrix() RoleTable {
 			roles = []string{r}
 		}
 		set := authz.For(authz.Subject{Sub: "x", Roles: roles})
-		out.Roles = append(out.Roles, RoleRow{Name: r, Label: roleLabel(r), Capabilities: set.List()})
+		held := []string{}
+		for _, c := range columns {
+			if ops := authz.TaskOperations(c.tasks...); ops != (authz.Set{}) && set.Covers(ops) {
+				held = append(held, c.name)
+			}
+		}
+		out.Roles = append(out.Roles, RoleRow{Name: r, Label: roleLabel(r), Capabilities: held})
 	}
 	return out
 }

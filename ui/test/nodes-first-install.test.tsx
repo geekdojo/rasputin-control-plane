@@ -11,7 +11,7 @@ import NodesPage from '../app/(authed)/page';
 import type { CurrentUser } from '../lib/auth';
 import { MeContext } from '../lib/me-context';
 import { assertAbsent } from './dom-assert';
-import { ME_ADMIN, ME_OPERATOR, ME_VIEWER } from './me-fixtures';
+import { ME_ADMIN, ME_NONE, ME_OPERATOR, ME_VIEWER, opsNamed } from './me-fixtures';
 
 // The first-install report prompt on the real Nodes page
 // (geekdojo/geekdojo-brain#1209), TC-1209-27 to TC-1209-30.
@@ -160,7 +160,7 @@ describe('TC-1209-27 no outbound request from the dialog flow (F-1209-01)', () =
 });
 
 describe('TC-1209-28 who sees the dialog on Nodes', () => {
-  test('pending, with system: the dialog shows', async () => {
+  test('pending, with setup.install_report: the dialog shows', async () => {
     await mountNodes(ME_ADMIN, { pending: true });
     assert.ok(dialog() !== null, 'no dialog for an administrator');
   });
@@ -191,6 +191,24 @@ describe('TC-1209-28 who sees the dialog on Nodes', () => {
     assertAbsent(dialog(), 'the report dialog appeared');
     assert.equal(posts().length, 0, 'a decision was posted');
   });
+});
+
+// TC-1285-23 (the offer half): the install-report offer reads
+// setup.install_report alone.
+describe('TC-1285-23 the install-report offer needs setup.install_report', () => {
+  for (const [name, me, want] of [
+    ['admin', ME_ADMIN, true],
+    ['operator', ME_OPERATOR, false],
+    ['viewer', ME_VIEWER, false],
+    ['no role', ME_NONE, false],
+    ['only setup.install_report', { ...ME_NONE, operations: opsNamed('setup.install_report') }, true],
+    ['only setup.complete', { ...ME_NONE, operations: opsNamed('setup.complete') }, false],
+  ] as const) {
+    test(`${name}: ${want ? 'the offer' : 'no offer'}`, async () => {
+      await mountNodes(me, { pending: true });
+      assert.equal(dialog() !== null, want);
+    });
+  }
 });
 
 describe('TC-1209-29 Nodes stays usable when the read fails', () => {

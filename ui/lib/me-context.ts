@@ -5,10 +5,10 @@ import type { CurrentUser } from './auth';
 
 // The signed-in person, as the signed-in layout last read it from
 // GET /api/auth/me, for the pages and layouts under it that render by
-// capability (lib/access.ts; geekdojo/geekdojo-brain#1022).
+// operation (lib/access.ts; geekdojo/geekdojo-brain#1022, #1285).
 //
 // The layout owns it. The default is null, so anything rendered outside
-// the layout sees no capability and shows nothing that needs one
+// the layout sees no operation and shows nothing that needs one
 // (ERR-CLOSED), the same shape as lib/setup-state-context.ts.
 export const MeContext = createContext<CurrentUser | null>(null);
 

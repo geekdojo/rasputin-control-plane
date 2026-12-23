@@ -258,7 +258,7 @@ func TestInstallReport_TC_1209_17_RouteFloor(t *testing.T) {
 	if v := f.reportValue(t); v != "pending" {
 		t.Errorf("stored %q, want pending", v)
 	}
-	if wantClass["POST "+installReportPath] != "control:system" {
+	if wantClass["POST "+installReportPath] != "op:setup.install_report" {
 		t.Errorf("the route matrix classes the route %q", wantClass["POST "+installReportPath])
 	}
 }

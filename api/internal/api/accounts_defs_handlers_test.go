@@ -67,7 +67,7 @@ func TestAccountsDefs_TC1021_06_Reads(t *testing.T) {
 	var roles accounts.RoleTable
 	w := f.do(t, http.MethodGet, "/api/accounts/roles", "", admin)
 	if err := json.Unmarshal(w.Body.Bytes(), &roles); err != nil || w.Code != http.StatusOK || len(roles.Roles) != 4 ||
-		len(roles.Capabilities) != len(authz.Capabilities()) || roles.Roles[0].Name != "admin" {
+		len(roles.Capabilities) != 13 || roles.Roles[0].Name != "admin" {
 		t.Errorf("roles: %d %s", w.Code, w.Body.String())
 	}
 	w = f.do(t, http.MethodGet, "/api/accounts/policy", "", admin)

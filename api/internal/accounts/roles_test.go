@@ -8,6 +8,22 @@ import (
 	"github.com/geekdojo/rasputin-control-plane/api/internal/authz"
 )
 
+// matrixColumns is the first draft's 13 capabilities and the tasks each
+// stood for, as the ROLES matrix keeps them until 11.6
+// (geekdojo/geekdojo-brain#1285), frozen from authz at 496f2170.
+var matrixColumns = []struct {
+	name  string
+	tasks []authz.Task
+}{
+	{"view", []authz.Task{authz.TaskView}}, {"apps", []authz.Task{authz.TaskApps}},
+	{"apps.host", []authz.Task{authz.TaskAppsHost}}, {"updates", []authz.Task{authz.TaskUpdates}},
+	{"secrets", []authz.Task{authz.TaskSecrets}}, {"nodes", []authz.Task{authz.TaskNodes}},
+	{"firewall", []authz.Task{authz.TaskFirewall}}, {"mesh", []authz.Task{authz.TaskMesh}},
+	{"bmc", []authz.Task{authz.TaskBMC}}, {"iam", []authz.Task{authz.TaskIAM, authz.TaskIdentity, authz.TaskRadius}},
+	{"system", []authz.Task{authz.TaskSystem}}, {"self", []authz.Task{authz.TaskSelf}},
+	{"repair", []authz.Task{authz.TaskRepair}},
+}
+
 // TC-1021-05: the matrix lists every console role and then no role, and
 // every capability; every cell is authz.For's; every role and capability
 // has a label. The roles' summaries are the UI's role choices, one source
@@ -29,10 +45,13 @@ func TestRoleMatrix_TC1021_05_DerivedFromAuthz(t *testing.T) {
 			t.Errorf("capability %s has no label of its own: %q", c.Name, c.Label)
 		}
 	}
-	for _, c := range authz.Capabilities() {
-		if !slices.Contains(caps, string(c)) {
-			t.Errorf("capability %s is missing", c)
+	for _, c := range matrixColumns {
+		if !slices.Contains(caps, c.name) {
+			t.Errorf("capability %s is missing", c.name)
 		}
+	}
+	if len(caps) != len(matrixColumns) {
+		t.Errorf("%d columns, want %d", len(caps), len(matrixColumns))
 	}
 	for _, r := range m.Roles {
 		if r.Label == "" {
@@ -44,9 +63,10 @@ func TestRoleMatrix_TC1021_05_DerivedFromAuthz(t *testing.T) {
 			subj.Roles = []string{r.Name}
 		}
 		set := authz.For(subj)
-		for _, c := range authz.Capabilities() {
-			if set.Has(c) != slices.Contains(r.Capabilities, string(c)) {
-				t.Errorf("role %q, capability %s: matrix %v, authz %v", r.Name, c, !set.Has(c), set.Has(c))
+		for _, c := range matrixColumns {
+			has := set.Covers(authz.TaskOperations(c.tasks...))
+			if has != slices.Contains(r.Capabilities, c.name) {
+				t.Errorf("role %q, capability %s: matrix %v, authz %v", r.Name, c.name, !has, has)
 			}
 		}
 		if strings.Contains(strings.ToLower(r.Label), "two steps") {

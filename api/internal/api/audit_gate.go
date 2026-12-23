@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/api/door/policy"
@@ -18,9 +19,10 @@ import (
 // registered, so it is the one place routes are recorded:
 //
 //   - every refusal of every rule, whatever its class or marker;
-//   - every request that is not GET or HEAD under a needs rule of class
-//     control or self, unless the rule is marked self-recorded: started
-//     before the handler, the outcome after it;
+//   - every request that is not GET or HEAD under a needs rule whose
+//     operation carries no read flag (what was class control or self before
+//     geekdojo/geekdojo-brain#1285), unless the rule is marked
+//     self-recorded: started before the handler, the outcome after it;
 //   - every request under a rule marked recorded-read.
 //
 // Job rules are recorded by the runner, which sees the Job.
@@ -30,11 +32,11 @@ type AuditRecorder interface {
 	Record(ctx context.Context, r audit.Record) error
 }
 
-// routeMarker is how a rule's route is recorded besides its class.
+// routeMarker is how a rule's route is recorded besides its operation.
 type routeMarker int
 
 const (
-	// markerNone: recorded by class.
+	// markerNone: recorded by its operation's flags.
 	markerNone routeMarker = iota
 	// markerRecordedRead: a read that is recorded (a key reveal, a console).
 	markerRecordedRead
@@ -64,15 +66,34 @@ func (r routeRule) records(method string) bool {
 	if r.marker == markerSelfRecorded || r.kind != ruleNeed || method == http.MethodGet || method == http.MethodHead {
 		return false
 	}
-	return r.need.Class == authz.ClassControl || r.need.Class == authz.ClassSelf
+	return slices.ContainsFunc(r.ops, func(o authz.Operation) bool {
+		read, _ := authz.OperationFlags(o)
+		return !read
+	})
 }
 
-// auditCapability is what a request that passed r passed under.
+// passesAsSelf reports whether r is a needs rule of a console route whose
+// operation carries the self flag: one every account holds, acting on the
+// caller's own account (what was class self before #1285).
+func (r routeRule) passesAsSelf() bool {
+	if r.repair || r.kind != ruleNeed || len(r.ops) != 1 {
+		return false
+	}
+	_, self := authz.OperationFlags(r.ops[0])
+	return self
+}
+
+// auditCapability is what a request that passed r passed under: self for a
+// self-flag operation, which the Recorder's budget rule reads as personal,
+// and the operation's name otherwise.
 func (r routeRule) auditCapability() string {
-	if r.need.Class == authz.ClassSelf {
+	if r.passesAsSelf() {
 		return audit.CapabilitySelf
 	}
-	return string(r.need.Capability)
+	if len(r.ops) == 1 {
+		return r.ops[0].Name()
+	}
+	return ""
 }
 
 // codeAuditUnavailable: the audit record could not take the record an action
@@ -99,7 +120,7 @@ func (s *Server) gateRecord(r *http.Request, rule routeRule) (*http.Request, aud
 		req.Via = policy.ConsoleClient
 		if p, ok := auth.PrincipalFrom(r.Context()); ok {
 			base.Actor = p.Sub
-			if rule.kind == ruleNeed && rule.need.Class == authz.ClassSelf {
+			if rule.passesAsSelf() {
 				base.Subject = p.Sub
 			}
 		}

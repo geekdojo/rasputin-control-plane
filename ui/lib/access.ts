@@ -1,59 +1,64 @@
-// What the console shows a person, decided only from the capabilities
-// GET /api/auth/me returns (geekdojo/geekdojo-brain#1022; ui.md §7). The UI
-// hides and the api decides (SEC-AUTHZ): nothing here grants anything, and
-// every rule fails closed (ERR-CLOSED). A capabilities value that is missing
-// or not an array, and every string that is not one of the api's names
-// exactly, count as none; a missing me renders no shell at all.
+// What the console shows a person, decided only from the operations
+// GET /api/auth/me returns (geekdojo/geekdojo-brain#1022, #1285; ui.md §7).
+// The UI hides and the api decides (SEC-AUTHZ): nothing here grants
+// anything, and every rule fails closed (ERR-CLOSED). An operations value
+// that is missing or not an array, and every entry that is not one of the
+// api's live operations exactly, name and number, count as none; a missing
+// me renders no shell at all.
 //
 // Pure functions over their arguments: no React, no fetch, no clock.
 
 import type { CurrentUser } from './auth';
+import { OPERATIONS, type OperationName } from './operations.gen';
 
-/** The api's capability names (api/internal/authz/capability.go), exactly. */
-export const CAPABILITIES = [
-  'view',
-  'apps',
-  'apps.host',
-  'updates',
-  'secrets',
-  'nodes',
-  'firewall',
-  'mesh',
-  'bmc',
-  'iam',
-  'system',
-  'self',
-  'repair',
-] as const;
-
-export type Capability = (typeof CAPABILITIES)[number];
+export type { OperationName } from './operations.gen';
 
 /** The me the rules read: a CurrentUser, or nothing when there is none. */
 export type Me = CurrentUser | null | undefined;
 
-const KNOWN: ReadonlySet<string> = new Set(CAPABILITIES);
-
-/** me's known capabilities; none for a missing me or a malformed list. */
-export function capabilitiesOf(me: Me): ReadonlySet<Capability> {
-  const raw: unknown = me?.capabilities;
-  if (!Array.isArray(raw)) return new Set();
-  return new Set(raw.filter((c): c is Capability => typeof c === 'string' && KNOWN.has(c)));
+function isOperationName(name: string): name is OperationName {
+  return Object.prototype.hasOwnProperty.call(OPERATIONS, name);
 }
 
-/** True when me holds cap. */
-export function has(me: Me, cap: Capability): boolean {
-  return capabilitiesOf(me).has(cap);
+/**
+ * me's known operations: each {no, name} entry whose name is a live
+ * operation and whose number is that operation's, once. None for a missing
+ * me or a malformed list.
+ */
+export function operationsOf(me: Me): ReadonlySet<OperationName> {
+  const raw: unknown = (me as { operations?: unknown } | null | undefined)?.operations;
+  const out = new Set<OperationName>();
+  if (!Array.isArray(raw)) return out;
+  for (const e of raw as unknown[]) {
+    if (typeof e !== 'object' || e === null) continue;
+    const { no, name } = e as { no?: unknown; name?: unknown };
+    if (typeof no !== 'number' || typeof name !== 'string' || !isOperationName(name)) continue;
+    if (OPERATIONS[name].no === no) out.add(name);
+  }
+  return out;
+}
+
+/** True when me holds op. */
+export function holds(me: Me, op: OperationName): boolean {
+  return operationsOf(me).has(op);
+}
+
+/** True when me holds any read the console counts as viewing. */
+function views(me: Me): boolean {
+  for (const op of operationsOf(me)) if (OPERATIONS[op].read) return true;
+  return false;
 }
 
 /**
  * The shell me renders in: none without a me (no shell, only LOADING…), the
- * console with view, and the account shell (Profile only) otherwise.
+ * console with any read-flag operation, and the account shell (Profile
+ * only) otherwise.
  */
 export type Shell = 'none' | 'console' | 'account';
 
 export function shellFor(me: Me): Shell {
   if (!me) return 'none';
-  return has(me, 'view') ? 'console' : 'account';
+  return views(me) ? 'console' : 'account';
 }
 
 /**
@@ -69,35 +74,53 @@ export const REQUIRE_SECOND_STEP_HREF = `${PROFILE_PATH}#${REQUIRE_SECOND_STEP_I
 /** The ACCOUNTS tab (components/settings/routes.ts). */
 const ACCOUNTS_PATH = '/settings/accounts';
 
-// What each route needs, matched by the longest prefix on a path-segment
-// boundary. Every path not listed needs view.
-const ROUTE_NEEDS: ReadonlyArray<readonly [string, Capability]> = [
-  [ACCOUNTS_PATH, 'iam'],
-  ['/settings/cluster', 'view'],
-  ['/settings/node-access', 'view'],
-  [PROFILE_PATH, 'self'],
+// What each page needs, matched by the longest prefix on a path-segment
+// boundary. A path no prefix matches is refused: a page added without an
+// entry renders NoAccess until it has one.
+export const ROUTE_NEEDS: ReadonlyArray<readonly [string, OperationName]> = [
+  ['/', 'nodes.read'],
+  ['/alerts', 'alerts.read'],
+  ['/app-catalog', 'catalog.read'],
+  ['/apps', 'apps.read'],
+  ['/console', 'bmc.read'],
+  ['/firewall', 'firewall.read'],
+  ['/mesh', 'mesh.read'],
+  ['/metrics', 'metrics.read'],
+  [PROFILE_PATH, 'me.read'],
+  ['/settings', 'settings.read'],
+  ['/settings/cluster', 'settings.read'],
+  ['/settings/node-access', 'settings.read'],
+  ['/setup', 'settings.read'],
+  [ACCOUNTS_PATH, 'accounts.read'],
+  ['/storage', 'backup.read'],
+  ['/tasks', 'jobs.read'],
+  ['/updates', 'updates.read'],
 ];
 
-/** The capability path needs. */
-export function routeNeed(path: string): Capability {
-  let best: readonly [string, Capability] | undefined;
+/** The operation path needs; undefined when no page prefix matches it. */
+export function routeNeed(path: string): OperationName | undefined {
+  let best: readonly [string, OperationName] | undefined;
   for (const entry of ROUTE_NEEDS) {
     const [prefix] = entry;
-    if ((path === prefix || path.startsWith(`${prefix}/`)) && (!best || prefix.length > best[0].length)) best = entry;
+    const matches = prefix === '/' ? path === '/' : path === prefix || path.startsWith(`${prefix}/`);
+    if (matches && (!best || prefix.length > best[0].length)) best = entry;
   }
-  return best ? best[1] : 'view';
+  return best?.[1];
 }
 
 /**
  * True when me may see path. The account shell renders only PROFILE, and
- * only with self; the console shell renders what the path needs.
+ * only with me.read; the console shell renders what the path needs, and
+ * nothing for a path no page prefix matches.
  */
 export function routeAllowed(me: Me, path: string): boolean {
   switch (shellFor(me)) {
-    case 'console':
-      return has(me, routeNeed(path));
+    case 'console': {
+      const need = routeNeed(path);
+      return need !== undefined && holds(me, need);
+    }
     case 'account':
-      return path === PROFILE_PATH && has(me, 'self');
+      return path === PROFILE_PATH && holds(me, 'me.read');
     default:
       return false;
   }
@@ -106,7 +129,8 @@ export function routeAllowed(me: Me, path: string): boolean {
 /**
  * True when me sees the ACCOUNTS (n) badge and the Settings dot (ui.md §1.3):
  * exactly when me may open the ACCOUNTS tab, so the two never drift apart.
- * It is also what GET /api/accounts/waiting and /ws/accounts need (iam).
+ * It is also what GET /api/accounts/waiting and /ws/accounts need
+ * (accounts.read).
  */
 export function waitingShown(me: Me): boolean {
   return routeAllowed(me, ACCOUNTS_PATH);
@@ -119,32 +143,31 @@ export function settingsTabsFor<T extends { href: string }>(me: Me, tabs: readon
 
 /**
  * True when the first-run banner shows: setup is known and incomplete, the
- * page is not the setup page itself, and me holds system (§7: "banner needs
- * system").
+ * page is not the setup page itself, and me holds setup.complete.
  */
 export function firstRunBannerShown(me: Me, setup: { completed: boolean } | null | undefined, path: string): boolean {
-  return has(me, 'system') && !!setup && !setup.completed && path !== '/setup';
+  return holds(me, 'setup.complete') && !!setup && !setup.completed && path !== '/setup';
 }
 
 /**
- * Where sign-in lands me: PROFILE without view, so a new account never
- * reads the setup state; otherwise / when setup is complete and /setup when
+ * Where sign-in lands me: PROFILE without a read-flag operation, so a new
+ * account never reads the setup state; otherwise / when setup is complete and /setup when
  * it is not. setupCompleted is read only when needed.
  */
 export async function landingFor(me: Me, setupCompleted: () => Promise<boolean>): Promise<string> {
-  if (!has(me, 'view')) return PROFILE_PATH;
+  if (!views(me)) return PROFILE_PATH;
   return (await setupCompleted()) ? '/' : '/setup';
 }
 
 /**
- * True when a and b render the same: the same known capabilities, role,
+ * True when a and b render the same: the same known operations, role,
  * name and app access. A re-read me that changed none of them replaces
  * nothing; a change of app access swaps Profile's banner.
  */
 export function sameAccess(a: Me, b: Me): boolean {
   if (!a || !b) return !a && !b;
-  const ca = capabilitiesOf(a);
-  const cb = capabilitiesOf(b);
+  const ca = operationsOf(a);
+  const cb = operationsOf(b);
   return (
     a.name === b.name &&
     (a.role ?? null) === (b.role ?? null) &&

@@ -41,13 +41,22 @@ func probeRequest(pattern string) *http.Request {
 }
 
 // lockedLabel is whether a rule's label is one the lock refuses: anything
-// but view, self or a repair session's.
+// but an operation carrying the read or self flag, or a repair session's
+// (geekdojo/geekdojo-brain#1285).
 func lockedLabel(label string) bool {
-	return label != "view" && label != "self" && !strings.HasPrefix(label, "repair:")
+	if strings.HasPrefix(label, "repair:") {
+		return false
+	}
+	name, ok := strings.CutPrefix(label, "op:")
+	if !ok {
+		return true
+	}
+	read, self := authz.OperationFlags(authz.OperationNamed(name))
+	return !read && !self
 }
 
 // TC-1020-20: under a locked gate, every route in routes() whose rule isn't
-// view, self or repair answers 423 signin_rules_differ with one INFO
+// a read, a self operation or repair answers 423 signin_rules_differ with one INFO
 // auth.control_locked record naming its method and route; the others pass
 // the lock. The named routes are checked by name too. In the applying
 // state the body is signin_rules_applying.
@@ -113,17 +122,18 @@ func TestControlLock_TC1020_20_RouteTable(t *testing.T) {
 	}
 }
 
-// TC-1020-21: a rule whose kind or class is neither view, self nor repair
-// locks, an unknown one included (ERR-CLOSED); view and self do not.
+// TC-1020-21: a rule whose kind or operation is neither a read, a self
+// operation nor repair locks, an unknown one included (ERR-CLOSED); a read
+// and a self operation do not (geekdojo/geekdojo-brain#1285).
 func TestControlLock_TC1020_21_UnknownClassLocks(t *testing.T) {
 	f := newAPIFixture(t)
 	admin := f.authenticateAs(t, "sub-alice", "alice", "admin")
 	m := synthMux(t, f, map[string]*routeRule{
 		"GET /a": rulePtr(routeRule{kind: ruleKind(99)}),
-		"GET /b": rulePtr(routeRule{kind: ruleNeed, need: authz.Requirement{Class: authz.Class(99)}}),
+		"GET /b": rulePtr(routeRule{kind: ruleNeed, ops: []authz.Operation{999}}),
 		"GET /c": rulePtr(routeRule{}),
-		"GET /v": rulePtr(needs(authz.NeedView())),
-		"GET /s": rulePtr(needs(authz.NeedSelf())),
+		"GET /v": rulePtr(needs("nodes.read")),
+		"GET /s": rulePtr(needs("me.read")),
 	})
 	f.srv.auth.SetControlGate(func(context.Context) error { return errors.New("differs") }, nil)
 	for p, want := range map[string]int{"/a": http.StatusLocked, "/b": http.StatusLocked, "/c": http.StatusLocked,

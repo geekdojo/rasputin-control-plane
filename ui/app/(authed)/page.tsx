@@ -13,7 +13,7 @@ import { clusterPrefixOf } from '../../lib/enroll';
 import { bmcNodeCaps } from '../../lib/bmc';
 import { presenceView } from '../../lib/node-presence';
 import { FirstInstallDialog } from '../../components/FirstInstallDialog';
-import { has } from '../../lib/access';
+import { holds } from '../../lib/access';
 import { useMe } from '../../lib/me-context';
 
 interface Util {
@@ -50,7 +50,7 @@ export default function NodesPage() {
   const [clusterHostname, setClusterHostname] = useState('');
   const [clusterId, setClusterId] = useState('');
   // The first-install report prompt (geekdojo/geekdojo-brain#1209): offered
-  // while the cluster is pending, to a person holding system only.
+  // while the cluster is pending, to a person holding setup.install_report.
   const [reportOffered, setReportOffered] = useState(false);
   const me = useMe();
 
@@ -241,7 +241,7 @@ export default function NodesPage() {
         />
       )}
 
-      {reportOffered && has(me, 'system') && (
+      {reportOffered && holds(me, 'setup.install_report') && (
         <FirstInstallDialog onDecide={decideInstallReport} onClose={() => setReportOffered(false)} />
       )}
 

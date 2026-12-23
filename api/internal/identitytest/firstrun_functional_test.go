@@ -485,11 +485,13 @@ func (r *firstRunRig) tc01(t *testing.T) (person, person, person) {
 	if row, ok, err := r.admins.FirstAdmin(t.Context()); err != nil || !ok || row.Sub != aID || !row.Given {
 		t.Errorf("first account %+v %v %v, want A, given", row, ok, err)
 	}
-	if caps := stringList(r.me(t, b)["capabilities"]); !slices.Equal(caps, []string{string(authz.Self)}) {
-		t.Errorf("B: capabilities %v, want self only", caps)
+	// TC-1285-26: the first account holds Administrator's operations; B,
+	// who is not first, the self operations alone.
+	if ops := opsOf(r.me(t, b)["operations"]); len(ops) == 0 || !slices.Equal(ops, roleOps()) {
+		t.Errorf("B: operations %v, want the self operations only", ops)
 	}
-	if caps := stringList(r.me(t, a)["capabilities"]); !slices.Contains(caps, string(authz.IAM)) {
-		t.Errorf("A: capabilities %v, want the administrator's", caps)
+	if ops := opsOf(r.me(t, a)["operations"]); !holdsAll(ops, roleOps("admin")) {
+		t.Errorf("A: operations %v, want the administrator's", ops)
 	}
 	if n := len(r.apiRec.Matching(slog.LevelInfo, "First run is over")); n != 1 {
 		t.Errorf("%d firstrun.claimed records, want 1", n)
@@ -621,8 +623,8 @@ func (r *firstRunRig) tc03(t *testing.T, a person) {
 	if d := r.designated(t); len(d) != 0 {
 		t.Errorf("designations %v, want none", d)
 	}
-	if caps := stringList(r.me(t, a)["capabilities"]); !slices.Contains(caps, string(authz.IAM)) {
-		t.Errorf("A's first session after the drain: capabilities %v", caps)
+	if ops := opsOf(r.me(t, a)["operations"]); !holdsAll(ops, roleOps("admin")) {
+		t.Errorf("A's first session after the drain: operations %v", ops)
 	}
 	if n := r.sessionCount(t, aID); n == 0 {
 		t.Error("A's identity session was ended")
@@ -645,8 +647,8 @@ func (r *firstRunRig) tc03(t *testing.T, a person) {
 	resp := g.send(http.MethodGet, "https://"+ConsoleHost+"/api/auth/me", nil, nil)
 	var m map[string]any
 	_ = json.Unmarshal(resp.body, &m)
-	if caps := stringList(m["capabilities"]); !slices.Contains(caps, string(authz.IAM)) {
-		t.Errorf("the administrator's capabilities %v", caps)
+	if ops := opsOf(m["operations"]); !holdsAll(ops, roleOps("admin")) {
+		t.Errorf("the administrator's operations %v", ops)
 	}
 }
 

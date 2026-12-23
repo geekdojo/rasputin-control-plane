@@ -494,10 +494,12 @@ func TestRedeemFoldsLookalikes_F321_60(t *testing.T) {
 }
 
 // TC-321-26 (the constructor's half): a session's submitter is the repair
-// session, holding Repair only and recording break-glass.
+// session, holding the repair operation only and recording break-glass.
 func TestSessionSubmitter_TC321_26(t *testing.T) {
 	s := Session{}.Submitter()
-	if s.CreatedBy() != "break-glass" || !s.Capabilities().Has(authz.Repair) || s.Capabilities().Has(authz.View) || s.IsSystem() {
+	ops := s.Capabilities().Operations()
+	if s.CreatedBy() != "break-glass" || len(ops) != 1 || ops[0].Name != "repair" ||
+		s.Capabilities().HasOp(authz.OperationNamed("nodes.read")) || s.IsSystem() {
 		t.Errorf("submitter %+v", s)
 	}
 	if _, ok := SessionFrom(context.Background()); ok {

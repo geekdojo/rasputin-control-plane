@@ -381,20 +381,20 @@ func TestTC1284_05_BuiltinRoleSets(t *testing.T) {
 
 // The oracle: a copy of 510a7bda's capability rules, before operations.
 
-func oldBundle(role string) []Capability {
+func oldBundle(role string) []string {
 	switch Role(role) {
 	case Admin:
-		return []Capability{View, Apps, AppsHost, Updates, Secrets, Nodes, Firewall, Mesh, BMC, IAM, System, Self}
+		return []string{"view", "apps", "apps.host", "updates", "secrets", "nodes", "firewall", "mesh", "bmc", "iam", "system", "self"}
 	case Operator:
-		return []Capability{View, Apps, Updates, Secrets, Self}
+		return []string{"view", "apps", "updates", "secrets", "self"}
 	case Viewer:
-		return []Capability{View, Self}
+		return []string{"view", "self"}
 	}
 	return nil
 }
 
-func oldBundles(roles []string) map[Capability]bool {
-	out := map[Capability]bool{}
+func oldBundles(roles []string) map[string]bool {
+	out := map[string]bool{}
 	for _, r := range roles {
 		for _, c := range oldBundle(r) {
 			out[c] = true
@@ -430,12 +430,12 @@ func oldConsole(roles []string) string {
 	return ""
 }
 
-func oldFor(sub string, roles []string) map[Capability]bool {
+func oldFor(sub string, roles []string) map[string]bool {
 	if sub == "" {
-		return map[Capability]bool{}
+		return map[string]bool{}
 	}
 	out := oldBundles(roles)
-	out[Self] = true
+	out["self"] = true
 	return out
 }
 
@@ -479,17 +479,17 @@ func TestTC1284_07_PrivilegeAndCapabilitiesMatchOldRule(t *testing.T) {
 			t.Errorf("TC-1284-07 HoldsPrivilege(%v) = %v, want %v", roles, got, want)
 		}
 		set, old := For(Subject{Sub: "x", Roles: roles}), oldFor("x", roles)
-		var wantList []string
-		for _, c := range Capabilities() {
-			if set.Has(c) != old[c] {
-				t.Errorf("TC-1284-07 For(%v).Has(%s) = %v, want %v", roles, c, set.Has(c), old[c])
+		wantList := []string{}
+		for _, c := range oldCapOrder {
+			if holdsCap(set, c) != old[c] {
+				t.Errorf("TC-1284-07 For(%v) holds %s = %v, want %v", roles, c, holdsCap(set, c), old[c])
 			}
 			if old[c] {
-				wantList = append(wantList, string(c))
+				wantList = append(wantList, c)
 			}
 		}
-		if got := set.List(); !slices.Equal(got, wantList) {
-			t.Errorf("TC-1284-07 For(%v).List() = %v, want %v", roles, got, wantList)
+		if got := capsOf(set); !slices.Equal(got, wantList) {
+			t.Errorf("TC-1284-07 For(%v) capabilities = %v, want %v", roles, got, wantList)
 		}
 	}
 	for _, role := range []string{"admin", "operator", "viewer", "", "Admin"} {
@@ -561,14 +561,14 @@ func TestTC1284_12_RepairBridgeSelfSets(t *testing.T) {
 	if got := members(rep); !slices.Equal(got, []Operation{138}) {
 		t.Errorf("TC-1284-12 repair session holds %v, want [138]", got)
 	}
-	if !rep.Has(Repair) || rep.Has(View) || rep.Has(IAM) || rep.Has(Self) {
-		t.Errorf("TC-1284-12 repair session capabilities = %v, want [repair]", rep.List())
+	if got := capsOf(rep); !slices.Equal(got, []string{"repair"}) {
+		t.Errorf("TC-1284-12 repair session capabilities = %v, want [repair]", got)
 	}
 	br := BridgeGrant("a").Capabilities()
 	if got := members(br); !slices.Equal(got, span(128, 137)) {
 		t.Errorf("TC-1284-12 bridge grant holds %v, want 128..137", got)
 	}
-	if got := br.List(); !slices.Equal(got, []string{"self"}) {
+	if got := capsOf(br); !slices.Equal(got, []string{"self"}) {
 		t.Errorf("TC-1284-12 bridge grant capabilities = %v, want [self]", got)
 	}
 	if heldSet() != selfSet {
@@ -576,28 +576,34 @@ func TestTC1284_12_RepairBridgeSelfSets(t *testing.T) {
 	}
 }
 
-// TC-1284-13: the capability bridge.
+// TC-1284-13: the capability bridge. The bridge is deleted
+// (geekdojo/geekdojo-brain#1285); what it asked, a set holding every
+// operation of a capability's tasks, is now TaskOperations and Covers, which
+// only the ROLES matrix reads. The same assertions hold through them.
 func TestTC1284_13_CapabilityBridge(t *testing.T) {
-	if len(capabilitySets) != len(Capabilities()) {
-		t.Errorf("TC-1284-13 %d capability sets for %d capabilities", len(capabilitySets), len(Capabilities()))
+	if len(oldCapTasks) != len(oldCapOrder) {
+		t.Errorf("TC-1284-13 %d capability task lists for %d capabilities", len(oldCapTasks), len(oldCapOrder))
 	}
-	for _, c := range Capabilities() {
-		if capabilitySets[c].empty() {
+	for _, c := range oldCapOrder {
+		if TaskOperations(oldCapTasks[c]...).empty() {
 			t.Errorf("TC-1284-13 capability %s stands for no operation", c)
 		}
 	}
-	if capabilitySets[IAM] != tasksSet(TaskIAM, TaskIdentity, TaskRadius) {
-		t.Error("TC-1284-13 IAM is not the iam, identity and radius tasks")
+	if TaskOperations(oldCapTasks["iam"]...) != tasksSet(TaskIAM, TaskIdentity, TaskRadius) {
+		t.Error("TC-1284-13 iam is not the iam, identity and radius tasks")
 	}
 	all := opsWhere(func(operationInfo) bool { return true })
-	for _, c := range []Capability{"bogus", ""} {
-		if all.Has(c) {
+	for _, c := range []string{"bogus", ""} {
+		if holdsCap(all, c) {
 			t.Errorf("TC-1284-13 every operation holds unknown capability %q", c)
 		}
 	}
+	if !all.Covers(TaskOperations()) || !TaskOperations().empty() {
+		t.Error("TC-1284-13 TaskOperations of no task is not empty")
+	}
 	partial := roleSets[Admin].andNot((Set{}).withOp(40))
-	if partial.Has(Nodes) || !partial.Has(Firewall) {
-		t.Errorf("TC-1284-13 admin without 40: Has(Nodes) = %v, Has(Firewall) = %v, want false, true", partial.Has(Nodes), partial.Has(Firewall))
+	if holdsCap(partial, "nodes") || !holdsCap(partial, "firewall") {
+		t.Errorf("TC-1284-13 admin without 40: nodes = %v, firewall = %v, want false, true", holdsCap(partial, "nodes"), holdsCap(partial, "firewall"))
 	}
 }
 
