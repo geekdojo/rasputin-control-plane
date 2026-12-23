@@ -93,12 +93,20 @@ type tsSelf struct {
 	TailscaleIPs []string
 }
 
+// tsPeer is one peer in tailscale status --json. InMagicSock says the
+// client's connection layer holds it: tailscale ping fails with "unknown
+// peer" until it does, though the peer is already in the netmap.
+type tsPeer struct {
+	tsSelf
+	InMagicSock bool
+}
+
 // tsStatus is tailscale status --json, in part.
 type tsStatus struct {
 	BackendState string
 	AuthURL      string
 	Self         tsSelf
-	Peer         map[string]tsSelf
+	Peer         map[string]tsPeer
 }
 
 func TestIdentitySystemd_MeshPortlessJoin(t *testing.T) {
@@ -484,13 +492,19 @@ func (p *portless) controlURL(c string) string {
 	return prefs.ControlURL
 }
 
-// awaitPeer waits on the fact that c lists the peer at ip.
+// awaitPeer waits on the fact that c can reach the peer at ip: the peer is
+// listed and in c's connection layer (InMagicSock), which is what tailscale
+// ping needs. Listed alone is not enough: the netmap can carry the peer before
+// the connection layer takes it.
 func (p *portless) awaitPeer(ctx context.Context, s *consoleStack, c, ip string) {
 	p.t.Helper()
-	p.await(ctx, s, c+" lists the peer at "+ip, func() (bool, string) {
+	p.await(ctx, s, c+" holds the peer at "+ip, func() (bool, string) {
 		for _, peer := range p.status(c).Peer {
 			if slices.Contains(peer.TailscaleIPs, ip) {
-				return true, ""
+				if peer.InMagicSock {
+					return true, ""
+				}
+				return false, "listed, not yet in magicsock"
 			}
 		}
 		return false, "not yet a peer"
