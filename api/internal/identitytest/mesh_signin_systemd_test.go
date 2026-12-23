@@ -301,7 +301,7 @@ func (s *consoleStack) harnessEnv(name string) *Env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := &Env{h: h, log: s.cfg.Logger, root: filepath.Join(s.work, name)}
+	e := &Env{h: h, log: s.cfg.Logger, docker: docker{bin: s.cfg.DockerBin, run: s.cfg.Run}, root: filepath.Join(s.work, name)}
 	e.ctx, e.cancel = context.WithCancel(context.Background())
 	if err := atrest.EnsureSecretDir(e.root); err != nil {
 		t.Fatal(err)

@@ -43,6 +43,7 @@ import (
 	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/chromedp"
 
+	"github.com/geekdojo/rasputin-control-plane/api/internal/accounts"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/api"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/doors"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/functest"
@@ -316,6 +317,18 @@ func TestIdentitySystemd_MeshPortlessJoin(t *testing.T) {
 		}
 	})
 	appRole(t, admin, userID, "user")
+	// TC-1035-24 needs the fixture's address to be one the identity service
+	// hands a client: only the confirmed email leaves the realm
+	// (flows.AttrConfirmedEmail; the email scope's one mapper,
+	// migrations.ConfirmedEmailMapper). An administrator confirms it the
+	// product's way.
+	users, err := accounts.NewUsers(accounts.UsersDeps{Admin: admin, Realm: baselineRealm, ConsoleClient: baselineConsole})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := users.ConfirmEmail(ctx, userID); err != nil {
+		t.Fatalf("confirm the fixture's email: %v", err)
+	}
 	c := p.client("c")
 	cURL := p.startJoin(ctx, s, c, "https://ci.local", "c")
 	// TC-1035-33 (sign-in live): the registration page sends the browser
@@ -337,7 +350,10 @@ func TestIdentitySystemd_MeshPortlessJoin(t *testing.T) {
 		return st == "Running", st
 	})
 
-	// TC-1035-24: the node belongs to the person, by issuer and subject.
+	// TC-1035-24: the node belongs to the person, by issuer and subject,
+	// and carries the person's name and confirmed email. The realm's profile
+	// has one name field, firstName (flows.ApplyProfile removes lastName), so
+	// the fixture's full name is "Console".
 	table, err := doors.New(consoleCID)
 	if err != nil {
 		t.Fatal(err)
@@ -349,8 +365,8 @@ func TestIdentitySystemd_MeshPortlessJoin(t *testing.T) {
 			owner = u
 		}
 	}
-	if owner.Name != meshSignInUser || owner.Email != meshSignInUser+"@console.invalid" || owner.DisplayName != "Console Fixture" {
-		t.Errorf("TC-1035-24: the user with provider id %s is %+v, want the fixture's name, email and display name", wantID, owner)
+	if owner.Name != meshSignInUser || owner.Email != meshSignInUser+"@console.invalid" || owner.DisplayName != "Console" {
+		t.Errorf("TC-1035-24: the user with provider id %s is %+v, want the fixture's sign-in name, confirmed email and name", wantID, owner)
 	}
 	for _, n := range p.nodes(p.hs) {
 		if n.GivenName == "c" && n.User.ID != owner.ID {
