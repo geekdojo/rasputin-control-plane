@@ -59,6 +59,11 @@
 //     SetAppDoorReachAlerts wires (mesh.Service.AppDoorReachAlerts,
 //     geekdojo/geekdojo-brain#984): up while the control plane has not joined
 //     its private network; clears on the bind.
+//   - node       → mesh-device-expiry-owed (warn), at most one, from the source
+//     SetMeshOwedAlerts wires (mesh.Service.OwedExpiryAlerts,
+//     geekdojo/geekdojo-brain#1036): up while a person who lost access may
+//     still have a device on the private network; clears once every one is
+//     confirmed signed out.
 //   - security   → signin-name:<conflict|unpublished|refused> (crit), at most
 //     one, from the source SetSigninNameAlerts wires
 //     (signinname.Responder.Alerts, geekdojo/geekdojo-brain#995): another
@@ -175,6 +180,10 @@ type Service struct {
 	// signinNameAlerts, when set, reports the home sign-in name's state
 	// (signinname.Responder.Alerts). Nil means no such alert.
 	signinNameAlerts func(now time.Time) []proto.Alert
+	// meshOwedAlerts, when set, reports devices whose owner lost access and
+	// that are not confirmed signed out of the private network
+	// (mesh.Service.OwedExpiryAlerts). Nil means no such alert.
+	meshOwedAlerts func(ctx context.Context, now time.Time) []proto.Alert
 	// radiusAlerts, when set, reports RADIUS enabled but not running
 	// (radius.Converger.Alerts). Nil means no such alert.
 	radiusAlerts func(ctx context.Context, now time.Time) []proto.Alert
@@ -320,6 +329,9 @@ func (s *Service) List(ctx context.Context) ([]proto.Alert, error) {
 	}
 	if s.signinNameAlerts != nil {
 		out = append(out, s.signinNameAlerts(now)...)
+	}
+	if s.meshOwedAlerts != nil {
+		out = append(out, s.meshOwedAlerts(ctx, now)...)
 	}
 	if s.radiusAlerts != nil {
 		out = append(out, s.radiusAlerts(ctx, now)...)

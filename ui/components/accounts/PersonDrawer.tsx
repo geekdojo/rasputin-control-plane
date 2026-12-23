@@ -19,6 +19,7 @@ import { requestChange, requestChanges, resetPassword, type Change, type Group, 
 import { AccessChoices, rowLabel } from './AccessChoices';
 import { ChangeOutcome } from './ChangeOutcome';
 import { PersonClaims } from './PersonClaims';
+import { PersonDevices } from './PersonDevices';
 import { groupsGiveLine, LAST_ADMIN, leavesNoAdmin, ownRoleAfter, rolesWords } from './roleSets';
 import { appsWord, lastSignInWords, personState, roleWord, signInWords } from './state';
 import { useAccountChange, type AccountChange, type ChangeDeps } from './useAccountChange';
@@ -176,6 +177,7 @@ export function PersonDrawer({
         <PersonGroups person={person} groups={groups} />
         <PersonClaims person={person} own={own} deps={deps} />
         <PersonNetwork id={id} own={own} change={change} />
+        <PersonDevices person={person} deps={deps} />
 
         <section style={{ margin: '16px 0' }}>
           <p style={rowLabel}>EMAIL</p>

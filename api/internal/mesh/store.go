@@ -499,3 +499,51 @@ func (s *Store) DeleteDevice(ctx context.Context, hsID string) error {
 	}
 	return nil
 }
+
+// OwedExpiry is an account whose signed-in devices still have to be signed
+// out of the private network (geekdojo/geekdojo-brain#1036).
+type OwedExpiry struct {
+	AccountID string
+	Since     time.Time
+}
+
+// PutOwedExpiry records that accountID's devices are owed an expiry. A row
+// already there keeps its since.
+func (s *Store) PutOwedExpiry(ctx context.Context, accountID string, since time.Time) error {
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO mesh_owed_expiries (account_id, since) VALUES (?, ?)
+		ON CONFLICT(account_id) DO NOTHING`, accountID, ms(since)); err != nil {
+		return fmt.Errorf("mesh: record an owed expiry: %w", err)
+	}
+	return nil
+}
+
+// ListOwedExpiries is every owed expiry, oldest first.
+func (s *Store) ListOwedExpiries(ctx context.Context) ([]OwedExpiry, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT account_id, since FROM mesh_owed_expiries ORDER BY since, account_id`)
+	if err != nil {
+		return nil, fmt.Errorf("mesh: list the owed expiries: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []OwedExpiry
+	for rows.Next() {
+		var o OwedExpiry
+		var since int64
+		if err := rows.Scan(&o.AccountID, &since); err != nil {
+			return nil, fmt.Errorf("mesh: read an owed expiry: %w", err)
+		}
+		o.Since = fromMs(since)
+		out = append(out, o)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("mesh: list the owed expiries: %w", err)
+	}
+	return out, nil
+}
+
+// DeleteOwedExpiry removes accountID's row, if any.
+func (s *Store) DeleteOwedExpiry(ctx context.Context, accountID string) error {
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM mesh_owed_expiries WHERE account_id = ?`, accountID); err != nil {
+		return fmt.Errorf("mesh: remove an owed expiry: %w", err)
+	}
+	return nil
+}

@@ -107,7 +107,10 @@ func TestAuditGate_TC322_28_RouteMarkers(t *testing.T) {
 			// TC-1044-24: the network credential requests are recorded by the
 			// Job their fresh sign-in submits; the download is not here: the
 			// gate records it.
-			"POST /api/me/network/password", "POST /api/me/network/certificates"},
+			"POST /api/me/network/password", "POST /api/me/network/certificates",
+			// geekdojo/geekdojo-brain#1036: a device's removal is recorded by
+			// the Job it submits.
+			"DELETE /api/me/devices/{id}", "DELETE /api/accounts/{id}/devices/{deviceId}"},
 	}
 	for mk, ps := range want {
 		sort.Strings(got[mk])

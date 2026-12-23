@@ -230,7 +230,7 @@ func TestReconcileWorkflow_HasConvergeTrustAfterEnrollment(t *testing.T) {
 	for _, s := range wf.Steps {
 		names = append(names, s.Name)
 	}
-	want := []string{"fetch_observed", "compare", "converge_enrollment", "converge_trust", "reconcile_app_dns"}
+	want := []string{"fetch_observed", "finish_owed_expiries", "compare", "converge_enrollment", "converge_trust", "reconcile_app_dns"}
 	if !slices.Equal(names, want) {
 		t.Errorf("steps = %v, want %v", names, want)
 	}

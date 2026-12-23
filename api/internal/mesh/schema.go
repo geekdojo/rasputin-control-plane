@@ -39,6 +39,13 @@ CREATE TABLE IF NOT EXISTS mesh_devices (
 );
 CREATE INDEX IF NOT EXISTS idx_mesh_devices_rasputin ON mesh_devices(rasputin_node_id);
 CREATE INDEX IF NOT EXISTS idx_mesh_devices_kind ON mesh_devices(kind);
+
+CREATE TABLE IF NOT EXISTS mesh_owed_expiries (
+    -- One row per account whose access ended and whose signed-in devices are
+    -- not all confirmed signed out yet (geekdojo/geekdojo-brain#1036).
+    account_id TEXT PRIMARY KEY,
+    since      INTEGER NOT NULL
+);
 `
 
 // migrations run after schema on every open. Each must be idempotent on an

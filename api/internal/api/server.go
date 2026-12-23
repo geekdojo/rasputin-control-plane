@@ -125,6 +125,11 @@ type Server struct {
 	// (geekdojo/geekdojo-brain#319); nil answers 503 identity_not_ready.
 	profileReader  ProfileReader
 	profileChanges ProfileChanges
+	// personDevices and deviceRequests are a person's own private-network
+	// devices and their removal (geekdojo/geekdojo-brain#1036), set under
+	// keycloak only; nil answers 503 identity_not_ready.
+	personDevices  PersonDevices
+	deviceRequests DeviceRequester
 	// waiting counts the accounts waiting for access
 	// (geekdojo/geekdojo-brain#990), set under keycloak only.
 	waiting   WaitingCounter
@@ -477,6 +482,14 @@ func (s *Server) routes() *routeMux {
 	gate("POST /api/me/network/password", needs(authz.NeedSelf()).selfRecorded(), s.handleNetworkPassword)
 	gate("POST /api/me/network/certificates", needs(authz.NeedSelf()).selfRecorded(), s.handleNetworkCertificate)
 	gate("POST /api/me/network/certificates/{jobId}/download", needs(authz.NeedSelf()), s.handleNetworkDownload)
+	// A person's own private-network devices, and how to add one; an
+	// administrator reads and removes anyone's under iam (#1036). A removal's
+	// only change is the Job it submits.
+	gate("GET /api/me/devices", needs(authz.NeedSelf()), s.handleMyDevices)
+	gate("DELETE /api/me/devices/{id}", needs(authz.NeedSelf()).selfRecorded(), s.handleRemoveMyDevice)
+	gate("GET /api/mesh/client", needs(authz.NeedSelf()), s.handleMeshClient)
+	gate("GET /api/accounts/{id}/devices", needs(authz.AccountsRead()), s.handlePersonDevices)
+	gate("DELETE /api/accounts/{id}/devices/{deviceId}", needs(authz.NeedControl(authz.IAM)).selfRecorded(), s.handleRemovePersonDevice)
 	// A person's own access changed: read me again (#1022). Self, so it
 	// passes the control lock.
 	gate("GET /ws/me", needs(authz.NeedSelf()), s.handleMeWS)

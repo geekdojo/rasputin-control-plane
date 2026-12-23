@@ -28,7 +28,7 @@ import (
 // set_group_apps needs one when it adds an app to a group carrying a
 // privileged role (confirmGroupApps, geekdojo/geekdojo-brain#1196).
 var acknowledgedKinds = []string{KindRevokeAccess, KindDisable, KindDelete, KindDecline, KindSetEmail, KindRemoveSecondSteps, ResetKind,
-	KindDeleteGroup, KindRemoveCredential, KindSetGroupApps}
+	KindDeleteGroup, KindRemoveCredential, KindSetGroupApps, KindRemoveMeshDevice}
 
 // loweringKinds need one when the change lowers the account's access.
 var loweringKinds = []string{KindSetRoles, KindGrantAccess}
@@ -87,6 +87,9 @@ type ackSpec struct {
 	// CredentialID is remove_credential's: its token is bound to the one
 	// credential (geekdojo/geekdojo-brain#319).
 	CredentialID string `json:"credentialId"`
+	// DeviceID is remove_mesh_device's: its token is bound to the one device
+	// (geekdojo/geekdojo-brain#1036).
+	DeviceID string `json:"deviceId"`
 }
 
 // Confirm decides kind's change with spec, the change's JSON spec, given
@@ -123,7 +126,13 @@ func (a *Acks) Confirm(ctx context.Context, kind string, spec []byte, token stri
 	case kind == KindGrantAccess && (s.Level == nil || appRankOf(*s.Level) >= appRankOf(f.AppRole)):
 		return nil, nil
 	}
-	want := factsToken(kind, f, s.CredentialID)
+	// The one thing the change names. Only remove_mesh_device names a
+	// device, so no other kind's token reads deviceId.
+	named := s.CredentialID
+	if kind == KindRemoveMeshDevice {
+		named = s.DeviceID
+	}
+	want := factsToken(kind, f, named)
 	if token != "" && subtle.ConstantTimeCompare([]byte(token), []byte(want)) == 1 {
 		return nil, nil
 	}
@@ -193,12 +202,15 @@ const (
 	sentenceLowerApps    = "This lowers the person's access to apps and devices from administrator to user."
 	// sentenceRemoveCredential is Profile's REMOVE (geekdojo/geekdojo-brain#319).
 	sentenceRemoveCredential = "This sign-in method will be removed. You'll sign in again first, and it's removed when you do."
+	// sentenceRemoveMeshDevice is a device's REMOVE (geekdojo/geekdojo-brain#1036).
+	sentenceRemoveMeshDevice = "This removes the device from the private network. To use it there again, sign in on it again."
 )
 
 var sentences = map[string]string{
 	KindRevokeAccess: sentenceRevokeAccess, KindDisable: sentenceDisable, KindDelete: sentenceDelete, KindDecline: sentenceDecline,
 	KindSetEmail: sentenceSetEmail, KindRemoveSecondSteps: sentenceRemoveSteps, ResetKind: sentenceReset,
 	KindSetRoles: sentenceLowerRole, KindGrantAccess: sentenceLowerApps, KindRemoveCredential: sentenceRemoveCredential,
+	KindRemoveMeshDevice: sentenceRemoveMeshDevice,
 }
 
 // sessionKinds are the changes whose sentence names the apps that keep

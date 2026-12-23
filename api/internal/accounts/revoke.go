@@ -578,8 +578,9 @@ var hookSentence = map[string]string{
 // hook is steps 7 to 9: the hook's outcome, one result per target. Only an
 // error fails the step.
 func (r *Revoker) hook(step string, h Hook) stepDo {
-	return func(ctx context.Context, _ *jobs.StepCtx, spec Spec) (map[string]any, error) {
-		out, err := h.Revoke(ctx, spec.AccountID, spec.Kind)
+	return func(ctx context.Context, sc *jobs.StepCtx, spec Spec) (map[string]any, error) {
+		// The job's id rides in ctx, so a hook's own records join the job.
+		out, err := h.Revoke(jobs.ContextWithJobID(ctx, sc.JobID), spec.AccountID, spec.Kind)
 		if err != nil {
 			return nil, failStep(step, hookSentence[step], err)
 		}

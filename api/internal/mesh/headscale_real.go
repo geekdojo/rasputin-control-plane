@@ -234,6 +234,7 @@ type hsUser struct {
 	DisplayName   string    `json:"displayName,omitempty"`
 	Email         string    `json:"email,omitempty"`
 	Provider      string    `json:"provider,omitempty"`
+	ProviderID    string    `json:"providerId,omitempty"`
 	ProfilePicURL string    `json:"profilePicUrl,omitempty"`
 }
 
@@ -256,6 +257,7 @@ type hsNode struct {
 	IPAddresses     []string  `json:"ipAddresses,omitempty"`
 	LastSeen        time.Time `json:"lastSeen,omitempty"`
 	Online          bool      `json:"online"`
+	Expiry          time.Time `json:"expiry,omitempty"`
 	ApprovedRoutes  []string  `json:"approvedRoutes,omitempty"`
 	AvailableRoutes []string  `json:"availableRoutes,omitempty"`
 	SubnetRoutes    []string  `json:"subnetRoutes,omitempty"`
@@ -466,6 +468,29 @@ func (c *RealClient) DeleteNode(ctx context.Context, nodeID string) error {
 	return nil
 }
 
+// ExpireNode signs the node out through POST /api/v1/node/{id}/expire (T365).
+// A node already gone is success. A 2xx answer whose node carries no expiry
+// did not expire it, so it is an error.
+func (c *RealClient) ExpireNode(ctx context.Context, nodeID string) error {
+	if nodeID == "" {
+		return errors.New("mesh: ExpireNode: empty nodeID")
+	}
+	var out struct {
+		Node hsNode `json:"node"`
+	}
+	path := "/api/v1/node/" + url.PathEscape(nodeID) + "/expire"
+	if err := c.do(ctx, http.MethodPost, path, nil, &out); err != nil {
+		if isNotFound(err) {
+			return nil
+		}
+		return fmt.Errorf("expire node %s: %w", nodeID, err)
+	}
+	if out.Node.Expiry.IsZero() {
+		return fmt.Errorf("expire node %s: the answer carries no expiry", nodeID)
+	}
+	return nil
+}
+
 // isNotFound returns true for the responses Headscale uses to signal a
 // missing entity. The REST surface emits HTTP 404 in some versions and
 // HTTP 400 with gRPC code 5 (NotFound) or a "not exist" message in others
@@ -526,6 +551,8 @@ func toHSNode(n hsNode) HSNode {
 		ApprovedRoutes:   append([]string(nil), n.ApprovedRoutes...),
 		Online:           n.Online,
 		LastSeen:         n.LastSeen.UTC(),
+		OwnerID:          n.User.ProviderID,
+		Expiry:           n.Expiry.UTC(),
 	}
 }
 
