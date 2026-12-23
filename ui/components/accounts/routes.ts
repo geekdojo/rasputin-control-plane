@@ -1,5 +1,7 @@
+import { useMemo } from 'react';
 import type { PageTab } from '../kit';
 import { settingsHref } from '../settings/routes';
+import { useRadiusOn } from './radiusState';
 
 // The ACCOUNTS tab's sub-tabs (geekdojo/geekdojo-brain#1021, ui.md §2.1):
 // PEOPLE at the tab's own route, then ROLES, GROUPS, CLAIMS and SIGN-IN
@@ -16,3 +18,16 @@ export const ACCOUNTS_TABS: PageTab[] = [
   { label: 'SIGN-IN POLICY', href: `${ACCOUNTS}/sign-in` },
   { label: 'ACTIVITY', href: `${ACCOUNTS}/activity` },
 ];
+
+/** The RADIUS tab's route (geekdojo/geekdojo-brain#1047). */
+export const RADIUS_TAB: PageTab = { label: 'RADIUS', href: `${ACCOUNTS}/radius` };
+
+/**
+ * The sub-tabs as the Accounts layout draws them: ACCOUNTS_TABS, and RADIUS
+ * while the shared RADIUS state reads it enabled. A failed or missing read
+ * shows no RADIUS tab.
+ */
+export function useAccountsTabs(): PageTab[] {
+  const on = useRadiusOn();
+  return useMemo(() => (on ? [...ACCOUNTS_TABS, RADIUS_TAB] : ACCOUNTS_TABS), [on]);
+}

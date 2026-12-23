@@ -4,11 +4,15 @@
 // before this module.
 import { json, render, settle, stubFetch, type Call, type Route } from './dom';
 import assert from 'node:assert/strict';
-import { act, type ReactNode } from 'react';
+import { act, type ReactElement, type ReactNode } from 'react';
 // Non-public Next paths, as in test/authed-layout.test.tsx (F-1005-32).
 import { AppRouterContext, type AppRouterInstance } from 'next/dist/shared/lib/app-router-context.shared-runtime';
 import { PathnameContext, SearchParamsContext } from 'next/dist/shared/lib/hooks-client-context.shared-runtime';
 import type { AccountsStatus, GroupsRead, PersonRow } from '../lib/accounts';
+import { createJob } from '../lib/api';
+import { getRadius, type PersonNetworkView, type RadiusView } from '../lib/radius';
+import type { Job } from '../lib/types';
+import { RadiusProvider, type RadiusDeps } from '../components/accounts/radiusState';
 
 /** A person; effectiveRoles defaults to their own role alone (no group gives one). */
 export function person(over: Partial<PersonRow> & { id: string; username: string }): PersonRow {
@@ -102,6 +106,10 @@ export interface ApiState {
   groups?: GroupsRead;
   /** Answers each GET of the reads instead of the state, when set. */
   refuse?: (call: Call) => Response | undefined;
+  /** GET /api/radius' answer: a view, or a response such as a 503; undefined → RADIUS off. */
+  radius?: RadiusView | (() => Response);
+  /** GET /api/accounts/{id}/network's answer, by id; a missing id → 404. */
+  network?: Record<string, PersonNetworkView | (() => Response)>;
 }
 
 export function apiState(over: Partial<ApiState> = {}): ApiState {
@@ -124,6 +132,12 @@ export function accountsRoute(s: ApiState): Route {
       if (u.endsWith('/api/accounts/status')) return json(200, s.status);
       if (u.endsWith('/api/accounts/waiting')) return json(200, { waiting: s.waiting });
       if (u.endsWith('/api/accounts/groups')) return json(200, s.groups ?? { groups: [{ id: 'g-1', name: 'family' }], apps: [] });
+      if (u.endsWith('/api/radius')) return typeof s.radius === 'function' ? s.radius() : json(200, s.radius ?? RADIUS_OFF);
+      const net = /\/api\/accounts\/([^/]+)\/network$/.exec(u);
+      if (net) {
+        const v = s.network?.[decodeURIComponent(net[1])];
+        return typeof v === 'function' ? v() : v ? json(200, v) : undefined;
+      }
       return undefined;
     }
     if (c.method === 'POST' && (u.endsWith('/api/accounts/jobs') || u.endsWith('/reset-password'))) {
@@ -214,4 +228,51 @@ export async function mountWith(location: string, route: Route, ui: ReactNode): 
       window.history.replaceState(null, '', '/');
     },
   };
+}
+
+// RADIUS (geekdojo/geekdojo-brain#1047): the api's view while off and on,
+// and the shared state's provider over test deps.
+
+export const RADIUS_OFF: RadiusView = {
+  enabled: false,
+  passwordWifi: false,
+  wifiNames: [],
+  certificateName: 'radius.home1.internal',
+  authPort: 1812,
+  accountingPort: 1813,
+  devices: [],
+  controlPlaneIp: '192.0.2.10',
+  controlPlaneMac: '',
+};
+
+export const RADIUS_ON: RadiusView = {
+  ...RADIUS_OFF,
+  enabled: true,
+  state: 'running',
+  disableWarning: 'Fixture warning: gear falls back to its own login.',
+};
+
+/** A finished job, as GET /api/jobs/{id} answers it. */
+export function endedJob(id: string, status: Job['status'] = 'succeeded', error?: string): Job {
+  return { id, kind: '', spec: {}, status, createdBy: '', createdAt: '', ...(error ? { error } : {}) };
+}
+
+/**
+ * The shared RADIUS state's deps for a test: the real read and job post
+ * through the stubbed fetch, no /ws/jobs socket (so a screen's own socket
+ * stays the one open), and every job ending succeeded unless over says not.
+ */
+export function radiusDeps(over: Partial<RadiusDeps> = {}): RadiusDeps {
+  return {
+    getRadius,
+    openJobsWS: () => () => {},
+    createJob,
+    awaitJob: async (id) => endedJob(id),
+    ...over,
+  };
+}
+
+/** ui under one RadiusProvider, as the Accounts layout mounts it. */
+export function withRadius(ui: ReactNode, deps: RadiusDeps = radiusDeps()): ReactElement {
+  return <RadiusProvider deps={deps}>{ui}</RadiusProvider>;
 }

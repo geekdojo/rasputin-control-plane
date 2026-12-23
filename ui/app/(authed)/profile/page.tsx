@@ -14,8 +14,9 @@ import { signInReturn, type SignInReturn } from '../../../components/SignInLaunc
 import { openMeWS } from '../../../lib/api';
 import { useMe } from '../../../lib/me-context';
 import { profileClient } from '../../../lib/profile';
+import { networkClient } from '../../../lib/radius';
 
-const DEPS: ProfileDeps = { client: profileClient, go, watch: openMeWS };
+const DEPS: ProfileDeps = { client: profileClient, go, watch: openMeWS, network: { client: networkClient } };
 
 export default function ProfilePage() {
   const me = useMe();

@@ -14,8 +14,9 @@ import { signInReturn, type SignInReturn } from '../../components/SignInLauncher
 import { openMeWS } from '../../lib/api';
 import { getMe } from '../../lib/auth';
 import { profileClient } from '../../lib/profile';
+import { networkClient } from '../../lib/radius';
 
-const DEPS: AccountDeps = { client: profileClient, getMe, go, watch: openMeWS };
+const DEPS: AccountDeps = { client: profileClient, getMe, go, watch: openMeWS, network: { client: networkClient } };
 
 export default function AccountPage() {
   // Read once on the client, as /login does; the screen shows them only

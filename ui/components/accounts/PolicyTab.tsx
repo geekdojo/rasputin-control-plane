@@ -4,17 +4,20 @@
 // rules the api and the sign-in service enforce, each number from GET
 // /api/accounts/policy. Since ADR-0013's 2026-11-30 amendments no role
 // always uses a second step: it is optional for everyone, and an account
-// whose person requires it is asked for it at every sign-in. Nothing here is
-// a switch; the network sign-in switch is Identity 9.6's. Once the rules
+// whose person requires it is asked for it at every sign-in. Once the rules
 // have loaded, a notice above them says they are for information only and
 // links to the one rule a person sets: their own second step (Bryce,
-// 2026-12-16).
+// 2026-12-16). The one setting is Enable RADIUS, in its own block below the
+// rules (geekdojo/geekdojo-brain#1047; Bryce, 2026-12-22), and while RADIUS
+// is enabled WHERE ACCOUNTS WORK names Wi-Fi and network gear too.
 
 import type { ReactNode } from 'react';
 import { DIM, FG, Hint, LinkBtn, PageBody } from '../kit';
 import { MONO } from '../ui-theme';
 import { REQUIRE_SECOND_STEP_HREF } from '../../lib/access';
 import { getPolicy, useRead, type SignInPolicy } from '../../lib/accounts-defs';
+import { RadiusToggle } from './RadiusToggle';
+import { useRadiusOn } from './radiusState';
 import { READ_FAILED } from './useAccounts';
 
 export interface PolicyDeps {
@@ -23,7 +26,8 @@ export interface PolicyDeps {
 
 const DEFAULT_DEPS: PolicyDeps = { getPolicy };
 
-export const POLICY_INFO_ONLY = "For information only. Rasputin sets these rules, and they can't be changed.";
+export const POLICY_INFO_ONLY =
+  "For information only. Rasputin sets these sign-in rules, and they can't be changed. The one setting here is Enable RADIUS, below them.";
 export const POLICY_OWN_SECOND_STEP = 'You can still have your own account ask for a second step at every sign-in.';
 export const POLICY_PROFILE_LINK = 'REQUIRE A SECOND STEP IN YOUR PROFILE →';
 
@@ -38,8 +42,8 @@ function waits(min: number, max: number): string {
   return a !== null && b !== null ? `${a} to ${b} minutes` : `${min} to ${max} seconds`;
 }
 
-/** The policy's rows, each a label and its sentences. */
-export function policyRows(p: SignInPolicy): Array<{ label: string; text: string }> {
+/** The policy's rows, each a label and its sentences; radiusOn adds RADIUS to where accounts work. */
+export function policyRows(p: SignInPolicy, radiusOn = false): Array<{ label: string; text: string }> {
   const second = [p.secondStep.requiredForAll ? 'Required for everyone.' : 'Optional for everyone.'];
   if (p.secondStep.personCanRequire) {
     second.push(
@@ -69,7 +73,12 @@ export function policyRows(p: SignInPolicy): Array<{ label: string; text: string
         (p.newAccounts.homeNetworkOnly ? 'Anyone on your home network can create an account.' : 'Anyone can create an account.') +
         ` New accounts get no access until you give it. Up to ${p.newAccounts.maxWaiting} can wait for access at once.`,
     },
-    { label: 'WHERE ACCOUNTS WORK', text: 'Rasputin (by role), apps, and your private network.' },
+    {
+      label: 'WHERE ACCOUNTS WORK',
+      text: radiusOn
+        ? 'Rasputin (by role), apps, your private network, and Wi-Fi and network gear through RADIUS.'
+        : 'Rasputin (by role), apps, and your private network.',
+    },
     {
       label: 'SESSIONS',
       text: Number.isInteger(days) ? `Rasputin sign-ins last ${days} day${days === 1 ? '' : 's'}.` : `Rasputin sign-ins last ${p.sessionSeconds / 3600} hours.`,
@@ -88,6 +97,7 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
 
 export function PolicyTab({ deps = DEFAULT_DEPS }: { deps?: PolicyDeps }) {
   const { data, error } = useRead(deps.getPolicy, null, READ_FAILED);
+  const radiusOn = useRadiusOn();
   return (
     <PageBody>
       {error && <Hint warn>{error}</Hint>}
@@ -102,11 +112,12 @@ export function PolicyTab({ deps = DEFAULT_DEPS }: { deps?: PolicyDeps }) {
         </div>
       )}
       {data &&
-        policyRows(data).map((r) => (
+        policyRows(data, radiusOn).map((r) => (
           <Row key={r.label} label={r.label}>
             {r.text}
           </Row>
         ))}
+      <RadiusToggle />
     </PageBody>
   );
 }

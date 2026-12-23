@@ -10,6 +10,7 @@ import { PageBody, PageHeader, PageShell } from '../kit';
 import { SIGN_IN_SENTENCES, type SignInReturn } from '../SignInLauncher';
 import type { CurrentUser } from '../../lib/auth';
 import type { ProfileClient } from '../../lib/profile';
+import type { NetworkClient, SaveFile } from '../../lib/radius';
 import { ActivitySection } from './ActivitySection';
 import { AppearanceSection } from './AppearanceSection';
 import { PROFILE_TITLE } from './copy';
@@ -23,6 +24,8 @@ export interface ProfileDeps {
   go: (next: string) => void;
   /** Opens /ws/me: onChange on each frame and (re)connect; returns a close. */
   watch: Watch;
+  /** NETWORK's client (geekdojo/geekdojo-brain#1047); absent shows no NETWORK. */
+  network?: { client: NetworkClient; saveFile?: SaveFile };
 }
 
 /** A fresh sign-in's return sentence (?signin=), shown once. */
@@ -52,7 +55,7 @@ export function ProfileScreen({
       <PageHeader icon={UserRound} title={PROFILE_TITLE} />
       <PageBody>
         <ReturnLine returned={returned} />
-        <ProfileSections me={me} reads={reads} client={client} go={go} appDoor={reads.account?.appDoor ?? null} />
+        <ProfileSections me={me} reads={reads} client={client} go={go} appDoor={reads.account?.appDoor ?? null} network={deps.network} />
         <ActivitySection />
         <AppearanceSection />
       </PageBody>
