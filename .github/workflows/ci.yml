@@ -520,8 +520,8 @@ jobs:
       # resolves. RASPUTIN_IDENTITY_SYSTEMD_FUNCTIONAL=required turns their
       # skips into failures, so this step cannot pass by not running; the
       # step above runs the same tests unprivileged, where they skip. A test
-      # binary run directly has no default timeout, so -test.timeout gives it
-      # go test's own 10m: the tests' waits end before it with an error that
+      # binary run directly has no default timeout, so -test.timeout gives it a
+      # bound (65m, below): the tests' waits end before it with an error that
       # names the fact they waited for, and their cleanup still runs. The
       # console stack test (#989) starts the real api and waits on its
       # converge, and the break-glass test (#321) starts a second stack and
