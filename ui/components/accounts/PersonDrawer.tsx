@@ -19,10 +19,10 @@ import { requestChange, requestChanges, resetPassword, type Change, type Group, 
 import { AccessChoices, rowLabel } from './AccessChoices';
 import { ChangeOutcome } from './ChangeOutcome';
 import { PersonClaims } from './PersonClaims';
-import { PersonNetwork } from './PersonNetwork';
 import { groupsGiveLine, LAST_ADMIN, leavesNoAdmin, ownRoleAfter, rolesWords } from './roleSets';
 import { appsWord, lastSignInWords, personState, roleWord, signInWords } from './state';
 import { useAccountChange, type AccountChange, type ChangeDeps } from './useAccountChange';
+import { PersonNetwork } from './PersonNetwork';
 
 /** The changes SAVE ACCESS sends: only what differs from the person's access. */
 export function accessChanges(p: PersonRow, apps: string, role: string): Change[] {

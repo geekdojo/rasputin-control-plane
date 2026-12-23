@@ -473,11 +473,6 @@ func (s *Server) routes() *routeMux {
 	gate("POST /api/me/network/password", needs(authz.NeedSelf()).selfRecorded(), s.handleNetworkPassword)
 	gate("POST /api/me/network/certificates", needs(authz.NeedSelf()).selfRecorded(), s.handleNetworkCertificate)
 	gate("POST /api/me/network/certificates/{jobId}/download", needs(authz.NeedSelf()), s.handleNetworkDownload)
-	// A person's own network view and certificate revocation
-	// (geekdojo/geekdojo-brain#1047); the revocation is its Job, which the
-	// runner records.
-	gate("GET /api/me/network", needs(authz.NeedSelf()), s.handleMyNetwork)
-	gate("DELETE /api/me/network/certificates/{id}", needs(authz.NeedSelf()).selfRecorded(), s.handleRevokeMyCertificate)
 	// A person's own access changed: read me again (#1022). Self, so it
 	// passes the control lock.
 	gate("GET /ws/me", needs(authz.NeedSelf()), s.handleMeWS)
@@ -509,6 +504,11 @@ func (s *Server) routes() *routeMux {
 	// The RADIUS tab's read and a person's network view (#1047).
 	gate("GET /api/radius", needs(authz.AccountsRead()), s.handleRadius)
 	gate("GET /api/accounts/{id}/network", needs(authz.AccountsRead()), s.handleAccountNetwork)
+	// A person's own network view and certificate revocation
+	// (geekdojo/geekdojo-brain#1047); the revocation is its Job, which the
+	// runner records.
+	gate("GET /api/me/network", needs(authz.NeedSelf()), s.handleMyNetwork)
+	gate("DELETE /api/me/network/certificates/{id}", needs(authz.NeedSelf()).selfRecorded(), s.handleRevokeMyCertificate)
 	gate("GET /api/jobs", needs(authz.NeedView()), s.handleListJobs)
 	gate("GET /api/jobs/{id}", needs(authz.NeedView()), s.handleGetJob)
 	gate("GET /api/jobs/{id}/steps", needs(authz.NeedView()), s.handleListSteps)

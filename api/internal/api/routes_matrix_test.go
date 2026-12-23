@@ -52,6 +52,10 @@ var signinSessionRoutes = map[string]string{
 // entry fails TestRouteClasses_TC1002_03_SelfRoutesHaveIDORProbes.
 // /api/me/* (geekdojo/geekdojo-brain#319, #1036, #1150) adds its probes here.
 var idorProbes = map[string]func(t *testing.T){
+	// TC-1047-32: a person's own network view and revocation, on the console
+	// mux and at the app door (geekdojo/geekdojo-brain#1047).
+	"GET /api/me/network":                      probeMyNetworkIDOR,
+	"DELETE /api/me/network/certificates/{id}": probeRevokeMyCertificateIDOR,
 	// TC-1150-13: the sign-in method a person adds is their own.
 	"POST /api/me/sign-in-methods": probeSignInMethodsIDOR,
 	// TC-1022-23: /ws/me hears only the caller's own account's changes.
@@ -70,16 +74,18 @@ var idorProbes = map[string]func(t *testing.T){
 	"POST /api/me/network/password":                      probeNetworkPasswordIDOR,
 	"POST /api/me/network/certificates":                  probeNetworkCertificateIDOR,
 	"POST /api/me/network/certificates/{jobId}/download": probeNetworkDownloadIDOR,
-	// TC-1047-32: a person's own network view and revocation, on the console
-	// mux and at the app door (geekdojo/geekdojo-brain#1047).
-	"GET /api/me/network":                      probeMyNetworkIDOR,
-	"DELETE /api/me/network/certificates/{id}": probeRevokeMyCertificateIDOR,
 }
 
 // wantClass is every gated pattern at this change and its class, written out
 // literally (TC-1002-04, F-1002-04): view, control:<capability>, self,
 // job:<kinds>, or anyjob.
 var wantClass = map[string]string{
+	// TC-1047-32: a person's own network view and revocation.
+	"GET /api/me/network":                      "self",
+	"DELETE /api/me/network/certificates/{id}": "self",
+	// TC-1047-25: the RADIUS tab's read and a person's network view.
+	"GET /api/radius":                "control:iam",
+	"GET /api/accounts/{id}/network": "control:iam",
 	// geekdojo/geekdojo-brain#321: the break-glass repair session's routes.
 	"GET /api/repair/state":    "repair:control:repair",
 	"POST /api/repair/end":     "repair:control:repair",
@@ -112,12 +118,6 @@ var wantClass = map[string]string{
 	"POST /api/me/network/password":                      "self",
 	"POST /api/me/network/certificates":                  "self",
 	"POST /api/me/network/certificates/{jobId}/download": "self",
-	// TC-1047-32: a person's own network view and revocation.
-	"GET /api/me/network":                      "self",
-	"DELETE /api/me/network/certificates/{id}": "self",
-	// TC-1047-25: the RADIUS tab's read and a person's network view.
-	"GET /api/radius":                "control:iam",
-	"GET /api/accounts/{id}/network": "control:iam",
 	// TC-990-25: how many people wait for access (geekdojo/geekdojo-brain#990).
 	"GET /api/accounts/waiting": "control:iam",
 	// TC-322-28: the audit record's reads (geekdojo/geekdojo-brain#322).
