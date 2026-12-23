@@ -1396,9 +1396,9 @@ func main() {
 	// server's are.
 	radiusCADeps := tlsca.Deps{Now: time.Now, Rand: cryptorand.Reader, LeafClock: clockGate.ok, Log: logger}
 	acct, err := wireAccounts(ctx, accountsDeps{mode: identityW.mode, admin: identityW.session, dbPath: dbPath, mac: mac,
-		console: me.console, moved: authStore, kinds: kindPolicy, runner: runner, listDir: identityDenylists,
+		console: me.console, moved: authStore, kinds: kindPolicy, runner: runner, listDir: identityDenylists, tiles: appSSOW.clients,
 		designations: designations, markers: markersW, firstAdmins: firstAdmins, clock: clockFact, lock: accountsLock,
-		networkHook: networkHookFor(identityW.session, cryptorand.Reader, accountsLock), tiles: appSSOW.clients, log: logger})
+		networkHook: networkHookFor(identityW.session, cryptorand.Reader, accountsLock), log: logger})
 	if err != nil {
 		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: accounts", "err", err.Error())
 		os.Exit(1)
