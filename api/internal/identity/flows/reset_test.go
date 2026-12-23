@@ -80,7 +80,7 @@ func TestResetFlow_TC992_01_Shape(t *testing.T) {
 		t.Errorf("%s is %+v", deny, d.Children)
 	}
 	for _, st := range Flatten(ResetAlias, f) {
-		if st.Provider == ConditionUserRole || st.Config["attribute_name"] == attrAppRole || st.Config["attribute_name"] == attrNetwork {
+		if st.Provider == "conditional-user-role" || st.Config["attribute_name"] == attrAppRole || st.Config["attribute_name"] == attrNetwork {
 			t.Errorf("the reset keys a branch on a role or grant: %+v", st)
 		}
 	}

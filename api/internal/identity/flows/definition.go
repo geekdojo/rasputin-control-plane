@@ -22,7 +22,6 @@ const (
 	ProviderRecoveryCode      = "auth-recovery-authn-code-form"
 	ProviderDeny              = "deny-access-authenticator"
 	ConditionUserAttribute    = "conditional-user-attribute"
-	ConditionUserRole         = "conditional-user-role"
 	ConditionCredential       = "conditional-credential"
 	ConditionSubFlowExecuted  = "conditional-sub-flow-executed"
 	ConditionUserConfigured   = "conditional-user-configured"

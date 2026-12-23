@@ -22,13 +22,14 @@ import (
 //  1. The session gate (Server.gate, classed view) already validated the
 //     cookie before this handler runs.
 //  2. We read the authenticated principal from the request context. With no
-//     principal, an empty subject or no console role the request is refused
+//     principal, an empty subject or no obs.read the request is refused
 //     403 route_not_permitted and never reaches Grafana: there is no shared
 //     fallback identity (ERR-CLOSED).
 //  3. The Director deletes every client-supplied X-Webauth-* header, then
 //     sets exactly two: X-Webauth-User, the account's opaque subject, and
 //     X-Webauth-Role, the Grafana organisation role authz.GrafanaOrgRole
-//     maps the console roles to (geekdojo/geekdojo-brain#1003). Grafana's
+//     maps the principal's operations to: Viewer for whoever holds obs.read
+//     (geekdojo/geekdojo-brain#1003). Grafana's
 //     auth proxy treats them as a trusted identity assertion, creates the
 //     user on first sight and syncs its organisation role from the header.
 //     No name or email is sent.
@@ -46,14 +47,14 @@ import (
 func (s *Server) handleObservabilityProxy(w http.ResponseWriter, r *http.Request) {
 	// Grafana's auth proxy is told who the person is by their subject, the
 	// account's stable id, never their sign-in name (geekdojo/geekdojo-brain#989),
-	// and what they may do by the role authz maps their console roles to.
+	// and what they may do by the role authz maps their operations to.
 	p, ok := auth.PrincipalFrom(r.Context())
 	if !ok || p.Sub == "" {
 		s.writeCodedError(w, r, http.StatusForbidden, codeRouteNotPermitted, codeRouteNotPermittedMsg,
 			slog.String("reason", "no_principal"))
 		return
 	}
-	role, ok := authz.GrafanaOrgRole(p.Roles)
+	role, ok := authz.GrafanaOrgRole(p.Capabilities())
 	if !ok {
 		s.writeCodedError(w, r, http.StatusForbidden, codeRouteNotPermitted, codeNoRoleMsg,
 			slog.String("reason", "no_role"))

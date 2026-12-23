@@ -15,7 +15,7 @@ func RoleSet(roles []string) []string {
 // §3.5.1): their own roles and every role of every group they are directly
 // in, as a RoleSet. A name that is not one of RoleNames, an unknown or
 // mis-cased one, counts as none, as For reads roles. A person's access is
-// For over these roles: the union of their bundles, so no role is ranked
+// For over these roles: the union of their operations, so no role is ranked
 // above another to decide it.
 func HeldRoles(own []string, groups []GroupFacts) []string {
 	var all []string
@@ -33,13 +33,11 @@ func HeldRoles(own []string, groups []GroupFacts) []string {
 	return RoleSet(all)
 }
 
-// raisesRoles is the one rule for a console raise (C24): after holds a
-// privileged role before does not, and the bundles of after hold a
-// capability the bundles of before lack. For the preset roles this is the
-// rank rule it replaces: gaining viewer, or operator beside admin, is no
-// raise. The bundles are compared directly, never through For, which
-// answers nothing for a subject with no Sub.
+// raisesRoles is the one rule for a console raise (C24, capabilities.md
+// §1.5): the roles of after hold a privileged operation the roles of before
+// lack. Gaining viewer, or operator beside admin, is no raise. The role sets
+// are compared directly, never through For, which answers nothing for a
+// subject with no Sub.
 func raisesRoles(before, after []string) bool {
-	gains := slices.ContainsFunc(after, func(r string) bool { return Privileged(r) && !slices.Contains(before, r) })
-	return gains && bundles(after).bits&^bundles(before).bits != 0
+	return rolesSet(after).andNot(rolesSet(before)).privileged()
 }

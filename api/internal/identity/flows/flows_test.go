@@ -505,7 +505,7 @@ func TestFlow_TC1167_29_RequireMFABranch(t *testing.T) {
 			t.Errorf("%s require-mfa condition %+v", v.Alias(), c)
 		}
 		for _, s := range Flatten(v.Alias(), Flow(v)) {
-			if s.Provider == ConditionUserRole || strings.Contains(s.Alias, "privileged") || strings.Contains(s.ConfigAlias, "privileged") {
+			if s.Provider == "conditional-user-role" || strings.Contains(s.Alias, "privileged") || strings.Contains(s.ConfigAlias, "privileged") {
 				t.Errorf("%s still holds %+v", v.Alias(), s)
 			}
 			if s.Config["attribute_name"] == attrNetwork && !strings.Contains(s.ConfigAlias, "access-gate") {

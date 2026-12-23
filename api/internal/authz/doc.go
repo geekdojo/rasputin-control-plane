@@ -5,6 +5,14 @@
 // guards (RoleGuard), and the Job kind table (KindPolicy,
 // geekdojo/geekdojo-brain#1001) the runner decides every submission with.
 //
+// An operation (Operation, operations.go; capabilities.md §1.3) is one thing
+// a principal may do, by a permanent assigned number. Set is a bitset indexed
+// by those numbers, the built-in roles are sets of operations defined from
+// their tasks (tasks.go), and privilege, raises and the Grafana role read the
+// operations' flags, never a role's name. Until the route and kind checks name
+// operations (story 11.1b), Set.Has bridges each capability to its tasks: a
+// set holds a capability when it holds every operation of those tasks.
+//
 // It imports no internal package; tileschema, which the app rule ranks
 // tiers with, is a workspace module of its own. auth imports it, never the
 // reverse, so the Job runner can authorize kinds without depending on the

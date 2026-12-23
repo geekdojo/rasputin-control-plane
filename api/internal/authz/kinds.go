@@ -58,7 +58,7 @@ func Person(s Subject) Submitter {
 // it holds Repair only. Only package breakglass constructs it
 // (breakglass.Session.Submitter; specargs_test.go pins this).
 func RepairSession() Submitter {
-	return Submitter{kind: kindRepair, caps: Set{}.with(Repair), createdBy: "break-glass"}
+	return Submitter{kind: kindRepair, caps: repairSet, createdBy: "break-glass"}
 }
 
 // BridgeGrant is a live bridge grant for accountID (Identity 5.2): it holds
@@ -68,7 +68,7 @@ func BridgeGrant(accountID string) Submitter {
 	if accountID == "" {
 		return Submitter{}
 	}
-	return Submitter{kind: kindBridge, caps: Set{}.with(Self), account: accountID, createdBy: accountID}
+	return Submitter{kind: kindBridge, caps: selfSet, account: accountID, createdBy: accountID}
 }
 
 // CreatedBy is what the job records as its submitter: the subsystem's name,

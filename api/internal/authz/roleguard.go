@@ -512,15 +512,6 @@ func noAccount() *Refusal { return refuse("no_account", "That account no longer 
 // readFailed is a failed read of the facts a decision needs.
 func readFailed(err error) error { return fmt.Errorf("authz: role change: read facts: %w", err) }
 
-// highest is the rank of the highest console role in roles.
-func highest(roles []string) int {
-	h := 0
-	for _, r := range roles {
-		h = max(h, rank(r))
-	}
-	return h
-}
-
 // DesignationComplete reports whether a privileged role can start now on
 // the account f describes: it has no required action pending. No role waits
 // for a second step or recovery codes (geekdojo/geekdojo-brain#1167; C29's

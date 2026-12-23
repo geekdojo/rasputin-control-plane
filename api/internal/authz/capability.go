@@ -73,15 +73,55 @@ const (
 // service's baseline and sign-in rules read them from.
 func RoleNames() []string { return []string{string(Admin), string(Operator), string(Viewer)} }
 
-// Privileged reports whether role is a privileged console role (C3):
-// administrator or operator. The match is exact.
-func Privileged(role string) bool { return role == string(Admin) || role == string(Operator) }
+// builtinRoles is each built-in role as the tasks it holds all of
+// (capabilities.md §2.2): no exceptions inside a task. No role carries the
+// self or repair task.
+var builtinRoles = map[Role][]Task{
+	Admin: {TaskView, TaskApps, TaskAppsHost, TaskSecrets, TaskUpdates, TaskNodes, TaskFirewall,
+		TaskMesh, TaskBMC, TaskSystem, TaskIAM, TaskIdentity, TaskRadius},
+	Operator: {TaskView, TaskApps, TaskSecrets, TaskUpdates},
+	Viewer:   {TaskView},
+}
 
-// known reports whether role names a console role exactly.
-func known(role string) bool { return rank(role) > 0 }
+// roleSets is each built-in role's operations, expanded once from its tasks.
+var roleSets = func() map[Role]Set {
+	out := make(map[Role]Set, len(builtinRoles))
+	for r, ts := range builtinRoles {
+		out[r] = tasksSet(ts...)
+	}
+	return out
+}()
 
-// rank orders the console roles by privilege: none or unknown 0, viewer 1,
-// operator 2, admin 3.
+// selfSet is the self task, which every account holds; repairSet is the
+// repair task, which only a break-glass repair session holds.
+var (
+	selfSet   = tasksSet(TaskSelf)
+	repairSet = tasksSet(TaskRepair)
+)
+
+// rolesSet is the union of every built-in role's operations in roles (an
+// exact, case-sensitive match; an unknown role counts as none): For's roles
+// part, and what raisesRoles compares.
+func rolesSet(roles []string) Set {
+	var s Set
+	for _, r := range roles {
+		s = s.union(roleSets[Role(r)])
+	}
+	return s
+}
+
+// Privileged reports whether role is a privileged console role (C3): a role
+// whose operations carry the privileged flag (§1.5). The match is exact.
+func Privileged(role string) bool { return roleSets[Role(role)].privileged() }
+
+// known reports whether role names a built-in console role exactly.
+func known(role string) bool {
+	_, ok := builtinRoles[Role(role)]
+	return ok
+}
+
+// rank orders the console roles for the role badge only (TopRole): none or
+// unknown 0, viewer 1, operator 2, admin 3. No decision reads it.
 func rank(role string) int {
 	switch Role(role) {
 	case Viewer:
@@ -108,31 +148,6 @@ func TopRole(roles []string) (Role, bool) {
 	return Role(top), known(top)
 }
 
-// bundle is role's capabilities, nothing for an unknown role.
-func bundle(role string) []Capability {
-	switch Role(role) {
-	case Admin:
-		return []Capability{View, Apps, AppsHost, Updates, Secrets, Nodes, Firewall, Mesh, BMC, IAM, System, Self}
-	case Operator:
-		return []Capability{View, Apps, Updates, Secrets, Self}
-	case Viewer:
-		return []Capability{View, Self}
-	}
-	return nil
-}
-
-// bundles is the union of every known role's bundle in roles: For's roles
-// part, and what raisesRoles compares.
-func bundles(roles []string) Set {
-	set := Set{}
-	for _, r := range roles {
-		for _, c := range bundle(r) {
-			set = set.with(c)
-		}
-	}
-	return set
-}
-
 // Grant is an agent grant's scopes: the seam an agent grant narrows a
 // principal through. No grant exists today.
 type Grant struct{ Scopes []string }
@@ -145,28 +160,31 @@ type Subject struct {
 	Grant *Grant
 }
 
-// Set is an immutable set of capabilities. The zero value holds nothing.
-type Set struct{ bits uint32 }
+// capabilityTasks is each capability as the tasks it stands for: the
+// transitional bridge the route and kind checks read until they name
+// operations (story 11.1b). IAM stands for the three tasks the iam area was
+// split into.
+var capabilityTasks = map[Capability][]Task{
+	View: {TaskView}, Apps: {TaskApps}, AppsHost: {TaskAppsHost}, Updates: {TaskUpdates},
+	Secrets: {TaskSecrets}, Nodes: {TaskNodes}, Firewall: {TaskFirewall}, Mesh: {TaskMesh},
+	BMC: {TaskBMC}, IAM: {TaskIAM, TaskIdentity, TaskRadius}, System: {TaskSystem},
+	Self: {TaskSelf}, Repair: {TaskRepair},
+}
 
-// bit is c's position in Capabilities, and false for an unknown capability.
-func bit(c Capability) (uint32, bool) {
-	for i, k := range Capabilities() {
-		if k == c {
-			return 1 << i, true
-		}
+// capabilitySets is each capability's operations, expanded once.
+var capabilitySets = func() map[Capability]Set {
+	out := make(map[Capability]Set, len(capabilityTasks))
+	for c, ts := range capabilityTasks {
+		out[c] = tasksSet(ts...)
 	}
-	return 0, false
-}
+	return out
+}()
 
-func (s Set) with(c Capability) Set {
-	b, _ := bit(c)
-	return Set{bits: s.bits | b}
-}
-
-// Has reports whether s holds c. An unknown capability is never held.
+// Has reports whether s holds c: every live operation of c's tasks. An
+// unknown capability, or one standing for no operation, is never held.
 func (s Set) Has(c Capability) bool {
-	b, ok := bit(c)
-	return ok && s.bits&b != 0
+	cs, ok := capabilitySets[c]
+	return ok && !cs.empty() && s.covers(cs)
 }
 
 // List returns s's capabilities in Capabilities' order. It is never nil.
@@ -181,23 +199,24 @@ func (s Set) List() []string {
 }
 
 // For is the one capability function. It returns nothing for an empty Sub.
-// Otherwise it returns Self plus every known role's bundle (an exact,
-// case-sensitive match; an unknown role counts as none). When Grant is set,
-// the result is intersected with the grant's scopes, an unknown scope
-// counting as none, so a grant only narrows. No role or grant yields Repair.
+// Otherwise it returns the self task's operations plus every built-in role's
+// operations in roles (an exact, case-sensitive match; an unknown role counts
+// as none). When Grant is set, the result is intersected with the operations
+// of the grant's scopes, each a capability name, an unknown scope counting as
+// none, so a grant only narrows. No role or grant yields Repair.
 func For(s Subject) Set {
 	if s.Sub == "" {
 		return Set{}
 	}
-	set := bundles(s.Roles).with(Self)
+	set := rolesSet(s.Roles).union(selfSet)
 	if s.Grant != nil {
 		var g Set
 		for _, scope := range s.Grant.Scopes {
 			if c, ok := ParseCapability(scope); ok {
-				g = g.with(c)
+				g = g.union(capabilitySets[c])
 			}
 		}
-		set = Set{bits: set.bits & g.bits}
+		set = set.and(g)
 	}
 	return set
 }
