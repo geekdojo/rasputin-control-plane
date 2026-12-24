@@ -76,7 +76,7 @@ func (c *Changes) grantWaiting(des WaitingDesignations) changeDo {
 			if err != nil {
 				return err
 			}
-			if !slices.Equal(now.Roles, row.Roles) || now.AppRole != row.AppRole || now.Network != row.Network {
+			if !slices.Equal(now.Roles, row.Roles) || now.AppRole != row.AppRole {
 				return refusal(StepChange, codeNotWaiting, sentenceNotWaiting)
 			}
 			if d.Kind == authz.Designate {

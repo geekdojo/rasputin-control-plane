@@ -344,8 +344,10 @@ func TestKindTable_TC1001_16_AppendixE(t *testing.T) {
 		// TC-1194-21: and their own role.
 		othersOrOwn:  {"accounts.set_groups", "accounts.set_roles"},
 		selfOrOthers: {"accounts.sign_out", "accounts.set_display_name", "accounts.revoke_device_certificate", "accounts.remove_mesh_device"},
+		// TC-1292-25: accounts.enrol_gear_code is gone (op 136 retired,
+		// geekdojo/geekdojo-brain#1292).
 		self: {"accounts.remove_credential", "accounts.rename_credential", "accounts.set_network_password",
-			"accounts.enrol_gear_code", "accounts.issue_device_certificate", "accounts.set_require_mfa"},
+			"accounts.issue_device_certificate", "accounts.set_require_mfa"},
 		control: {"accounts.define_group", "accounts.delete_group", "accounts.define_claim", "accounts.delete_claim", "accounts.set_group_role",
 			"accounts.set_group_apps", "identity.converge", "identity.clients.add", "identity.clients.edit", "identity.clients.remove",
 			"identity.rotate_signing_key", "identity.acknowledge_reimport", "radius.enable", "radius.disable", "radius.device_add", "radius.device_edit",

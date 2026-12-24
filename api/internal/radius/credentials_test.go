@@ -215,6 +215,9 @@ func TestNetworkHook_TC1044_18(t *testing.T) {
 		{"join removed", nil, true, true, hookRemoved, nil, nil},
 		{"join removed, gear-read kept", []Level{LevelGearRead}, true, false, hookRemoved, nil, nil},
 		{"join kept", []Level{LevelJoin}, false, false, hookNotNeeded, nil, nil},
+		// TC-1292-13: a stored gear-admin uses no password, and keeps none.
+		{"gear-admin alone", []Level{levelRetired}, true, true, hookRemoved, nil, nil},
+		{"gear-read and gear-admin", []Level{LevelGearRead, levelRetired}, true, false, hookRemoved, nil, nil},
 		{"read fails", nil, false, false, "", errFake, nil},
 		{"write fails", nil, true, false, "", nil, errFake},
 	} {

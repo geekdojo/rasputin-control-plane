@@ -22,7 +22,9 @@ import (
 const AttrAppRole = "rasputin_app_role"
 
 // AttrNetwork is the account attribute that holds a person's network
-// grants: any of join, gear-read and gear-admin.
+// grants: any of join and gear-read. An older release also stored the
+// retired authz.RetiredNetworkLevel there, which the start sweep clears
+// (ClearNetworkGrant, geekdojo/geekdojo-brain#1292).
 const AttrNetwork = "rasputin_network"
 
 // offlineAccess is the realm role that lets an app keep an offline session.

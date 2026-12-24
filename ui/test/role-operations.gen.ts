@@ -139,7 +139,6 @@ export const ADMIN_OPERATIONS = [
   { no: 133, name: 'accounts.rename_credential' },
   { no: 134, name: 'accounts.set_require_mfa' },
   { no: 135, name: 'accounts.set_network_password' },
-  { no: 136, name: 'accounts.enrol_gear_code' },
   { no: 137, name: 'accounts.issue_device_certificate' },
   { no: 139, name: 'accounts.read_roles' },
   { no: 140, name: 'identity.clients.read' },
@@ -190,7 +189,6 @@ export const OPERATOR_OPERATIONS = [
   { no: 133, name: 'accounts.rename_credential' },
   { no: 134, name: 'accounts.set_require_mfa' },
   { no: 135, name: 'accounts.set_network_password' },
-  { no: 136, name: 'accounts.enrol_gear_code' },
   { no: 137, name: 'accounts.issue_device_certificate' },
 ];
 
@@ -217,7 +215,6 @@ export const VIEWER_OPERATIONS = [
   { no: 133, name: 'accounts.rename_credential' },
   { no: 134, name: 'accounts.set_require_mfa' },
   { no: 135, name: 'accounts.set_network_password' },
-  { no: 136, name: 'accounts.enrol_gear_code' },
   { no: 137, name: 'accounts.issue_device_certificate' },
 ];
 
@@ -230,6 +227,5 @@ export const NONE_OPERATIONS = [
   { no: 133, name: 'accounts.rename_credential' },
   { no: 134, name: 'accounts.set_require_mfa' },
   { no: 135, name: 'accounts.set_network_password' },
-  { no: 136, name: 'accounts.enrol_gear_code' },
   { no: 137, name: 'accounts.issue_device_certificate' },
 ];

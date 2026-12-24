@@ -138,7 +138,6 @@ export const OPERATIONS = {
   'accounts.rename_credential': { no: 133, read: false },
   'accounts.set_require_mfa': { no: 134, read: false },
   'accounts.set_network_password': { no: 135, read: false },
-  'accounts.enrol_gear_code': { no: 136, read: false },
   'accounts.issue_device_certificate': { no: 137, read: false },
   'repair': { no: 138, read: false },
   'accounts.read_roles': { no: 139, read: false },

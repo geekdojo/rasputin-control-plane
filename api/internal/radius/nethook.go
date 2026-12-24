@@ -24,7 +24,7 @@ type signOffer interface {
 // NetworkHook is identity.revoke's network step (geekdojo/geekdojo-brain#1044,
 // #1046). On a change of a person's network grants, with join gone every
 // device record is deleted, so a certificate does not come back on a later
-// re-grant, and with join, gear-read and gear-admin all gone the network
+// re-grant, and with join and gear-read both gone the network
 // password is cleared too. Then, for every kind the step runs, the person's
 // live sessions their access no longer allows are signed off the network
 // devices (SignOff), with the accounts lock free.
@@ -107,7 +107,7 @@ func (h *NetworkHook) removeRecords(ctx context.Context, sub string) ([]accounts
 		}
 		targets = append(targets, accounts.TargetResult{Target: targetDevices, Result: accounts.Delivered})
 	}
-	usesPassword := acct.HasGrant(LevelJoin) || acct.HasGrant(LevelGearRead) || acct.HasGrant(LevelGearAdmin)
+	usesPassword := acct.HasGrant(LevelJoin) || acct.HasGrant(LevelGearRead)
 	if !usesPassword && acct.Verifier.Len() > 0 {
 		if err := h.users.ClearNetworkVerifier(ctx, sub); err != nil {
 			return nil, fmt.Errorf("radius: clear the network password: %w", err)

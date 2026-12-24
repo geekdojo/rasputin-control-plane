@@ -29,15 +29,16 @@ func TestLookups_TC1285_02(t *testing.T) {
 			t.Errorf("Operation(%d).Name() = %q, want %q", op.No, got, op.Name)
 		}
 	}
-	if live != 140 { // #1032 adds 140 and 141
-		t.Errorf("%d live operations, want 140", live)
+	if live != 139 { // #1032 adds 140 and 141; #1292 retires 136
+		t.Errorf("%d live operations, want 139", live)
 	}
-	for _, bad := range []string{"", "Node.Reboot", "node.reboot ", "no.such.operation", "app.backchannel_logout"} {
+	// TC-1292-23: the retired 136 resolves to nothing.
+	for _, bad := range []string{"", "Node.Reboot", "node.reboot ", "no.such.operation", "app.backchannel_logout", "accounts.enrol_gear_code"} {
 		if got := OperationNamed(bad); got != 0 {
 			t.Errorf("OperationNamed(%q) = %d, want 0", bad, got)
 		}
 	}
-	if Operation(24).Name() != "" || Operation(0).Name() != "" || Operation(lastOperation+1).Name() != "" {
+	if Operation(24).Name() != "" || Operation(136).Name() != "" || Operation(0).Name() != "" || Operation(lastOperation+1).Name() != "" {
 		t.Error("a retired, zero or out-of-range operation has a name")
 	}
 	for _, r := range append(RoleNames(), "") {
@@ -48,13 +49,13 @@ func TestLookups_TC1285_02(t *testing.T) {
 	if got := (Set{}).Operations(); got == nil || len(got) != 0 {
 		t.Errorf("zero set Operations() = %#v, want empty and non-nil", got)
 	}
-	all := opsWhere(func(operationInfo) bool { return true }).withOp(24)
+	all := opsWhere(func(operationInfo) bool { return true }).withOp(24).withOp(136)
 	ops := all.Operations()
-	if len(ops) != 140 || !slices.IsSortedFunc(ops, func(a, b OperationRef) int { return int(a.No) - int(b.No) }) {
-		t.Errorf("every operation lists %d, sorted %v; want 140 by number", len(ops), slices.IsSortedFunc(ops, func(a, b OperationRef) int { return int(a.No) - int(b.No) }))
+	if len(ops) != 139 || !slices.IsSortedFunc(ops, func(a, b OperationRef) int { return int(a.No) - int(b.No) }) {
+		t.Errorf("every operation lists %d, sorted %v; want 139 by number", len(ops), slices.IsSortedFunc(ops, func(a, b OperationRef) int { return int(a.No) - int(b.No) }))
 	}
 	for _, o := range ops {
-		if o.No == 24 || o.Name != operations[o.No].Name {
+		if o.No == 24 || o.No == 136 || o.Name != operations[o.No].Name {
 			t.Errorf("Operations() lists %+v", o)
 		}
 	}

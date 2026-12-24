@@ -46,7 +46,6 @@ func TestDecidePassword_EveryRefusalIsTheSame_TC1043_01(t *testing.T) {
 		{"disabled", gear("dis", rightPassword), true},
 		{"no verifier", gear("nov", rightPassword), true},
 		{"no grant", gear("nogrant", rightPassword), false},
-		{"gear-admin with the right password", gear("admin", rightPassword), false},
 		{"access-only device on PAP", func(*drig) (PasswordRequest, string) { return pap("ap-1", "alice", rightPassword), "" }, true},
 		{"inner with password Wi-Fi off", func(*drig) (PasswordRequest, string) {
 			req := pap("ap-1", "alice", rightPassword)

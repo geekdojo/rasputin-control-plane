@@ -53,10 +53,10 @@ func newRepairHarness(t *testing.T) *repairHarness {
 	}
 	h.runner.Register(h.wf)
 	// An administrator holding the console's admin role, app admin,
-	// gear-admin, an authenticator app, a passkey, recovery codes and a
+	// gear-read, an authenticator app, a passkey, recovery codes and a
 	// password, with an offline session.
 	h.kc.add(person{sub: repairSub, name: "adm", email: "adm@example.invalid", enabled: true, console: []string{"admin"}, directAdmin: true,
-		appRole: "admin", network: []string{"join", "gear-admin"}, actions: []any{},
+		appRole: "admin", network: []string{"join", "gear-read"}, actions: []any{},
 		creds: []string{"password", "otp", "webauthn", "recovery-authn-codes"}, offline: map[string][]string{appUUID: {"so"}}})
 	return h
 }
@@ -112,7 +112,7 @@ func TestRepairReset_TC321_39_OrderAndEffects(t *testing.T) {
 		t.Errorf("steps %v, want %v", names, want)
 	}
 	// TC-1287-03: the repair reset changes credentials only. The account
-	// keeps its console admin role, app admin and gear-admin, and no
+	// keeps its console admin role, app admin and gear-read, and no
 	// designation is written.
 	if x, ok := h.designation(t, repairSub); ok {
 		t.Errorf("TC-1287-03 a designation was written: %+v", x)
@@ -123,7 +123,7 @@ func TestRepairReset_TC321_39_OrderAndEffects(t *testing.T) {
 	if got := h.actionsOf(repairSub); !slices.Contains(got, any(flows.ActionRecoveryCodes)) {
 		t.Errorf("required actions %v", got)
 	}
-	if !slices.Equal(h.consoleOf(repairSub), []string{"admin"}) || h.attr(repairSub, AttrAppRole) != "admin" || h.attr(repairSub, AttrNetwork) != "join,gear-admin" {
+	if !slices.Equal(h.consoleOf(repairSub), []string{"admin"}) || h.attr(repairSub, AttrAppRole) != "admin" || h.attr(repairSub, AttrNetwork) != "join,gear-read" {
 		t.Errorf("TC-1287-03 levels changed: console %v, app %q, network %q", h.consoleOf(repairSub), h.attr(repairSub, AttrAppRole), h.attr(repairSub, AttrNetwork))
 	}
 	calls := h.log.all()
@@ -287,7 +287,7 @@ func TestRepairReset_TC321_40_PartWayFailures(t *testing.T) {
 func TestRepairReset_TC321_41_KeepTheHigher(t *testing.T) {
 	for _, reason := range []Reason{ReasonWaiting, ReasonMoved} {
 		h := newRepairHarness(t)
-		prior := Designation{Sub: repairSub, ConsoleRole: "admin", AppRole: AppAdmin, Network: authz.NetworkGearAdmin, Reason: reason}
+		prior := Designation{Sub: repairSub, ConsoleRole: "admin", AppRole: AppAdmin, Reason: reason}
 		if err := h.designations.Designate(t.Context(), prior); err != nil {
 			t.Fatal(err)
 		}
@@ -295,7 +295,7 @@ func TestRepairReset_TC321_41_KeepTheHigher(t *testing.T) {
 			t.Fatalf("%s: %s", reason, r.job.Error)
 		}
 		x, _ := h.designation(t, repairSub)
-		if x.Reason != reason || x.ConsoleRole != "admin" || x.AppRole != AppAdmin || x.Network != authz.NetworkGearAdmin {
+		if x.Reason != reason || x.ConsoleRole != "admin" || x.AppRole != AppAdmin {
 			t.Errorf("%s: %+v", reason, x)
 		}
 	}
