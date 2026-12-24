@@ -178,8 +178,8 @@ func TestRoles_TC1286_09_OneSnapshot(t *testing.T) {
 }
 
 // TC-1286-10: /api/auth/me and /api/auth/status carry the custom role's
-// access (capabilities holding view, in this shape); with no table they
-// don't.
+// access: operations lists every View operation by number and name; with no
+// table they list none of them.
 func TestRoles_TC1286_10_MeAndStatus(t *testing.T) {
 	for _, wired := range []bool{true, false} {
 		var roles RoleTables
@@ -189,7 +189,7 @@ func TestRoles_TC1286_10_MeAndStatus(t *testing.T) {
 		r := newRolesRig(t, roles, nil)
 		c := consoleCookie(t, r.f, Principal{Sub: "sub-c", Name: "c", Roles: []string{role1286}})
 		var me struct {
-			Capabilities []string `json:"capabilities"`
+			Operations []authz.OperationRef `json:"operations"`
 		}
 		w := r.get(t, "/api/auth/me", c)
 		if err := json.Unmarshal(w.Body.Bytes(), &me); err != nil || w.Code != http.StatusOK {
@@ -197,18 +197,26 @@ func TestRoles_TC1286_10_MeAndStatus(t *testing.T) {
 		}
 		var st struct {
 			User *struct {
-				Capabilities []string `json:"capabilities"`
+				Operations []authz.OperationRef `json:"operations"`
 			} `json:"user"`
 		}
 		w = r.get(t, "/api/auth/status", c)
 		if err := json.Unmarshal(w.Body.Bytes(), &st); err != nil || w.Code != http.StatusOK || st.User == nil {
 			t.Fatalf("status: %d %s", w.Code, w.Body.String())
 		}
-		if got := slices.Contains(me.Capabilities, "view"); got != wired {
-			t.Errorf("wired %v: me capabilities %v", wired, me.Capabilities)
-		}
-		if got := slices.Contains(st.User.Capabilities, "view"); got != wired {
-			t.Errorf("wired %v: status user capabilities %v", wired, st.User.Capabilities)
+		for _, body := range []struct {
+			name string
+			ops  []authz.OperationRef
+		}{{"me", me.Operations}, {"status user", st.User.Operations}} {
+			for _, n := range viewOps() {
+				ref := authz.OperationRef{No: n, Name: n.Name()}
+				if ref.Name == "" {
+					t.Fatalf("view operation %d has no name", n)
+				}
+				if got := slices.Contains(body.ops, ref); got != wired {
+					t.Errorf("wired %v: %s operations hold %v = %v, want %v", wired, body.name, ref, got, wired)
+				}
+			}
 		}
 	}
 }

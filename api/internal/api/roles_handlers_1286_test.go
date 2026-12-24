@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"slices"
 	"testing"
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/authz"
@@ -68,14 +69,17 @@ func TestRoles_TC1286_25_Operations(t *testing.T) {
 }
 
 // TC-1286-26: both routes are registered with the rule wantClass pins
-// (control:iam), which TestRouteClasses_TC1002_04_PerRoleMatrix checks
-// both ways.
+// (op:accounts.read_roles), which TestRouteClasses_TC1002_04_PerRoleMatrix
+// checks both ways, and each declares operation 139 alone.
 func TestRoles_TC1286_26_Registered(t *testing.T) {
 	real := routeFixture(t).srv.routes()
 	for _, p := range []string{"GET /api/roles", "GET /api/roles/operations"} {
 		r, ok := real.Rule(p)
-		if !ok || r.label() != "control:iam" || wantClass[p] != "control:iam" {
+		if !ok || r.label() != "op:accounts.read_roles" || wantClass[p] != "op:accounts.read_roles" {
 			t.Errorf("%s: registered %v, rule %q, wantClass %q", p, ok, r.label(), wantClass[p])
+		}
+		if !slices.Equal(r.ops, []authz.Operation{139}) {
+			t.Errorf("%s declares %v, want [139]", p, r.ops)
 		}
 	}
 }

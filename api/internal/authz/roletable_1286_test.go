@@ -21,8 +21,8 @@ const customA = "r-0123456789ab"
 func TestRoleTable_TC1286_01_UnknownNumbers(t *testing.T) {
 	nonAssignable := []Operation{138, 131, 128}
 	for _, o := range nonAssignable {
-		if !live(o) || assignable(o) {
-			t.Fatalf("operation %d: live %v assignable %v, want a live number no role may carry", o, live(o), assignable(o))
+		if !live(o) || assignableOps.HasOp(o) {
+			t.Fatalf("operation %d: live %v assignable %v, want a live number no role may carry", o, live(o), assignableOps.HasOp(o))
 		}
 	}
 	tab := NewRoleTable([]RoleDef{{ID: customA, Ops: append([]Operation{1, 24, 0, 4000, 65535}, nonAssignable...)}})
@@ -36,12 +36,12 @@ func TestRoleTable_TC1286_01_UnknownNumbers(t *testing.T) {
 		}
 	}
 	if got != selfSet.withOp(1) {
-		t.Errorf("set %v, want self plus 1", opsOf(got))
+		t.Errorf("set %v, want self plus 1", got.Operations())
 	}
 	// The role alone, without self, gives exactly 1: none of the
 	// non-assignable numbers, self's included, comes from the role.
 	if role := tab.set([]string{customA}); role != (Set{}).withOp(1) {
-		t.Errorf("the role gives %v, want only 1", opsOf(role))
+		t.Errorf("the role gives %v, want only 1", role.Operations())
 	}
 	if got.covers(repairSet) {
 		t.Error("the role gives the repair task")
@@ -54,11 +54,11 @@ func TestRoleTable_TC1286_02_UnknownIDs(t *testing.T) {
 	tab := NewRoleTable([]RoleDef{{ID: customA, Ops: []Operation{1, 2}}})
 	self := For(Subject{Sub: "s"})
 	if self != selfSet {
-		t.Fatalf("For with no role = %v, want self", opsOf(self))
+		t.Fatalf("For with no role = %v, want self", self.Operations())
 	}
 	for _, id := range []string{"r-ffffffffffff", "Admin", "ADMIN", "admin ", "Administrator", "r-0123456789AB", "r-123", "", "gear-admin"} {
 		if got := For(Subject{Sub: "s", Roles: []string{id}, Table: tab}); got != self {
-			t.Errorf("%q: %v, want self only", id, opsOf(got))
+			t.Errorf("%q: %v, want self only", id, got.Operations())
 		}
 	}
 }
@@ -74,14 +74,14 @@ func TestRoleTable_TC1286_03_BuiltinsNotOverridden(t *testing.T) {
 		{ID: "x-bad", Ops: []Operation{40}}, {ID: customA, Name: "Helpers", Ops: []Operation{1}}})
 	for _, r := range RoleNames() {
 		if got, want := For(Subject{Sub: "s", Roles: []string{r}, Table: tab}), For(Subject{Sub: "s", Roles: []string{r}}); got != want {
-			t.Errorf("%s: %v, want the code's %v", r, opsOf(got), opsOf(want))
+			t.Errorf("%s: %v, want the code's %v", r, got.Operations(), want.Operations())
 		}
 	}
 	views := tab.Roles()
 	var ids []string
 	for _, v := range views {
 		ids = append(ids, v.ID)
-		if v.BuiltIn && !slices.Equal(v.Operations, opsOf(roleSets[Role(v.ID)])) {
+		if v.BuiltIn && !slices.Equal(v.Operations, roleSets[Role(v.ID)].Operations()) {
 			t.Errorf("%s lists %v, want its code operations", v.ID, v.Operations)
 		}
 	}
@@ -121,10 +121,10 @@ func TestRoleTable_TC1286_04_NoCustomRoleUnchanged(t *testing.T) {
 		want := rolesSet(roles).union(selfSet)
 		for name, tab := range tables {
 			if got := For(Subject{Sub: "s", Roles: roles, Table: tab}); got != want {
-				t.Errorf("%v under %s: %v, want %v", roles, name, opsOf(got), opsOf(want))
+				t.Errorf("%v under %s: %v, want %v", roles, name, got.Operations(), want.Operations())
 			}
 			if got := For(Subject{Roles: roles, Table: tab}); got != (Set{}) {
-				t.Errorf("%v under %s with no Sub: %v, want nothing", roles, name, opsOf(got))
+				t.Errorf("%v under %s with no Sub: %v, want nothing", roles, name, got.Operations())
 			}
 		}
 	}
@@ -133,7 +133,7 @@ func TestRoleTable_TC1286_04_NoCustomRoleUnchanged(t *testing.T) {
 // opsList is the numbers a set of tasks covers.
 func opsList(s Set) []Operation {
 	var out []Operation
-	for _, r := range opsOf(s) {
+	for _, r := range s.Operations() {
 		out = append(out, r.No)
 	}
 	return out
@@ -227,7 +227,7 @@ func TestRoleTable_TC1286_06_RolesView(t *testing.T) {
 		if v[i].ID != want.id || v[i].Name != want.name || !v[i].BuiltIn {
 			t.Errorf("role %d = %+v, want %s %s built in", i, v[i], want.id, want.name)
 		}
-		if !slices.Equal(v[i].Operations, opsOf(roleSets[Role(want.id)])) ||
+		if !slices.Equal(v[i].Operations, roleSets[Role(want.id)].Operations()) ||
 			!slices.IsSortedFunc(v[i].Operations, func(a, b OperationRef) int { return int(a.No) - int(b.No) }) {
 			t.Errorf("%s operations %v", want.id, v[i].Operations)
 		}
@@ -242,7 +242,7 @@ func TestRoleTable_TC1286_06_RolesView(t *testing.T) {
 	// same rule OperationList flags with Assignable.
 	for _, r := range v {
 		for _, o := range r.Operations {
-			if o.No == 138 || (!r.BuiltIn && !assignable(o.No)) {
+			if o.No == 138 || (!r.BuiltIn && !assignableOps.HasOp(o.No)) {
 				t.Errorf("role %s lists %d %s, which no role may carry", r.ID, o.No, o.Name)
 			}
 		}

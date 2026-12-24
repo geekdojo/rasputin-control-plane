@@ -57,21 +57,13 @@ func NewRoleTable(custom []RoleDef) *RoleTable {
 		}
 		var s Set
 		for _, o := range d.Ops {
-			if assignable(o) {
-				s = s.withOp(o)
-			}
+			s = s.withOp(o)
 		}
-		t.custom[d.ID] = s
+		t.custom[d.ID] = s.and(assignableOps)
 		t.defs = append(t.defs, RoleDef{ID: d.ID, Name: d.Name, Description: d.Description, Ops: slices.Clone(d.Ops)})
 	}
 	slices.SortFunc(t.defs, func(a, b RoleDef) int { return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.ID, b.ID)) })
 	return t
-}
-
-// assignable reports whether o is a live operation a role may carry.
-func assignable(o Operation) bool {
-	op, ok := operations[o]
-	return ok && !op.Retired && op.Assignable
 }
 
 // BuiltinRoleTable is the table of the built-in roles alone, marked degraded:
@@ -104,12 +96,6 @@ func (t *RoleTable) set(ids []string) Set {
 	return s
 }
 
-// OperationRef is an operation by its number and name.
-type OperationRef struct {
-	No   Operation `json:"no"`
-	Name string    `json:"name"`
-}
-
 // RoleView is one role as GET /api/roles answers it.
 type RoleView struct {
 	ID          string         `json:"id"`
@@ -126,24 +112,13 @@ type RoleView struct {
 func (t *RoleTable) Roles() []RoleView {
 	out := make([]RoleView, 0, len(builtinRoleViews))
 	for _, b := range builtinRoleViews {
-		out = append(out, RoleView{ID: string(b.role), Name: b.name, BuiltIn: true, Operations: opsOf(roleSets[b.role])})
+		out = append(out, RoleView{ID: string(b.role), Name: b.name, BuiltIn: true, Operations: roleSets[b.role].Operations()})
 	}
 	if t == nil {
 		return out
 	}
 	for _, d := range t.defs {
-		out = append(out, RoleView{ID: d.ID, Name: d.Name, Description: d.Description, Operations: opsOf(t.custom[d.ID])})
-	}
-	return out
-}
-
-// opsOf lists s's operations in number order. It is never nil.
-func opsOf(s Set) []OperationRef {
-	out := []OperationRef{}
-	for _, op := range operationTable {
-		if !op.Retired && s.HasOp(op.No) {
-			out = append(out, OperationRef{No: op.No, Name: op.Name})
-		}
+		out = append(out, RoleView{ID: d.ID, Name: d.Name, Description: d.Description, Operations: t.custom[d.ID].Operations()})
 	}
 	return out
 }
