@@ -18,7 +18,7 @@ const (
 	// LevelJoin puts a device on the network: EAP-TLS and EAP-TTLS.
 	LevelJoin Level = "join"
 	// LevelGearRead signs in to network gear, read-only. The gear
-	// administrator level is retired (authz.RetiredNetworkGrant,
+	// administrator level is retired (authz.RetiredNetworkLevel,
 	// geekdojo/geekdojo-brain#1292): no login gets it.
 	LevelGearRead Level = "gear-read"
 )

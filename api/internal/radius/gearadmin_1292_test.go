@@ -12,7 +12,7 @@ import (
 
 // levelRetired is the retired gear administrator grant as a stored Level
 // (geekdojo/geekdojo-brain#1292): test data an older release wrote.
-const levelRetired = Level(authz.RetiredNetworkGrant)
+const levelRetired = Level(authz.RetiredNetworkLevel)
 
 // TC-1292-12: at the decider a stored gear-admin is ignored: with gear-read
 // it is a read-level accept, alone or with join it is the one refusal at a

@@ -18,7 +18,7 @@ import (
 // client's roles made the role table's (ConsoleRoleIntegrity), each group's
 // roles put back to the record and the record rows of groups gone pruned
 // (GroupRoleIntegrity), each designation's roles column written back as
-// mergeRoles reads it and the retired authz.RetiredNetworkGrant cleared
+// mergeRoles reads it and the retired authz.RetiredNetworkLevel cleared
 // from its network column (Designations.Normalize), and that grant removed
 // from every account's network grants (Users.ClearNetworkGrant,
 // geekdojo/geekdojo-brain#1292). Every step is safe to repeat. It runs at a drain pass's end, the readiness fact read first; no
@@ -184,7 +184,7 @@ func (s *StartSweep) steps(ctx context.Context) (sweepCounts, string, error) {
 	if n.normalized, err = s.d.Designations.Normalize(ctx); err != nil {
 		return n, sweepStepDesignations, err
 	}
-	if n.cleared, err = s.d.Users.ClearNetworkGrant(ctx, authz.RetiredNetworkGrant); err != nil {
+	if n.cleared, err = s.d.Users.ClearNetworkGrant(ctx, authz.RetiredNetworkLevel); err != nil {
 		return n, sweepStepNetwork, err
 	}
 	return n, "", nil

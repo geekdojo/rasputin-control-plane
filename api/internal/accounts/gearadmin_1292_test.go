@@ -268,7 +268,7 @@ func (k *fakeKC) puts() []string {
 // replacing it, and writes only the accounts that held it.
 func TestUsers_TC1292_09_ClearNetworkGrant(t *testing.T) {
 	kc, u := clearFixture(t)
-	n, err := u.ClearNetworkGrant(t.Context(), authz.RetiredNetworkGrant)
+	n, err := u.ClearNetworkGrant(t.Context(), authz.RetiredNetworkLevel)
 	if err != nil || n != 3 {
 		t.Fatalf("ClearNetworkGrant = %d, %v, want 3", n, err)
 	}
@@ -303,7 +303,7 @@ func TestUsers_TC1292_10_ClearNetworkGrantFailures(t *testing.T) {
 		}
 		return nil
 	}
-	if _, err := u.ClearNetworkGrant(t.Context(), authz.RetiredNetworkGrant); !errors.Is(err, down) || len(kc.puts()) != 0 {
+	if _, err := u.ClearNetworkGrant(t.Context(), authz.RetiredNetworkLevel); !errors.Is(err, down) || len(kc.puts()) != 0 {
 		t.Errorf("a failed listing: %v, PUTs %v", err, kc.puts())
 	}
 	kc.fail = nil
@@ -318,21 +318,21 @@ func TestUsers_TC1292_10_ClearNetworkGrantFailures(t *testing.T) {
 		}
 		return nil
 	}
-	n, err := u.ClearNetworkGrant(t.Context(), authz.RetiredNetworkGrant)
+	n, err := u.ClearNetworkGrant(t.Context(), authz.RetiredNetworkLevel)
 	if !errors.Is(err, down) || n != 1 || putN != 2 {
 		t.Errorf("a failed PUT: %d, %v, %d PUTs tried; want 1 written and the run stopped", n, err, putN)
 	}
 	kc.fail = nil
-	if n, err := u.ClearNetworkGrant(t.Context(), authz.RetiredNetworkGrant); err != nil || n != 2 {
+	if n, err := u.ClearNetworkGrant(t.Context(), authz.RetiredNetworkLevel); err != nil || n != 2 {
 		t.Errorf("the rerun = %d, %v, want the other 2", n, err)
 	}
-	if n, err := u.ClearNetworkGrant(t.Context(), authz.RetiredNetworkGrant); err != nil || n != 0 {
+	if n, err := u.ClearNetworkGrant(t.Context(), authz.RetiredNetworkLevel); err != nil || n != 0 {
 		t.Errorf("a third run = %d, %v, want 0", n, err)
 	}
 
 	kc, u = clearFixture(t)
 	kc.keepNothing = true
-	if _, err := u.ClearNetworkGrant(t.Context(), authz.RetiredNetworkGrant); !errors.Is(err, ErrNotKept) {
+	if _, err := u.ClearNetworkGrant(t.Context(), authz.RetiredNetworkLevel); !errors.Is(err, ErrNotKept) {
 		t.Errorf("a read-back that differs: %v, want ErrNotKept", err)
 	}
 
@@ -340,7 +340,7 @@ func TestUsers_TC1292_10_ClearNetworkGrantFailures(t *testing.T) {
 	for i := range peoplePage {
 		kc.add(person{sub: "filler-" + strconv.Itoa(i), name: "f", email: "f@x.invalid"})
 	}
-	if _, err := u.ClearNetworkGrant(t.Context(), authz.RetiredNetworkGrant); err == nil || len(kc.puts()) != 0 {
+	if _, err := u.ClearNetworkGrant(t.Context(), authz.RetiredNetworkLevel); err == nil || len(kc.puts()) != 0 {
 		t.Errorf("a full page: %v, PUTs %v", err, kc.puts())
 	}
 }

@@ -285,7 +285,7 @@ func TestPrivilegedLevels(t *testing.T) {
 		{AccountFacts{Roles: []string{"admin", "operator", "viewer"}}, Levels{Console: "admin"}},
 		{AccountFacts{AppRole: AppRoleAdmin}, Levels{App: true}},
 		// geekdojo/geekdojo-brain#1292: a stored retired grant is no level.
-		{AccountFacts{Network: []string{RetiredNetworkGrant}}, Levels{}},
+		{AccountFacts{Network: []string{RetiredNetworkLevel}}, Levels{}},
 	} {
 		got := PrivilegedLevels(c.f)
 		if got != c.want || HoldsPrivilege(c.f) != !c.want.Empty() {

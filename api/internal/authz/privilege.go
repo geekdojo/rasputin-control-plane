@@ -12,12 +12,12 @@ const (
 	NetworkGearRead = "gear-read"
 )
 
-// RetiredNetworkGrant is the gear administrator grant an older release
+// RetiredNetworkLevel is the gear administrator grant an older release
 // stored in rasputin_network, a designation's network column and a device
 // profile's levels. It is retired (geekdojo/geekdojo-brain#1292): nothing
 // checks or accepts it, and it gives no access anywhere. Only the code that
 // clears an older release's stored value names it.
-const RetiredNetworkGrant = "gear-admin"
+const RetiredNetworkLevel = "gear-admin"
 
 // NetworkGrants are every network grant, in no meaningful order.
 func NetworkGrants() []string { return []string{NetworkJoin, NetworkGearRead} }

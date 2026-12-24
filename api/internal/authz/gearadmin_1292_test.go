@@ -35,15 +35,15 @@ func TestTC1292_02_PrivilegeShape(t *testing.T) {
 	if got := NetworkGrants(); !slices.Equal(slices.Sorted(slices.Values(got)), []string{NetworkGearRead, NetworkJoin}) {
 		t.Errorf("TC-1292-02 NetworkGrants() = %v, want join and gear-read", got)
 	}
-	if RetiredNetworkGrant != "gear-admin" {
-		t.Errorf("TC-1292-02 RetiredNetworkGrant = %q", RetiredNetworkGrant)
+	if RetiredNetworkLevel != "gear-admin" {
+		t.Errorf("TC-1292-02 RetiredNetworkLevel = %q", RetiredNetworkLevel)
 	}
-	stored := AccountFacts{Sub: "t", AppRole: AppRoleUser, Network: []string{RetiredNetworkGrant}}
+	stored := AccountFacts{Sub: "t", AppRole: AppRoleUser, Network: []string{RetiredNetworkLevel}}
 	if l := PrivilegedLevels(stored); !l.Empty() {
 		t.Errorf("TC-1292-02 PrivilegedLevels(stored gear-admin) = %+v, want empty", l)
 	}
 	for _, f := range []AccountFacts{{Sub: "t"}, stored} {
-		for _, net := range []string{RetiredNetworkGrant, NetworkGearRead} {
+		for _, net := range []string{RetiredNetworkLevel, NetworkGearRead} {
 			if RaisesPrivilege(f, RoleChange{Op: OpSetNetwork, Network: []string{net}}) {
 				t.Errorf("TC-1292-02 RaisesPrivilege(%v, set_network %s) = true", f.Network, net)
 			}

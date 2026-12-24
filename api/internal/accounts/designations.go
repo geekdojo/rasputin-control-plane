@@ -471,7 +471,7 @@ func (d *Designations) each(ctx context.Context, q rowsQueryer, do func(x Design
 // where what is stored differs, in one transaction: the start sweep's step 3
 // (capabilities.md §7.3, geekdojo/geekdojo-brain#1287), after an older
 // release wrote console_role alone or the column can't be parsed. A row
-// whose network column holds authz.RetiredNetworkGrant has that column set
+// whose network column holds authz.RetiredNetworkLevel has that column set
 // to empty, or is deleted when it then holds no role
 // (geekdojo/geekdojo-brain#1292); any other network value is left as it is.
 // console_role, app_role, reason and created_at stay. It returns how many
@@ -491,7 +491,7 @@ func (d *Designations) Normalize(ctx context.Context) (int, error) {
 	var fixes []fix
 	if err := d.each(ctx, tx, func(x Designation, st rowExtras) {
 		f := fix{sub: x.Sub, roles: storedRoles(x.Roles), network: st.network}
-		if st.network == authz.RetiredNetworkGrant {
+		if st.network == authz.RetiredNetworkLevel {
 			f.network, f.remove = "", x.empty()
 		} else if f.roles == st.roles {
 			return

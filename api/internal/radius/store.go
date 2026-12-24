@@ -151,13 +151,13 @@ func OpenStore(ctx context.Context, path string) (*Store, error) {
 }
 
 // clearRetiredProfileLevel removes the retired gear-admin level an older
-// release stored in a device's profile (authz.RetiredNetworkGrant,
+// release stored in a device's profile (authz.RetiredNetworkLevel,
 // geekdojo/geekdojo-brain#1292), keeping every other level as stored, so
 // the device's EDIT passes checkProfile again. A profile that isn't JSON is
 // never parsed and stays as it is. It runs on every open; once cleared it
 // changes no row.
 func clearRetiredProfileLevel(ctx context.Context, db *sql.DB) error {
-	path := `$."` + authz.RetiredNetworkGrant + `"`
+	path := `$."` + authz.RetiredNetworkLevel + `"`
 	if _, err := db.ExecContext(ctx, `UPDATE radius_devices SET profile = json_remove(profile, ?1)
         WHERE CASE WHEN json_valid(profile) THEN json_type(profile, ?1) IS NOT NULL ELSE 0 END`, path); err != nil {
 		return fmt.Errorf("radius: clear the retired profile level: %w", err)

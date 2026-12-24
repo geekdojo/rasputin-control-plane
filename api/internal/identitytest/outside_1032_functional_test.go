@@ -534,12 +534,12 @@ func (o *outsideRig) tc23(t *testing.T, browserCtx context.Context, entityID, ac
 	// release stored with gear-read and gear-admin, once the start sweep's
 	// ClearNetworkGrant has run, sends gear-read alone in its role
 	// attribute.
-	upgraded := o.account(t, "tc1292-gear-both", map[string][]string{"rasputin_network": {"gear-read", authz.RetiredNetworkGrant}})
+	upgraded := o.account(t, "tc1292-gear-both", map[string][]string{"rasputin_network": {"gear-read", authz.RetiredNetworkLevel}})
 	users, err := accounts.NewUsers(accounts.UsersDeps{Admin: o.session, Realm: baselineRealm, ConsoleClient: baselineConsole})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n, err := users.ClearNetworkGrant(t.Context(), authz.RetiredNetworkGrant); err != nil || n < 1 {
+	if n, err := users.ClearNetworkGrant(t.Context(), authz.RetiredNetworkLevel); err != nil || n < 1 {
 		t.Fatalf("TC-1292-19 ClearNetworkGrant = %d, %v, want the account cleared", n, err)
 	}
 	resp, _ = samlBrowserSignIn(t, newTab(t, browserCtx, o.appBase()), auth, AppSiteHost, upgraded.name, upgraded.pw)

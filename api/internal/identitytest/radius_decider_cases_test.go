@@ -202,7 +202,7 @@ func tc1043_03(ctx context.Context, b *bridgeRig, s *RenderedServer) error {
 // gear-read is a read-level accept, never Administrative-User.
 func tc1043_04(ctx context.Context, b *bridgeRig, s *RenderedServer) error {
 	const pw = "identitytest-r1-admin-password"
-	retired := radius.Level(authz.RetiredNetworkGrant)
+	retired := radius.Level(authz.RetiredNetworkLevel)
 	admin, err := b.account(ctx, "adm", fixtureSpec{grants: []radius.Level{retired}, password: pw})
 	if err != nil {
 		return err

@@ -23,7 +23,7 @@ const AttrAppRole = "rasputin_app_role"
 
 // AttrNetwork is the account attribute that holds a person's network
 // grants: any of join and gear-read. An older release also stored the
-// retired authz.RetiredNetworkGrant there, which the start sweep clears
+// retired authz.RetiredNetworkLevel there, which the start sweep clears
 // (ClearNetworkGrant, geekdojo/geekdojo-brain#1292).
 const AttrNetwork = "rasputin_network"
 

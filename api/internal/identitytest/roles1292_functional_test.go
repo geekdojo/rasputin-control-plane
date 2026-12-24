@@ -54,9 +54,9 @@ func (r *accountsRig) tc1292(t *testing.T) {
 	// them.
 	ctx := t.Context()
 	stored := map[string][]string{
-		"alone": {authz.RetiredNetworkGrant},
-		"both":  {"gear-read", authz.RetiredNetworkGrant},
-		"join":  {"join", authz.RetiredNetworkGrant},
+		"alone": {authz.RetiredNetworkLevel},
+		"both":  {"gear-read", authz.RetiredNetworkLevel},
+		"join":  {"join", authz.RetiredNetworkLevel},
 		"kept":  {"join"},
 	}
 	ids := map[string]string{}
@@ -69,9 +69,9 @@ func (r *accountsRig) tc1292(t *testing.T) {
 	}
 	db := r.roleDB(t)
 	for _, row := range [][]any{
-		{"tc1292-net", "", "", authz.RetiredNetworkGrant, "grant", 1},
-		{"tc1292-con", "admin", "", authz.RetiredNetworkGrant, "grant", 2},
-		{"tc1292-app", "", "admin", authz.RetiredNetworkGrant, "reset", 3},
+		{"tc1292-net", "", "", authz.RetiredNetworkLevel, "grant", 1},
+		{"tc1292-con", "admin", "", authz.RetiredNetworkLevel, "grant", 2},
+		{"tc1292-app", "", "admin", authz.RetiredNetworkLevel, "reset", 3},
 	} {
 		if _, err := db.ExecContext(ctx, `INSERT INTO designations (sub, console_role, app_role, network, reason, created_at) VALUES (?, ?, ?, ?, ?, ?)`, row...); err != nil {
 			t.Fatal(err)

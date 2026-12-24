@@ -430,7 +430,7 @@ func waiting(now, last time.Time, count int) bool {
 
 // passwordLevel is the level a password login gets, or the refusal's
 // reason. A gear login needs gear-read, and any other value held, the
-// retired grant included (authz.RetiredNetworkGrant,
+// retired grant included (authz.RetiredNetworkLevel,
 // geekdojo/geekdojo-brain#1292), is ignored.
 // An inner tunnel needs join.
 func passwordLevel(acct NetworkAccount, inner bool) (Level, string) {
