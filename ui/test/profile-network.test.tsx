@@ -5,7 +5,7 @@ import { assertAbsent } from './dom-assert';
 import { afterEach, describe, test } from 'node:test';
 import { act } from 'react';
 import { AccountScreen } from '../components/profile/AccountScreen';
-import { NETWORK_ID, PASSWORD_LOCKOUT } from '../components/profile/NetworkSection';
+import { NETWORK_ID, PASSWORD_LOCKOUT, PASSWORD_NOT_ACCOUNT } from '../components/profile/NetworkSection';
 import { ProfileScreen } from '../components/profile/ProfileScreen';
 import { openMeWS } from '../lib/api';
 import { getMe } from '../lib/auth';
@@ -91,7 +91,7 @@ describe('TC-1047-35 NETWORK shows what the api offers, at both hosts', () => {
   }
 });
 
-describe('TC-1047-36 NETWORK PASSWORD', () => {
+describe('TC-1047-36 TC-1054-42 NETWORK PASSWORD', () => {
   for (const host of HOSTS) {
     test(`${host}: SET from the api, the field empty when sent, {next} to go, and the api's refusals verbatim`, async () => {
       const next = '/api/auth/signin?action=accounts.set_network_password';
@@ -108,6 +108,16 @@ describe('TC-1047-36 NETWORK PASSWORD', () => {
       assert.ok((s.querySelector('[data-network-password]')?.textContent ?? '').includes('SET'));
       assert.ok((s.textContent ?? '').includes(PASSWORD_LOCKOUT));
       assert.equal(PASSWORD_LOCKOUT, 'After 100 wrong tries in a row this password is turned off. Set a new one to turn it back on.');
+      // TC-1054-42: the reuse warning, word for word, after SET and before
+      // the field, so it is read before the button (Bryce, 2026-12-24).
+      assert.equal(PASSWORD_NOT_ACCOUNT, "Network gear sees this password when you sign in to it, so don't use your Rasputin account password here.");
+      const part = s.querySelector('[data-network-password]')!;
+      const order = Array.from(part.querySelectorAll('*'));
+      const at = (el: Element | undefined) => (el ? order.indexOf(el) : -1);
+      const setLine = order.find((e) => e.tagName === 'P' && e.textContent === 'SET');
+      const warning = order.find((e) => e.children.length === 0 && e.textContent === PASSWORD_NOT_ACCOUNT);
+      const input = part.querySelector('input[aria-label="Network password"]') ?? undefined;
+      assert.ok(at(setLine) >= 0 && at(warning) > at(setLine) && at(input) > at(warning), `SET ${at(setLine)}, warning ${at(warning)}, field ${at(input)}`);
       const field = () => s.querySelector('input[aria-label="Network password"]') as HTMLInputElement;
       // No length check runs in the browser: ten characters are sent.
       await type(field(), 'tenchars10');

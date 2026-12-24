@@ -38,6 +38,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -1155,6 +1156,14 @@ func (r *consoleRig) tc34(t *testing.T) {
 	}
 }
 
+// jwtShape matches a compact JWT anywhere in raw bytes: a base64url JSON
+// header, a dot, and a base64url JSON payload, which every ID, access,
+// refresh and logout token is. The bare prefix "eyJ" is only three bytes,
+// and a Keycloak 26 session id (18 random bytes in base64url, stored in
+// console_sessions.sid) holds it by chance (F-1054-26). A session id has
+// no dot, so it can't hold this shape.
+var jwtShape = regexp.MustCompile(`eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}`)
+
 // TC-989-35 (issue TC-03): rasputin.db holds no JWT, no token and no
 // cookie value.
 func (r *consoleRig) tc35(t *testing.T) {
@@ -1163,13 +1172,13 @@ func (r *consoleRig) tc35(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = db.Close()
-	needles := []string{"eyJ"}
+	var needles []string
 	r.mu.Lock()
 	needles = append(needles, r.idTokens...)
 	needles = append(needles, r.logoutTokens...)
 	needles = append(needles, r.cookies...)
 	r.mu.Unlock()
-	if len(needles) < 4 {
+	if len(needles) < 3 {
 		t.Fatalf("only %d needles: the scan would prove nothing", len(needles))
 	}
 	scanned := 0
@@ -1182,6 +1191,9 @@ func (r *consoleRig) tc35(t *testing.T) {
 			t.Fatal(err)
 		}
 		scanned++
+		if jwtShape.Match(b) {
+			t.Errorf("rasputin.db%s holds a JWT", suffix)
+		}
 		for i, n := range needles {
 			if n != "" && bytes.Contains(b, []byte(n)) {
 				t.Errorf("rasputin.db%s holds needle %d of %d", suffix, i+1, len(needles))

@@ -44,7 +44,7 @@ func TestTC1292_02_PrivilegeShape(t *testing.T) {
 	}
 	for _, f := range []AccountFacts{{Sub: "t"}, stored} {
 		for _, net := range []string{RetiredNetworkLevel, NetworkGearRead} {
-			if RaisesPrivilege(f, RoleChange{Op: OpSetNetwork, Network: []string{net}}) {
+			if RaisesPrivilege(f, RoleChange{Op: OpSetNetwork, Network: []string{net}}, false) {
 				t.Errorf("TC-1292-02 RaisesPrivilege(%v, set_network %s) = true", f.Network, net)
 			}
 		}

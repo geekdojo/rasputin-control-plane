@@ -335,14 +335,15 @@ func TestSpecTarget_TC1001_15_Duplicates(t *testing.T) {
 // and the system's relay runs.
 func TestKindTable_TC1001_16_AppendixE(t *testing.T) {
 	want := map[shape][]string{
-		others: {"accounts.grant_access", "accounts.revoke_access", "accounts.set_network",
+		others: {"accounts.grant_access", "accounts.revoke_access",
 			"accounts.set_claims", "accounts.set_email", "accounts.confirm_email",
 			"accounts.disable", "accounts.enable", "accounts.delete", "accounts.decline", "accounts.unlock",
 			"accounts.reset_password", "accounts.remove_second_steps", "accounts.clear_network_password",
 			"accounts.grant_waiting"},
 		// TC-1021-21: an administrator may also set their own groups;
-		// TC-1194-21: and their own role.
-		othersOrOwn:  {"accounts.set_groups", "accounts.set_roles"},
+		// TC-1194-21: and their own role; TC-1054-39: and their own
+		// network access.
+		othersOrOwn:  {"accounts.set_groups", "accounts.set_roles", "accounts.set_network"},
 		selfOrOthers: {"accounts.sign_out", "accounts.set_display_name", "accounts.revoke_device_certificate", "accounts.remove_mesh_device"},
 		// TC-1292-25: accounts.enrol_gear_code is gone (op 136 retired,
 		// geekdojo/geekdojo-brain#1292).
@@ -461,6 +462,9 @@ func TestAuthorize_TC1001_18_Matrix(t *testing.T) {
 		// else gets own_account, the viewer's and bridge A's own s-A included.
 		{"othersOrOwn on the admin", "accounts.set_groups", acct("s-admin"), [9]string{ok, ok, np, np, np, np, np, np, np}},
 		{"othersOrOwn on s-A", "accounts.set_groups", acct("s-A"), [9]string{ok, ok, np, np, np, np, np, np, np}},
+		// TC-1054-39: an administrator may set their own network access;
+		// everyone else is refused not_permitted.
+		{"othersOrOwn set_network on the admin", "accounts.set_network", acct("s-admin"), [9]string{ok, ok, np, np, np, np, np, np, np}},
 		{"appTier routine", "app.deploy", []byte(`{"appId":"a1"}`), [9]string{ok, ok, ok, np, np, np, np, np, np}},
 		{"repairOnly", "identity.restore_data", nil, [9]string{np, np, np, np, np, np, ok, np, np}},
 		{"repairOr(iam)", "identity.restart", nil, [9]string{ok, ok, np, np, np, np, ok, np, np}},

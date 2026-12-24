@@ -34,10 +34,3 @@ export function choiceOf(grants: readonly string[]): NetworkChoice {
   const gear = GEAR_CHOICES.find((g) => g.grant && grants.includes(g.grant))?.grant ?? '';
   return { join: grants.includes(JOIN_GRANT), gear };
 }
-
-/** The held grants in words, for a drawer that can't change them. */
-export function grantWords(grants: readonly string[]): string {
-  const c = choiceOf(grants);
-  const gear = GEAR_CHOICES.find((g) => g.grant === c.gear)?.label ?? 'None';
-  return `${c.join ? JOIN_LABEL : "Doesn't join the network"}. Gear access: ${gear}.`;
-}

@@ -70,13 +70,19 @@ func consoleLevel(roles []string, held Set) string {
 func HoldsPrivilege(f AccountFacts) bool { return !PrivilegedLevels(f).Empty() }
 
 // RaisesPrivilege reports whether ch, applied to the account f describes,
-// adds a privileged app level f lacks. A console role change is judged by
-// RoleGuard.Raises over the role table instead
+// adds a privileged app level f lacks. own says ch is to the requester's
+// own account: there any network grant f lacks is a raise, so giving
+// yourself network access needs a fresh sign-in, and removing your own
+// needs none (Bryce, 2026-12-24; geekdojo/geekdojo-brain#1054). A console
+// role change is judged by RoleGuard.Raises over the role table instead
 // (geekdojo/geekdojo-brain#1287), so OpSetRole here raises nothing, and no
-// network grant is privileged (geekdojo/geekdojo-brain#1292).
-func RaisesPrivilege(f AccountFacts, ch RoleChange) bool {
-	if ch.Op == OpSetAppAccess {
+// network grant is privileged otherwise (geekdojo/geekdojo-brain#1292).
+func RaisesPrivilege(f AccountFacts, ch RoleChange, own bool) bool {
+	switch ch.Op {
+	case OpSetAppAccess:
 		return ch.AppRole == AppRoleAdmin && !PrivilegedLevels(f).App
+	case OpSetNetwork:
+		return own && slices.ContainsFunc(ch.Network, func(g string) bool { return !slices.Contains(f.Network, g) })
 	}
 	return false
 }

@@ -6,7 +6,6 @@ import { afterEach, describe, test } from 'node:test';
 import AccountsLayout from '../app/(authed)/settings/accounts/layout';
 import { AccountsScreen } from '../components/accounts/AccountsScreen';
 import { PolicyTab } from '../components/accounts/PolicyTab';
-import { OWN_NETWORK } from '../components/accounts/PersonNetwork';
 import { ACCOUNTS_TABS } from '../components/accounts/routes';
 import type { PersonNetworkView } from '../lib/radius';
 import { accountsRoute, apiState, KIM, MAYA, ME, mountWith, radiusDeps, RADIUS_OFF, RADIUS_ON, withRadius, type ApiState, type Mounted } from './accounts-harness';
@@ -161,19 +160,32 @@ describe('TC-1047-23 the drawer NETWORK', () => {
   });
 });
 
-describe('TC-1047-24 your own drawer', () => {
-  test('the grants as words, no choice, SAVE or CLEAR, and REVOKE on your own devices', async () => {
-    const m = await mount(apiState({ radius: RADIUS_ON, network: { [ME.id]: { ...KIM_NET, grants: ['join', 'gear-read'] } } }));
+describe('TC-1047-24 TC-1054-41 your own drawer', () => {
+  // Rewritten by TC-1054-41: an administrator may change their own network
+  // access (Bryce, 2026-12-24; geekdojo/geekdojo-brain#1054).
+  test('the choices and SAVE, no CLEAR, REVOKE on your own devices, and a {next} answer followed', async () => {
+    const s = apiState({ radius: RADIUS_ON, network: { [ME.id]: { ...KIM_NET, grants: ['join', 'gear-read'] } } });
+    const m = await mount(s);
     const dr = await openDrawer(m, ME.username);
     const net = dr.querySelector('[data-person-network]') as HTMLElement;
-    const t = net.textContent ?? '';
-    assert.ok(t.includes(OWN_NETWORK) && t.includes('Join the network') && t.includes('Read-only'), t);
-    assert.equal(net.querySelectorAll('input').length, 0);
-    for (const name of ['SAVE NETWORK ACCESS', 'CLEAR']) assert.throws(() => button(net, name));
+    assert.ok(net.querySelector('[data-network-choices]'), 'no NETWORK choices on your own drawer');
+    assert.equal(join(net)?.checked, true);
+    assert.equal(gear(net, 'Read-only').checked, true);
+    assert.equal(gearRadios(net).length, 2);
+    assert.throws(() => button(net, 'CLEAR'));
+    assert.ok(!(net.textContent ?? '').includes("You can't change your own network access."));
+    await click(gear(net, 'None'));
+    await click(button(net, 'SAVE NETWORK ACCESS'));
     await click(button(net, 'REVOKE laptop'));
     assert.deepEqual(posts(m.calls).flatMap(changes), [
+      { kind: 'accounts.set_network', spec: { accountId: ME.id, grants: ['join'] } },
       { kind: 'accounts.revoke_device_certificate', spec: { accountId: ME.id, deviceId: 'c-1' } },
     ]);
+    const next = '/api/auth/signin?action=accounts.set_network';
+    s.post = () => json(200, { next });
+    await click(gear(net, 'Read-only'));
+    await click(button(net, 'SAVE NETWORK ACCESS'));
+    assert.deepEqual(m.goes, [next]);
   });
 });
 
