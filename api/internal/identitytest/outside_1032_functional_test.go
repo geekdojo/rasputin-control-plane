@@ -228,6 +228,7 @@ func TestOutsideApps_AgainstPinnedKeycloak(t *testing.T) {
 		ctx, _ := p.Browser(t)
 		o.tc23(t, ctx, entityID, acsURL)
 	})
+	t.Run("TC-1289-39 T397 a role edit signs its holders out of SAML devices", func(t *testing.T) { o.tc1289SAML(t, entityID, acsURL) })
 	t.Run("TC-1032-24 the device is paused while the rules drift", func(t *testing.T) { o.tc24(t, entityID, acsURL) })
 }
 

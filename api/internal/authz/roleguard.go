@@ -40,6 +40,20 @@ const (
 	OpDeleteGroup
 )
 
+// The role definition ops (geekdojo/geekdojo-brain#1289). Each value is
+// written out, never taken from iota (ARCH-ID): the block above ends at
+// OpDeleteGroup, 9.
+const (
+	// OpDefineRole adds the custom role RoleChange.RoleID, carrying
+	// RoleChange.Ops or, for a duplicate, RoleChange.Source's operations.
+	OpDefineRole Op = 10
+	// OpEditRole makes RoleChange.Ops the custom role RoleChange.RoleID's
+	// whole set of operations.
+	OpEditRole Op = 11
+	// OpDeleteRole deletes the custom role RoleChange.RoleID.
+	OpDeleteRole Op = 12
+)
+
 // RoleChange is one requested change: its target account's subject and
 // the Op. Roles is OpSetRole's whole set of the person's own roles and
 // OpSetGroupRole's whole set of the group's roles: each carries zero to many
@@ -49,6 +63,11 @@ const (
 // Groups OpSetGroups' whole new set. Fresh says the change arrived at a
 // fresh sign-in's callback (C24): a change that raises privilege is refused
 // without it.
+//
+// RoleID is the custom role an edit or a delete acts on, or the ID a define
+// assigns. Ops is a define's or an edit's whole set of operations: nil when
+// the change gives none, and empty for a role with no operations. Source is
+// the role a define duplicates (geekdojo/geekdojo-brain#1289).
 type RoleChange struct {
 	Target  string
 	Op      Op
@@ -58,6 +77,9 @@ type RoleChange struct {
 	Group   string
 	Groups  []string
 	Fresh   bool
+	RoleID  string
+	Ops     []Operation
+	Source  string
 }
 
 // AccountFacts are what the guard reads about one account.
@@ -105,22 +127,30 @@ const (
 // Effect of that part, from the held roles before to those Keep leaves; it
 // is nil when Keep is every own role, so nothing is applied before the
 // designation.
+//
+// For a role definition op (geekdojo/geekdojo-brain#1289), RoleBefore and
+// RoleAfter are the role's own operations before and after, by number.
 type Decision struct {
-	Kind     Kind
-	Roles    []string
-	Sentence string
-	Unnamed  string
-	Raises   bool
-	Effects  []Effect
-	Keep     []string
-	Applied  []Effect
+	Kind       Kind
+	Roles      []string
+	Sentence   string
+	Unnamed    string
+	Raises     bool
+	Effects    []Effect
+	Keep       []string
+	Applied    []Effect
+	RoleBefore []OperationRef
+	RoleAfter  []OperationRef
 }
 
 // Effect is one account a console role op affects: its subject and its
-// HeldRoles before and after the change.
+// HeldRoles before and after the change. For an edit of a role it holds
+// (geekdojo/geekdojo-brain#1289), its roles stay as they are, and OpsBefore
+// and OpsAfter are its whole set of operations before and after.
 type Effect struct {
-	Sub           string
-	Before, After []string
+	Sub                 string
+	Before, After       []string
+	OpsBefore, OpsAfter []OperationRef
 }
 
 // Refusal is a change the guard refuses: a stable code and the sentence
@@ -157,6 +187,35 @@ type Sources struct {
 	Groups []GroupFacts
 }
 
+// RoleHolding is every holder of one role (geekdojo/geekdojo-brain#1289):
+// the accounts holding it directly, each group carrying it, at the identity
+// service or in the api's group record, with its direct members, and each
+// designation naming it, by subject, with every role that designation
+// names.
+type RoleHolding struct {
+	Direct     []string
+	Groups     []GroupFacts
+	Designated map[string][]string
+}
+
+// Held reports whether any account, group or designation holds the role.
+func (h RoleHolding) Held() bool {
+	return len(h.Direct) > 0 || len(h.Groups) > 0 || len(h.Designated) > 0
+}
+
+// subjects is every account h names, each once and sorted: the direct
+// holders, every group's members and every designation's subject.
+func (h RoleHolding) subjects() []string {
+	all := slices.Clone(h.Direct)
+	for _, g := range h.Groups {
+		all = append(all, g.Members...)
+	}
+	for sub := range h.Designated {
+		all = append(all, sub)
+	}
+	return RoleSet(all)
+}
+
 // RoleAccounts is what the guard reads accounts through. Identity 4.12
 // (geekdojo/geekdojo-brain#994) implements it over the identity service.
 type RoleAccounts interface {
@@ -170,6 +229,9 @@ type RoleAccounts interface {
 	// EnabledAdmins is the subjects of the enabled accounts holding admin,
 	// directly or through any group, each once.
 	EnabledAdmins(ctx context.Context) ([]string, error)
+	// RoleHolders returns every holder of the role id
+	// (geekdojo/geekdojo-brain#1289).
+	RoleHolders(ctx context.Context, id string) (RoleHolding, error)
 }
 
 // RoleTables is the current role table (*Roles).
@@ -231,7 +293,7 @@ func refuse(code, sentence string) *Refusal { return &Refusal{Code: code, Senten
 
 // knownOps are the ops the guard decides; any other is refused.
 var knownOps = []Op{OpSetRole, OpDisable, OpDelete, OpSetAppAccess, OpSetNetwork, OpRemoveSecondSteps,
-	OpSetGroups, OpSetGroupRole, OpDeleteGroup}
+	OpSetGroups, OpSetGroupRole, OpDeleteGroup, OpDefineRole, OpEditRole, OpDeleteRole}
 
 // changeOps is the operation each change needs its actor to hold (row
 // A-guard; capabilities.md §1.3). An Op missing here needs 0, which nobody
@@ -246,7 +308,14 @@ var changeOps = map[Op]Operation{
 	OpSetAppAccess:      OperationNamed("accounts.grant_access"),
 	OpSetNetwork:        OperationNamed("accounts.set_network"),
 	OpRemoveSecondSteps: OperationNamed("accounts.remove_second_steps"),
+	OpDefineRole:        OperationNamed("accounts.define_role"),
+	OpEditRole:          OperationNamed("accounts.edit_role"),
+	OpDeleteRole:        OperationNamed("accounts.delete_role"),
 }
+
+// roleDefOps are the ops that define, edit and delete a custom role
+// (geekdojo/geekdojo-brain#1289), which decideRole decides.
+var roleDefOps = []Op{OpDefineRole, OpEditRole, OpDeleteRole}
 
 // roleOps are the ops judged by held console roles
 // (geekdojo/geekdojo-brain#1194, #1195): before and after, for every account
@@ -298,6 +367,9 @@ func (g *RoleGuard) decide(ctx context.Context, actorSub string, ch RoleChange) 
 	case !actor.Enabled || !For(Subject{Sub: actorSub, Roles: actor.Roles, Table: t}).HasOp(changeOps[ch.Op]):
 		return Decision{}, notPermitted()
 	}
+	if slices.Contains(roleDefOps, ch.Op) {
+		return g.decideRole(ctx, t, actorSub, ch)
+	}
 	if r := unknownValue(t, ch); r != nil {
 		return Decision{}, r
 	}
@@ -344,6 +416,9 @@ func (g *RoleGuard) decide(ctx context.Context, actorSub string, ch RoleChange) 
 // runs. A refusal the facts give (a missing account or group) is returned as
 // a *Refusal, a read error wrapped.
 func (g *RoleGuard) Raises(ctx context.Context, ch RoleChange) (bool, error) {
+	if ch.Op == OpEditRole {
+		return g.raisesEdit(ctx, ch)
+	}
 	if !slices.Contains(roleOps, ch.Op) {
 		return false, refuse("unknown_change", "That change isn't supported.")
 	}
@@ -572,6 +647,18 @@ func unknownValue(t *RoleTable, ch RoleChange) *Refusal {
 				return refuse("unknown_network", "That network access doesn't exist.")
 			}
 		}
+	case OpDefineRole, OpEditRole:
+		// A define takes either its operations or a role to copy, and an
+		// edit always its whole set (geekdojo/geekdojo-brain#1289).
+		if ch.Op == OpDefineRole && (ch.Source == "") == (ch.Ops == nil) || ch.Op == OpEditRole && (ch.Ops == nil || ch.Source != "") {
+			return refuse(CodeRoleSpec, sentenceRoleSpec)
+		}
+		if ch.Source != "" && !t.Has(ch.Source) {
+			return refuse("unknown_role", "That role doesn't exist.")
+		}
+		if slices.ContainsFunc(ch.Ops, func(o Operation) bool { return !assignableOps.HasOp(o) }) {
+			return refuse(CodeUnknownOperation, sentenceUnknownOperation)
+		}
 	}
 	return nil
 }
@@ -605,4 +692,187 @@ func designationSentence(f AccountFacts) string {
 		name = "this person"
 	}
 	return "This role starts after " + name + " finishes setting up their account at the next sign-in."
+}
+
+// The role definition refusals (geekdojo/geekdojo-brain#1289): each code
+// and its sentence (ERR-MESSAGE).
+const (
+	CodeRolesUnavailable = "roles_unavailable"
+	CodeRoleSpec         = "role_spec"
+	CodeUnknownOperation = "unknown_operation"
+	CodeBuiltinRole      = "builtin_role"
+	CodeNoRole           = "no_role"
+	CodeRoleHeld         = "role_held"
+
+	sentenceRoleSpec         = "Rasputin couldn't read this request, so nothing was changed."
+	sentenceUnknownOperation = "One of the chosen operations can't be given to a role, so nothing was changed."
+	sentenceBuiltinRole      = "Built-in roles keep the operations Rasputin gives them. Duplicate this role to change it."
+	sentenceNoRole           = "That role no longer exists."
+	sentenceEditFresh        = "Adding these operations needs you to sign in again first. Start it again from Accounts."
+
+	// SentenceRolesUnavailable is roles_unavailable's sentence.
+	SentenceRolesUnavailable = "Rasputin can't read the roles right now, so nothing was changed. Try again."
+	// SentenceRoleHeld is role_held's sentence, which names nobody: a
+	// job's error is shown on the Tasks page.
+	SentenceRoleHeld = "People or groups still hold this role, or are waiting to be given it. Remove it from them first."
+)
+
+// RoleDefRefusal is the refusal of a role definition change that names a
+// value that can't be: a define with both or neither of its operations and
+// a source, an edit with no set, a source that is no role of t, an
+// operation no role may carry (a number that isn't live and assignable),
+// or an edit or a delete of a built-in role. It reads no account, so the
+// request and the step decide it alike; nil when none applies.
+func RoleDefRefusal(t *RoleTable, ch RoleChange) *Refusal {
+	if r := unknownValue(t, ch); r != nil {
+		return r
+	}
+	if (ch.Op == OpEditRole || ch.Op == OpDeleteRole) && known(ch.RoleID) {
+		return refuse(CodeBuiltinRole, sentenceBuiltinRole)
+	}
+	return nil
+}
+
+// opEffect is one holder of an edited role (decideRole): its held roles
+// through the table, its operations before and after the edit, and whether
+// it holds the role now at the identity service, directly or through a
+// group there, so the edit reaches it at once.
+type opEffect struct {
+	sub           string
+	held          []string
+	before, after Set
+	current       bool
+}
+
+// gained is the operations e's edit gives it that it lacks now.
+func (e opEffect) gained() Set { return e.after.andNot(e.before) }
+
+// decideRole decides a role definition op, after the actor's right: a
+// degraded table refuses (ERR-CLOSED), then the value rules
+// (RoleDefRefusal). A define is applied with its operations, or its
+// source's. A delete of a role that is gone but has the custom shape is a
+// retry that affects nobody; of any other role that isn't there, no_role;
+// of a role anyone holds or waits for, role_held. An edit is judged for
+// every holder (roleEffects): the actor gaining any operation is own_gain,
+// and a holder gaining a privileged one needs a fresh sign-in. A removal
+// always passes, and the last administrator isn't read: an edit can't
+// change who holds Administrator.
+func (g *RoleGuard) decideRole(ctx context.Context, t *RoleTable, actorSub string, ch RoleChange) (Decision, error) {
+	if t.Degraded() {
+		return Decision{}, refuse(CodeRolesUnavailable, SentenceRolesUnavailable)
+	}
+	if r := RoleDefRefusal(t, ch); r != nil {
+		return Decision{}, r
+	}
+	none := []OperationRef{}
+	switch ch.Op {
+	case OpDefineRole:
+		after := opSet(ch.Ops)
+		if ch.Source != "" {
+			after = t.Gives([]string{ch.Source})
+		}
+		return Decision{Kind: Apply, RoleBefore: none, RoleAfter: after.Operations()}, nil
+	case OpDeleteRole:
+		if !t.Has(ch.RoleID) {
+			if customRoleID.MatchString(ch.RoleID) {
+				return Decision{Kind: Apply, RoleBefore: none, RoleAfter: none}, nil
+			}
+			return Decision{}, refuse(CodeNoRole, sentenceNoRole)
+		}
+		h, err := g.accounts.RoleHolders(ctx, ch.RoleID)
+		switch {
+		case err != nil:
+			return Decision{}, readFailed(err)
+		case h.Held():
+			return Decision{}, refuse(CodeRoleHeld, SentenceRoleHeld)
+		}
+		return Decision{Kind: Apply, RoleBefore: t.Gives([]string{ch.RoleID}).Operations(), RoleAfter: none}, nil
+	}
+	if !t.Has(ch.RoleID) {
+		return Decision{}, refuse(CodeNoRole, sentenceNoRole)
+	}
+	effs, err := g.roleEffects(ctx, t, ch)
+	if err != nil {
+		return Decision{}, err
+	}
+	if slices.ContainsFunc(effs, func(e opEffect) bool { return e.sub == actorSub && !e.gained().empty() }) {
+		return Decision{}, refuse(CodeOwnGain, sentenceOwnGain)
+	}
+	raises := editRaises(effs)
+	if raises && !ch.Fresh {
+		return Decision{}, refuse(CodeFreshSignIn, sentenceEditFresh)
+	}
+	d := Decision{Kind: Apply, Raises: raises, RoleBefore: t.Gives([]string{ch.RoleID}).Operations(), RoleAfter: opSet(ch.Ops).Operations()}
+	for _, e := range effs {
+		if e.current {
+			d.Effects = append(d.Effects, Effect{Sub: e.sub, Before: e.held, After: e.held,
+				OpsBefore: e.before.Operations(), OpsAfter: e.after.Operations()})
+		}
+	}
+	return d, nil
+}
+
+// raisesEdit is Raises for an edit of a role: whether any holder gains a
+// privileged operation (editRaises), on one snapshot of the current table,
+// as decideRole reads it. A degraded table, a value the rules refuse and a
+// role that isn't there are returned as a *Refusal.
+func (g *RoleGuard) raisesEdit(ctx context.Context, ch RoleChange) (bool, error) {
+	t := g.roles.Current()
+	switch {
+	case t.Degraded():
+		return false, refuse(CodeRolesUnavailable, SentenceRolesUnavailable)
+	case RoleDefRefusal(t, ch) != nil:
+		return false, RoleDefRefusal(t, ch)
+	case !t.Has(ch.RoleID):
+		return false, refuse(CodeNoRole, sentenceNoRole)
+	}
+	effs, err := g.roleEffects(ctx, t, ch)
+	if err != nil {
+		return false, err
+	}
+	return editRaises(effs), nil
+}
+
+// editRaises reports whether any holder gains a privileged operation (C24).
+func editRaises(effs []opEffect) bool {
+	return slices.ContainsFunc(effs, func(e opEffect) bool { return e.gained().privileged() })
+}
+
+// roleEffects reads every holder of ch.RoleID, each once, and works out its
+// operations before and after the edit (capabilities.md §4.2). H is the
+// roles it holds through t, ch.RoleID itself whichever source named it, and
+// its designation's roles: before is H's operations, and after the
+// operations of H without ch.RoleID plus ch.Ops. A holder whose account no
+// longer exists is skipped; any other failed read refuses.
+func (g *RoleGuard) roleEffects(ctx context.Context, t *RoleTable, ch RoleChange) ([]opEffect, error) {
+	h, err := g.accounts.RoleHolders(ctx, ch.RoleID)
+	if err != nil {
+		return nil, readFailed(err)
+	}
+	set := opSet(ch.Ops)
+	var out []opEffect
+	for _, sub := range h.subjects() {
+		_, src, err := g.sources(ctx, sub)
+		switch {
+		case errors.Is(err, ErrNoAccount):
+			continue
+		case err != nil:
+			return nil, readFailed(err)
+		}
+		held := t.Held(src.Own, src.Groups)
+		all := RoleSet(append(append(slices.Clone(held), ch.RoleID), h.Designated[sub]...))
+		others := slices.DeleteFunc(slices.Clone(all), func(r string) bool { return r == ch.RoleID })
+		out = append(out, opEffect{sub: sub, held: held, before: t.Gives(all), after: t.Gives(others).union(set),
+			current: slices.Contains(held, ch.RoleID)})
+	}
+	return out, nil
+}
+
+// opSet is the live operations in ops, as a Set.
+func opSet(ops []Operation) Set {
+	var s Set
+	for _, o := range ops {
+		s = s.withOp(o)
+	}
+	return s
 }

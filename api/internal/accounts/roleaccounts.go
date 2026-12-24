@@ -15,8 +15,14 @@ import (
 // roles, the enabled state, a pending required action
 // (geekdojo/geekdojo-brain#990), the app access and network grants the
 // privileged levels are read from (geekdojo/geekdojo-brain#994), and the
-// "require a second step" setting (geekdojo/geekdojo-brain#1167).
-type RoleAccounts struct{ users *Users }
+// "require a second step" setting (geekdojo/geekdojo-brain#1167). With
+// records (WithRecords) it also reads a role's holders
+// (geekdojo/geekdojo-brain#1289).
+type RoleAccounts struct {
+	users        *Users
+	designations HolderDesignations
+	groupRecord  HolderGroupRecord
+}
 
 var _ authz.RoleAccounts = RoleAccounts{}
 

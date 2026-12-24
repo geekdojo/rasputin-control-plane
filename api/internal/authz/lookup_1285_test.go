@@ -181,6 +181,8 @@ func TestChangeOps_TC1285_13(t *testing.T) {
 		OpDeleteGroup: "accounts.delete_group", OpDisable: "accounts.disable", OpDelete: "accounts.delete",
 		OpSetAppAccess: "accounts.grant_access", OpSetNetwork: "accounts.set_network",
 		OpRemoveSecondSteps: "accounts.remove_second_steps",
+		// geekdojo/geekdojo-brain#1289 (TC-1289-02): the role definition ops.
+		OpDefineRole: "accounts.define_role", OpEditRole: "accounts.edit_role", OpDeleteRole: "accounts.delete_role",
 	}
 	if len(changeOps) != len(want) {
 		t.Errorf("changeOps has %d rows, want %d", len(changeOps), len(want))
@@ -214,6 +216,8 @@ func TestChangeOps_TC1285_13(t *testing.T) {
 		OpDisable: {Op: OpDisable, Target: "t"}, OpDelete: {Op: OpDelete, Target: "t"},
 		OpSetAppAccess: {Op: OpSetAppAccess, Target: "t", AppRole: AppRoleUser}, OpSetNetwork: {Op: OpSetNetwork, Target: "t"},
 		OpRemoveSecondSteps: {Op: OpRemoveSecondSteps, Target: "t"},
+		OpDefineRole:        {Op: OpDefineRole, Ops: []Operation{}}, OpEditRole: {Op: OpEditRole, RoleID: "r-000000000001", Ops: []Operation{}},
+		OpDeleteRole: {Op: OpDeleteRole, RoleID: "r-000000000001"},
 	}
 	// Today's answer (496f2170): the actor is authorized when it is enabled
 	// and For holds iam, which only an enabled administrator does.

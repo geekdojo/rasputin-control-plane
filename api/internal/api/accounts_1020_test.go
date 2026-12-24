@@ -125,6 +125,12 @@ func (g *guardAccounts) EnabledAdmins(context.Context) ([]string, error) {
 	return out, nil
 }
 
+// RoleHolders is no holder: these cases define and edit no role
+// (geekdojo/geekdojo-brain#1289).
+func (g *guardAccounts) RoleHolders(context.Context, string) (authz.RoleHolding, error) {
+	return authz.RoleHolding{}, nil
+}
+
 func (g *guardAccounts) role(sub string) string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
