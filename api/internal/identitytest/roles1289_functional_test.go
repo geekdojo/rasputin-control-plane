@@ -98,7 +98,13 @@ func (r *accountsRig) meHolds(t *testing.T, c *http.Client, op string) bool {
 	for _, x := range m["roles"].([]any) {
 		roles = append(roles, x.(string))
 	}
-	return authz.For(authz.Subject{Roles: roles, Table: r.roleTable.Current()}).HasOp(authz.OperationNamed(op))
+	// authz.For gives a subject with no account id nothing, so the
+	// session's own sub goes in, as the api's Principal.Capabilities does.
+	sub, _ := m["sub"].(string)
+	if sub == "" {
+		t.Fatalf("/api/auth/me names no sub: %v", m)
+	}
+	return authz.For(authz.Subject{Sub: sub, Roles: roles, Table: r.roleTable.Current()}).HasOp(authz.OperationNamed(op))
 }
 
 // refusal1289 is a request's role refusal.

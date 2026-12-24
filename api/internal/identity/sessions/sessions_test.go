@@ -187,6 +187,17 @@ func TestEndSAML_TC1289_27(t *testing.T) {
 	if !slices.Equal(tags, []string{"id", "clientId", "protocol"}) {
 		t.Errorf("the client read decodes %v", tags)
 	}
+	// F-1289-22: a delete that succeeds counts as ended; one that fails
+	// otherwise is returned with the count so far.
+	answers := f.answers
+	f = &fakeAdmin{answers: answers}
+	if n, err := (Ender{Admin: f}).EndSAML(t.Context(), "u-1"); err != nil || n != 1 {
+		t.Errorf("a delete that succeeds: EndSAML = %d, %v; want 1", n, err)
+	}
+	f = &fakeAdmin{answers: answers, fail: map[string]error{"DELETE /admin/realms/rasputin/sessions/s-saml": errors.New("boom")}}
+	if n, err := (Ender{Admin: f}).EndSAML(t.Context(), "u-1"); err == nil || n != 0 {
+		t.Errorf("a delete that fails: EndSAML = %d, %v; want 0 and an error", n, err)
+	}
 	// A realm with no SAML client reads no session.
 	f = &fakeAdmin{answers: map[string]any{clientsPage(0): ids("c", 1)}}
 	if n, err := (Ender{Admin: f}).EndSAML(t.Context(), "u-1"); err != nil || n != 0 || slices.Contains(f.calls, "GET "+user+"/sessions") {
