@@ -97,25 +97,29 @@ func TopRole(roles []string) (Role, bool) {
 type Grant struct{ Scopes []string }
 
 // Subject is the principal For maps: the account's subject, its console
-// roles, and an optional grant.
+// roles, an optional grant, and the role table its roles are read from
+// (geekdojo/geekdojo-brain#1286). A nil Table is the built-in roles only.
 type Subject struct {
 	Sub   string
 	Roles []string
 	Grant *Grant
+	Table *RoleTable
 }
 
 // For is the one function that maps a principal to its operations. It
 // returns nothing for an empty Sub. Otherwise it returns the self task's
-// operations plus every built-in role's operations in roles (an exact,
-// case-sensitive match; an unknown role counts as none). When Grant is set,
-// the result is intersected with the grant's scopes, each an operation's name
-// (OperationNamed: an unknown, retired or old capability name counting as
-// none), so a grant only narrows. No role or grant yields repair.
+// operations plus every role's operations in roles, read from s.Table (an
+// exact, case-sensitive match; a role the table lacks counts as none; a nil
+// Table is the built-in roles only, geekdojo/geekdojo-brain#1286). When Grant
+// is set, the result is intersected with the grant's scopes, each an
+// operation's name (OperationNamed: an unknown, retired or old capability
+// name counting as none), so a grant only narrows. No role or grant yields
+// repair: a custom role counts only assignable operations (NewRoleTable).
 func For(s Subject) Set {
 	if s.Sub == "" {
 		return Set{}
 	}
-	set := rolesSet(s.Roles).union(selfSet)
+	set := s.Table.set(s.Roles).union(selfSet)
 	if s.Grant != nil {
 		var g Set
 		for _, scope := range s.Grant.Scopes {

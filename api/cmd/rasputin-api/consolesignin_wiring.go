@@ -153,6 +153,9 @@ type consoleSignInDeps struct {
 	name auth.SignInName
 	now  func() time.Time
 	log  *slog.Logger
+	// roles is the role table the callback's principal is read under
+	// (geekdojo/geekdojo-brain#1286); nil is the built-in roles only.
+	roles auth.RoleTables
 }
 
 // consoleSignIn is what consoleSignInWiring built: the sign-in, and the
@@ -238,7 +241,7 @@ func consoleSignInWiring(ctx context.Context, d consoleSignInDeps) (consoleSignI
 		Console: &auth.ConsoleCallback{FirstRun: d.firstRun, Claimer: d.claimer, Claims: d.sessions, Observer: d.observer,
 			FirstAdmins: d.accounts.firstAdmins, FirstAdmin: d.accounts.firstAdmin},
 		Setup: d.accounts.setup, CodesSetup: d.accounts.codesSetup, RequireMFA: d.accounts.requireMFA,
-		Actions: d.actions, Clock: d.clock, Now: d.now, Rand: rand.Reader, Log: d.log,
+		Actions: d.actions, Clock: d.clock, Roles: d.roles, Now: d.now, Rand: rand.Reader, Log: d.log,
 	})
 	if err != nil {
 		return consoleSignIn{}, fmt.Errorf("console sign-in: %w", err)

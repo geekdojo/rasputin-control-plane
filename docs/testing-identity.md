@@ -922,6 +922,21 @@ and 7.4), and the appliance itself. The unit tests (`api/internal/accounts`, TC-
 TC-994-34, TC-994-42 and TC-994-43) prove the guard's decisions, the lock, the designations
 and every kind's steps over a fake Admin API.
 
+Roles as data ([geekdojo-brain#1286](https://github.com/geekdojo/geekdojo-brain/issues/1286),
+Identity 11.2) adds two cases. The subtest *the console roles kept equal to the role table*
+(`roles1286_functional_test.go`, TC-1286-29 to TC-1286-32) runs on the same accounts rig, with
+the console-role integrity check on the drain as main wires it. It proves that a converged
+realm is left as it is; that a client role made on `rasputin-console` at the Admin API is
+removed after its `CLIENT_ROLE` event's pass, with no alert (row T396); that a role recorded in
+`rasputin.db` is created with its put-back alert and its rows, unknown operation numbers
+included, are kept; and that a mapped role deleted at the Admin API is put back with a second
+alert while the account's mapping is gone (row T395). `TestIdentitySystemd_Roles_TC1286_33`
+(`roles1286_systemd_test.go`, TC-1286-33) runs the real api on the console stack, started on a
+`rasputin.db` that already holds a custom role and a damaged row: the api starts, `GET
+/api/roles` and `GET /api/roles/operations` answer the administrator and refuse the viewer,
+the client role is created and its put-back alert is listed. Neither proves a role Job, a real
+sign-in token carrying a custom role (Identity 11.5) or the screens (Identity 11.6).
+
 ## The signing key (CI AS-8)
 
 [geekdojo-brain#1033](https://github.com/geekdojo/geekdojo-brain/issues/1033) (Identity 7.9)

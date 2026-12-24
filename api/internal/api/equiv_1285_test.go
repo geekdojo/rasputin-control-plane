@@ -177,6 +177,11 @@ var frozenConsoleLabels = map[string]string{
 	"PUT /api/console/root-password":                     "control:nodes",
 	"PUT /api/enroll/operator-key":                       "control:nodes",
 	"PUT /api/me/require-mfa":                            "self",
+
+	// Not at 496f2170: geekdojo/geekdojo-brain#1286's two roles reads,
+	// Administrator's alone, as the Accounts reads are.
+	"GET /api/roles":            "control:iam",
+	"GET /api/roles/operations": "control:iam",
 }
 
 // frozenAccountLabels is every rule the account mux recorded at 496f2170.
@@ -235,6 +240,9 @@ var frozenConsoleAudit = []frozenAuditRow{
 	{"GET /api/accounts/groups", "GET", false, "", false},
 	{"GET /api/accounts/policy", "GET", false, "", false},
 	{"GET /api/accounts/roles", "GET", false, "", false},
+	// Not at 496f2170: geekdojo/geekdojo-brain#1286's two roles reads.
+	{"GET /api/roles", "GET", false, "", false},
+	{"GET /api/roles/operations", "GET", false, "", false},
 	{"GET /api/accounts/status", "GET", false, "", false},
 	{"GET /api/accounts/waiting", "GET", false, "", false},
 	{"GET /api/accounts/{id}/devices", "GET", false, "", false},

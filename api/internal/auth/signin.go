@@ -239,6 +239,9 @@ type SignInDeps struct {
 	// its kc_action forwarded, only while it holds
 	// (geekdojo/geekdojo-brain#1150).
 	Clock ClockFact
+	// Roles is the role table the callback's principal is read under
+	// (geekdojo/geekdojo-brain#1286). Nil is the built-in roles only.
+	Roles RoleTables
 	Now   func() time.Time
 	Rand  io.Reader
 	Log   *slog.Logger
@@ -605,6 +608,7 @@ func (s *SignIn) Complete(ctx context.Context, in CallbackInput) CallbackResult 
 	if console == nil {
 		p.Roles = nil
 	}
+	p.table = roleTable(s.d.Roles)
 	if rec.action != nil {
 		res := s.runAction(ctx, rec, claims, p, in.Query)
 		if console != nil {

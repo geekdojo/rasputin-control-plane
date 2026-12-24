@@ -105,6 +105,9 @@ type Server struct {
 	// accountsDefs are the roles, policy and claims reads
 	// (geekdojo/geekdojo-brain#1021), set under keycloak only.
 	accountsDefs *AccountsDefsDeps
+	// roles is the role table GET /api/roles answers from
+	// (geekdojo/geekdojo-brain#1286); nil answers 503 roles_unavailable.
+	roles RoleTables
 	// accountRequests decides every account change
 	// (geekdojo/geekdojo-brain#994); nil answers 503 identity_not_ready.
 	accountRequests AccountRequester
@@ -517,6 +520,9 @@ func (s *Server) routes() *routeMux {
 	gate("GET /api/accounts/roles", needs("accounts.read"), s.handleAccountsRoles)
 	gate("GET /api/accounts/policy", needs("accounts.read"), s.handleAccountsPolicy)
 	gate("GET /api/accounts/claims", needs("accounts.read"), s.handleAccountsClaims)
+	// The roles and the operation table (#1286).
+	gate("GET /api/roles", needs("accounts.read_roles"), s.handleRoles)
+	gate("GET /api/roles/operations", needs("accounts.read_roles"), s.handleRoleOperations)
 	// The RADIUS tab's read and a person's network view (#1047).
 	gate("GET /api/radius", needs("accounts.read"), s.handleRadius)
 	gate("GET /api/accounts/{id}/network", needs("accounts.read"), s.handleAccountNetwork)
