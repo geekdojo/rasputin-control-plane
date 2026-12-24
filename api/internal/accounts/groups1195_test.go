@@ -12,7 +12,6 @@ import (
 	"testing"
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/audit"
-	"github.com/geekdojo/rasputin-control-plane/api/internal/authz"
 	idclient "github.com/geekdojo/rasputin-control-plane/api/internal/identity/client"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/jobs"
 	"github.com/geekdojo/rasputin-control-plane/logkit/logkittest"
@@ -372,7 +371,7 @@ func TestGroupRole_TC1195_13_AuditEvents(t *testing.T) {
 	if evs := h.roleEventsOf(t, r); len(evs) != 1 || evs[adminB].Cause != causeGroupDeleted || evs[adminB].GroupID != g {
 		t.Errorf("TC-1195-13 delete_group: %+v", evs)
 	}
-	r = h.run(t, adminSubmitter, KindSetRoles, RoleSpec{AccountID: adminB, Role: "operator"}, true, "")
+	r = h.run(t, adminSubmitter, KindSetRoles, RoleSpec{AccountID: adminB, Roles: []string{"operator"}}, true, "")
 	if evs := h.roleEventsOf(t, r); len(evs) != 1 || evs[adminB].Cause != causeOwn || evs[adminB].GroupID != "" ||
 		!slices.Equal(evs[adminB].Before, []string{"admin"}) || !slices.Equal(evs[adminB].After, []string{"operator"}) {
 		t.Errorf("TC-1195-13 set_roles: %s %q, %+v", r.job.Status, r.job.Error, evs)
@@ -380,82 +379,17 @@ func TestGroupRole_TC1195_13_AuditEvents(t *testing.T) {
 	h.kc.add(person{sub: "pc", name: "pc", email: "pc@example.invalid", enabled: true, creds: completeCreds, actions: []any{}})
 	ops := h.groupWith(t, "Ops", "pc")
 	h.setRoles(ops, "operator")
-	r = h.run(t, adminSubmitter, KindSetRoles, RoleSpec{AccountID: "pc", Role: "operator"}, true, "")
+	r = h.run(t, adminSubmitter, KindSetRoles, RoleSpec{AccountID: "pc", Roles: []string{"operator"}}, true, "")
 	if evs := h.roleEventsOf(t, r); r.job.Status != jobs.StatusSucceeded || len(evs) != 0 {
 		t.Errorf("TC-1195-13 own operator already held through a group: %s %q, %+v", r.job.Status, r.job.Error, evs)
 	}
 	h.kc.add(person{sub: "maya", name: "maya", email: "maya@example.invalid", enabled: true, creds: completeCreds, actions: []any{"CONFIGURE_TOTP"}})
-	r = h.run(t, adminSubmitter, KindSetRoles, RoleSpec{AccountID: "maya", Role: "operator"}, true, "")
+	r = h.run(t, adminSubmitter, KindSetRoles, RoleSpec{AccountID: "maya", Roles: []string{"operator"}}, true, "")
 	if evs := h.roleEventsOf(t, r); r.out(StepChange)["outcome"] != outcomeDesignated || len(evs) != 0 {
 		t.Errorf("TC-1195-13 a designation: %v, %+v", r.out(StepChange), evs)
 	}
 }
 
-// TC-1195-16: a password reset converts only own roles into a designation,
-// never roles held through a group; a break-glass repair reset never
-// records admin held only through a group.
-func TestGroupRole_TC1195_16_ResetsKeepGroupRoles(t *testing.T) {
-	h := newRedesignateHarness(t)
-	h.kc.add(person{sub: "gm", name: "gm", email: "gm@example.invalid", enabled: true, actions: []any{}, creds: completeCreds})
-	g := h.groupWith(t, "Ops", "gm")
-	h.setRoles(g, "operator", "viewer")
-	r := h.reset(t, "gm")
-	if r.job.Status != jobs.StatusSucceeded || r.outcome(t, StepRedesignate) != outcomeNotNeeded || h.log.exact("console") == 0 {
-		t.Errorf("TC-1195-16 group roles only: %s %q, redesignate %q, calls %v", r.job.Status, r.job.Error, r.outcome(t, StepRedesignate), h.log.all())
-	}
-	if _, ok := h.designation(t, "gm"); ok || len(h.log.only("remove-console")) != 0 || !slices.Equal(h.rolesOf(g), []string{"operator", "viewer"}) {
-		t.Errorf("TC-1195-16 group roles only: designated %v, writes %v", ok, h.writes())
-	}
-
-	h = newRedesignateHarness(t)
-	admins := h.groupWith(t, "Admins", privTarget)
-	h.setRoles(admins, "admin")
-	if r := h.reset(t, privTarget); r.job.Status != jobs.StatusSucceeded {
-		t.Fatalf("TC-1195-16 own operator: %s %q", r.job.Status, r.job.Error)
-	}
-	x, ok := h.designation(t, privTarget)
-	if !ok || x.ConsoleRole != "operator" || len(h.consoleOf(privTarget)) != 0 {
-		t.Errorf("TC-1195-16 own operator: designation %+v (%v), own %v", x, ok, h.consoleOf(privTarget))
-	}
-	h.complete(privTarget)
-	if g := h.grant(t, privTarget); g.job.Status != jobs.StatusSucceeded || !slices.Equal(h.consoleOf(privTarget), []string{"operator"}) {
-		t.Errorf("TC-1195-16 the grant: %s %q, own %v", g.job.Status, g.job.Error, h.consoleOf(privTarget))
-	}
-	if r := h.run(t, adminSubmitter, KindSetGroups, GroupsSpec{AccountID: privTarget, GroupIDs: []string{}}, false, ""); r.job.Status != jobs.StatusSucceeded {
-		t.Fatalf("TC-1195-16 leaving Admins: %s %q", r.job.Status, r.job.Error)
-	}
-	if src, err := h.ra.RoleSources(t.Context(), privTarget); err != nil ||
-		!slices.Equal(authz.HeldRoles(src.Own, src.Groups), []string{"operator"}) {
-		t.Errorf("TC-1195-16 after leaving Admins: %+v, %v", src, err)
-	}
-
-	rh := newRepairHarness(t)
-	rh.kc.add(person{sub: "ga", name: "ga", email: "ga@example.invalid", enabled: true, actions: []any{}, creds: completeCreds})
-	ga := rh.groupWith(t, "Admins", "ga")
-	rh.setRoles(ga, "admin")
-	if r := rh.reset(t, "ga", "a fresh long passphrase"); r.job.Status != jobs.StatusSucceeded {
-		t.Fatalf("TC-1195-16 repair: %s %q", r.job.Status, r.job.Error)
-	}
-	if x, ok := rh.designation(t, "ga"); ok && x.ConsoleRole == "admin" {
-		t.Errorf("TC-1195-16 repair recorded %+v", x)
-	}
-	if len(rh.consoleOf("ga")) != 0 || len(rh.log.only("add-console")) != 0 {
-		t.Errorf("TC-1195-16 repair added an own role: %v", rh.consoleOf("ga"))
-	}
-	rh.setRoles(ga)
-	if src, err := rh.ra.RoleSources(t.Context(), "ga"); err != nil || len(authz.HeldRoles(src.Own, src.Groups)) != 0 {
-		t.Errorf("TC-1195-16 after the group's admin goes: %+v, %v", src, err)
-	}
-
-	h = newFaultyRedesignateHarness(t, "")
-	h.kc.fail = func(method, path string) error {
-		if method == http.MethodGet && strings.HasPrefix(path, "/users/"+privTarget+"/groups") {
-			return &idclient.Error{Op: "admin", Path: path, Status: http.StatusServiceUnavailable, Kind: idclient.ErrUnreachable}
-		}
-		return nil
-	}
-	if r := h.reset(t, privTarget); r.job.Status != jobs.StatusFailed || r.step(StepRedesignate) == nil ||
-		r.step(StepRedesignate).Status != jobs.StepFailed {
-		t.Errorf("TC-1195-16 a failed RoleSources read: %s %q", r.job.Status, r.job.Error)
-	}
-}
+// TC-1195-16 pinned the reset's re-designation of own roles only. A reset
+// now takes no role at all (geekdojo/geekdojo-brain#1287): TC-1287-02 and
+// TC-1287-03 in resets1287_test.go pin it.

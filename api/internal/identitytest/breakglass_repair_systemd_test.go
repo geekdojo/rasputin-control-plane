@@ -7,8 +7,9 @@ package identitytest
 //
 //   - C1: with the administrator's second steps and recovery codes removed
 //     through the Admin API, so it can no longer sign in, a repair session
-//     resets its sign-in once, the alert is raised, and the account gets
-//     its admin role back after it sets up again (C29).
+//     resets its sign-in once, the alert is raised, and the account keeps
+//     its admin role throughout and signs in again after it sets up
+//     (C29; TC-1287-06: a reset changes credentials only).
 //   - C9: the one old operator seeded in rasputin.db before the api starts
 //     is imported by the api's own identity.move, and the blank-identity
 //     marker arms (TC-1010-24). Once the identity data is wiped, one
@@ -338,7 +339,9 @@ func (rp *repairs) tc54Reset() {
 	}
 }
 
-// tc55OnceAndState is TC-321-55: the alert row and the account's state.
+// tc55OnceAndState is TC-321-55 (with TC-1287-06): the alert row and the
+// account's state. The repair reset changes credentials only, so the
+// account keeps console admin and app admin and has no designation.
 func (rp *repairs) tc55OnceAndState() {
 	t := rp.t
 	a := rp.fixture
@@ -348,16 +351,16 @@ func (rp *repairs) tc55OnceAndState() {
 	}
 	var roles []map[string]any
 	rp.get("/users/"+a.id+"/role-mappings/clients/"+rp.consoleClientID(), &roles)
-	if len(roles) != 0 {
-		t.Errorf("TC-321-55: console roles %v, want none", roles)
+	if !slices.ContainsFunc(roles, func(r map[string]any) bool { return r["name"] == "admin" }) {
+		t.Errorf("TC-1287-06: console roles %v, want admin kept", roles)
 	}
 	var u struct {
 		Attributes      map[string][]string `json:"attributes"`
 		RequiredActions []string            `json:"requiredActions"`
 	}
 	rp.get("/users/"+a.id, &u)
-	if v := u.Attributes["rasputin_app_role"]; len(v) != 1 || v[0] != "user" {
-		t.Errorf("TC-321-55: app access %v, want user", v)
+	if v := u.Attributes["rasputin_app_role"]; len(v) != 1 || v[0] != "admin" {
+		t.Errorf("TC-1287-06: app access %v, want admin kept", v)
 	}
 	for _, want := range []string{flows.ActionRecoveryCodes, flows.ActionUpdatePassword} {
 		if !slices.Contains(u.RequiredActions, want) {
@@ -373,19 +376,18 @@ func (rp *repairs) tc55OnceAndState() {
 			t.Errorf("TC-321-55: the fixture still holds %s", c.Type)
 		}
 	}
-	var reason string
-	if err := rp.rdb().QueryRowContext(rp.ctx, `SELECT reason FROM designations WHERE sub = ?`, a.id).Scan(&reason); err != nil || reason != "repair" {
-		t.Errorf("TC-321-55: designation reason %q (%v), want repair", reason, err)
+	if n := rp.count(`SELECT COUNT(*) FROM designations WHERE sub = ?`, a.id); n != 0 {
+		t.Errorf("TC-1287-06: %d designation rows for the fixture, want none", n)
 	}
 	if n := rp.count(`SELECT COUNT(*) FROM console_sessions WHERE sub = ?`, a.id); n != 0 {
 		t.Errorf("TC-321-55: %d console sessions of the fixture left", n)
 	}
 }
 
-// tc56RoleBack is TC-321-56: the fixture chooses an authenticator app (the
-// action added here stands in for its choice), signs in with the temporary
-// password, sets a new one, enrols the app and saves codes, and then holds
-// admin again with its designation gone.
+// tc56RoleBack is TC-321-56 (with TC-1287-06): the fixture chooses an
+// authenticator app (the action added here stands in for its choice), signs
+// in with the temporary password, sets a new one, enrols the app and saves
+// codes, and still holds admin with no designation.
 func (rp *repairs) tc56RoleBack() {
 	t := rp.t
 	a := rp.fixture
@@ -431,7 +433,7 @@ func (rp *repairs) tc56RoleBack() {
 		return held && n == 0, fmt.Sprintf("admin held %v, designation rows %d", held, n), nil
 	}, func(last string) { rp.s.cfg.Logger.Info("repairs: waiting for the role to come back", "last", last) })
 	if err != nil {
-		t.Fatal(errNamed("TC-321-56: the fixture holds admin again and its designation is gone", err))
+		t.Fatal(errNamed("TC-321-56: the fixture holds admin and has no designation", err))
 	}
 	rp.s.awaitGrantDrained(rp.ctx, rp.admin, a.id)
 	if err := rp.signInAs(a); err != nil {

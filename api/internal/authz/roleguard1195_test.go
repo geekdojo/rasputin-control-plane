@@ -29,7 +29,7 @@ func TestTC1195_01_DecisionEffects(t *testing.T) {
 		ch   RoleChange
 		want []Effect
 	}{
-		{"set_roles", RoleChange{Target: "m", Op: OpSetRole, Role: "operator", Fresh: true},
+		{"set_roles", RoleChange{Target: "m", Op: OpSetRole, Roles: []string{"operator"}, Fresh: true},
 			[]Effect{{Sub: "m", Before: ov, After: ov}}},
 		{"set_groups", RoleChange{Target: "n", Op: OpSetGroups, Groups: []string{}},
 			[]Effect{{Sub: "n", Before: ov, After: []string{}}}},
@@ -91,12 +91,8 @@ func TestTC1195_02_KindAndUnknownRole(t *testing.T) {
 			t.Errorf("TC-1195-02 %v: %+v, %v, apply %d", roles, d, err, rec.calls)
 		}
 	}
-	var rec recorder
-	_, err := guard(t, setsWorld()).Change(t.Context(), "a", RoleChange{Op: OpSetGroupRole, Group: "G", Role: "operator", Fresh: true}, rec.apply)
-	wantRefusal(t, "TC-1195-02 Role on a group", err, "unknown_change", "That change isn't supported.")
-	if rec.calls != 0 {
-		t.Error("TC-1195-02 Role on a group: apply ran")
-	}
+	// A person's one Role beside a group's Roles (F-1195-14) can no longer be
+	// written: RoleChange has Roles only (geekdojo/geekdojo-brain#1287).
 }
 
 // subsets is every subset of the preset roles, in a fixed order.
@@ -167,8 +163,8 @@ func TestTC1195_27_HeldRoles(t *testing.T) {
 }
 
 // TC-1195-28: raisesRoles is a gained privileged role that also gains a
-// capability; RaisesPrivilege's set_roles case agrees with the guard's own
-// judgement for every preset own role and every group set.
+// capability; the guard's Raises agrees with its own decision for every
+// preset own role and every group set.
 func TestTC1195_28_RaisesRoles(t *testing.T) {
 	for _, c := range []struct {
 		before, after []string
@@ -193,17 +189,16 @@ func TestTC1195_28_RaisesRoles(t *testing.T) {
 			for _, to := range []string{"", "viewer", "operator", "admin"} {
 				f := newFake(complete("a", "admin"), complete("z", "admin"), complete("t", own))
 				f.groupRoles("G", gr, "t")
-				facts, err := f.Facts(t.Context(), "t")
-				if err != nil {
-					t.Fatal(err)
-				}
 				var rec recorder
-				d, err := guard(t, f).Change(t.Context(), "a", RoleChange{Target: "t", Op: OpSetRole, Role: to, Fresh: true}, rec.apply)
+				d, err := guard(t, f).Change(t.Context(), "a", RoleChange{Target: "t", Op: OpSetRole, Roles: roleList(to), Fresh: true}, rec.apply)
 				if err != nil {
 					t.Fatalf("TC-1195-28 own %q, G %v, to %q: %v", own, gr, to, err)
 				}
-				if got := RaisesPrivilege(facts, RoleChange{Op: OpSetRole, Role: to}); got != d.Raises {
-					t.Errorf("TC-1195-28 own %q, G %v, to %q: RaisesPrivilege %v, the guard %v", own, gr, to, got, d.Raises)
+				// geekdojo/geekdojo-brain#1287: the request's early answer is
+				// the guard's Raises, no longer RaisesPrivilege's set_roles case.
+				got, err := guard(t, f).Raises(t.Context(), RoleChange{Target: "t", Op: OpSetRole, Roles: roleList(to)})
+				if err != nil || got != d.Raises {
+					t.Errorf("TC-1195-28 own %q, G %v, to %q: Raises %v (%v), the guard's decision %v", own, gr, to, got, err, d.Raises)
 				}
 			}
 		}

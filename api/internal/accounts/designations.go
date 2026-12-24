@@ -3,8 +3,10 @@ package accounts
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -35,12 +37,18 @@ const (
 var reasons = []Reason{ReasonFirstAdmin, ReasonMoved, ReasonReset, ReasonRepair, ReasonPrivileged, ReasonWaiting}
 
 // Designation is a role an account will hold once its setup is complete
-// (C29): a console role, app access, gear administration, or any of them.
+// (C29): console roles, app access, gear administration, or any of them.
 // accounts.grant_designated_role grants it and then clears it.
 type Designation struct {
 	Sub string
-	// ConsoleRole is admin, operator or viewer; "" for none.
+	// ConsoleRole is admin, operator or viewer; "" for none: the old
+	// column, which an older release reads and writes. A row written here
+	// holds authz.BuiltinCover(Roles) in it.
 	ConsoleRole string
+	// Roles is every console role designated, built-in and custom, as a
+	// RoleSet: ConsoleRole's role plus the custom roles of the roles column
+	// (mergeRoles, geekdojo/geekdojo-brain#1287). Nil for none.
+	Roles []string
 	// AppRole is the app access; "" for none.
 	AppRole AppLevel
 	// Network is gear-admin, the network grant added to those held; "" for
@@ -72,15 +80,21 @@ CREATE TABLE IF NOT EXISTS designations (
 );
 `
 
-// designationsUpgrade adds the network column to a table #990 created
-// (geekdojo/geekdojo-brain#994). It runs on every open; on a table that has
-// the column it fails with "duplicate column name", which is expected.
-const designationsUpgrade = `ALTER TABLE designations ADD COLUMN network TEXT NOT NULL DEFAULT ''`
+// designationsUpgrades add the network column to a table #990 created
+// (geekdojo/geekdojo-brain#994) and the roles column, a JSON array of role
+// IDs or NULL, with no default, so an older release's INSERT that names
+// neither still succeeds (geekdojo/geekdojo-brain#1287). Each runs on every
+// open; on a table that has the column it fails with "duplicate column
+// name", which is expected.
+var designationsUpgrades = []string{
+	`ALTER TABLE designations ADD COLUMN network TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE designations ADD COLUMN roles TEXT`,
+}
 
 // Designations is the model service over the designations table: one row
 // per designated account. Its callers are the grant workflow and its
-// observer, the waiting count, and Identity 4.10, 4.12 and #321's
-// re-designations (Designate).
+// observer, the waiting count, the account changes' choices and the start
+// sweep's Normalize.
 type Designations struct {
 	db  *sql.DB
 	now func() time.Time
@@ -96,9 +110,11 @@ func OpenDesignations(ctx context.Context, dbPath string, now func() time.Time) 
 	if err != nil {
 		return nil, err
 	}
-	if _, err := db.ExecContext(ctx, designationsUpgrade); err != nil && !strings.Contains(err.Error(), "duplicate column name") {
-		_ = db.Close()
-		return nil, fmt.Errorf("designations: upgrade the schema: %w", err)
+	for _, up := range designationsUpgrades {
+		if _, err := db.ExecContext(ctx, up); err != nil && !strings.Contains(err.Error(), "duplicate column name") {
+			_ = db.Close()
+			return nil, fmt.Errorf("designations: upgrade the schema: %w", err)
+		}
 	}
 	return &Designations{db: db, now: now}, nil
 }
@@ -106,7 +122,8 @@ func OpenDesignations(ctx context.Context, dbPath string, now func() time.Time) 
 // Close closes the database.
 func (d *Designations) Close() error { return d.db.Close() }
 
-// consoleRank and appRank order the roles, so an upsert keeps the higher.
+// consoleRank, networkRank and appRank check a field's value and order it;
+// Valid reads them.
 func consoleRank(role string) (int, bool) {
 	switch role {
 	case "":
@@ -143,8 +160,9 @@ func appRank(level AppLevel) (int, bool) {
 	return 0, false
 }
 
-// Valid reports whether x names an account, known roles (at least one) and
-// a known reason.
+// Valid reports whether x names an account, known levels, at least one role
+// (a console role, custom ones included, app access or a network grant,
+// F-1287-01) and a known reason. An empty entry in Roles is refused.
 func (x Designation) Valid() error {
 	cr, okC := consoleRank(x.ConsoleRole)
 	ar, okA := appRank(x.AppRole)
@@ -152,9 +170,9 @@ func (x Designation) Valid() error {
 	switch {
 	case x.Sub == "":
 		return errors.New("accounts: a designation names no account")
-	case !okC || !okA || !okN:
+	case !okC || !okA || !okN || slices.Contains(x.Roles, ""):
 		return errors.New("accounts: a designation names an unknown role")
-	case cr == 0 && ar == 0 && nr == 0:
+	case cr == 0 && len(x.Roles) == 0 && ar == 0 && nr == 0:
 		return errors.New("accounts: a designation names no role")
 	}
 	for _, r := range reasons {
@@ -165,61 +183,15 @@ func (x Designation) Valid() error {
 	return errors.New("accounts: a designation names an unknown reason")
 }
 
-// Designate records x, in a transaction of its own.
+// Designate records x as it is, replacing any row sub holds, with a fresh
+// created_at. No account change writes a row this way: it records a row
+// whose reason only an earlier release wrote (moved, waiting, reset,
+// repair), as a fixture of the tests that read one.
 func (d *Designations) Designate(ctx context.Context, x Designation) error {
-	tx, err := d.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("accounts: designate: %w", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-	if err := d.DesignateTx(ctx, tx, x); err != nil {
-		return err
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("accounts: designate: %w", err)
-	}
-	return nil
-}
-
-// DesignateTx records x inside tx, a transaction on the same database. An
-// account already designated keeps the higher of each field, its first
-// created_at, and takes x's reason when x raises one. This is the system's
-// re-designation (a reset, a repair); an administrator's choice replaces its
-// field instead (Choose, F-994-02).
-func (d *Designations) DesignateTx(ctx context.Context, tx *sql.Tx, x Designation) error {
-	if tx == nil {
-		return errors.New("accounts: designate: no transaction")
-	}
 	if err := x.Valid(); err != nil {
 		return err
 	}
-	old, found, err := get(ctx, tx, x.Sub)
-	if err != nil {
-		return err
-	}
-	created := d.now().UTC()
-	if found {
-		created = old.CreatedAt
-		oc, _ := consoleRank(old.ConsoleRole)
-		nc, _ := consoleRank(x.ConsoleRole)
-		oa, _ := appRank(old.AppRole)
-		na, _ := appRank(x.AppRole)
-		on, _ := networkRank(old.Network)
-		nn, _ := networkRank(x.Network)
-		if nc <= oc && na <= oa && nn <= on {
-			x.Reason = old.Reason
-		}
-		if nc < oc {
-			x.ConsoleRole = old.ConsoleRole
-		}
-		if na < oa {
-			x.AppRole = old.AppRole
-		}
-		if nn < on {
-			x.Network = old.Network
-		}
-	}
-	return put(ctx, tx, x, created)
+	return put(ctx, d.db, x, d.now().UTC())
 }
 
 // execer is the part of *sql.DB and *sql.Tx a write needs.
@@ -227,23 +199,61 @@ type execer interface {
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
 }
 
-// put writes x's row as it is.
+// put writes x's row as it is: its roles column the full role set, or NULL
+// for none (storedRoles).
 func put(ctx context.Context, e execer, x Designation, created time.Time) error {
 	if _, err := e.ExecContext(ctx, `
-        INSERT INTO designations (sub, console_role, app_role, network, reason, created_at) VALUES (?, ?, ?, ?, ?, ?)
+        INSERT INTO designations (sub, console_role, app_role, network, roles, reason, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT (sub) DO UPDATE SET console_role = excluded.console_role, app_role = excluded.app_role,
-            network = excluded.network, reason = excluded.reason, created_at = excluded.created_at`,
-		x.Sub, x.ConsoleRole, string(x.AppRole), x.Network, string(x.Reason), created.UnixMilli()); err != nil {
+            network = excluded.network, roles = excluded.roles, reason = excluded.reason, created_at = excluded.created_at`,
+		x.Sub, x.ConsoleRole, string(x.AppRole), x.Network, storedRoles(x.Roles), string(x.Reason), created.UnixMilli()); err != nil {
 		return fmt.Errorf("accounts: designate: %w", err)
 	}
 	return nil
 }
 
-// set is x with level's field set to value.
+// storedRoles is roles as the roles column holds them: a JSON array of the
+// RoleSet, or NULL for none.
+func storedRoles(roles []string) sql.NullString {
+	if len(roles) == 0 {
+		return sql.NullString{}
+	}
+	b, _ := json.Marshal(authz.RoleSet(roles)) // a []string always marshals
+	return sql.NullString{String: string(b), Valid: true}
+}
+
+// mergeRoles is a row's role set, the one rule every read applies
+// (geekdojo/geekdojo-brain#1287, capabilities.md §7.2): the built-in role
+// console_role names, plus the entries of the roles column that aren't
+// built-in. An older release writes console_role only, so it decides the
+// built-in role; the custom roles come from the column only this release
+// writes. A column that can't be parsed counts as no custom roles, which
+// grants less; the start sweep writes it back (Normalize). Nil for none.
+func mergeRoles(console string, stored sql.NullString) []string {
+	var out []string
+	if console != "" {
+		out = append(out, console)
+	}
+	var rs []string
+	if stored.Valid && json.Unmarshal([]byte(stored.String), &rs) == nil {
+		for _, r := range rs {
+			if !slices.Contains(authz.RoleNames(), r) {
+				out = append(out, r)
+			}
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return authz.RoleSet(out)
+}
+
+// set is x with level's field set to value. The console level is only ever
+// emptied here, both its columns together: ChooseRoles is its one writer.
 func (x Designation) set(level Level, value string) (Designation, error) {
 	switch level {
 	case LevelConsole:
-		x.ConsoleRole = value
+		x.ConsoleRole, x.Roles = value, nil
 	case LevelApp:
 		x.AppRole = AppLevel(value)
 	case LevelNetwork:
@@ -260,15 +270,46 @@ func (x Designation) set(level Level, value string) (Designation, error) {
 // row's reason is grant. A waiting row's pre-fill is discarded
 // (F-1004-02): the row then holds only the chosen field, reason grant, with
 // a fresh created_at, so a lesser grant never yields the pre-filled roles.
+//
+// The console level is refused, and nothing is written: ChooseRoles is its
+// one writer (geekdojo/geekdojo-brain#1287).
 func (d *Designations) Choose(ctx context.Context, sub string, level Level, value string) error {
-	if value == "" {
+	switch {
+	case level == LevelConsole:
+		return errors.New("accounts: choose a designation: console roles are chosen with ChooseRoles")
+	case value == "":
 		return errors.New("accounts: choose a designation: no value; withdraw it instead")
 	}
+	return d.chosen(ctx, sub, func(x Designation) (Designation, error) { return x.set(level, value) })
+}
+
+// ChooseRoles records an administrator's choice of console roles for sub
+// (geekdojo/geekdojo-brain#1287): the roles column becomes roles, the full
+// set, and console_role the built-in role among them that covers the rest
+// (authz.BuiltinCover), "" when they name none, which an older release
+// reads. The rest is as Choose: the latest choice wins, the other fields of
+// a row already there are kept, and a waiting row's pre-fill is discarded.
+// No roles is refused: withdraw the console level instead.
+func (d *Designations) ChooseRoles(ctx context.Context, sub string, roles []string) error {
+	if len(roles) == 0 {
+		return errors.New("accounts: choose a designation: no roles; withdraw them instead")
+	}
+	set := authz.RoleSet(roles)
+	return d.chosen(ctx, sub, func(x Designation) (Designation, error) {
+		x.ConsoleRole, x.Roles = authz.BuiltinCover(set), set
+		return x, nil
+	})
+}
+
+// chosen is Choose's and ChooseRoles' one write: edit applied to sub's row,
+// or to a new row of reason grant when it has none or a waiting one, then
+// checked.
+func (d *Designations) chosen(ctx context.Context, sub string, edit func(Designation) (Designation, error)) error {
 	return d.change(ctx, sub, func(x Designation, found bool) (Designation, bool, error) {
 		if !found || x.Reason == ReasonWaiting {
 			x = Designation{Sub: sub, Reason: ReasonPrivileged}
 		}
-		x, err := x.set(level, value)
+		x, err := edit(x)
 		if err == nil {
 			err = x.Valid()
 		}
@@ -315,7 +356,7 @@ func (d *Designations) change(ctx context.Context, sub string, edit func(x Desig
 		return err
 	case !write:
 		return nil
-	case x.ConsoleRole == "" && x.AppRole == "" && x.Network == "":
+	case x.ConsoleRole == "" && len(x.Roles) == 0 && x.AppRole == "" && x.Network == "":
 		if _, err := tx.ExecContext(ctx, `DELETE FROM designations WHERE sub = ?`, sub); err != nil {
 			return fmt.Errorf("accounts: change a designation: %w", err)
 		}
@@ -357,21 +398,34 @@ type queryer interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
-func get(ctx context.Context, q queryer, sub string) (Designation, bool, error) {
+// designationColumns are the columns scanRow reads, in its order.
+const designationColumns = `sub, console_role, app_role, network, roles, reason, created_at`
+
+// scanRow reads one row of designationColumns, and its roles column as
+// stored.
+func scanRow(scan func(dest ...any) error) (Designation, sql.NullString, error) {
 	var (
 		x       Designation
 		app, rs string
+		stored  sql.NullString
 		created int64
 	)
-	err := q.QueryRowContext(ctx, `SELECT sub, console_role, app_role, network, reason, created_at FROM designations WHERE sub = ?`, sub).
-		Scan(&x.Sub, &x.ConsoleRole, &app, &x.Network, &rs, &created)
+	if err := scan(&x.Sub, &x.ConsoleRole, &app, &x.Network, &stored, &rs, &created); err != nil {
+		return Designation{}, sql.NullString{}, err
+	}
+	x.AppRole, x.Reason, x.CreatedAt = AppLevel(app), Reason(rs), time.UnixMilli(created).UTC()
+	x.Roles = mergeRoles(x.ConsoleRole, stored)
+	return x, stored, nil
+}
+
+func get(ctx context.Context, q queryer, sub string) (Designation, bool, error) {
+	x, _, err := scanRow(q.QueryRowContext(ctx, `SELECT `+designationColumns+` FROM designations WHERE sub = ?`, sub).Scan)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return Designation{}, false, nil
 	case err != nil:
 		return Designation{}, false, fmt.Errorf("accounts: read a designation: %w", err)
 	}
-	x.AppRole, x.Reason, x.CreatedAt = AppLevel(app), Reason(rs), time.UnixMilli(created).UTC()
 	return x, true, nil
 }
 
@@ -383,28 +437,71 @@ func (d *Designations) Get(ctx context.Context, sub string) (Designation, bool, 
 
 // List returns every designation, by account id.
 func (d *Designations) List(ctx context.Context) ([]Designation, error) {
-	rows, err := d.db.QueryContext(ctx, `SELECT sub, console_role, app_role, network, reason, created_at FROM designations ORDER BY sub`)
+	var out []Designation
+	err := d.each(ctx, d.db, func(x Designation, _ sql.NullString) { out = append(out, x) })
 	if err != nil {
 		return nil, fmt.Errorf("accounts: list designations: %w", err)
 	}
-	defer func() { _ = rows.Close() }()
-	var out []Designation
-	for rows.Next() {
-		var (
-			x       Designation
-			app, rs string
-			created int64
-		)
-		if err := rows.Scan(&x.Sub, &x.ConsoleRole, &app, &x.Network, &rs, &created); err != nil {
-			return nil, fmt.Errorf("accounts: list designations: %w", err)
-		}
-		x.AppRole, x.Reason, x.CreatedAt = AppLevel(app), Reason(rs), time.UnixMilli(created).UTC()
-		out = append(out, x)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("accounts: list designations: %w", err)
-	}
 	return out, nil
+}
+
+// rowsQueryer is the part of *sql.DB and *sql.Tx a listing needs.
+type rowsQueryer interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+// each calls do with every row, by account id, and its roles column as
+// stored.
+func (d *Designations) each(ctx context.Context, q rowsQueryer, do func(x Designation, stored sql.NullString)) error {
+	rows, err := q.QueryContext(ctx, `SELECT `+designationColumns+` FROM designations ORDER BY sub`)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		x, stored, err := scanRow(rows.Scan)
+		if err != nil {
+			return err
+		}
+		do(x, stored)
+	}
+	return rows.Err()
+}
+
+// Normalize writes each row's roles column back as mergeRoles reads it,
+// where what is stored differs, in one transaction: the start sweep's step 3
+// (capabilities.md §7.3, geekdojo/geekdojo-brain#1287), after an older
+// release wrote console_role alone or the column can't be parsed. Only the
+// roles column is written; app_role, network, reason and created_at stay.
+// It returns how many rows it wrote; a run on rows already normal writes
+// none.
+func (d *Designations) Normalize(ctx context.Context) (int, error) {
+	tx, err := d.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("accounts: normalize designations: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	type fix struct {
+		sub   string
+		roles sql.NullString
+	}
+	var fixes []fix
+	if err := d.each(ctx, tx, func(x Designation, stored sql.NullString) {
+		if want := storedRoles(x.Roles); want != stored {
+			fixes = append(fixes, fix{sub: x.Sub, roles: want})
+		}
+	}); err != nil {
+		return 0, fmt.Errorf("accounts: normalize designations: %w", err)
+	}
+	for _, f := range fixes {
+		if _, err := tx.ExecContext(ctx, `UPDATE designations SET roles = ? WHERE sub = ?`, f.roles, f.sub); err != nil {
+			return 0, fmt.Errorf("accounts: normalize designations: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("accounts: normalize designations: %w", err)
+	}
+	return len(fixes), nil
 }
 
 // Clear removes sub's designation. One already gone is cleared.

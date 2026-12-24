@@ -125,10 +125,10 @@ func TestCommitChecks_TC1037_13_Order(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := commitChecks(store, meshCheck, w.check), []updater.CommitCheck{store, meshCheck, w.check}; !reflect.DeepEqual(got, want) {
+	if got, want := commitChecks(store, meshCheck, w.check, nil), []updater.CommitCheck{store, meshCheck, w.check}; !reflect.DeepEqual(got, want) {
 		t.Errorf("commitChecks = %v, want store, mesh, identity", got)
 	}
-	if got := commitChecks(nil, meshCheck, nil); !reflect.DeepEqual(got, []updater.CommitCheck{meshCheck}) {
+	if got := commitChecks(nil, meshCheck, nil, nil); !reflect.DeepEqual(got, []updater.CommitCheck{meshCheck}) {
 		t.Errorf("mesh only = %v", got)
 	}
 }

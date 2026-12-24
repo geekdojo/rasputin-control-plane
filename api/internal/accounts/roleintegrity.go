@@ -111,14 +111,22 @@ func (c *ConsoleRoleIntegrity) PassEnded(ctx context.Context, _ uint64) {
 	}
 }
 
-// Check reads the console client's roles and the current table, under the
-// accounts lock, removes each client role that is no table ID, creates each
-// table ID that has no client role, and raises an alert for each one it put
-// back. A degraded table, a read that fails, a repair that fails and an
-// alert that can't be raised each leave a check due.
+// Check takes the accounts lock and runs CheckLocked.
 func (c *ConsoleRoleIntegrity) Check(ctx context.Context) {
 	c.d.Lock.Lock()
 	defer c.d.Lock.Unlock()
+	c.CheckLocked(ctx)
+}
+
+// CheckLocked is the check for a caller already holding the accounts lock
+// (the start sweep, geekdojo/geekdojo-brain#1287): it reads the console
+// client's roles and the current table, removes each client role that is no
+// table ID, creates each table ID that has no client role, and raises an
+// alert for each one it put back. A degraded table, a read that fails, a
+// repair that fails and an alert that can't be raised each leave a check
+// due. It reports whether the client's roles are the table's now: false for
+// a degraded table, a failed read or a failed repair.
+func (c *ConsoleRoleIntegrity) CheckLocked(ctx context.Context) bool {
 	c.mu.Lock()
 	c.due = false
 	c.mu.Unlock()
@@ -132,7 +140,7 @@ func (c *ConsoleRoleIntegrity) Check(ctx context.Context) {
 			c.log.LogAttrs(ctx, slog.LevelWarn, "The roles could not be read, so the sign-in service's console roles are left as they are until they can.",
 				slog.String("event", "accounts.console_roles.table_degraded"))
 		}
-		return
+		return false
 	}
 	held, err := c.d.Users.ConsoleClientRoles(ctx)
 	c.mu.Lock()
@@ -145,7 +153,7 @@ func (c *ConsoleRoleIntegrity) Check(ctx context.Context) {
 			c.log.LogAttrs(ctx, slog.LevelWarn, "The sign-in service's console roles could not be read, so they are checked again on the next pass.",
 				slog.String("event", "accounts.console_roles.unreadable"), slog.String("err_kind", ErrKind(err)), slog.String("err", err.Error()))
 		}
-		return
+		return false
 	}
 	c.readFailing = false
 	c.mu.Unlock()
@@ -155,6 +163,7 @@ func (c *ConsoleRoleIntegrity) Check(ctx context.Context) {
 		c.due = true
 		c.mu.Unlock()
 	}
+	return !failed
 }
 
 // repair removes the client roles that are no table ID and creates the

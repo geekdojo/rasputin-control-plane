@@ -38,7 +38,7 @@ func TestRequestAll_TC1020_11_BatchConfirm(t *testing.T) {
 	h := newChangeHarness(t)
 	acct := `{"accountId":"` + target + `"}`
 	batch := func() []RequestInput {
-		return []RequestInput{change(KindSetRoles, `{"accountId":"`+target+`","role":""}`), change(KindRevokeAccess, acct)}
+		return []RequestInput{change(KindSetRoles, `{"accountId":"`+target+`","roles":[]}`), change(KindRevokeAccess, acct)}
 	}
 	ans, err := h.requests.RequestAll(t.Context(), adminSubmitter, "sid", batch(), "")
 	if err != nil || ans.Confirm == nil || ans.Fresh != nil || len(ans.Jobs) != 0 {
@@ -79,7 +79,7 @@ func TestRequests_TC1020_12_FailsClosed(t *testing.T) {
 	h := newChangeHarness(t)
 	h.factsC.err = errors.New("identity down")
 	for _, in := range []RequestInput{
-		change(KindSetRoles, `{"accountId":"`+target+`","role":"viewer"}`),
+		change(KindSetRoles, `{"accountId":"`+target+`","roles":["viewer"]}`),
 		change(KindGrantAccess, `{"accountId":"`+target+`","level":"user"}`),
 	} {
 		ans, err := h.requests.Request(t.Context(), adminSubmitter, "sid", in)
@@ -125,7 +125,7 @@ func (r *recSubmit) SubmitFor(_ context.Context, _ authz.Submitter, kind string,
 func TestRequestAll_TC1020_13_OneFreshSignIn(t *testing.T) {
 	h := newChangeHarness(t)
 	ins := []RequestInput{
-		change(KindSetRoles, `{"accountId":"`+target+`","role":"admin"}`),
+		change(KindSetRoles, `{"accountId":"`+target+`","roles":["admin"]}`),
 		change(KindGrantAccess, `{"accountId":"`+target+`","level":"admin"}`),
 		change(KindConfirmEmail, `{"accountId":"`+target+`"}`),
 	}
@@ -152,7 +152,7 @@ func TestRequestAll_TC1020_13_OneFreshSignIn(t *testing.T) {
 	if err != nil || next != "/tasks?id=j1" || !slices.Equal(rec.kinds, kinds) {
 		t.Fatalf("Run: %q, %v, submitted %v", next, err, rec.kinds)
 	}
-	if rs, ok := rec.specs[0].(RoleSpec); !ok || rs != (RoleSpec{AccountID: target, Role: "admin"}) {
+	if rs, ok := rec.specs[0].(RoleSpec); !ok || rs.AccountID != target || !slices.Equal(rs.Roles, []string{"admin"}) {
 		t.Errorf("the first spec %+v", rec.specs[0])
 	}
 	if !fresh.Take("j1") || !fresh.Take("j2") || fresh.Take("j3") {
@@ -199,7 +199,7 @@ func TestRequestAll_TC1020_14_NoRaise(t *testing.T) {
 	h := newChangeHarness(t)
 	h.kc.add(person{sub: "w", name: "w", email: "w@example.invalid", enabled: true, actions: []any{}})
 	ans, err := h.requests.RequestAll(t.Context(), adminSubmitter, "sid", []RequestInput{
-		change(KindSetRoles, `{"accountId":"w","role":"viewer"}`),
+		change(KindSetRoles, `{"accountId":"w","roles":["viewer"]}`),
 		change(KindGrantAccess, `{"accountId":"w","level":"user"}`),
 	}, "")
 	if err != nil || ans.Fresh != nil || ans.Confirm != nil || len(ans.Jobs) != 2 || ans.Jobs[0].ID == ans.Jobs[1].ID {

@@ -111,7 +111,7 @@ func TestAcks_TokensUnchanged_TC1036_17(t *testing.T) {
 	for _, tc := range recordedTokens {
 		seen[tc.kind] = true
 		for _, device := range []string{"", "7"} {
-			spec := map[string]string{"accountId": sub, "role": "viewer", "level": "user"}
+			spec := map[string]any{"accountId": sub, "roles": []string{"viewer"}, "level": "user"}
 			if tc.credentialID != "" {
 				spec["credentialId"] = tc.credentialID
 			}

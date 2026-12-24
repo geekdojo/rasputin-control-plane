@@ -79,7 +79,11 @@ func newMFARig(t *testing.T, r *methodsRig) *mfaRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	guard, err := authz.NewRoleGuard(ra, r.lock)
+	roles, err := authz.NewRoles(authz.NewRoleTable(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	guard, err := authz.NewRoleGuard(ra, r.lock, roles)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +134,7 @@ func newMFARig(t *testing.T, r *methodsRig) *mfaRig {
 	}
 	changes, err := accounts.NewChanges(accounts.ChangesDeps{Guard: guard, Users: r.users, Access: access, Markers: mw,
 		Designations: r.designations, Facts: ra, Revoker: rev, Removed: r.removed, Held: accounts.NewHeld(), Fresh: m.fresh,
-		Lock: r.lock, Log: log, Console: r.sessions, GroupRoles: groupRoles, Sources: ra, GroupApps: groupApps, AppSync: appSync,
+		Lock: r.lock, Log: log, Console: r.sessions, GroupRoles: groupRoles, GroupApps: groupApps, AppSync: appSync,
 		StepTimeout: 2 * time.Minute})
 	if err != nil {
 		t.Fatal(err)

@@ -106,7 +106,7 @@ func newAccountsRig(t *testing.T, c *consoleRig) *accountsRig {
 	}
 	changes, err := accounts.NewChanges(accounts.ChangesDeps{Guard: r.guard, Users: r.users, Access: r.access,
 		Markers: mw, Designations: r.designations, Facts: r.ra, Revoker: r.rev, Removed: r.removed, Held: r.held, Fresh: fresh,
-		Lock: r.lock, Log: log, Console: r.sessions, GroupRoles: r.groupRoles, Sources: r.ra, GroupApps: r.groupAppRows,
+		Lock: r.lock, Log: log, Console: r.sessions, GroupRoles: r.groupRoles, GroupApps: r.groupAppRows,
 		AppSync: r.appSync, StepTimeout: 2 * time.Minute})
 	if err != nil {
 		t.Fatal(err)
@@ -930,6 +930,7 @@ func accountsCases(t *testing.T, c *consoleRig) {
 	t.Run("TC-1196-21 to TC-1196-26 TC-1196-35 T327 T328 each group lists the apps that receive it", r.tc1196)
 	t.Run("TC-1044-26 to TC-1044-29 CI-R13 network credentials through a fresh sign-in", r.tc1044)
 	t.Run("TC-1286-29 to TC-1286-32 T395 T396 the console roles kept equal to the role table", r.tc1286)
+	t.Run("TC-1287-17 TC-1287-23 TC-1287-38 TC-1287-39 TC-1287-40 several roles, groups carrying any role", r.tc1287)
 	// Last: TC-1194-29 changes the actor's own role (geekdojo/geekdojo-brain#1194).
 	t.Run("TC-1194-28 T298 T299 T300 role reads through groups", r.tc1194Reads)
 	t.Run("TC-1194-29 the last administrator counted by effective role", r.tc1194LastAdmin)

@@ -23,6 +23,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -89,12 +90,8 @@ func resetOn(t *testing.T, rv *revokeRig) *resetRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	redes, err := accounts.NewRedesignator(accounts.RedesignatorDeps{Facts: r.ra, Sources: r.ra, Designations: r.designations, Users: users, Lock: r.lock})
-	if err != nil {
-		t.Fatal(err)
-	}
 	if r.wf, err = accounts.ResetPasswordWorkflow(accounts.ResetDeps{Users: users, Held: r.held, Checker: checker, Revoker: r.rev,
-		Redesignate: redes, Lock: r.lock, Log: log, StepTimeout: 2 * time.Minute}); err != nil {
+		Lock: r.lock, Log: log, StepTimeout: 2 * time.Minute}); err != nil {
 		t.Fatal(err)
 	}
 	kp, err := authz.NewKindPolicy(resetApps{})
@@ -363,6 +360,7 @@ func TestReset_AgainstPinnedKeycloak(t *testing.T) {
 	t.Run("TC-992-37 T200 the reset code's token", func(t *testing.T) { r.tc37(t) })
 	t.Run("TC-992-30 the administrator's reset, and TC-992-31 C24", func(t *testing.T) { r.tc30(t) })
 	t.Run("TC-992-32 T202 the 500 classification", func(t *testing.T) { r.tc32(t) })
+	t.Run("TC-1287-05 an administrator's reset changes credentials only", func(t *testing.T) { r.tc1287_05(t) })
 	t.Run("TC-992-34 the mail sink", func(t *testing.T) {
 		if n := sink.conns.Load(); n != 0 {
 			t.Errorf("the mail sink saw %d connections, want 0", n)
@@ -829,6 +827,55 @@ func (r *resetRig) tc32(t *testing.T) {
 		if ev, _ := logkittest.Attr(rec, "event"); ev == "reset.refused_by_policy" && rec.Level != slog.LevelWarn {
 			t.Errorf("reset.refused_by_policy at %s", rec.Level)
 		}
+	}
+}
+
+// TC-1287-05: a password reset of an account holding console admin, app
+// admin and gear-admin sets the temporary password and ends its sessions,
+// and takes nothing else: the account still holds all three, and
+// rasputin.db has no designation for it (geekdojo/geekdojo-brain#1287).
+func (r *resetRig) tc1287_05(t *testing.T) {
+	name := "reset-1287-admin"
+	id, _ := r.user(t, name)
+	r.grantRole(t, id, "admin")
+	r.setAttrs(t, id, map[string][]string{"rasputin_app_role": {"admin"}, accounts.AttrNetwork: {"join", "gear-admin"}})
+	if _, err := r.sessions.Create(t.Context(), auth.Principal{Sub: id, Name: name, Roles: []string{"admin"},
+		Session: auth.SessionRef{SID: "sid-reset-1287"}}); err != nil {
+		t.Fatal(err)
+	}
+	before := r.passwordCreated(t, id)
+	temp := r.strong("temporary-1287")
+	j, err := r.runner.SubmitFor(t.Context(), authz.SystemSubmitter("test"), accounts.ResetKind, accounts.ResetSpec{AccountID: id},
+		func(jobID string) error { r.held.Put(jobID, secret.New([]byte(temp))); return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.runner.Wait()
+	if job, err := r.ledger.GetJob(t.Context(), j.ID); err != nil || job.Status != jobs.StatusSucceeded {
+		t.Fatalf("the reset job: %v %+v", err, job)
+	}
+	if r.passwordCreated(t, id) == before {
+		t.Error("the temporary password was not set")
+	}
+	if roles, err := r.users.ConsoleRoles(t.Context(), id); err != nil || !slices.Contains(roles, "admin") {
+		t.Errorf("console roles %v (%v), want admin kept", roles, err)
+	}
+	_, rep := r.userRep(t, id)
+	attrs, _ := rep["attributes"].(map[string]any)
+	if v, _ := attrs["rasputin_app_role"].([]any); len(v) != 1 || v[0] != "admin" {
+		t.Errorf("app access %v, want admin kept", v)
+	}
+	if v, _ := attrs[accounts.AttrNetwork].([]any); !slices.Contains(v, any("gear-admin")) {
+		t.Errorf("network %v, want gear-admin kept", v)
+	}
+	if _, ok, err := r.designations.Get(t.Context(), id); err != nil || ok {
+		t.Errorf("a designation row for the account (%v)", err)
+	}
+	db := r.db(t)
+	defer func() { _ = db.Close() }()
+	var n int
+	if err := db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM console_sessions WHERE sub = ?`, id).Scan(&n); err != nil || n != 0 {
+		t.Errorf("%d console sessions left (%v)", n, err)
 	}
 }
 

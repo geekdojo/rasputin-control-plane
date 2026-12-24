@@ -452,14 +452,11 @@ func TestTC1284_06_RaisesMatchesOldRule(t *testing.T) {
 			if got := raisesRoles(before, after); got != want {
 				t.Errorf("TC-1284-06 raisesRoles(%v, %v) = %v, want %v", before, after, got, want)
 			}
-			// RaisesPrivilege's set-role case adds one role to before; check it
-			// for every role after holds beyond before.
-			for _, role := range after {
-				f := AccountFacts{Sub: "x", Roles: before}
-				w := oldRaises(before, RoleSet(append(slices.Clone(before), role)))
-				if got := RaisesPrivilege(f, RoleChange{Op: OpSetRole, Role: role}); got != w {
-					t.Errorf("TC-1284-06 RaisesPrivilege(%v + %s) = %v, want %v", before, role, got, w)
-				}
+			// The guard judges a raise through a complete role table
+			// (geekdojo/geekdojo-brain#1287); over the built-in roles it is
+			// the old rule too.
+			if got := NewRoleTable(nil).raises(before, after); got != want {
+				t.Errorf("TC-1284-06 RoleTable.raises(%v, %v) = %v, want %v", before, after, got, want)
 			}
 		}
 	}

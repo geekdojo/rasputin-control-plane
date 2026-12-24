@@ -1498,6 +1498,13 @@ func main() {
 		os.Exit(1)
 	}
 	identityState.register(runner)
+	// The accounts' start sweep, its gate on the account requests and its
+	// commit check (geekdojo/geekdojo-brain#1287), on identity's readiness
+	// fact, under keycloak only.
+	if acct, err = acct.withSweep(identityState.monitor, time.Now, logger); err != nil {
+		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: accounts start sweep", "err", err.Error())
+		os.Exit(1)
+	}
 	// identity.restart (#321): the break-glass repair page's RESTART, under
 	// keycloak only, behind identity.recover's guards.
 	identityRestart, err := identityRestartWiring(identityState.monitor, restoreSessions, execrun.CombinedOutput, logger)
@@ -1707,7 +1714,7 @@ func main() {
 		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: mesh update", "err", err.Error())
 		os.Exit(1)
 	}
-	selfChecks := commitChecks(selfStoreCheck, meshUpd.check, identityUpd.check)
+	selfChecks := commitChecks(selfStoreCheck, meshUpd.check, identityUpd.check, acct.sweepCheck)
 	runner.Register(updater.UpdateWorkflow(updaterStore, invStore, busSrv.Conn(), updater.Config{
 		PublicBaseURL: publicBaseURL,
 		SelfNodeID:    selfNodeID,

@@ -35,7 +35,7 @@ func TestRequests_TC994_20_Input(t *testing.T) {
 	}{
 		{"unknown kind", in("accounts.grant_designated_role", acct), ""},
 		{"unknown field", in(KindEnable, `{"accountId":"`+target+`","extra":1}`), "spec_not_json"},
-		{"a field the kind does not take", in(KindEnable, `{"accountId":"`+target+`","role":"admin"}`), "spec_field"},
+		{"a field the kind does not take", in(KindEnable, `{"accountId":"`+target+`","level":"admin"}`), "spec_field"},
 		{"a field the kind needs, missing", in(KindSetRoles, acct), "spec_field"},
 		{"no spec", in(KindEnable, ``), "spec_missing"},
 		{"a null spec", in(KindEnable, `null`), "spec_missing"},
@@ -91,7 +91,7 @@ func TestRequests_TC994_21_DependencyDown(t *testing.T) {
 	h := newChangeHarness(t)
 	h.factsC.err = errors.New("identity down")
 	for _, c := range []struct{ kind, spec string }{
-		{KindSetRoles, `{"accountId":"` + target + `","role":"operator"}`},
+		{KindSetRoles, `{"accountId":"` + target + `","roles":["operator"]}`},
 		{KindGrantAccess, `{"accountId":"` + target + `","level":"admin"}`},
 	} {
 		ans, err := h.requests.Request(t.Context(), adminSubmitter, "sid", RequestInput{Kind: c.kind, Spec: json.RawMessage(c.spec)})
@@ -129,7 +129,7 @@ func TestRequests_TC994_21_DependencyDown(t *testing.T) {
 		}
 	}
 	_, err = h.requests.Request(t.Context(), who("viewer-sub", "viewer"), "sid",
-		RequestInput{Kind: KindSetRoles, Spec: json.RawMessage(`{"accountId":"` + target + `","role":"viewer"}`)})
+		RequestInput{Kind: KindSetRoles, Spec: json.RawMessage(`{"accountId":"` + target + `","roles":["viewer"]}`)})
 	var kr *authz.KindRefusal
 	if !errors.As(err, &kr) || kr.Code != authz.CodeNotPermitted {
 		t.Errorf("a viewer's set_roles: %v", err)

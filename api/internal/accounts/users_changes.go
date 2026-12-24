@@ -52,26 +52,21 @@ func (u *Users) directConsoleRoles(ctx context.Context, sub string) ([]map[strin
 	return roles, id, nil
 }
 
-// SetConsoleRole makes role the account's one console role, "" for none:
-// every other console role it holds directly is removed, then role is
-// given when it is not held. It reads the direct roles back
-// (setConsoleRoles).
-func (u *Users) SetConsoleRole(ctx context.Context, sub, role string) error {
+// SetConsoleRoles makes roles the account's whole set of direct console
+// roles, none to clear them (geekdojo/geekdojo-brain#1287): the roles held
+// and not wanted are removed, the wanted ones not held given, and the set
+// read back (setConsoleRoles). The guard decided the roles exist under the
+// role table; a name the console client lacks fails at its lookup, with
+// nothing given.
+func (u *Users) SetConsoleRoles(ctx context.Context, sub string, roles []string) error {
 	if sub == "" {
 		return errors.New("accounts: no account id")
-	}
-	if role != "" && !slices.Contains(authz.RoleNames(), role) {
-		return fmt.Errorf("accounts: %q is not a console role", role)
 	}
 	id, err := u.consoleClientID(ctx)
 	if err != nil {
 		return err
 	}
-	var want []string
-	if role != "" {
-		want = []string{role}
-	}
-	return u.setConsoleRoles(ctx, id, u.userPath(sub)+"/role-mappings/clients/"+url.PathEscape(id), want)
+	return u.setConsoleRoles(ctx, id, u.userPath(sub)+"/role-mappings/clients/"+url.PathEscape(id), roles)
 }
 
 // setConsoleRoles makes want the console roles mapped at mappingPath, an

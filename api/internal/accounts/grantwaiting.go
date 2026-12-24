@@ -3,6 +3,7 @@ package accounts
 import (
 	"context"
 	"errors"
+	"slices"
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/authz"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/jobs"
@@ -54,7 +55,7 @@ func waitingRow(ctx context.Context, des WaitingDesignations, sub string) (Desig
 }
 
 // grantWaiting is the change: through the guard, as setting the row's
-// console role, at a fresh sign-in. The row is read again under the lock
+// console roles (geekdojo/geekdojo-brain#1287), at a fresh sign-in. The row is read again under the lock
 // and must still be the same waiting entry. Applied (a complete account):
 // C23's markers and sessions, the console role, the confirmed email for an
 // administrator, the app access at the row's level, then the row cleared;
@@ -69,13 +70,13 @@ func (c *Changes) grantWaiting(des WaitingDesignations) changeDo {
 			return nil, err
 		}
 		var out map[string]any
-		ch := authz.RoleChange{Target: sub, Op: authz.OpSetRole, Role: row.ConsoleRole, Fresh: c.d.Fresh.Take(sc.JobID)}
+		ch := authz.RoleChange{Target: sub, Op: authz.OpSetRole, Roles: row.Roles, Fresh: c.d.Fresh.Take(sc.JobID)}
 		err = c.guarded(ctx, sc, ch, func(ctx context.Context, d authz.Decision) error {
 			now, err := waitingRow(ctx, des, sub)
 			if err != nil {
 				return err
 			}
-			if now.ConsoleRole != row.ConsoleRole || now.AppRole != row.AppRole || now.Network != row.Network {
+			if !slices.Equal(now.Roles, row.Roles) || now.AppRole != row.AppRole || now.Network != row.Network {
 				return refusal(StepChange, codeNotWaiting, sentenceNotWaiting)
 			}
 			if d.Kind == authz.Designate {
@@ -98,14 +99,15 @@ func (c *Changes) grantWaiting(des WaitingDesignations) changeDo {
 }
 
 // applyWaiting gives a complete account its waiting row's roles and clears
-// the row, under the lock the guard holds. It ends no session and writes no
-// marker (geekdojo/geekdojo-brain#1167).
+// the row, under the lock the guard holds: the row's console roles become
+// the person's own roles. It ends no session and writes no marker
+// (geekdojo/geekdojo-brain#1167).
 func (c *Changes) applyWaiting(ctx context.Context, sub string, x Designation) error {
-	if x.ConsoleRole != "" {
-		if err := c.d.Users.SetConsoleRole(ctx, sub, x.ConsoleRole); err != nil {
+	if len(x.Roles) > 0 {
+		if err := c.d.Users.SetConsoleRoles(ctx, sub, x.Roles); err != nil {
 			return written(err)
 		}
-		if x.ConsoleRole == string(authz.Admin) {
+		if slices.Contains(x.Roles, string(authz.Admin)) {
 			if err := c.d.Users.ConfirmEmail(ctx, sub); err != nil && !errors.Is(err, ErrNoEmail) {
 				return written(err)
 			}

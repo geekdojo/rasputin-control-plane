@@ -99,7 +99,7 @@ func newGrantRig(t *testing.T) *grantRig {
 	t.Helper()
 	log, rec := logkittest.New()
 	r := &grantRig{log: &callLog{}, fail: map[string]error{}, rec: rec, facts: complete, lock: &sync.Mutex{},
-		des: map[string]Designation{grantSub: {Sub: grantSub, ConsoleRole: "admin", AppRole: AppAdmin, Reason: ReasonPrivileged}}}
+		des: map[string]Designation{grantSub: {Sub: grantSub, ConsoleRole: "admin", Roles: []string{"admin"}, AppRole: AppAdmin, Reason: ReasonPrivileged}}}
 	g, err := NewGranter(GranterDeps{Designations: gDes{r}, Facts: gFacts{r}, Roles: gRoles{r}, Users: gUsers{r}, Access: gAccess{r},
 		Lock: r.lock, Log: log, StepTimeout: time.Minute})
 	if err != nil {
@@ -354,7 +354,7 @@ func TestObserver_TC990_22(t *testing.T) {
 	}
 	for i, set := range cases {
 		r.fail = map[string]error{}
-		r.des = map[string]Designation{grantSub: {Sub: grantSub, ConsoleRole: "admin", AppRole: AppAdmin, Reason: ReasonPrivileged}}
+		r.des = map[string]Designation{grantSub: {Sub: grantSub, ConsoleRole: "admin", Roles: []string{"admin"}, AppRole: AppAdmin, Reason: ReasonPrivileged}}
 		sub.err = nil
 		set()
 		before, w := sub.count(), warns()

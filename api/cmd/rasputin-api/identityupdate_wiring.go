@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/geekdojo/rasputin-control-plane/api/internal/accounts"
 	idclient "github.com/geekdojo/rasputin-control-plane/api/internal/identity/client"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/coldcopy"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/converge"
@@ -115,10 +116,13 @@ func identityUpdateWiring(d identityUpdateDeps) (identityUpdate, error) {
 
 // commitChecks is the commit gate's list: the store's check when there is
 // one, then the private network's (geekdojo/geekdojo-brain#1037), then the
-// identity service's. Both window-bound checks come before identity's, which
-// ignores the window and can outlast it. A nil check is left out, so no
-// typed nil lands in the list.
-func commitChecks(store *updater.SelfStoreCheck, mesh *updater.SelfMeshCheck, identity *updater.SelfIdentityCheck) []updater.CommitCheck {
+// identity service's, then the accounts' start sweep's
+// (geekdojo/geekdojo-brain#1287), which waits on identity being ready. Both
+// window-bound checks come before identity's, which ignores the window and
+// can outlast it. A nil check is left out, so no typed nil lands in the
+// list.
+func commitChecks(store *updater.SelfStoreCheck, mesh *updater.SelfMeshCheck, identity *updater.SelfIdentityCheck,
+	sweep *accounts.SweepCheck) []updater.CommitCheck {
 	var out []updater.CommitCheck
 	if store != nil {
 		out = append(out, store)
@@ -128,6 +132,9 @@ func commitChecks(store *updater.SelfStoreCheck, mesh *updater.SelfMeshCheck, id
 	}
 	if identity != nil {
 		out = append(out, identity)
+	}
+	if sweep != nil {
+		out = append(out, sweep)
 	}
 	return out
 }

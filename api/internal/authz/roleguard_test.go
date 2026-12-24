@@ -152,10 +152,8 @@ func (f *fakeAccounts) write(ch RoleChange, d Decision) {
 		return
 	case ch.Op == OpDisable:
 		a.Enabled = false
-	case d.Kind == Apply && d.Role == "":
-		a.Roles = nil
 	case d.Kind == Apply:
-		a.Roles = []string{d.Role}
+		a.Roles = slices.Clone(d.Roles)
 	}
 	f.facts[ch.Target] = a
 }
@@ -168,9 +166,18 @@ func complete(sub, role string) AccountFacts {
 	return AccountFacts{Sub: sub, Name: sub, Username: sub, Roles: roles, Enabled: true}
 }
 
+// builtinTables is a role table holding the built-in roles only, complete.
+func builtinTables() *Roles {
+	r, err := NewRoles(NewRoleTable(nil))
+	if err != nil {
+		panic(err)
+	}
+	return r
+}
+
 func guard(t *testing.T, f *fakeAccounts) *RoleGuard {
 	t.Helper()
-	g, err := NewRoleGuard(f, &sync.Mutex{})
+	g, err := NewRoleGuard(f, &sync.Mutex{}, builtinTables())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -210,7 +217,7 @@ func wantRefusal(t *testing.T, id string, err error, code, sentence string) {
 func TestTC1000_03_OwnRole(t *testing.T) {
 	f := newFake(complete("a", "admin"), complete("b", "admin"))
 	var rec recorder
-	d, err := guard(t, f).Change(t.Context(), "a", RoleChange{Target: "a", Op: OpSetRole, Role: "operator"}, func(ctx context.Context, d Decision) error {
+	d, err := guard(t, f).Change(t.Context(), "a", RoleChange{Target: "a", Op: OpSetRole, Roles: []string{"operator"}}, func(ctx context.Context, d Decision) error {
 		f.write(RoleChange{Target: "a", Op: OpSetRole}, d)
 		return rec.apply(ctx, d)
 	})
@@ -256,14 +263,14 @@ func TestTC1000_12_GuardRefusals(t *testing.T) {
 		ch             RoleChange
 		code, sentence string
 	}{
-		{"operator", "operator", RoleChange{Target: "target", Op: OpSetRole, Role: "viewer"}, "not_permitted", notPermitted},
-		{"viewer", "viewer", RoleChange{Target: "target", Op: OpSetRole, Role: ""}, "not_permitted", notPermitted},
+		{"operator", "operator", RoleChange{Target: "target", Op: OpSetRole, Roles: []string{"viewer"}}, "not_permitted", notPermitted},
+		{"viewer", "viewer", RoleChange{Target: "target", Op: OpSetRole, Roles: nil}, "not_permitted", notPermitted},
 		{"role-less", "none", RoleChange{Target: "target", Op: OpDisable}, "not_permitted", notPermitted},
-		{"disabled admin", "disabled-admin", RoleChange{Target: "target", Op: OpSetRole, Role: "viewer"}, "not_permitted", notPermitted},
+		{"disabled admin", "disabled-admin", RoleChange{Target: "target", Op: OpSetRole, Roles: []string{"viewer"}}, "not_permitted", notPermitted},
 		{"missing actor", "gone", RoleChange{Target: "target", Op: OpDelete}, "not_permitted", notPermitted},
-		{"unknown role", "admin", RoleChange{Target: "target", Op: OpSetRole, Role: "owner"}, "unknown_role", "That role doesn't exist."},
-		{"mis-cased role", "admin", RoleChange{Target: "target", Op: OpSetRole, Role: "Admin"}, "unknown_role", "That role doesn't exist."},
-		{"missing target", "admin", RoleChange{Target: "gone", Op: OpSetRole, Role: "viewer"}, "no_account", "That account no longer exists."},
+		{"unknown role", "admin", RoleChange{Target: "target", Op: OpSetRole, Roles: []string{"owner"}}, "unknown_role", "That role doesn't exist."},
+		{"mis-cased role", "admin", RoleChange{Target: "target", Op: OpSetRole, Roles: []string{"Admin"}}, "unknown_role", "That role doesn't exist."},
+		{"missing target", "admin", RoleChange{Target: "gone", Op: OpSetRole, Roles: []string{"viewer"}}, "no_account", "That account no longer exists."},
 		{"zero op", "admin", RoleChange{Target: "target"}, "unknown_change", "That change isn't supported."},
 		{"unknown op", "admin", RoleChange{Target: "target", Op: Op(42)}, "unknown_change", "That change isn't supported."},
 		{"unknown op on self", "admin", RoleChange{Target: "admin", Op: Op(42)}, "unknown_change", "That change isn't supported."},
@@ -281,9 +288,9 @@ func TestTC1000_12_GuardRefusals(t *testing.T) {
 // deleted; with two enabled administrators the same changes apply.
 func TestTC1000_13_LastAdmin(t *testing.T) {
 	changes := []RoleChange{
-		{Target: "t", Op: OpSetRole, Role: "operator"},
-		{Target: "t", Op: OpSetRole, Role: "viewer"},
-		{Target: "t", Op: OpSetRole, Role: ""},
+		{Target: "t", Op: OpSetRole, Roles: []string{"operator"}},
+		{Target: "t", Op: OpSetRole, Roles: []string{"viewer"}},
+		{Target: "t", Op: OpSetRole, Roles: nil},
 		{Target: "t", Op: OpDisable},
 		{Target: "t", Op: OpDelete},
 	}
@@ -312,7 +319,7 @@ func TestTC1000_13_LastAdmin(t *testing.T) {
 	one := []string{"t"}
 	f := newFake(complete("t", "admin"), complete("a", "admin"))
 	f.admins = one
-	if d, err := guard(t, f).Change(t.Context(), "a", RoleChange{Target: "t", Op: OpSetRole, Role: "admin"}, (&recorder{}).apply); err != nil || d.Kind != Apply {
+	if d, err := guard(t, f).Change(t.Context(), "a", RoleChange{Target: "t", Op: OpSetRole, Roles: []string{"admin"}}, (&recorder{}).apply); err != nil || d.Kind != Apply {
 		t.Errorf("TC-1000-13 admin to admin: %+v, %v, want Apply", d, err)
 	}
 	// A disabled administrator is not the last one being removed.
@@ -332,8 +339,8 @@ func TestTC1000_04_DesignationSentence(t *testing.T) {
 	maya := AccountFacts{Sub: "maya", Name: "Maya", Username: "maya", Enabled: true, RequiredActionPending: true}
 	f := newFake(complete("a", "admin"), maya)
 	var rec recorder
-	d, err := guard(t, f).Change(t.Context(), "a", RoleChange{Target: "maya", Op: OpSetRole, Role: "operator", Fresh: true}, rec.apply)
-	want := Decision{Kind: Designate, Role: "operator", Raises: true,
+	d, err := guard(t, f).Change(t.Context(), "a", RoleChange{Target: "maya", Op: OpSetRole, Roles: []string{"operator"}, Fresh: true}, rec.apply)
+	want := Decision{Kind: Designate, Roles: []string{"operator"}, Raises: true,
 		Sentence: "This role starts after Maya finishes setting up their account at the next sign-in.",
 		Unnamed:  "This role starts after this person finishes setting up their account at the next sign-in."}
 	if err != nil || !sameDecision(d, want) {
@@ -380,9 +387,9 @@ func TestTC1000_15_DesignationVariants(t *testing.T) {
 	} {
 		f := newFake(complete("a", "admin"), complete("b", "admin"), c.target)
 		var rec recorder
-		d, err := guard(t, f).Change(t.Context(), "a", RoleChange{Target: "t", Op: OpSetRole, Role: c.role, Fresh: true}, rec.apply)
+		d, err := guard(t, f).Change(t.Context(), "a", RoleChange{Target: "t", Op: OpSetRole, Roles: roleList(c.role), Fresh: true}, rec.apply)
 		raises := c.kind == Designate || strings.HasPrefix(c.name, "nothing pending") || strings.HasPrefix(c.name, "operator to admin")
-		want := Decision{Kind: c.kind, Role: c.role, Sentence: c.sentence, Raises: raises,
+		want := Decision{Kind: c.kind, Roles: roleList(c.role), Sentence: c.sentence, Raises: raises,
 			Unnamed: strings.Replace(c.sentence, "maya", "this person", 1)}
 		if err != nil || !sameDecision(d, want) || !sameDecision(rec.got, want) {
 			t.Errorf("TC-1000-15 %s: %+v, %v (apply got %+v), want %+v", c.name, d, err, rec.got, want)
@@ -406,7 +413,7 @@ func TestTC1000_15_DesignationVariants(t *testing.T) {
 func TestTC1167_31_NoSecondStepWait(t *testing.T) {
 	_ = AccountFacts{RequireMFA: true}
 	for _, ch := range []RoleChange{
-		{Op: OpSetRole, Role: "admin"}, {Op: OpSetAppAccess, AppRole: AppRoleAdmin}, {Op: OpSetNetwork, Network: []string{NetworkGearAdmin}},
+		{Op: OpSetRole, Roles: []string{"admin"}}, {Op: OpSetAppAccess, AppRole: AppRoleAdmin}, {Op: OpSetNetwork, Network: []string{NetworkGearAdmin}},
 	} {
 		f := newFake(complete("a", "admin"), AccountFacts{Sub: "t", Username: "maya", Enabled: true})
 		ch.Target, ch.Fresh = "t", true
@@ -430,7 +437,7 @@ func TestTC1167_31_NoSecondStepWait(t *testing.T) {
 // TC-1000-16: the guard's failure paths.
 func TestTC1000_16_FailurePaths(t *testing.T) {
 	boom := errors.New("identity service down")
-	ch := RoleChange{Target: "t", Op: OpSetRole, Role: "viewer"}
+	ch := RoleChange{Target: "t", Op: OpSetRole, Roles: []string{"viewer"}}
 	for name, setup := range map[string]func(*fakeAccounts){
 		"actor facts":    func(f *fakeAccounts) { f.factsErr["a"] = boom },
 		"target facts":   func(f *fakeAccounts) { f.factsErr["t"] = boom },
@@ -456,11 +463,14 @@ func TestTC1000_16_FailurePaths(t *testing.T) {
 	if _, err := guard(t, newFake()).Change(t.Context(), "a", ch, nil); err == nil {
 		t.Error("TC-1000-16 a nil apply was accepted")
 	}
-	if g, err := NewRoleGuard(nil, &sync.Mutex{}); err == nil || g != nil {
+	if g, err := NewRoleGuard(nil, &sync.Mutex{}, builtinTables()); err == nil || g != nil {
 		t.Errorf("TC-1000-16 NewRoleGuard(nil accounts) = %v, %v", g, err)
 	}
-	if g, err := NewRoleGuard(newFake(), nil); err == nil || g != nil {
+	if g, err := NewRoleGuard(newFake(), nil, builtinTables()); err == nil || g != nil {
 		t.Errorf("TC-1000-16 NewRoleGuard(nil lock) = %v, %v", g, err)
+	}
+	if g, err := NewRoleGuard(newFake(), &sync.Mutex{}, nil); err == nil || g != nil {
+		t.Errorf("TC-1000-16 NewRoleGuard(nil roles) = %v, %v", g, err)
 	}
 }
 
@@ -476,12 +486,12 @@ func (l *lockCounter) Lock() { l.Mutex.Lock(); l.locks++ }
 // holds it while apply runs.
 func TestRoleGuardHoldsTheInjectedLock(t *testing.T) {
 	l := &lockCounter{}
-	g, err := NewRoleGuard(newFake(complete("a", "admin"), complete("t", "viewer")), l)
+	g, err := NewRoleGuard(newFake(complete("a", "admin"), complete("t", "viewer")), l, builtinTables())
 	if err != nil {
 		t.Fatal(err)
 	}
 	held := false
-	_, err = g.Change(t.Context(), "a", RoleChange{Target: "t", Op: OpSetRole, Role: "viewer"}, func(context.Context, Decision) error {
+	_, err = g.Change(t.Context(), "a", RoleChange{Target: "t", Op: OpSetRole, Roles: []string{"viewer"}}, func(context.Context, Decision) error {
 		held = !l.TryLock()
 		return nil
 	})
@@ -504,7 +514,7 @@ func TestTC1000_14_GuardsUnderConcurrency(t *testing.T) {
 		aOnB RoleChange
 		bOnA RoleChange
 	}{
-		{name: "demote each other", aOnB: RoleChange{Target: "b", Op: OpSetRole, Role: "operator"}, bOnA: RoleChange{Target: "a", Op: OpSetRole, Role: "operator"}},
+		{name: "demote each other", aOnB: RoleChange{Target: "b", Op: OpSetRole, Roles: []string{"operator"}}, bOnA: RoleChange{Target: "a", Op: OpSetRole, Roles: []string{"operator"}}},
 		{name: "disable and delete", aOnB: RoleChange{Target: "b", Op: OpDisable}, bOnA: RoleChange{Target: "a", Op: OpDelete}},
 	}
 	for _, p := range pairs {
@@ -558,6 +568,9 @@ func zeroDecision(d Decision) bool { return reflect.DeepEqual(d, Decision{}) }
 // sameDecision reports whether a and b decide the same, their Effects
 // aside: TC-1195-01 asserts the Effects.
 func sameDecision(a, b Decision) bool {
-	a.Effects, b.Effects = nil, nil
+	if !slices.Equal(a.Keep, b.Keep) {
+		return false
+	}
+	a.Effects, b.Effects, a.Keep, b.Keep = nil, nil, nil, nil
 	return reflect.DeepEqual(a, b)
 }

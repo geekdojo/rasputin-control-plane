@@ -93,8 +93,9 @@ func TestIdentityUpdateWiring(t *testing.T) {
 	}
 }
 
-// TC-1008-24: the commit checks are the store's, then the identity
-// service's, with no typed nil when either is absent.
+// TC-1008-24 (with TC-1287-37): the commit checks are the store's, the
+// mesh's, then the identity service's, then the accounts start sweep's
+// last, with no typed nil when any is absent.
 func TestCommitChecks(t *testing.T) {
 	log, _ := logkittest.New()
 	store, err := updater.NewSelfStoreCheck(secretstore.Disabled{}, retireNothing{}, log)
@@ -105,13 +106,16 @@ func TestCommitChecks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	sweep := sweepCheckFor(t)
 	for name, tc := range map[string]struct {
 		got, want []updater.CommitCheck
 	}{
-		"both":          {commitChecks(store, nil, w.check), []updater.CommitCheck{store, w.check}},
-		"store only":    {commitChecks(store, nil, nil), []updater.CommitCheck{store}},
-		"identity only": {commitChecks(nil, nil, w.check), []updater.CommitCheck{w.check}},
-		"neither":       {commitChecks(nil, nil, nil), nil},
+		"both":          {commitChecks(store, nil, w.check, nil), []updater.CommitCheck{store, w.check}},
+		"store only":    {commitChecks(store, nil, nil, nil), []updater.CommitCheck{store}},
+		"identity only": {commitChecks(nil, nil, w.check, nil), []updater.CommitCheck{w.check}},
+		"neither":       {commitChecks(nil, nil, nil, nil), nil},
+		"sweep last":    {commitChecks(store, nil, w.check, sweep), []updater.CommitCheck{store, w.check, sweep}},
+		"sweep only":    {commitChecks(nil, nil, nil, sweep), []updater.CommitCheck{sweep}},
 	} {
 		if !reflect.DeepEqual(tc.got, tc.want) {
 			t.Errorf("%s: %v, want %v", name, tc.got, tc.want)

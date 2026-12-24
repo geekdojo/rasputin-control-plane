@@ -204,7 +204,7 @@ func TestGrantWaiting_TC1004_15_LesserGrant(t *testing.T) {
 	}{
 		{"app administration", KindGrantAccess, AccessSpec{AccountID: "w", Level: string(AppAdmin)}, nil, "admin", ""},
 		{"gear administration", KindSetNetwork, NetworkSpec{AccountID: "w", Grants: []string{authz.NetworkGearAdmin}}, nil, "user", authz.NetworkGearAdmin},
-		{"console operator", KindSetRoles, RoleSpec{AccountID: "w", Role: "operator"}, []string{"operator"}, "user", ""},
+		{"console operator", KindSetRoles, RoleSpec{AccountID: "w", Roles: []string{"operator"}}, []string{"operator"}, "user", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := newChangeHarness(t)

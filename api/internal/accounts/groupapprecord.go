@@ -103,14 +103,16 @@ type groupRows struct {
 
 // set makes values the group's whole set of rows, in one transaction.
 func (r groupRows) set(ctx context.Context, groupID string, values []string) error {
+	return inTx(ctx, r.db, r.label, func(tx *sql.Tx) error { return r.setTx(ctx, tx, groupID, values) })
+}
+
+// setTx makes values the group's whole set of rows inside tx, a
+// transaction on the same database (geekdojo/geekdojo-brain#1287: the group
+// roles' two tables are written in one).
+func (r groupRows) setTx(ctx context.Context, tx *sql.Tx, groupID string, values []string) error {
 	if groupID == "" {
 		return errors.New(r.label + ": no group id")
 	}
-	tx, err := r.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("%s: begin: %w", r.label, err)
-	}
-	defer func() { _ = tx.Rollback() }() // after Commit, Rollback is a no-op
 	if _, err := tx.ExecContext(ctx, r.clear, groupID); err != nil {
 		return fmt.Errorf("%s: clear: %w", r.label, err)
 	}
@@ -119,8 +121,22 @@ func (r groupRows) set(ctx context.Context, groupID string, values []string) err
 			return fmt.Errorf("%s: insert: %w", r.label, err)
 		}
 	}
+	return nil
+}
+
+// inTx runs do in one transaction on db and commits it; any failure rolls
+// it back whole.
+func inTx(ctx context.Context, db *sql.DB, label string, do func(tx *sql.Tx) error) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("%s: begin: %w", label, err)
+	}
+	defer func() { _ = tx.Rollback() }() // after Commit, Rollback is a no-op
+	if err := do(tx); err != nil {
+		return err
+	}
 	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("%s: commit: %w", r.label, err)
+		return fmt.Errorf("%s: commit: %w", label, err)
 	}
 	return nil
 }

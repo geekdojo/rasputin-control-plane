@@ -143,17 +143,20 @@ type guardRunner struct {
 
 func (r *guardRunner) SubmitFor(ctx context.Context, by authz.Submitter, kind string, spec any, _ func(string) error) (*jobs.Job, error) {
 	var s struct {
-		AccountID string `json:"accountId"`
-		Role      string `json:"role"`
+		AccountID string   `json:"accountId"`
+		Roles     []string `json:"roles"`
 	}
 	b, _ := json.Marshal(spec)
 	if err := json.Unmarshal(b, &s); err != nil || kind != accounts.KindSetRoles {
 		return nil, errors.New("not a set_roles")
 	}
-	_, err := r.guard.Change(ctx, by.CreatedBy(), authz.RoleChange{Target: s.AccountID, Op: authz.OpSetRole, Role: s.Role},
+	_, err := r.guard.Change(ctx, by.CreatedBy(), authz.RoleChange{Target: s.AccountID, Op: authz.OpSetRole, Roles: s.Roles},
 		func(context.Context, authz.Decision) error {
 			r.accounts.mu.Lock()
-			r.accounts.roles[s.AccountID] = s.Role
+			r.accounts.roles[s.AccountID] = ""
+			if len(s.Roles) > 0 {
+				r.accounts.roles[s.AccountID] = s.Roles[0]
+			}
 			r.accounts.mu.Unlock()
 			r.mu.Lock()
 			r.applied++
@@ -173,7 +176,11 @@ func guardRoute(t *testing.T, roles map[string]string) (*apiFixture, *guardRunne
 	t.Helper()
 	f := newAPIFixture(t)
 	ga := &guardAccounts{roles: roles}
-	g, err := authz.NewRoleGuard(ga, &sync.Mutex{})
+	tables, err := authz.NewRoles(authz.NewRoleTable(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := authz.NewRoleGuard(ga, &sync.Mutex{}, tables)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,8 +220,8 @@ func postAcknowledged(t *testing.T, f *apiFixture, body string, cookie *http.Coo
 // administrator's is refused by the guard with last_admin, and their admin
 // role stays.
 func TestAccounts_TC1194_30_OwnRole(t *testing.T) {
-	const single = `{"kind":"accounts.set_roles","spec":{"accountId":"sub-alice","role":"viewer"}}`
-	const batch = `{"changes":[{"kind":"accounts.set_roles","spec":{"accountId":"sub-alice","role":"viewer"}}]}`
+	const single = `{"kind":"accounts.set_roles","spec":{"accountId":"sub-alice","roles":["viewer"]}}`
+	const batch = `{"changes":[{"kind":"accounts.set_roles","spec":{"accountId":"sub-alice","roles":["viewer"]}}]}`
 	for name, body := range map[string]string{"single": single, "batched": batch} {
 		f, runner := guardRoute(t, map[string]string{"sub-alice": "admin", "sub-bob": "admin"})
 		admin := f.authenticateAs(t, "sub-alice", "alice", "admin")
@@ -322,7 +329,7 @@ func TestAccounts_TC1020_11_NoSecondWay(t *testing.T) {
 			t.Errorf("%s: %d jobs", k, len(rows))
 		}
 	}
-	const batch = `{"changes":[{"kind":"accounts.set_roles","spec":{"accountId":"sub-bob","role":"viewer"}},` +
+	const batch = `{"changes":[{"kind":"accounts.set_roles","spec":{"accountId":"sub-bob","roles":["viewer"]}},` +
 		`{"kind":"accounts.grant_access","spec":{"accountId":"sub-bob","level":"user"}}]`
 	w := postAccountJob(f, batch+`}`, admin)
 	c := confirmOf(t, w)
@@ -351,9 +358,9 @@ func TestAccounts_TC1020_12_FailsClosed(t *testing.T) {
 	admin := f.authenticateAs(t, "sub-alice", "alice", "admin")
 	const msg = "The sign-in service isn't ready, so the change wasn't started. Try again."
 	for _, body := range []string{
-		`{"kind":"accounts.set_roles","spec":{"accountId":"sub-bob","role":"viewer"}}`,
+		`{"kind":"accounts.set_roles","spec":{"accountId":"sub-bob","roles":["viewer"]}}`,
 		`{"kind":"accounts.grant_access","spec":{"accountId":"sub-bob","level":"user"}}`,
-		`{"changes":[{"kind":"accounts.set_roles","spec":{"accountId":"sub-bob","role":"viewer"}}]}`,
+		`{"changes":[{"kind":"accounts.set_roles","spec":{"accountId":"sub-bob","roles":["viewer"]}}]}`,
 	} {
 		w := postAccountJob(f, body, admin)
 		if e := coded(t, w); w.Code != http.StatusServiceUnavailable || e.Code != "identity_not_ready" || e.Error != msg ||

@@ -87,10 +87,11 @@ type (
 	AccountSpec struct {
 		AccountID string `json:"accountId"`
 	}
-	// RoleSpec is set_roles': the one console role, "" for none.
+	// RoleSpec is set_roles': the person's whole set of own console roles,
+	// as a RoleSet, [] for none (geekdojo/geekdojo-brain#1287).
 	RoleSpec struct {
-		AccountID string `json:"accountId"`
-		Role      string `json:"role"`
+		AccountID string   `json:"accountId"`
+		Roles     []string `json:"roles"`
 	}
 	// AccessSpec is grant_access': user or admin.
 	AccessSpec struct {
@@ -128,7 +129,6 @@ type (
 // pointer so a missing one is told from an empty one.
 type requestSpec struct {
 	AccountID    *string   `json:"accountId"`
-	Role         *string   `json:"role"`
 	Level        *string   `json:"level"`
 	Grants       *[]string `json:"grants"`
 	CredentialID *string   `json:"credentialId"`
@@ -143,7 +143,8 @@ type requestSpec struct {
 	Clients  *[]string `json:"clients"`
 	GroupID  *string   `json:"groupId"`
 	GroupIDs *[]string `json:"groupIds"`
-	// Roles is set_group_role's whole set (geekdojo/geekdojo-brain#1195).
+	// Roles is set_group_role's whole set (geekdojo/geekdojo-brain#1195),
+	// and set_roles' (geekdojo/geekdojo-brain#1287).
 	Roles *[]string `json:"roles"`
 	// DeviceID is revoke_device_certificate's (geekdojo/geekdojo-brain#1044)
 	// and remove_mesh_device's (geekdojo/geekdojo-brain#1036).
@@ -152,7 +153,7 @@ type requestSpec struct {
 
 // fields is which of s's fields are present, accountId aside.
 func (s requestSpec) fields() map[string]bool {
-	return map[string]bool{"role": s.Role != nil, "level": s.Level != nil, "grants": s.Grants != nil,
+	return map[string]bool{"level": s.Level != nil, "grants": s.Grants != nil,
 		"credentialId": s.CredentialID != nil, "keepSid": s.KeepSID != nil, "on": s.On != nil, "name": s.Name != nil, "kind": s.Kind != nil,
 		"values": s.Values != nil, "clients": s.Clients != nil, "groupId": s.GroupID != nil, "groupIds": s.GroupIDs != nil,
 		"roles": s.Roles != nil, "deviceId": s.DeviceID != nil}
@@ -185,6 +186,10 @@ const (
 	// account: revoking a device certificate (C24,
 	// geekdojo/geekdojo-brain#1044).
 	freshOnOthers
+	// freshOnRoleRaise asks for one when the change raises the account's
+	// held console roles, judged by the guard's Raises over the role table
+	// (set_roles, geekdojo/geekdojo-brain#1287, F-1287-04).
+	freshOnRoleRaise
 )
 
 // kindRule is one kind's request rule: the fields its spec takes beside
@@ -205,8 +210,10 @@ type kindRule struct {
 func account(s requestSpec, _ string) any { return AccountSpec{AccountID: *s.AccountID} }
 
 var requestKinds = map[string]kindRule{
-	KindSetRoles: {fields: []string{"role"}, fresh: freshOnRaise, op: authz.OpSetRole,
-		build: func(s requestSpec, _ string) any { return RoleSpec{AccountID: *s.AccountID, Role: *s.Role} }},
+	KindSetRoles: {fields: []string{"roles"}, fresh: freshOnRoleRaise, op: authz.OpSetRole,
+		build: func(s requestSpec, _ string) any {
+			return RoleSpec{AccountID: *s.AccountID, Roles: authz.RoleSet(*s.Roles)}
+		}},
 	KindGrantAccess: {fields: []string{"level"}, fresh: freshOnRaise, op: authz.OpSetAppAccess,
 		build: func(s requestSpec, _ string) any { return AccessSpec{AccountID: *s.AccountID, Level: *s.Level} }},
 	KindSetNetwork: {fields: []string{"grants"}, fresh: freshOnRaise, op: authz.OpSetNetwork,
@@ -611,6 +618,8 @@ func (rq *Requests) needsFresh(ctx context.Context, kind string, rule kindRule, 
 		return own || rq.raises(ctx, kind, rule, s)
 	case freshOnOthers:
 		return !own
+	case freshOnRoleRaise:
+		return rq.raises(ctx, kind, rule, s)
 	}
 	f, err := rq.d.Facts.Facts(ctx, *s.AccountID)
 	if err != nil {
@@ -619,8 +628,6 @@ func (rq *Requests) needsFresh(ctx context.Context, kind string, rule kindRule, 
 	}
 	ch := authz.RoleChange{Op: rule.op}
 	switch {
-	case s.Role != nil:
-		ch.Role = *s.Role
 	case s.Level != nil:
 		ch.AppRole = *s.Level
 	case s.Grants != nil:

@@ -65,6 +65,10 @@ type AcksDeps struct {
 	// ErrIdentityUnavailable, never "no confirmation needed".
 	GroupRoles   GroupRolesReader
 	GroupAppRows GroupAppReader
+	// Roles is the current role table, through which set_roles' lowering is
+	// judged (geekdojo/geekdojo-brain#1287). Optional: nil reads the
+	// built-in roles only, as For does over no table.
+	Roles authz.RoleTables
 }
 
 // Acks decides the acknowledgements.
@@ -81,9 +85,9 @@ func NewAcks(d AcksDeps) (*Acks, error) {
 
 // ackSpec is the part of a change's spec Acks reads.
 type ackSpec struct {
-	AccountID string  `json:"accountId"`
-	Role      *string `json:"role"`
-	Level     *string `json:"level"`
+	AccountID string    `json:"accountId"`
+	Roles     *[]string `json:"roles"`
+	Level     *string   `json:"level"`
 	// CredentialID is remove_credential's: its token is bound to the one
 	// credential (geekdojo/geekdojo-brain#319).
 	CredentialID string `json:"credentialId"`
@@ -121,7 +125,7 @@ func (a *Acks) Confirm(ctx context.Context, kind string, spec []byte, token stri
 		return nil, fmt.Errorf("%w: acknowledgement: %w", ErrIdentityUnavailable, err)
 	}
 	switch {
-	case kind == KindSetRoles && (s.Role == nil || roleRank(*s.Role) >= highestRole(f.Roles)):
+	case kind == KindSetRoles && (s.Roles == nil || a.table().Covers(*s.Roles, f.Roles)):
 		return nil, nil
 	case kind == KindGrantAccess && (s.Level == nil || appRankOf(*s.Level) >= appRankOf(f.AppRole)):
 		return nil, nil
@@ -165,22 +169,16 @@ func stateToken(parts ...string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// roleRank orders the console roles: none 0, viewer 1, operator 2, admin 3.
-func roleRank(role string) int {
-	names := authz.RoleNames() // highest first
-	if i := slices.Index(names, role); i >= 0 {
-		return len(names) - i
+// table is the role table now, nil (the built-in roles only) when no Roles
+// is wired. A set_roles lowers access when the operations of its roles
+// don't cover those of the roles held now: a set comparison, which for one
+// built-in role against another is the old rank's answer, since the
+// built-in roles nest.
+func (a *Acks) table() *authz.RoleTable {
+	if a.d.Roles == nil {
+		return nil
 	}
-	return 0
-}
-
-// highestRole is the highest rank among roles.
-func highestRole(roles []string) int {
-	h := 0
-	for _, r := range roles {
-		h = max(h, roleRank(r))
-	}
-	return h
+	return a.d.Roles.Current()
 }
 
 // appRankOf is an app access level's rank, 0 for none or unknown.

@@ -203,12 +203,12 @@ func TestChangeOps_TC1285_13(t *testing.T) {
 		AccountFacts{Sub: "t", Enabled: true, Roles: []string{"viewer"}},
 		AccountFacts{Sub: "a-other-admin", Enabled: true, Roles: []string{"admin"}},
 	).group("g", "viewer", "t")
-	g, err := NewRoleGuard(fake, &sync.Mutex{})
+	g, err := NewRoleGuard(fake, &sync.Mutex{}, builtinTables())
 	if err != nil {
 		t.Fatal(err)
 	}
 	change := map[Op]RoleChange{
-		OpSetRole: {Op: OpSetRole, Target: "t", Role: "viewer"}, OpSetGroups: {Op: OpSetGroups, Target: "t", Groups: []string{"g"}},
+		OpSetRole: {Op: OpSetRole, Target: "t", Roles: []string{"viewer"}}, OpSetGroups: {Op: OpSetGroups, Target: "t", Groups: []string{"g"}},
 		OpSetGroupRole: {Op: OpSetGroupRole, Group: "g", Roles: []string{"viewer"}}, OpDeleteGroup: {Op: OpDeleteGroup, Group: "g"},
 		OpDisable: {Op: OpDisable, Target: "t"}, OpDelete: {Op: OpDelete, Target: "t"},
 		OpSetAppAccess: {Op: OpSetAppAccess, Target: "t", AppRole: AppRoleUser}, OpSetNetwork: {Op: OpSetNetwork, Target: "t"},

@@ -35,7 +35,8 @@ export function accessChanges(p: PersonRow, apps: string, role: string): Change[
         : { kind: 'accounts.revoke_access', spec: { accountId: p.id } },
     );
   }
-  if (role !== p.ownRole) out.push({ kind: 'accounts.set_roles', spec: { accountId: p.id, role } });
+  // set_roles carries the person's whole own role set (geekdojo/geekdojo-brain#1287); None is [].
+  if (role !== p.ownRole) out.push({ kind: 'accounts.set_roles', spec: { accountId: p.id, roles: role ? [role] : [] } });
   return out;
 }
 

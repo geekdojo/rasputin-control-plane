@@ -85,6 +85,9 @@ type revokeRig struct {
 	guard *authz.RoleGuard
 	users *accounts.Users
 	ra    accounts.RoleAccounts
+	// roles is the role table the guard reads, built-in only until the
+	// accounts rig loads rasputin.db's into it (geekdojo/geekdojo-brain#1287).
+	roles *authz.Roles
 	ipMu  sync.Mutex
 	ip    byte
 }
@@ -133,11 +136,15 @@ func revokeHooked(t *testing.T, c *consoleRig, h revokeHooks) *revokeRig {
 		t.Fatal(err)
 	}
 	lock := &sync.Mutex{}
-	guard, err := authz.NewRoleGuard(ra, lock)
+	roles, err := authz.NewRoles(authz.NewRoleTable(nil))
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.lock, r.guard, r.users, r.ra = lock, guard, users, ra
+	guard, err := authz.NewRoleGuard(ra, lock, roles)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.lock, r.guard, r.users, r.ra, r.roles = lock, guard, users, ra, roles
 	ender := sessions.Ender{Admin: r.session}
 	var revokeSessions accounts.RevokeSessions = ender
 	if h.wrap != nil {

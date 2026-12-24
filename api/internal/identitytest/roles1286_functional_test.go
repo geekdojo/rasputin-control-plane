@@ -20,7 +20,6 @@ import (
 	"time"
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/accounts"
-	"github.com/geekdojo/rasputin-control-plane/api/internal/authz"
 	"github.com/geekdojo/rasputin-control-plane/logkit/logkittest"
 )
 
@@ -47,17 +46,18 @@ func (a *rigRoleAlerts) raised() []string {
 	return slices.Clone(a.ids)
 }
 
-// wireConsoleRoles builds the role table over the rig's rasputin.db and the
-// integrity check, as main does.
+// wireConsoleRoles loads the role table over the rig's rasputin.db into the
+// one the guard reads, and builds the integrity check, as main does.
 func (r *accountsRig) wireConsoleRoles(t *testing.T, log *slog.Logger) {
 	t.Helper()
 	tab, err := accounts.LoadRoleTable(t.Context(), r.designations.RoleRecords())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.roleTable, err = authz.NewRoles(tab); err != nil {
+	if err = r.roles.Replace(tab); err != nil {
 		t.Fatal(err)
 	}
+	r.roleTable = r.roles
 	r.roleAlerts = &rigRoleAlerts{}
 	if r.consoleRoleCheck, err = accounts.NewConsoleRoleIntegrity(accounts.ConsoleRoleIntegrityDeps{Users: r.users, Roles: r.roleTable,
 		Alerts: r.roleAlerts, Lock: r.lock, Now: time.Now, Log: log}); err != nil {

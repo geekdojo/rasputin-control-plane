@@ -372,7 +372,16 @@ func TestWireAccounts_TC994_AccountChanges(t *testing.T) {
 			t.Errorf("%s has no fresh-sign-in action", k)
 		}
 	}
+	// TC-1287-37: the requests are installed only behind the start sweep's
+	// gate, which withSweep builds.
 	var got requestsSink
+	w.installRequests(&got)
+	if got.n != 0 {
+		t.Errorf("SetAccountRequests called %d times before withSweep", got.n)
+	}
+	if w, err = w.withSweep(readyFact{}, time.Now, slog.New(slog.DiscardHandler)); err != nil {
+		t.Fatal(err)
+	}
 	w.installRequests(&got)
 	if got.n != 1 {
 		t.Errorf("SetAccountRequests called %d times", got.n)
@@ -387,10 +396,10 @@ func TestWireAccounts_TC994_AccountChanges(t *testing.T) {
 	if len(s.user) != 2 || s.user[0] != w.observer || s.user[1] != w.notifier ||
 		len(s.admin) != 5 || s.admin[0] != w.notifier || s.admin[1] != w.groupSink || s.admin[2] != w.integrity || s.admin[3] != w.appSync ||
 		s.admin[4] != w.consoleRoles ||
-		len(s.pass) != 5 || s.pass[0] != w.groupSink || s.pass[1] != w.integrity || s.pass[2] != w.appSync ||
-		s.pass[3] != w.roleLoader || s.pass[4] != w.consoleRoles ||
+		len(s.pass) != 6 || s.pass[0] != w.groupSink || s.pass[1] != w.integrity || s.pass[2] != w.appSync ||
+		s.pass[3] != w.roleLoader || s.pass[4] != w.consoleRoles || s.pass[5] != w.sweep ||
 		w.groupSink == nil || w.integrity == nil || w.appSync == nil || w.roleLoader == nil || w.consoleRoles == nil {
-		t.Errorf("user sinks %v, admin sinks %v, pass sinks %v, want [observer notifier], [notifier groupSink integrity appSync consoleRoles], [groupSink integrity appSync roleLoader consoleRoles]",
+		t.Errorf("user sinks %v, admin sinks %v, pass sinks %v, want [observer notifier], [notifier groupSink integrity appSync consoleRoles], [groupSink integrity appSync roleLoader consoleRoles sweep]",
 			s.user, s.admin, s.pass)
 	}
 	if off.groupRoleGate() != nil || len(off.drainSinks(convergeSinks{}).pass) != 0 || w.groupRoleGate() == nil {
