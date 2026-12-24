@@ -165,8 +165,13 @@ func (ss *signingStack) badRowRestart(t *testing.T, admin *idclient.Session) {
 		t.Fatal("TC-1032-40: the api did not stop within 60 s of SIGTERM")
 	}
 	ss.startAPI(ss.apiBin)
+	// The restarted api listens only once it has started, so a refused
+	// connection is waited past, never a failure.
 	ss.await("TC-1032-40: the restarted api is ready", func() (bool, string) {
-		status, _ := ss.c.call(t, http.MethodGet, "api/identity/clients", "")
+		status, _, err := ss.c.try(http.MethodGet, "api/identity/clients", "")
+		if err != nil {
+			return false, err.Error()
+		}
 		return status == http.StatusOK, fmt.Sprintf("GET /api/identity/clients = %d", status)
 	})
 	if n := ss.apiLogLines("FATAL"); n != 0 {
