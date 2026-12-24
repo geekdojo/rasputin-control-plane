@@ -211,7 +211,7 @@ var kindTable = func() map[string]rule {
 	}
 	// Appendix E: accounts.
 	add(others,
-		"accounts.grant_access", "accounts.revoke_access", "accounts.set_network",
+		"accounts.grant_access", "accounts.revoke_access",
 		"accounts.set_claims", "accounts.set_email", "accounts.confirm_email",
 		"accounts.disable", "accounts.enable", "accounts.delete", "accounts.decline", "accounts.unlock",
 		"accounts.reset_password", "accounts.remove_second_steps", "accounts.clear_network_password",
@@ -224,6 +224,11 @@ var kindTable = func() map[string]rule {
 	// change that would leave no administrator (Bryce, 2026-12-20;
 	// geekdojo/geekdojo-brain#1194).
 	add(othersOrOwn, "accounts.set_roles")
+	// An administrator may change their own network access; giving
+	// themselves a grant they lack needs a fresh sign-in, removing one needs
+	// none, and its network_change steps end their sessions, the console's
+	// included (Bryce, 2026-12-24; geekdojo/geekdojo-brain#1054).
+	add(othersOrOwn, "accounts.set_network")
 	add(selfOrOthers,
 		"accounts.sign_out", "accounts.set_display_name", "accounts.revoke_device_certificate", "accounts.remove_mesh_device")
 	add(self,

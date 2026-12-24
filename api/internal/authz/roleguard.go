@@ -255,12 +255,13 @@ var roleOps = []Op{OpSetRole, OpSetGroups, OpSetGroupRole, OpDeleteGroup, OpDisa
 
 // ownRefusals are the refusals of a change to one's own account, by op. An
 // administrator may change their own role, directly or through groups,
-// unless that leaves no administrator (Bryce, 2026-12-20).
+// unless that leaves no administrator (Bryce, 2026-12-20), and their own
+// network access, at a fresh sign-in for a grant they lack (Bryce,
+// 2026-12-24; geekdojo/geekdojo-brain#1054).
 var ownRefusals = map[Op]*Refusal{
 	OpDisable:           {Code: "own_account_disable", Sentence: "You can't disable your own account."},
 	OpDelete:            {Code: "own_account_delete", Sentence: "You can't delete your own account."},
 	OpSetAppAccess:      {Code: "own_app_access", Sentence: "You can't change your own app access."},
-	OpSetNetwork:        {Code: "own_network", Sentence: "You can't change your own network access."},
 	OpRemoveSecondSteps: {Code: "own_second_steps", Sentence: "You can't remove your own second steps here."},
 }
 
@@ -328,7 +329,11 @@ func (g *RoleGuard) decide(ctx context.Context, actorSub string, ch RoleChange) 
 	case err != nil:
 		return Decision{}, readFailed(err)
 	}
-	return decision(target, ch, RaisesPrivilege(target, ch), true)
+	// A designation is only for a privileged level (C29): a raise that is
+	// only one's own new network grant applies at once, so it never records
+	// a designation nobody asked for (geekdojo/geekdojo-brain#1054).
+	own := ch.Target == actorSub
+	return decision(target, ch, RaisesPrivilege(target, ch, own), RaisesPrivilege(target, ch, false))
 }
 
 // Raises reports whether ch, one of the console role ops, raises any

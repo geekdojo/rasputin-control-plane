@@ -606,8 +606,9 @@ func (rq *Requests) RequestAll(ctx context.Context, by authz.Submitter, sid stri
 // needsFresh reports whether the change needs a fresh sign-in: always for
 // the kinds that remove a second step or a credential, when own for a
 // change to the requester's own account, and for a grant that raises
-// privilege on the facts read now, without the lock. A read that fails
-// needs one (ERR-CLOSED).
+// privilege on the facts read now, without the lock, or, on one's own
+// account, a network grant the account lacks (geekdojo/geekdojo-brain#1054).
+// A read that fails needs one (ERR-CLOSED).
 func (rq *Requests) needsFresh(ctx context.Context, kind string, rule kindRule, s requestSpec, own bool) bool {
 	switch rule.fresh {
 	case freshAlways:
@@ -633,7 +634,7 @@ func (rq *Requests) needsFresh(ctx context.Context, kind string, rule kindRule, 
 	case s.Grants != nil:
 		ch.Network = *s.Grants
 	}
-	return authz.RaisesPrivilege(f, ch)
+	return authz.RaisesPrivilege(f, ch, own)
 }
 
 // raises reports whether the change raises any affected account's held

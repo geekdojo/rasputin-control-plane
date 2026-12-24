@@ -62,16 +62,17 @@ func (r *readLog) all() []string {
 	return slices.Clone(r.reads)
 }
 
-// TC-994-07 (its OpSetRole row revised by TC-1194-09, Bryce 2026-12-20):
-// one's own account is refused for every op but a role change, with its own
-// code and sentence, and apply never runs. One's own role change is applied
-// while another administrator remains.
+// TC-994-07 (its OpSetRole row revised by TC-1194-09, Bryce 2026-12-20;
+// its OpSetNetwork row by TC-1054-36, Bryce 2026-12-24): one's own account
+// is refused for every op but a role change and a network change, with its
+// own code and sentence, and apply never runs. One's own role change is
+// applied while another administrator remains, and one's own network
+// change at a fresh sign-in.
 func TestTC994_07_OwnAccount(t *testing.T) {
 	want := map[Op][2]string{
 		OpDisable:           {"own_account_disable", "You can't disable your own account."},
 		OpDelete:            {"own_account_delete", "You can't delete your own account."},
 		OpSetAppAccess:      {"own_app_access", "You can't change your own app access."},
-		OpSetNetwork:        {"own_network", "You can't change your own network access."},
 		OpRemoveSecondSteps: {"own_second_steps", "You can't remove your own second steps here."},
 	}
 	for _, ch := range allOps {
@@ -79,9 +80,9 @@ func TestTC994_07_OwnAccount(t *testing.T) {
 		ch.Target, ch.Fresh = "a", true
 		var rec recorder
 		d, err := guard(t, f).Change(t.Context(), "a", ch, rec.apply)
-		if ch.Op == OpSetRole {
+		if ch.Op == OpSetRole || ch.Op == OpSetNetwork {
 			if err != nil || d.Kind != Apply || rec.calls != 1 {
-				t.Errorf("TC-994-07 own role: %+v, %v, apply %d, want Apply", d, err, rec.calls)
+				t.Errorf("TC-994-07 own op %d: %+v, %v, apply %d, want Apply", ch.Op, d, err, rec.calls)
 			}
 			continue
 		}
@@ -223,7 +224,7 @@ func TestTC994_11_RaisesPrivilege(t *testing.T) {
 		// geekdojo/geekdojo-brain#1287: a console role change's raise is the
 		// guard's Raises over the role table; RaisesPrivilege judges the
 		// app and network levels.
-		got := RaisesPrivilege(r.f, r.ch)
+		got := RaisesPrivilege(r.f, r.ch, false)
 		if r.ch.Op == OpSetRole {
 			ch := r.ch
 			ch.Target = "t"

@@ -5,12 +5,15 @@
 // again whenever the shared RADIUS state is read again (on every job's end),
 // and a failed read shows the api's sentence and no controls.
 //
-// Another person's drawer: the network choices, SAVE (exactly the grants the
-// drawer shows, F-1047-03), their Wi-Fi certificates with REVOKE, and their
-// network password as SET or NOT SET with CLEAR. Your own drawer shows your
-// grants as words and keeps REVOKE; you can't change your own network
-// access, so it has no SAVE and no CLEAR (F-1047-13). Every change goes
-// through the drawer's account change.
+// Every drawer, your own included: the network choices, SAVE (exactly the
+// grants the drawer shows, F-1047-03), the Wi-Fi certificates with REVOKE,
+// and the network password as SET or NOT SET. An administrator may change
+// their own network access (Bryce, 2026-12-24; geekdojo/geekdojo-brain#1054):
+// giving yourself a grant you lack answers a fresh sign-in, which the
+// account change follows; removing your own needs none, and ends your
+// sessions, this console's included. Only another person's drawer has CLEAR,
+// because clearing a network password is for another person. Every change
+// goes through the drawer's account change.
 
 import { useState } from 'react';
 import { Btn, FG, Hint, tdStyle } from '../kit';
@@ -19,12 +22,11 @@ import { useRead } from '../../lib/accounts-defs';
 import { deviceWords, getPersonNetwork, type PersonNetworkView } from '../../lib/radius';
 import { rowLabel } from './AccessChoices';
 import { NetworkChoices } from './NetworkChoices';
-import { choiceOf, grantsOf, grantWords } from './networkGrants';
+import { choiceOf, grantsOf } from './networkGrants';
 import { useRadius } from './radiusState';
 import type { AccountChange } from './useAccountChange';
 
 export const NETWORK_READ_FAILED = "Rasputin couldn't read this person's network access. Try again.";
-export const OWN_NETWORK = "You can't change your own network access.";
 
 export interface PersonNetworkDeps {
   getPersonNetwork: (id: string) => Promise<PersonNetworkView>;
@@ -89,15 +91,7 @@ function PersonNetworkRead({
       {error && <Hint warn>{error}</Hint>}
       {data && (
         <>
-          {own ? (
-            <>
-              <p style={rowLabel}>NETWORK</p>
-              <p style={{ color: FG, fontSize: 11, margin: '0 0 6px' }}>{grantWords(data.grants)}</p>
-              <Hint style={{ marginBottom: 8 }}>{OWN_NETWORK}</Hint>
-            </>
-          ) : (
-            <Grants key={data.grants.join(',')} id={id} view={data} change={change} />
-          )}
+          <Grants key={data.grants.join(',')} id={id} view={data} change={change} />
           <p style={{ ...rowLabel, marginTop: 12 }}>WI-FI CERTIFICATES</p>
           {data.devices.length === 0 ? (
             <Hint>No Wi-Fi certificates.</Hint>

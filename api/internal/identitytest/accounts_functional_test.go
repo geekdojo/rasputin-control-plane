@@ -941,6 +941,9 @@ func accountsCases(t *testing.T, c *consoleRig) {
 	// Last: TC-1194-29 changes the actor's own role (geekdojo/geekdojo-brain#1194).
 	t.Run("TC-1194-28 T298 T299 T300 role reads through groups", r.tc1194Reads)
 	t.Run("TC-1194-29 the last administrator counted by effective role", r.tc1194LastAdmin)
+	// Last: TC-1054-43 removes the actor's own network grants, which ends
+	// the actor's sessions (geekdojo/geekdojo-brain#1054).
+	t.Run("TC-1054-43 TC-1054-44 one's own network access, at a fresh sign-in for a gain", r.tc1054OwnNetwork)
 }
 
 // rolesOf is a /api/auth/me body's roles.

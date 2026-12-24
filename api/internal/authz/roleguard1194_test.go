@@ -269,8 +269,8 @@ func TestTC1194_11_OwnChangesThroughGroups(t *testing.T) {
 	}
 }
 
-// TC-1194-12: the other refusals of one's own changes stand, before any
-// target read.
+// TC-1194-12 (its network row removed by TC-1054-36, Bryce 2026-12-24):
+// the other refusals of one's own changes stand, before any target read.
 func TestTC1194_12_OtherOwnRefusals(t *testing.T) {
 	for _, c := range []struct {
 		ch             RoleChange
@@ -279,7 +279,6 @@ func TestTC1194_12_OtherOwnRefusals(t *testing.T) {
 		{RoleChange{Op: OpDisable}, "own_account_disable", "You can't disable your own account."},
 		{RoleChange{Op: OpDelete}, "own_account_delete", "You can't delete your own account."},
 		{RoleChange{Op: OpSetAppAccess, AppRole: AppRoleUser}, "own_app_access", "You can't change your own app access."},
-		{RoleChange{Op: OpSetNetwork, Network: []string{NetworkJoin}}, "own_network", "You can't change your own network access."},
 		{RoleChange{Op: OpRemoveSecondSteps}, "own_second_steps", "You can't remove your own second steps here."},
 	} {
 		rl := &readLog{fakeAccounts: newFake(complete("a", "admin"), complete("b", "admin"))}

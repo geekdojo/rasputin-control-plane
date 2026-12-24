@@ -46,7 +46,6 @@ var frozenKinds = map[string]frozenKind{
 	"accounts.set_group_apps":            {"control", "iam"},
 	"accounts.set_group_role":            {"control", "iam"},
 	"accounts.set_groups":                {"othersOrOwn", "iam"},
-	"accounts.set_network":               {"others", "iam"},
 	"accounts.set_network_password":      {"self", ""},
 	"accounts.set_require_mfa":           {"self", ""},
 	"accounts.set_roles":                 {"othersOrOwn", "iam"},
@@ -133,6 +132,10 @@ var frozenKinds = map[string]frozenKind{
 	// geekdojo/geekdojo-brain#1032 adds the re-import acknowledgement after
 	// 496f2170, decided as its control-of-iam neighbours.
 	"identity.acknowledge_reimport": {"control", "iam"},
+
+	// geekdojo/geekdojo-brain#1054 lets an administrator set their own
+	// network access after 496f2170 (Bryce, 2026-12-24), as set_roles.
+	"accounts.set_network": {"othersOrOwn", "iam"},
 }
 
 // frozenBundles is what each submitter held at 496f2170, as capability

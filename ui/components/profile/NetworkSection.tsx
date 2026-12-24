@@ -30,6 +30,9 @@ import { noFollow } from './parts';
 
 export const NETWORK_ID = 'network';
 export const PASSWORD_LOCKOUT = 'After 100 wrong tries in a row this password is turned off. Set a new one to turn it back on.';
+// PASSWORD_NOT_ACCOUNT warns against reusing the account password, shown
+// before the button (Bryce, 2026-12-24; geekdojo/geekdojo-brain#1054).
+export const PASSWORD_NOT_ACCOUNT = "Network gear sees this password when you sign in to it, so don't use your Rasputin account password here.";
 export const DOWNLOAD_FAILED = "Rasputin couldn't download the certificate. Try again.";
 
 const label = { color: '#888', fontSize: 9, letterSpacing: '0.1em', margin: '12px 0 6px' } as const;
@@ -48,6 +51,7 @@ function PasswordPart({ set, client, go }: { set: boolean; client: NetworkClient
     <div data-network-password>
       <p style={label}>NETWORK PASSWORD</p>
       <p style={{ color: FG, fontSize: 11, margin: '0 0 6px' }}>{set ? 'SET' : 'NOT SET'}</p>
+      <Hint style={{ marginBottom: 6 }}>{PASSWORD_NOT_ACCOUNT}</Hint>
       <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
         <Input ref={field} aria-label="Network password" type="password" autoComplete="new-password" defaultValue="" />
         <Btn small disabled={change.busy} onClick={submit}>
