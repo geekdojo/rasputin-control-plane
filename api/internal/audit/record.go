@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/geekdojo/rasputin-control-plane/api/internal/authz"
 	"github.com/geekdojo/rasputin-control-plane/proto"
 )
 
@@ -38,7 +39,7 @@ const (
 // reports them.
 var Classes = []Class{ClassJob, ClassRoleEffective, ClassRoute, ClassBreakGlass, ClassTrimmed, ClassRestored, ClassFirewallIntent,
 	ClassSignIn, ClassSignInFailed, ClassSignOut, ClassAccountCreated, ClassMethodAdded, ClassMethodRemoved,
-	ClassPasswordChanged, ClassMethodFailed, ClassAccountLocked, ClassSessionEnded, ClassIdentityChange}
+	ClassPasswordChanged, ClassMethodFailed, ClassAccountLocked, ClassSessionEnded, ClassIdentityChange, ClassRoleDefinition}
 
 // Outcome is one of AR §3's six outcomes.
 type Outcome string
@@ -129,13 +130,22 @@ type BreakGlassDetail struct {
 }
 
 // RoleEffective is an accounts.role_effective job event's data
-// (identity-authz §3.5.6): ids and role names only.
+// (identity-authz §3.5.6): ids and role names only. A role edit's event
+// (geekdojo/geekdojo-brain#1289) also names the role and carries the
+// account's whole set of operations before and after; its record carries
+// them, or what was added and removed, within the 1 KiB bound (boundOps).
+// Each of those fields is absent when empty, so every other event encodes
+// as before.
 type RoleEffective struct {
-	Account string   `json:"account"`
-	Before  []string `json:"before"`
-	After   []string `json:"after"`
-	Cause   string   `json:"cause"`
-	GroupID string   `json:"groupId,omitempty"`
+	Account   string               `json:"account"`
+	Before    []string             `json:"before"`
+	After     []string             `json:"after"`
+	Cause     string               `json:"cause"`
+	GroupID   string               `json:"groupId,omitempty"`
+	RoleID    string               `json:"roleId,omitempty"`
+	OpsBefore []authz.OperationRef `json:"opsBefore,omitempty"`
+	OpsAfter  []authz.OperationRef `json:"opsAfter,omitempty"`
+	OpsChange
 }
 
 // TrimDetail is an audit-trimmed record's detail: the budget, how many were
@@ -162,29 +172,58 @@ func (RoleEffective) auditDetail()    {}
 func (TrimDetail) auditDetail()       {}
 func (RestoredDetail) auditDetail()   {}
 
-// EventRoleEffective is the one job event type the Recorder takes in
-// (AR §4.2 (a)).
-const EventRoleEffective = proto.JobEventType("accounts.role_effective")
+// EventRoleEffective and EventRoleDefinition are the job event types the
+// Recorder takes in (AR §4.2 (a); geekdojo/geekdojo-brain#1289).
+const (
+	EventRoleEffective  = proto.JobEventType("accounts.role_effective")
+	EventRoleDefinition = proto.JobEventType("accounts.role_definition")
+)
 
 // KnownEvent reports whether FromJobEvent can build a record for t.
-func KnownEvent(t proto.JobEventType) bool { return t == EventRoleEffective }
+func KnownEvent(t proto.JobEventType) bool {
+	return t == EventRoleEffective || t == EventRoleDefinition
+}
 
 // FromJobEvent is the record of job jobID's event eventID of type t, under
-// actor, built from the event's data. It knows EventRoleEffective only, and
-// refuses any other type, or data that does not decode, with ErrInvalid.
+// actor, built from the event's data. It knows EventRoleEffective and
+// EventRoleDefinition only, and refuses any other type, or data that does
+// not decode, with ErrInvalid. A role edit's operation sets are bounded to
+// 1 KiB (boundOps), never refused.
 func FromJobEvent(jobID string, eventID int64, t proto.JobEventType, actor string, data json.RawMessage) (Record, error) {
-	if t != EventRoleEffective {
-		return Record{}, fmt.Errorf("%w: job event type %q is not recorded", ErrInvalid, t)
+	id := "job:" + jobID + ":event:" + strconv.FormatInt(eventID, 10)
+	switch t {
+	case EventRoleEffective:
+		var d RoleEffective
+		if err := json.Unmarshal(data, &d); err != nil {
+			return Record{}, fmt.Errorf("%w: %s data: %w", ErrInvalid, t, err)
+		}
+		if d.RoleID != "" {
+			ev := d
+			d = boundOps(ev.OpsBefore, ev.OpsAfter, func(t opsTier) RoleEffective {
+				out := ev
+				out.OpsBefore, out.OpsAfter, out.OpsChange = t.before, t.after, t.change
+				return out
+			})
+		}
+		return Record{
+			ID: id, Class: ClassRoleEffective,
+			Outcome: OutcomeSucceeded, Actor: actor, Subject: d.Account, TargetKind: "account", TargetID: d.Account,
+			Action: string(t), Ref: jobID, Detail: d,
+		}, nil
+	case EventRoleDefinition:
+		var d RoleDefinition
+		if err := json.Unmarshal(data, &d); err != nil {
+			return Record{}, fmt.Errorf("%w: %s data: %w", ErrInvalid, t, err)
+		}
+		detail := boundOps(d.Before, d.After, func(t opsTier) RoleDefinition {
+			return RoleDefinition{Role: d.Role, Change: d.Change, Before: t.before, After: t.after, OpsChange: t.change}
+		})
+		return Record{
+			ID: id, Class: ClassRoleDefinition, Outcome: OutcomeSucceeded, Actor: actor,
+			TargetKind: "role", TargetID: d.Role, Action: string(t), Ref: jobID, Detail: detail,
+		}, nil
 	}
-	var d RoleEffective
-	if err := json.Unmarshal(data, &d); err != nil {
-		return Record{}, fmt.Errorf("%w: %s data: %w", ErrInvalid, t, err)
-	}
-	return Record{
-		ID: "job:" + jobID + ":event:" + strconv.FormatInt(eventID, 10), Class: ClassRoleEffective,
-		Outcome: OutcomeSucceeded, Actor: actor, Subject: d.Account, TargetKind: "account", TargetID: d.Account,
-		Action: string(t), Ref: jobID, Detail: d,
-	}, nil
+	return Record{}, fmt.Errorf("%w: job event type %q is not recorded", ErrInvalid, t)
 }
 
 // JobStartedID is the id of job jobID's started record. The runner writes it

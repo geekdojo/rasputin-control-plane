@@ -6,7 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
+	"strings"
 	"sync"
+	"time"
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/authz"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/events"
@@ -38,14 +41,19 @@ type RoleRecord interface {
 }
 
 // RoleRecords is the model service over the roles and role_operations
-// tables, on the designations' one handle.
-type RoleRecords struct{ db *sql.DB }
+// tables, on the designations' one handle. now stamps a write's times
+// (geekdojo/geekdojo-brain#1289).
+type RoleRecords struct {
+	db  *sql.DB
+	now func() time.Time
+}
 
 var _ RoleRecord = (*RoleRecords)(nil)
 
-// RoleRecords is the role store in the designations' own rasputin.db. It
-// does no I/O: All creates the tables when absent.
-func (d *Designations) RoleRecords() *RoleRecords { return &RoleRecords{db: d.db} }
+// RoleRecords is the role store in the designations' own rasputin.db, on
+// their clock. It does no I/O: All and each write create the tables when
+// absent.
+func (d *Designations) RoleRecords() *RoleRecords { return &RoleRecords{db: d.db, now: d.now} }
 
 // All is every stored custom role with its operations, read in one
 // snapshot. It first creates the tables when absent, so a failed create is
@@ -124,6 +132,132 @@ func readRoleOps(ctx context.Context, tx *sql.Tx, defs []authz.RoleDef, byID map
 		defs[i].Ops = append(defs[i].Ops, authz.Operation(n))
 	}
 	return rows.Err()
+}
+
+// ErrRoleNameTaken is a write whose name another stored role has, compared
+// without case (the roles table's UNIQUE name).
+var ErrRoleNameTaken = errors.New("roles: another role has that name")
+
+// ErrNoStoredRole is an edit of a role the store doesn't hold.
+var ErrNoStoredRole = errors.New("roles: no such role")
+
+// Define stores def, a new custom role with its operations, and returns
+// the complete table read back in the same transaction
+// (geekdojo/geekdojo-brain#1289). A row with def's id already there is the
+// role's own earlier write, a retried step's, and is kept as it is.
+func (r *RoleRecords) Define(ctx context.Context, def authz.RoleDef) (*authz.RoleTable, error) {
+	return r.write(ctx, "define", func(tx *sql.Tx) error {
+		var n int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM roles WHERE id = ?`, def.ID).Scan(&n); err != nil || n > 0 {
+			return err
+		}
+		at := r.now().UnixMilli()
+		if _, err := tx.ExecContext(ctx, `INSERT INTO roles (id, name, description, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`,
+			def.ID, def.Name, def.Description, at, at); err != nil {
+			return nameTaken(err)
+		}
+		return addRoleOps(ctx, tx, def.ID, def.Ops)
+	})
+}
+
+// Edit makes def the stored role's name, description and operations, and
+// returns the complete table read back in the same transaction. It deletes
+// only the rows of live operations def doesn't carry: a number this
+// release doesn't know, or a retired one, is kept (capabilities.md §2.1).
+// A role the store doesn't hold is ErrNoStoredRole.
+func (r *RoleRecords) Edit(ctx context.Context, def authz.RoleDef) (*authz.RoleTable, error) {
+	return r.write(ctx, "edit", func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `UPDATE roles SET name = ?, description = ?, updated_at = ? WHERE id = ?`,
+			def.Name, def.Description, r.now().UnixMilli(), def.ID)
+		if err != nil {
+			return nameTaken(err)
+		}
+		if n, err := res.RowsAffected(); err != nil || n == 0 {
+			return errors.Join(ErrNoStoredRole, err)
+		}
+		rows, err := tx.QueryContext(ctx, `SELECT operation FROM role_operations WHERE role_id = ?`, def.ID)
+		if err != nil {
+			return err
+		}
+		var drop []int64
+		for rows.Next() {
+			var op any
+			if err := rows.Scan(&op); err != nil {
+				_ = rows.Close()
+				return err
+			}
+			n, ok := op.(int64)
+			if ok && n >= 1 && n <= 65535 && authz.Operation(n).Name() != "" && !slices.Contains(def.Ops, authz.Operation(n)) {
+				drop = append(drop, n)
+			}
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			return err
+		}
+		for _, n := range drop {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM role_operations WHERE role_id = ? AND operation = ?`, def.ID, n); err != nil {
+				return err
+			}
+		}
+		return addRoleOps(ctx, tx, def.ID, def.Ops)
+	})
+}
+
+// Delete removes the stored role id, and its operations by cascade, and
+// returns the complete table read back in the same transaction. A role
+// already gone is no error.
+func (r *RoleRecords) Delete(ctx context.Context, id string) (*authz.RoleTable, error) {
+	return r.write(ctx, "delete", func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `DELETE FROM roles WHERE id = ?`, id)
+		return err
+	})
+}
+
+// write runs do and reads every role back in one transaction, commits,
+// and returns the complete table it read: the table is never one read
+// apart from the write. Any failure rolls the whole write back.
+func (r *RoleRecords) write(ctx context.Context, what string, do func(tx *sql.Tx) error) (*authz.RoleTable, error) {
+	if _, err := r.db.ExecContext(ctx, rolesSchema); err != nil {
+		return nil, fmt.Errorf("roles: %s: create the tables: %w", what, err)
+	}
+	var defs []authz.RoleDef
+	err := inTx(ctx, r.db, "roles: "+what, func(tx *sql.Tx) error {
+		if err := do(tx); err != nil {
+			return err
+		}
+		all, byID, err := readRoles(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if err := readRoleOps(ctx, tx, all, byID); err != nil {
+			return err
+		}
+		defs = all
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("roles: %s: %w", what, err)
+	}
+	return authz.NewRoleTable(defs), nil
+}
+
+// addRoleOps gives the role id each of ops it lacks.
+func addRoleOps(ctx context.Context, tx *sql.Tx, id string, ops []authz.Operation) error {
+	for _, o := range ops {
+		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO role_operations (role_id, operation) VALUES (?, ?)`, id, int64(o)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// nameTaken turns the roles table's name conflict into ErrRoleNameTaken.
+// SQLite names the column: "UNIQUE constraint failed: roles.name".
+func nameTaken(err error) error {
+	if err != nil && strings.Contains(err.Error(), "roles.name") {
+		return ErrRoleNameTaken
+	}
+	return err
 }
 
 // LoadRoleTable is one read of the store, as the complete role table.

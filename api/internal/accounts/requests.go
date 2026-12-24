@@ -75,9 +75,11 @@ const KindRemoveMeshDevice = "accounts.remove_mesh_device"
 // (geekdojo/geekdojo-brain#1167 P5); and setting your own groups
 // (geekdojo/geekdojo-brain#1021).
 // Clearing a network password always needs one, and revoking another
-// person's device certificate does (geekdojo/geekdojo-brain#1044).
+// person's device certificate does (geekdojo/geekdojo-brain#1044). A role
+// edit that adds a privileged operation to anyone needs one
+// (geekdojo/geekdojo-brain#1289).
 var FreshKinds = []string{KindSetRoles, KindGrantAccess, KindSetNetwork, KindRemoveSecondSteps, KindRemoveCredential, KindGrantWaiting,
-	KindSetRequireMFA, KindSetGroups, KindSetGroupRole, KindClearNetworkPassword, KindRevokeDeviceCertificate}
+	KindSetRequireMFA, KindSetGroups, KindSetGroupRole, KindClearNetworkPassword, KindRevokeDeviceCertificate, KindEditRole}
 
 // The specs. Each carries opaque ids and enums only, never a name, an
 // email or a label: a spec is persisted, shown on the Tasks page and
@@ -149,6 +151,13 @@ type requestSpec struct {
 	// DeviceID is revoke_device_certificate's (geekdojo/geekdojo-brain#1044)
 	// and remove_mesh_device's (geekdojo/geekdojo-brain#1036).
 	DeviceID *string `json:"deviceId"`
+	// The role kinds' fields (geekdojo/geekdojo-brain#1289): the role, its
+	// description, its whole set of operations and the role a define
+	// duplicates.
+	RoleID      *string            `json:"roleId"`
+	Description *string            `json:"description"`
+	Operations  *[]authz.Operation `json:"operations"`
+	Source      *string            `json:"source"`
 }
 
 // fields is which of s's fields are present, accountId aside.
@@ -156,7 +165,8 @@ func (s requestSpec) fields() map[string]bool {
 	return map[string]bool{"level": s.Level != nil, "grants": s.Grants != nil,
 		"credentialId": s.CredentialID != nil, "keepSid": s.KeepSID != nil, "on": s.On != nil, "name": s.Name != nil, "kind": s.Kind != nil,
 		"values": s.Values != nil, "clients": s.Clients != nil, "groupId": s.GroupID != nil, "groupIds": s.GroupIDs != nil,
-		"roles": s.Roles != nil, "deviceId": s.DeviceID != nil}
+		"roles": s.Roles != nil, "deviceId": s.DeviceID != nil, "roleId": s.RoleID != nil, "description": s.Description != nil,
+		"operations": s.Operations != nil, "source": s.Source != nil}
 }
 
 // valueRule is what a kind's value must be.
@@ -280,6 +290,34 @@ var requestKinds = map[string]kindRule{
 		build: func(s requestSpec, _ string) any { return DeviceSpec{AccountID: *s.AccountID, DeviceID: *s.DeviceID} }},
 	KindRemoveMeshDevice: {fields: []string{"deviceId"},
 		build: func(s requestSpec, _ string) any { return DeviceSpec{AccountID: *s.AccountID, DeviceID: *s.DeviceID} }},
+	// The custom roles (geekdojo/geekdojo-brain#1289).
+	KindDefineRole: {fields: []string{"name"}, optional: []string{"description", "operations", "source"}, noAccount: true,
+		op: authz.OpDefineRole, build: func(s requestSpec, _ string) any {
+			r := RoleDefSpec{Name: *s.Name}
+			if s.Description != nil {
+				r.Description = *s.Description
+			}
+			if s.Operations != nil {
+				ops := roleOperations(*s.Operations)
+				r.Operations = &ops
+			}
+			if s.Source != nil {
+				r.Source = *s.Source
+			}
+			return r
+		}},
+	KindEditRole: {fields: []string{"roleId", "name", "description", "operations"}, noAccount: true, fresh: freshOnRoleRaise,
+		op: authz.OpEditRole, build: func(s requestSpec, _ string) any {
+			return RoleEditSpec{RoleID: *s.RoleID, Name: *s.Name, Description: *s.Description, Operations: roleOperations(*s.Operations)}
+		}},
+	KindDeleteRole: {fields: []string{"roleId"}, noAccount: true,
+		build: func(s requestSpec, _ string) any { return RoleIDSpec{RoleID: *s.RoleID} }},
+}
+
+// roleOperations is a role's set of operations as a spec carries it:
+// sorted, each once, and [] for none, never nil.
+func roleOperations(ops []authz.Operation) []authz.Operation {
+	return append([]authz.Operation{}, slices.Compact(slices.Sorted(slices.Values(ops)))...)
 }
 
 // ErrUnknownRequest is a kind POST /api/accounts/jobs does not take.
@@ -388,7 +426,14 @@ type RequestsDeps struct {
 	// (geekdojo/geekdojo-brain#1194). Optional: nil, like a failed read,
 	// asks for a fresh sign-in (ERR-CLOSED).
 	Raises RaiseJudge
-	Log    *slog.Logger
+	// Roles is the current role table the role kinds' rules read, and
+	// RoleHolders a role's holders and their names, which a delete's
+	// refusal names (geekdojo/geekdojo-brain#1289). Optional: nil Roles
+	// reads the built-in roles only, and nil RoleHolders leaves a held
+	// role's refusal to the step.
+	Roles       authz.RoleTables
+	RoleHolders RoleHolderNames
+	Log         *slog.Logger
 }
 
 // RaiseJudge tells whether a role change raises any affected account's
@@ -526,6 +571,9 @@ func (rq *Requests) decide(ctx context.Context, by authz.Submitter, sid string, 
 	if err := checkDefinition(ctx, in.Kind, b, rq.d.ClaimApps, rq.d.GroupApps); err != nil {
 		return decided{}, err
 	}
+	if err := checkRole(ctx, in.Kind, b, by, rq.d.Roles, rq.d.RoleHolders); err != nil {
+		return decided{}, err
+	}
 	return decided{kind: in.Kind, rule: rule, raw: raw, spec: spec, encoded: b, own: own}, nil
 }
 
@@ -657,6 +705,9 @@ func (rq *Requests) raises(ctx context.Context, kind string, rule kindRule, s re
 		if s.Roles != nil {
 			ch.Roles = authz.RoleSet(*s.Roles)
 		}
+		if s.RoleID != nil && s.Operations != nil {
+			ch.RoleID, ch.Ops = *s.RoleID, roleOperations(*s.Operations)
+		}
 		var up bool
 		if up, err = rq.d.Raises.Raises(ctx, ch); err == nil {
 			return up
@@ -718,7 +769,7 @@ func decodeRequestSpec(raw json.RawMessage, rule kindRule) (requestSpec, error) 
 	case !rule.noAccount && (s.AccountID == nil || *s.AccountID == ""),
 		s.CredentialID != nil && *s.CredentialID == "", s.GroupID != nil && *s.GroupID == "":
 		return requestSpec{}, invalid("spec_target")
-	case s.DeviceID != nil && *s.DeviceID == "":
+	case s.DeviceID != nil && *s.DeviceID == "", s.RoleID != nil && *s.RoleID == "":
 		return requestSpec{}, invalid("spec_target")
 	}
 	return s, nil

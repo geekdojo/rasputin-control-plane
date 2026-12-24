@@ -25,6 +25,10 @@ type fakeAccounts struct {
 	groups     map[string]*GroupFacts
 	sourcesErr map[string]error
 	groupErr   map[string]error
+	// holders are each role's holders, and holdersErr fails their read
+	// (geekdojo/geekdojo-brain#1289).
+	holders    map[string]RoleHolding
+	holdersErr error
 }
 
 func newFake(accounts ...AccountFacts) *fakeAccounts {
@@ -123,6 +127,16 @@ func (f *fakeAccounts) EnabledAdmins(context.Context) ([]string, error) {
 		}
 	}
 	return out, nil
+}
+
+// RoleHolders is the role's recorded holders (geekdojo/geekdojo-brain#1289).
+func (f *fakeAccounts) RoleHolders(_ context.Context, id string) (RoleHolding, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.holdersErr != nil {
+		return RoleHolding{}, f.holdersErr
+	}
+	return f.holders[id], nil
 }
 
 // write applies d for ch, so the next read sees it.

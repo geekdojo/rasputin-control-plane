@@ -937,6 +937,24 @@ alert while the account's mapping is gone (row T395). `TestIdentitySystemd_Roles
 the client role is created and its put-back alert is listed. Neither proves a role Job, a real
 sign-in token carrying a custom role (Identity 11.5) or the screens (Identity 11.6).
 
+Custom roles ([geekdojo-brain#1289](https://github.com/geekdojo/geekdojo-brain/issues/1289),
+Identity 11.5) adds two cases. The subtest *custom roles added, duplicated, edited and deleted*
+(`roles1289_functional_test.go`, TC-1289-33 to TC-1289-38) runs the three role Jobs on the
+accounts rig, with the guard reading a role's holders from the designations and the group
+record as main wires it. It proves that a defined role and a copy of Operator become client
+roles on `rasputin-console`; that an edit adding a privileged operation asks for a fresh
+sign-in, and then the open consoles of a direct holder and a group member hold it with no new
+sign-in; that built-in roles, a held role's delete and an unknown operation are refused with
+nothing changed; that a holder can't add an operation they lack to their own role but can
+remove one; that a role nobody holds is deleted from Keycloak; and that the role-definition
+and role-effective records name no person. This rig's console reads a session's operations
+through the built-in roles only and serves no `/api/roles`, so the cases read the roles a real
+token carried from `/api/auth/me` through the role table the Jobs swap, and the table's roles
+as `/api/roles` serves them. The subtest *a role edit signs its holders out of SAML devices*
+(`roles1289_saml_functional_test.go`, TC-1289-39) runs on the outside apps' rig: an account
+signed in at a SAML device has that session ended by the session ender a role edit calls, and
+another account's session survives (row T397). Neither proves the screens (Identity 11.6).
+
 ## The signing key (CI AS-8)
 
 [geekdojo-brain#1033](https://github.com/geekdojo/geekdojo-brain/issues/1033) (Identity 7.9)

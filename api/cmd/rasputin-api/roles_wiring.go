@@ -73,3 +73,12 @@ func (a roleAlerts) RaiseConsoleRoleRestored(ctx context.Context, roleID, name s
 	}
 	return (*f)(ctx, roleID, name, at)
 }
+
+// noteOperations raises the alert listing the assignable operations this
+// release adds that no earlier start had seen (geekdojo/geekdojo-brain#1289),
+// once at start, after the alerts service is built. A failure is logged by
+// NoteNewOperations and the api starts anyway: nothing is recorded, so the
+// next start tries again.
+func noteOperations(ctx context.Context, d *accounts.Designations, alerts accounts.OperationAlerts, release string, now time.Time, log *slog.Logger) {
+	_ = accounts.NoteNewOperations(ctx, d.OperationsSeen(), alerts, authz.OperationList(), release, now, log) // logged there; see above
+}

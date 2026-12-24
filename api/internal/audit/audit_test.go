@@ -726,7 +726,9 @@ func TestRecorder_TC322_16_ClassCounts(t *testing.T) {
 	got := h.rec.ClassCounts()
 	want := []Class{"job", "role-effective", "route", "break-glass", "audit-trimmed", "restored", "firewall-intent",
 		"signin", "signin-failed", "signout", "account-created", "credential-added", "credential-removed",
-		"password-changed", "credential-failed", "account-locked", "session-ended", "identity-change"}
+		"password-changed", "credential-failed", "account-locked", "session-ended", "identity-change",
+		// geekdojo/geekdojo-brain#1289 appends the role-definition class.
+		"role-definition"}
 	if len(got) != len(want) {
 		t.Fatalf("%d classes, want %d", len(got), len(want))
 	}

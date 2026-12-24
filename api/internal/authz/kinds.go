@@ -236,6 +236,9 @@ var kindTable = func() map[string]rule {
 		"accounts.issue_device_certificate", "accounts.set_require_mfa")
 	add(control, "accounts.define_group", "accounts.delete_group", "accounts.define_claim", "accounts.delete_claim",
 		"accounts.set_group_role", "accounts.set_group_apps")
+	// The custom roles' kinds (geekdojo/geekdojo-brain#1289): each needs its
+	// own operation, which only Administrator and a custom role given it hold.
+	add(control, "accounts.define_role", "accounts.edit_role", "accounts.delete_role")
 	add(sysOnly, "accounts.grant_designated_role")
 	add(bridge, "accounts.set_first_password")
 	add(repairOnly, "accounts.repair_reset")

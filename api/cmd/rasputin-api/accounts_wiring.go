@@ -100,8 +100,9 @@ type accountsDeps struct {
 	tiles shapedApps
 	// roles is the current role table, roleLoader the loader that reloads
 	// it at a pass end while it is degraded, and roleAlerts raises the
-	// console-role put-back alert (geekdojo/geekdojo-brain#1286).
-	roles      accounts.ConsoleRoleTables
+	// console-role put-back alert (geekdojo/geekdojo-brain#1286). The
+	// role Jobs swap the table after each write (geekdojo/geekdojo-brain#1289).
+	roles      accounts.LoaderRoles
 	roleLoader *accounts.RoleLoader
 	roleAlerts accounts.ConsoleRoleAlerts
 	// outside is the outside apps a group can list
@@ -156,8 +157,15 @@ type accountsWiring struct {
 	// more are fresh-sign-in actions another package owns, which actions
 	// adds: the network credentials' (geekdojo/geekdojo-brain#1044).
 	more map[string]auth.Action
-	// definitions are the groups' and claims' workflows (#994 PR 2).
+	// definitions are the groups' and claims' workflows (#994 PR 2), and
+	// roles the custom roles' (geekdojo/geekdojo-brain#1289).
 	definitions []jobs.Workflow
+	roles       []jobs.Workflow
+	// roleHolders is the guard's and the requests' reader of a role's
+	// holders, and roleJobs the role Jobs' collaborators
+	// (geekdojo/geekdojo-brain#1289).
+	roleHolders accounts.RoleAccounts
+	roleJobs    accounts.RoleJobDeps
 	// grantWaiting is the one-action grant of a waiting entry; lock is the
 	// one accounts lock and facts the app-access fact, which the move
 	// shares (#1004).
@@ -275,6 +283,15 @@ func wireAccounts(ctx context.Context, d accountsDeps) (accountsWiring, error) {
 	if err != nil {
 		return accountsWiring{}, err
 	}
+	// The api's record of each group's roles, which the integrity check
+	// puts the identity service back to (geekdojo/geekdojo-brain#1195), in
+	// rasputin.db on the designations' one handle. The guard reads a role's
+	// holders from it and the designations too (geekdojo/geekdojo-brain#1289).
+	groupRoles, err := d.designations.GroupRoles(ctx)
+	if err != nil {
+		return accountsWiring{}, err
+	}
+	roleAccounts = roleAccounts.WithRecords(d.designations, groupRoles)
 	// The one accounts lock: the guard, the revoker, the grant and the marker
 	// writer share it.
 	lock := d.lock
@@ -358,13 +375,6 @@ func wireAccounts(ctx context.Context, d accountsDeps) (accountsWiring, error) {
 		return accountsWiring{}, err
 	}
 	fresh := accounts.NewFresh()
-	// The api's record of each group's roles, which the integrity check
-	// puts the identity service back to (geekdojo/geekdojo-brain#1195), in
-	// rasputin.db on the designations' one handle.
-	groupRoles, err := d.designations.GroupRoles(ctx)
-	if err != nil {
-		return accountsWiring{}, err
-	}
 	// The apps each group lists, in rasputin.db on the same handle, the
 	// apps a group can list, and the sync of what they receive
 	// (geekdojo/geekdojo-brain#1196).
@@ -423,7 +433,8 @@ func wireAccounts(ctx context.Context, d accountsDeps) (accountsWiring, error) {
 	// app can be chosen to receive a claim (#1021).
 	claimApps := accounts.NoClaimApps{}
 	requests, err := accounts.NewRequests(accounts.RequestsDeps{Authorizer: d.kinds, Runner: d.runner, Held: held, Facts: roleAccounts,
-		Credentials: users, Clock: d.clock, Acks: acks, ClaimApps: claimApps, GroupApps: groupApps, Raises: guard, Log: d.log})
+		Credentials: users, Clock: d.clock, Acks: acks, ClaimApps: claimApps, GroupApps: groupApps, Raises: guard,
+		Roles: d.roles, RoleHolders: roleAccounts, Log: d.log})
 	if err != nil {
 		return accountsWiring{}, err
 	}
@@ -448,6 +459,14 @@ func wireAccounts(ctx context.Context, d accountsDeps) (accountsWiring, error) {
 		return accountsWiring{}, err
 	}
 	definitions, err := changes.DefinitionWorkflows(users, claimApps, groupApps)
+	if err != nil {
+		return accountsWiring{}, err
+	}
+	// The custom roles' Jobs (geekdojo/geekdojo-brain#1289): each write
+	// swaps the table it read back, and an edit ends its holders' SAML
+	// sessions through the one session ender.
+	roleDeps := accounts.RoleJobDeps{Store: d.designations.RoleRecords(), Roles: d.roles, Users: users, SAML: ender}
+	roleJobs, err := changes.RoleWorkflows(roleDeps)
 	if err != nil {
 		return accountsWiring{}, err
 	}
@@ -481,7 +500,7 @@ func wireAccounts(ctx context.Context, d accountsDeps) (accountsWiring, error) {
 	return accountsWiring{roleLoader: d.roleLoader, consoleRoles: consoleRoles, revoker: rev, access: access, removed: removed, sessions: ender, signInApps: signIn,
 		resetter: resetter, resetAction: action, reset: reset,
 		users: users, first: first, waiting: waiting, observer: observer, granter: granter,
-		requests: requests, freshAction: freshAction, changes: changes, definitions: definitions, fresh: fresh, network: network,
+		requests: requests, freshAction: freshAction, changes: changes, definitions: definitions, roles: roleJobs, roleHolders: roleAccounts, roleJobs: roleDeps, fresh: fresh, network: network,
 		grantWaiting: grantWaiting, lock: lock, facts: facts, checker: checker,
 		repairResets: repairResets, repairReset: repairReset,
 		acks: acks, directory: directory, groups: groupsView, notifier: accounts.NewNotifier(), claims: claims, policy: accountsPolicy(checker),
@@ -503,6 +522,9 @@ func (w accountsWiring) register(r interface{ Register(jobs.Workflow) }) {
 			r.Register(wf)
 		}
 		for _, wf := range w.definitions {
+			r.Register(wf)
+		}
+		for _, wf := range w.roles {
 			r.Register(wf)
 		}
 		r.Register(w.grantWaiting)

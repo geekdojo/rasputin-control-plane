@@ -211,11 +211,11 @@ func encodeDetail(d Detail) (string, error) {
 }
 
 // budgetOf is AR §9's rule, as amended by F-322-08: an audit-trimmed record
-// goes to the budget it trimmed; role-effective, restored and break-glass
-// records other than a refusal go to actions; a refusal, or an action that
-// passed under no capability or self, goes to personal; anything else to
-// actions. An outcome that follows its started record takes that record's
-// budget in the store, whatever this returns.
+// goes to the budget it trimmed; role-effective, role-definition, restored
+// and break-glass records other than a refusal go to actions; a refusal, or
+// an action that passed under no capability or self, goes to personal;
+// anything else to actions. An outcome that follows its started record takes
+// that record's budget in the store, whatever this returns.
 func budgetOf(rec Record) string {
 	switch {
 	case rec.Class == ClassTrimmed:
@@ -225,7 +225,7 @@ func budgetOf(rec Record) string {
 		return BudgetActions
 	case rec.Outcome == OutcomeRefused:
 		return BudgetPersonal
-	case rec.Class == ClassRoleEffective, rec.Class == ClassRestored, rec.Class == ClassBreakGlass:
+	case rec.Class == ClassRoleEffective, rec.Class == ClassRoleDefinition, rec.Class == ClassRestored, rec.Class == ClassBreakGlass:
 		return BudgetActions
 	case rec.Capability == "" || rec.Capability == CapabilitySelf:
 		return BudgetPersonal

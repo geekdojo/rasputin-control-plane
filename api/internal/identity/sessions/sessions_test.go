@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -148,5 +149,50 @@ func TestEndAllExcept_TC994_29(t *testing.T) {
 		if _, err := (Ender{Admin: &fakeAdmin{}}).EndAllExcept(t.Context(), k[0], k[1]); err == nil {
 			t.Errorf("EndAllExcept(%q, %q) was accepted", k[0], k[1])
 		}
+	}
+}
+
+// TC-1289-27 (geekdojo/geekdojo-brain#1289): EndSAML reads every client, a
+// page at a time, and deletes only the account's sessions at a SAML
+// client: a 404 counts as ended, an OIDC-only session survives, and the
+// client read decodes only id, clientId and protocol.
+func TestEndSAML_TC1289_27(t *testing.T) {
+	first := ids("x", clientPage)
+	first[3] = map[string]string{"id": "k-saml", "clientId": "nas", "protocol": "saml", "secret": "never-read"}
+	f := &fakeAdmin{answers: map[string]any{
+		clientsPage(0):          first,
+		clientsPage(clientPage): []map[string]string{{"id": "k-oidc", "clientId": "app", "protocol": "openid-connect"}},
+		"GET " + user + "/sessions": []map[string]any{
+			{"id": "s-saml", "clients": map[string]string{"k-saml": "nas"}},
+			{"id": "s-oidc", "clients": map[string]string{"k-oidc": "app"}},
+		},
+	}, fail: map[string]error{"DELETE /admin/realms/rasputin/sessions/s-saml": idclient.ErrNotFound}}
+	n, err := (Ender{Admin: f}).EndSAML(t.Context(), "u-1")
+	if err != nil || n != 1 {
+		t.Fatalf("EndSAML = %d, %v; want 1", n, err)
+	}
+	var deletes []string
+	for _, c := range f.calls {
+		if strings.HasPrefix(c, "DELETE") {
+			deletes = append(deletes, c)
+		}
+	}
+	if !slices.Equal(deletes, []string{"DELETE /admin/realms/rasputin/sessions/s-saml"}) {
+		t.Errorf("deletes %v", deletes)
+	}
+	var tags []string
+	for _, fld := range reflect.VisibleFields(reflect.TypeFor[client]()) {
+		tags = append(tags, fld.Tag.Get("json"))
+	}
+	if !slices.Equal(tags, []string{"id", "clientId", "protocol"}) {
+		t.Errorf("the client read decodes %v", tags)
+	}
+	// A realm with no SAML client reads no session.
+	f = &fakeAdmin{answers: map[string]any{clientsPage(0): ids("c", 1)}}
+	if n, err := (Ender{Admin: f}).EndSAML(t.Context(), "u-1"); err != nil || n != 0 || slices.Contains(f.calls, "GET "+user+"/sessions") {
+		t.Errorf("no SAML client: %d, %v, calls %v", n, err, f.calls)
+	}
+	if _, err := (Ender{Admin: &fakeAdmin{}}).EndSAML(t.Context(), ""); err == nil {
+		t.Error("an empty id was accepted")
 	}
 }

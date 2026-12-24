@@ -19,7 +19,13 @@ type frozenKind struct{ shape, cap string }
 // "accounts.enrol_gear_code" {"self", ""} is removed. Operation 136 is
 // retired and its kind is gone from kindTable (TC-1292-25); every other kind
 // is still compared.
+//
+// 2026-12-24, geekdojo/geekdojo-brain#1289: the three role definition kinds
+// are added, each control with its own operation in the iam task.
 var frozenKinds = map[string]frozenKind{
+	"accounts.define_role":               {"control", "iam"},
+	"accounts.edit_role":                 {"control", "iam"},
+	"accounts.delete_role":               {"control", "iam"},
 	"accounts.clear_network_password":    {"others", "iam"},
 	"accounts.confirm_email":             {"others", "iam"},
 	"accounts.decline":                   {"others", "iam"},

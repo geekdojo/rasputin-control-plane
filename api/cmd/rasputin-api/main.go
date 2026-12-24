@@ -2420,6 +2420,9 @@ func main() {
 	// pending in the integrity check, which raises it at its next check.
 	raiseRoleRestored := roleAlertFunc(alertsSvc.RaiseConsoleRoleRestored)
 	roleAlertHolder.Store(&raiseRoleRestored)
+	// The assignable operations this release adds, which no custom role
+	// gets, raised once in an alert (#1289).
+	noteOperations(ctx, designations, alertsSvc, ControlPlaneVersion, time.Now(), logger)
 	// A bus key or certificate that did not load is a standing crit alert
 	// naming the file; an available bus raises none (bustls.State.Alert).
 	alertsSvc.SetBusTLSAlert(busState.Alert)
