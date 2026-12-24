@@ -38,7 +38,7 @@ func TestResetPassword_TC1287_01_Steps(t *testing.T) {
 }
 
 // TC-1287-02: resetting the only enabled administrator, who also holds app
-// admin and gear-admin, writes the temporary password and nothing else: no
+// admin and gear-read, writes the temporary password and nothing else: no
 // console role, app level or network write, and no designation. The role
 // guard can't be consulted: the workflow is built with none (TC-1287-01).
 func TestResetPassword_TC1287_02_CredentialsOnly(t *testing.T) {
@@ -47,7 +47,7 @@ func TestResetPassword_TC1287_02_CredentialsOnly(t *testing.T) {
 	delete(h.kc.users, resetAdmin)
 	h.kc.mu.Unlock()
 	h.kc.add(person{sub: resetTarget + "-admin", name: "solo", email: "solo@example.org", enabled: true, console: []string{"admin"},
-		directAdmin: true, appRole: "admin", network: []string{"join", "gear-admin"}})
+		directAdmin: true, appRole: "admin", network: []string{"join", "gear-read"}})
 	r := h.runResetOf(t, resetTarget+"-admin", goodPw)
 	if r.job.Status != jobs.StatusSucceeded {
 		t.Fatalf("job %s %q", r.job.Status, r.job.Error)
@@ -59,7 +59,7 @@ func TestResetPassword_TC1287_02_CredentialsOnly(t *testing.T) {
 		t.Errorf("%d temporary passwords set", h.resets())
 	}
 	sub := resetTarget + "-admin"
-	if !slices.Equal(h.consoleOf(sub), []string{"admin"}) || h.attr(sub, AttrAppRole) != "admin" || h.attr(sub, AttrNetwork) != "join,gear-admin" {
+	if !slices.Equal(h.consoleOf(sub), []string{"admin"}) || h.attr(sub, AttrAppRole) != "admin" || h.attr(sub, AttrNetwork) != "join,gear-read" {
 		t.Errorf("levels: console %v, app %q, network %q", h.consoleOf(sub), h.attr(sub, AttrAppRole), h.attr(sub, AttrNetwork))
 	}
 	if x, ok := h.designation(t, sub); ok {

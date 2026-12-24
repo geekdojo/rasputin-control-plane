@@ -109,7 +109,7 @@ func TestKeycloakAccounts_TC1043_37(t *testing.T) {
 	if strings.Join(known, "\n") != strings.Join(wantKnown, "\n") {
 		t.Errorf("a known name read %v, want %v", known, wantKnown)
 	}
-	if a.ID != aliceID || !a.Enabled || !a.HasGrant(LevelGearRead) || !a.HasGrant(LevelJoin) || a.HasGrant(LevelGearAdmin) {
+	if a.ID != aliceID || !a.Enabled || !a.HasGrant(LevelGearRead) || !a.HasGrant(LevelJoin) || a.HasGrant(levelRetired) {
 		t.Errorf("decoded %+v", a)
 	}
 	if string(a.Verifier.Reveal()) != "$argon2id$v=19$m=65536,t=3,p=1$c2FsdA$aGFzaA" {

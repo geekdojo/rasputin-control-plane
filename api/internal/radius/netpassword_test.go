@@ -37,11 +37,11 @@ func TestCertificateGrant_TC1044_01(t *testing.T) {
 	}{
 		{"none, on", nil, true, sentenceNoJoin},
 		{"gear-read, on", []Level{LevelGearRead}, true, sentenceNoJoin},
-		{"gear-admin, on", []Level{LevelGearAdmin}, true, sentenceNoJoin},
+		{"gear-admin, on", []Level{levelRetired}, true, sentenceNoJoin},
 		{"join, on", []Level{LevelJoin}, true, ""},
 		{"none, off", nil, false, sentenceRadiusOff},
 		{"gear-read, off", []Level{LevelGearRead}, false, sentenceRadiusOff},
-		{"gear-admin, off", []Level{LevelGearAdmin}, false, sentenceRadiusOff},
+		{"gear-admin, off", []Level{levelRetired}, false, sentenceRadiusOff},
 		{"join, off", []Level{LevelJoin}, false, sentenceRadiusOff},
 	} {
 		if got := MayIssueCertificate(tc.grants, tc.enabled); got != (tc.want == "") {
@@ -70,8 +70,8 @@ func TestCertificateGrant_TC1044_01(t *testing.T) {
 	}
 }
 
-// TC-1044-02: gear-read, gear-admin and join with password Wi-Fi on may
-// hold a network password; join with it off, and no grant, are refused
+// TC-1044-02: gear-read and join with password Wi-Fi on may hold a network
+// password; the retired gear-admin alone may not (TC-1292-13); join with it off, and no grant, are refused
 // not_permitted with a sentence, and nothing is returned to hold.
 func TestPasswordGrant_TC1044_02(t *testing.T) {
 	r := newCredRig(t)
@@ -83,7 +83,8 @@ func TestPasswordGrant_TC1044_02(t *testing.T) {
 		want   string
 	}{
 		{"gear-read", []Level{LevelGearRead}, false, ""},
-		{"gear-admin", []Level{LevelGearAdmin}, false, ""},
+		{"gear-admin", []Level{levelRetired}, false, sentenceNoGrantForPassword},
+		{"gear-read and gear-admin", []Level{LevelGearRead, levelRetired}, false, ""},
 		{"join, password Wi-Fi on", []Level{LevelJoin}, true, ""},
 		{"join, password Wi-Fi off", []Level{LevelJoin}, false, sentencePasswordWiFiOff},
 		{"none", nil, true, sentenceNoGrantForPassword},

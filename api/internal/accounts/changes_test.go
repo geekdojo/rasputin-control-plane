@@ -75,7 +75,7 @@ func TestChanges_TC994_01_Designation(t *testing.T) {
 func TestChanges_TC994_02_RemoveSecondSteps(t *testing.T) {
 	h := newChangeHarness(t)
 	h.kc.add(person{sub: "op", name: "op", email: "op@example.invalid", enabled: true, console: []string{"operator"}, roles: []string{"operator"},
-		appRole: "admin", network: []string{"join", "gear-admin"}, actions: []any{}, requireMFA: true,
+		appRole: "admin", network: []string{"join", "gear-read"}, actions: []any{}, requireMFA: true,
 		creds: []string{"password", "otp", "webauthn", "recovery-authn-codes"}, offline: map[string][]string{appUUID: {"so"}}})
 	r := h.run(t, adminSubmitter, KindRemoveSecondSteps, AccountSpec{AccountID: "op"}, true, "")
 	if r.job.Status != jobs.StatusSucceeded {
@@ -94,8 +94,8 @@ func TestChanges_TC994_02_RemoveSecondSteps(t *testing.T) {
 	if h.attr("op", "rasputin_second_step_any") != "" || h.attr("op", "rasputin_require_mfa") != "" {
 		t.Error("the markers or the setting were not cleared")
 	}
-	if !slices.Equal(h.consoleOf("op"), []string{"operator"}) || h.attr("op", AttrAppRole) != "admin" || h.attr("op", AttrNetwork) != "gear-admin,join" &&
-		h.attr("op", AttrNetwork) != "join,gear-admin" {
+	if !slices.Equal(h.consoleOf("op"), []string{"operator"}) || h.attr("op", AttrAppRole) != "admin" || h.attr("op", AttrNetwork) != "gear-read,join" &&
+		h.attr("op", AttrNetwork) != "join,gear-read" {
 		t.Errorf("demoted: console %v, app %q, network %q", h.consoleOf("op"), h.attr("op", AttrAppRole), h.attr("op", AttrNetwork))
 	}
 	if len(h.log.only("remove-console")) != 0 {
@@ -275,7 +275,6 @@ func TestChanges_TC994_06_EveryPrivilegedGrantIsFresh(t *testing.T) {
 		{KindSetRoles, `"roles":["admin"]`, func(s string) any { return RoleSpec{AccountID: s, Roles: []string{"admin"}} }, "add-console:admin"},
 		{KindSetRoles, `"roles":["operator"]`, func(s string) any { return RoleSpec{AccountID: s, Roles: []string{"operator"}} }, "add-console:operator"},
 		{KindGrantAccess, `"level":"admin"`, func(s string) any { return AccessSpec{AccountID: s, Level: "admin"} }, "set-attr:admin"},
-		{KindSetNetwork, `"grants":["gear-admin"]`, func(s string) any { return NetworkSpec{AccountID: s, Grants: []string{"gear-admin"}} }, "set-rasputin_network:gear-admin"},
 	}
 	for _, completeTarget := range []bool{true, false} {
 		for _, g := range grants {
@@ -392,7 +391,6 @@ func TestChanges_TC994_13_RaiseEndsNoSession(t *testing.T) {
 	}{
 		{KindSetRoles, RoleSpec{AccountID: "t", Roles: []string{"operator"}}, "add-console:operator"},
 		{KindGrantAccess, AccessSpec{AccountID: "t", Level: "admin"}, "set-attr:admin"},
-		{KindSetNetwork, NetworkSpec{AccountID: "t", Grants: []string{"gear-admin"}}, "set-rasputin_network:gear-admin"},
 	}
 	for _, c := range cases {
 		h := newChangeHarness(t)
@@ -422,25 +420,21 @@ func TestChanges_TC994_14_Withdrawal(t *testing.T) {
 		if err := h.designations.ChooseRoles(t.Context(), sub, []string{"operator"}); err != nil {
 			t.Fatal(err)
 		}
-		for _, c := range [][2]string{{string(LevelApp), "admin"}, {string(LevelNetwork), "gear-admin"}} {
-			if err := h.designations.Choose(t.Context(), sub, Level(c[0]), c[1]); err != nil {
-				t.Fatal(err)
-			}
+		if err := h.designations.Choose(t.Context(), sub, LevelApp, "admin"); err != nil {
+			t.Fatal(err)
 		}
 	}
 	h := newChangeHarness(t)
 	seed(t, h, target)
 	h.run(t, adminSubmitter, KindSetRoles, RoleSpec{AccountID: target, Roles: []string{"viewer"}}, false, "")
-	if x, _ := h.designation(t, target); x.ConsoleRole != "" || x.AppRole != AppAdmin || x.Network != "gear-admin" {
+	if x, _ := h.designation(t, target); x.ConsoleRole != "" || x.AppRole != AppAdmin {
 		t.Errorf("after set_roles viewer: %+v", x)
 	}
+	// No designation holds a network grant (geekdojo/geekdojo-brain#1292),
+	// so withdrawing the app level leaves nothing.
 	h.run(t, adminSubmitter, KindGrantAccess, AccessSpec{AccountID: target, Level: "user"}, false, "")
-	if x, _ := h.designation(t, target); x.AppRole != "" || x.Network != "gear-admin" {
-		t.Errorf("after grant_access user: %+v", x)
-	}
-	h.run(t, adminSubmitter, KindSetNetwork, NetworkSpec{AccountID: target, Grants: []string{"join"}}, false, "")
 	if x, ok := h.designation(t, target); ok {
-		t.Errorf("after set_network [join] the row is still %+v", x)
+		t.Errorf("after grant_access user the row is still %+v", x)
 	}
 	h.complete(target)
 	if r := h.grant(t, target); r.outcome(t, StepCheck) != outcomeNotDesignated || len(h.log.only("add-console")) != 0 {
@@ -493,31 +487,6 @@ func TestChanges_TC994_15_LatestChoiceWins(t *testing.T) {
 	}
 	if x, _ := h.designation(t, "adm"); x.ConsoleRole != "admin" || x.Reason != ReasonReset {
 		t.Errorf("a re-designation: %+v", x)
-	}
-}
-
-// TC-994-16: a designated gear administrator gets the rest of the set at
-// once, gear-admin is never written, and the grant adds it to the set held
-// then (F-994-03).
-func TestChanges_TC994_16_DesignatedGearAdmin(t *testing.T) {
-	h := newChangeHarness(t)
-	h.kc.add(person{sub: "g", name: "g", email: "g@example.invalid", enabled: true, network: []string{"gear-read"}, creds: []string{"password"},
-		actions: []any{"CONFIGURE_TOTP"}})
-	r := h.run(t, adminSubmitter, KindSetNetwork, NetworkSpec{AccountID: "g", Grants: []string{"join", "gear-admin"}}, true, "")
-	if r.job.Status != jobs.StatusSucceeded || h.attr("g", AttrNetwork) != "join" || r.out(StepChange)["outcome"] != outcomeDesignated {
-		t.Fatalf("job %s %q, network %q", r.job.Status, r.job.Error, h.attr("g", AttrNetwork))
-	}
-	for _, w := range h.writes() {
-		if strings.Contains(w, "gear-admin") {
-			t.Errorf("gear-admin was written: %v", h.writes())
-		}
-	}
-	if x, _ := h.designation(t, "g"); x.Network != "gear-admin" {
-		t.Errorf("designation %+v", x)
-	}
-	h.complete("g")
-	if r := h.grant(t, "g"); r.job.Status != jobs.StatusSucceeded || h.attr("g", AttrNetwork) != "join,gear-admin" {
-		t.Errorf("the grant: %s %q, network %q", r.job.Status, r.job.Error, h.attr("g", AttrNetwork))
 	}
 }
 
@@ -752,8 +721,8 @@ func TestChanges_TC994_28_RevocationKinds(t *testing.T) {
 }
 
 // TC-994-32: the grant's changes: app-only grants app admin and no console
-// role; gear-admin is added to the set held at grant time; a console admin
-// grant also confirms the email.
+// role; a console admin grant also confirms the email. No designation gives
+// a network grant (geekdojo/geekdojo-brain#1292).
 func TestChanges_TC994_32_Granter(t *testing.T) {
 	h := newChangeHarness(t)
 	h.kc.add(person{sub: "a", name: "a", email: "a@example.invalid", enabled: true, creds: completeCreds, actions: []any{}})
@@ -762,13 +731,6 @@ func TestChanges_TC994_32_Granter(t *testing.T) {
 	}
 	if r := h.grant(t, "a"); r.job.Status != jobs.StatusSucceeded || h.attr("a", AttrAppRole) != "admin" || len(h.log.only("add-console")) != 0 {
 		t.Errorf("app-only: %s %q, app %q, steps %v %s %s", r.job.Status, r.job.Error, h.attr("a", AttrAppRole), r.names(), r.steps[0].Result, r.steps[1].Result)
-	}
-	h.kc.add(person{sub: "g", name: "g", email: "g@example.invalid", enabled: true, creds: completeCreds, actions: []any{}, network: []string{"gear-read"}})
-	if err := h.designations.Choose(t.Context(), "g", LevelNetwork, "gear-admin"); err != nil {
-		t.Fatal(err)
-	}
-	if r := h.grant(t, "g"); r.job.Status != jobs.StatusSucceeded || h.attr("g", AttrNetwork) != "gear-read,gear-admin" {
-		t.Errorf("gear: %s %q, network %q", r.job.Status, r.job.Error, h.attr("g", AttrNetwork))
 	}
 	h.kc.add(person{sub: "c", name: "c", email: "c@example.invalid", enabled: true, creds: completeCreds, actions: []any{}})
 	if err := h.designations.ChooseRoles(t.Context(), "c", []string{"admin"}); err != nil {

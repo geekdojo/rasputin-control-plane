@@ -24,10 +24,8 @@ type grantRig struct {
 	fail  map[string]error
 	des   map[string]Designation
 	facts authz.AccountFacts
-	// network is the grants the account holds when the grant reads them.
-	network []string
-	g       *Granter
-	rec     *logkittest.Recorder
+	g     *Granter
+	rec   *logkittest.Recorder
 	// lock is the accounts lock; unlocked the calls made while no one held
 	// it.
 	lock     *sync.Mutex
@@ -81,12 +79,6 @@ func (a gAccess) grantLocked(_ context.Context, _ string, level AppLevel) error 
 
 type gUsers struct{ r *grantRig }
 
-func (u gUsers) Read(context.Context, string) (Person, error) {
-	return Person{Network: u.r.network}, u.r.fail["Read"]
-}
-func (u gUsers) SetNetwork(_ context.Context, _ string, grants []string) error {
-	return u.r.call("SetNetwork:" + strings.Join(grants, ","))
-}
 func (u gUsers) ConfirmEmail(context.Context, string) error { return u.r.call("ConfirmEmail") }
 
 const grantSub = "designee"
@@ -247,17 +239,13 @@ func TestGranter_TC990_21(t *testing.T) {
 // (geekdojo/geekdojo-brain#994, F-994-31).
 func TestGrantRace_GrantStepUnderTheLock(t *testing.T) {
 	r := newGrantRig(t)
-	r.network = []string{"join"}
-	x := r.des[grantSub]
-	x.Network = "gear-admin"
-	r.des[grantSub] = x
 	if _, err := r.run(t, ""); err != nil {
 		t.Fatal(err)
 	}
 	if len(r.unlocked) != 0 {
 		t.Errorf("calls made without the lock: %v, want none", r.unlocked)
 	}
-	if calls := r.log.all(); !slices.Contains(calls, "Access.Grant:admin") || !slices.Contains(calls, "SetNetwork:join,gear-admin") ||
+	if calls := r.log.all(); !slices.Contains(calls, "Access.Grant:admin") ||
 		!slices.Contains(calls, "Clear") {
 		t.Errorf("calls %v", r.log.all())
 	}

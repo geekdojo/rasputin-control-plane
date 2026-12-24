@@ -269,7 +269,11 @@ func TestRegistry_ValidationSentences_TC1045_08(t *testing.T) {
 		{"empty name", with(func(in *DeviceInput) { in.Name = "" }), sentenceDeviceName},
 		{"level", with(func(in *DeviceInput) {
 			in.Profile = map[string][]Attr{"superuser": {{Name: "Filter-Id", Value: "x"}}}
-		}), "A device profile sets attributes only for join, gear-read or gear-admin."},
+		}), "A device profile sets attributes only for join or gear-read."},
+		// TC-1292-05: the retired level is refused as any unknown level is.
+		{"gear-admin level", with(func(in *DeviceInput) {
+			in.Profile = map[string][]Attr{"gear-admin": {{Name: "Service-Type", Value: "Administrative-User"}}}
+		}), "A device profile sets attributes only for join or gear-read."},
 		{"denied", with(func(in *DeviceInput) {
 			in.Profile = map[string][]Attr{"gear-read": {{Name: "Session-Timeout", Value: "5"}}}
 		}), "Session-Timeout is set by RADIUS itself, so a device profile can't set it."},

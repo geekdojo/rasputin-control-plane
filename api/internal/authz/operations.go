@@ -173,7 +173,7 @@ var operationTable = []operationInfo{
 	{No: 133, Name: "accounts.rename_credential", Task: TaskSelf, Sentence: "rename one's own credential", Self: true},
 	{No: 134, Name: "accounts.set_require_mfa", Task: TaskSelf, Sentence: "turn \"require a second step\" on or off for oneself", Self: true},
 	{No: 135, Name: "accounts.set_network_password", Task: TaskSelf, Sentence: "set one's own network password", Self: true},
-	{No: 136, Name: "accounts.enrol_gear_code", Task: TaskSelf, Sentence: "enrol one's own gear sign-in code", Self: true},
+	{No: 136, Name: "accounts.enrol_gear_code", Retired: true},
 	{No: 137, Name: "accounts.issue_device_certificate", Task: TaskSelf, Sentence: "get one's own Wi-Fi certificate", Self: true},
 	{No: 138, Name: "repair", Task: TaskRepair, Sentence: "a break-glass repair session's own routes; no role or account holds it"},
 	{No: 139, Name: "accounts.read_roles", Task: TaskIAM, Sentence: "read the roles, what each carries, and the operation table (`GET /api/roles`, `GET /api/roles/operations`; new)", Privileged: true, Assignable: true},

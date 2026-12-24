@@ -529,6 +529,27 @@ func (o *outsideRig) tc23(t *testing.T, browserCtx context.Context, entityID, ac
 			refused(t, name+" at the device", ans, flows.SentenceNoNetworkAccess)
 		}
 	}
+
+	// TC-1292-19 (geekdojo/geekdojo-brain#1292): an account an older
+	// release stored with gear-read and gear-admin, once the start sweep's
+	// ClearNetworkGrant has run, sends gear-read alone in its role
+	// attribute.
+	upgraded := o.account(t, "tc1292-gear-both", map[string][]string{"rasputin_network": {"gear-read", authz.RetiredNetworkGrant}})
+	users, err := accounts.NewUsers(accounts.UsersDeps{Admin: o.session, Realm: baselineRealm, ConsoleClient: baselineConsole})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := users.ClearNetworkGrant(t.Context(), authz.RetiredNetworkGrant); err != nil || n < 1 {
+		t.Fatalf("TC-1292-19 ClearNetworkGrant = %d, %v, want the account cleared", n, err)
+	}
+	resp, _ = samlBrowserSignIn(t, newTab(t, browserCtx, o.appBase()), auth, AppSiteHost, upgraded.name, upgraded.pw)
+	info, err = sp.RetrieveAssertionInfo(resp)
+	if err != nil {
+		t.Fatalf("TC-1292-19 gosaml2 refused the response: %v", err)
+	}
+	if got := info.Values.GetAll("role"); !slices.Equal(got, []string{"gear-read"}) {
+		t.Errorf("TC-1292-19 the role attribute %v, want exactly [gear-read]", got)
+	}
 }
 
 // TC-1032-24: with the rules drifted, the device's AuthnRequest is paused

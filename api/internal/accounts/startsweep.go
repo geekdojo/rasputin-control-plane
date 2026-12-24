@@ -17,9 +17,11 @@ import (
 // this release reads, under the one accounts lock, in order: the console
 // client's roles made the role table's (ConsoleRoleIntegrity), each group's
 // roles put back to the record and the record rows of groups gone pruned
-// (GroupRoleIntegrity), and each designation's roles column written back as
-// mergeRoles reads it (Designations.Normalize). Every step is safe to
-// repeat. It runs at a drain pass's end, the readiness fact read first; no
+// (GroupRoleIntegrity), each designation's roles column written back as
+// mergeRoles reads it and the retired authz.RetiredNetworkGrant cleared
+// from its network column (Designations.Normalize), and that grant removed
+// from every account's network grants (Users.ClearNetworkGrant,
+// geekdojo/geekdojo-brain#1292). Every step is safe to repeat. It runs at a drain pass's end, the readiness fact read first; no
 // timer decides anything (ARCH-FACTS). Until it is done, account Jobs are
 // held at the door (GatedRequests) and an update's commit waits on it
 // (SweepCheck). A password reset and a break-glass repair don't wait on it:
@@ -30,6 +32,7 @@ const (
 	sweepStepConsoleRoles = "console_roles"
 	sweepStepGroupRoles   = "group_roles"
 	sweepStepDesignations = "designations"
+	sweepStepNetwork      = "network_grants"
 )
 
 // ErrAccountsUpdating is an account request while the sweep is running
@@ -61,9 +64,11 @@ type LockedCheck interface {
 	CheckLocked(ctx context.Context) bool
 }
 
-// SweepGroups lists the realm's groups (*Users).
-type SweepGroups interface {
+// SweepUsers is the accounts the sweep reads and writes (*Users): the
+// realm's groups, and the clearing of a retired network grant.
+type SweepUsers interface {
 	Groups(ctx context.Context) ([]Group, error)
+	ClearNetworkGrant(ctx context.Context, grant string) (int, error)
 }
 
 // SweepDesignations normalises the designations (*Designations).
@@ -80,7 +85,7 @@ type StartSweepDeps struct {
 	// Record is the group roles' record, whose rows of groups Users no
 	// longer lists are pruned.
 	Record       GroupRoleRecord
-	Users        SweepGroups
+	Users        SweepUsers
 	Designations SweepDesignations
 	Ready        SweepReadiness
 	Now          func() time.Time
@@ -136,7 +141,7 @@ func (s *StartSweep) run(ctx context.Context) {
 	start := s.d.Now()
 	s.d.Lock.Lock()
 	defer s.d.Lock.Unlock()
-	pruned, normalized, step, err := s.steps(ctx)
+	n, step, err := s.steps(ctx)
 	if err != nil {
 		s.mu.Lock()
 		first := !s.warned
@@ -154,28 +159,35 @@ func (s *StartSweep) run(ctx context.Context) {
 	s.mu.Unlock()
 	s.set(true, "")
 	s.log.LogAttrs(ctx, slog.LevelInfo, "Rasputin updated the accounts after it started.",
-		slog.String("event", "accounts.sweep.done"), slog.Int("designations_normalized", normalized),
-		slog.Int("group_rows_pruned", pruned), slog.Int64("duration_ms", s.d.Now().Sub(start).Milliseconds()))
+		slog.String("event", "accounts.sweep.done"), slog.Int("designations_normalized", n.normalized),
+		slog.Int("group_rows_pruned", n.pruned), slog.Int("network_grants_cleared", n.cleared), slog.Int64("duration_ms", s.d.Now().Sub(start).Milliseconds()))
 }
 
-// steps runs the three steps and returns the group rows pruned, the
-// designations written, and on a failure the step and its error.
-func (s *StartSweep) steps(ctx context.Context) (int, int, string, error) {
+// sweepCounts are what a run wrote: the group rows pruned, the designations
+// written and the accounts whose network grants were cleared.
+type sweepCounts struct{ pruned, normalized, cleared int }
+
+// steps runs the four steps and returns what they wrote, and on a failure
+// the step and its error.
+func (s *StartSweep) steps(ctx context.Context) (sweepCounts, string, error) {
+	var n sweepCounts
 	if !s.d.ConsoleRoles.CheckLocked(ctx) {
-		return 0, 0, sweepStepConsoleRoles, errSweepCheck
+		return n, sweepStepConsoleRoles, errSweepCheck
 	}
 	if !s.d.Groups.CheckLocked(ctx) {
-		return 0, 0, sweepStepGroupRoles, errSweepCheck
+		return n, sweepStepGroupRoles, errSweepCheck
 	}
-	pruned, err := s.prune(ctx)
-	if err != nil {
-		return 0, 0, sweepStepGroupRoles, err
+	var err error
+	if n.pruned, err = s.prune(ctx); err != nil {
+		return n, sweepStepGroupRoles, err
 	}
-	normalized, err := s.d.Designations.Normalize(ctx)
-	if err != nil {
-		return pruned, 0, sweepStepDesignations, err
+	if n.normalized, err = s.d.Designations.Normalize(ctx); err != nil {
+		return n, sweepStepDesignations, err
 	}
-	return pruned, normalized, "", nil
+	if n.cleared, err = s.d.Users.ClearNetworkGrant(ctx, authz.RetiredNetworkGrant); err != nil {
+		return n, sweepStepNetwork, err
+	}
+	return n, "", nil
 }
 
 // prune deletes the record rows of every group the realm no longer lists,

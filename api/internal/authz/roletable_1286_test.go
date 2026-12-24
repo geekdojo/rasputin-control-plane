@@ -281,8 +281,8 @@ func TestOperationList_TC1286_07(t *testing.T) {
 		if i > 0 && ops[i-1].No >= got.No {
 			t.Errorf("entry %d out of number order", i)
 		}
-		if got.No == 24 {
-			t.Error("the retired 24 is listed")
+		if got.No == 24 || got.No == 136 {
+			t.Errorf("the retired %d is listed", got.No)
 		}
 	}
 	tl := TaskList()

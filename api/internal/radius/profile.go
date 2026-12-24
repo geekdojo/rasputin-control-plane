@@ -17,11 +17,10 @@ type Level string
 const (
 	// LevelJoin puts a device on the network: EAP-TLS and EAP-TTLS.
 	LevelJoin Level = "join"
-	// LevelGearRead signs in to network gear, read-only.
+	// LevelGearRead signs in to network gear, read-only. The gear
+	// administrator level is retired (authz.RetiredNetworkGrant,
+	// geekdojo/geekdojo-brain#1292): no login gets it.
 	LevelGearRead Level = "gear-read"
-	// LevelGearAdmin signs in to network gear as its administrator. Until
-	// Identity 9.7 adds its authenticator code, the decider refuses it.
-	LevelGearAdmin Level = "gear-admin"
 )
 
 // Attr is one RADIUS reply attribute and its value, as FreeRADIUS's
@@ -55,8 +54,7 @@ type Device struct {
 // standardAttrs is the Standard profile (radius.md §5.3): the RFC 2865
 // Service-Type NETGEAR switches read.
 var standardAttrs = map[Level][]Attr{
-	LevelGearAdmin: {{Name: "Service-Type", Value: "Administrative-User"}},
-	LevelGearRead:  {{Name: "Service-Type", Value: "NAS-Prompt-User"}},
+	LevelGearRead: {{Name: "Service-Type", Value: "NAS-Prompt-User"}},
 }
 
 // attrsFor is the profile's attributes for level, each checked.

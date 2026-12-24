@@ -82,7 +82,7 @@ const (
 // passwordGrantRefusal is the sentence refusing a network password to
 // grants, or "".
 func passwordGrantRefusal(grants []Level, passwordWiFi bool) string {
-	gear := slices.Contains(grants, LevelGearRead) || slices.Contains(grants, LevelGearAdmin)
+	gear := slices.Contains(grants, LevelGearRead)
 	join := slices.Contains(grants, LevelJoin)
 	switch {
 	case gear, join && passwordWiFi:

@@ -3,8 +3,7 @@
 // the choice the console shows. Nothing else in the UI names a grant
 // (SEC-CAPABILITY); what a person may then do is decided by the api.
 //
-// Gear access is None or Read-only. There is no administrator choice: the
-// api refuses gear-admin until it has a second step of its own (#1048).
+// Gear access is None or Read-only.
 
 /** The grant that puts a person's devices on the network. */
 export const JOIN_GRANT = 'join';

@@ -37,7 +37,7 @@ const (
 var reasons = []Reason{ReasonFirstAdmin, ReasonMoved, ReasonReset, ReasonRepair, ReasonPrivileged, ReasonWaiting}
 
 // Designation is a role an account will hold once its setup is complete
-// (C29): console roles, app access, gear administration, or any of them.
+// (C29): console roles, app access, or both.
 // accounts.grant_designated_role grants it and then clears it.
 type Designation struct {
 	Sub string
@@ -50,23 +50,21 @@ type Designation struct {
 	// (mergeRoles, geekdojo/geekdojo-brain#1287). Nil for none.
 	Roles []string
 	// AppRole is the app access; "" for none.
-	AppRole AppLevel
-	// Network is gear-admin, the network grant added to those held; "" for
-	// none (geekdojo/geekdojo-brain#994).
-	Network   string
+	AppRole   AppLevel
 	Reason    Reason
 	CreatedAt time.Time
 }
 
-// Level is one field of a designation: the console role, the app access or
-// the network grant.
+// Level is one field of a designation: the console role or the app access.
+// The network column an older release wrote is never one
+// (geekdojo/geekdojo-brain#1292): it is written empty and read only by
+// Normalize, which clears the retired grant.
 type Level string
 
 // The levels.
 const (
 	LevelConsole Level = "console"
 	LevelApp     Level = "app"
-	LevelNetwork Level = "network"
 )
 
 // designationsSchema is the designations table in rasputin.db.
@@ -122,8 +120,8 @@ func OpenDesignations(ctx context.Context, dbPath string, now func() time.Time) 
 // Close closes the database.
 func (d *Designations) Close() error { return d.db.Close() }
 
-// consoleRank, networkRank and appRank check a field's value and order it;
-// Valid reads them.
+// consoleRank and appRank check a field's value and order it; Valid reads
+// them.
 func consoleRank(role string) (int, bool) {
 	switch role {
 	case "":
@@ -134,16 +132,6 @@ func consoleRank(role string) (int, bool) {
 		return 2, true
 	case string(authz.Admin):
 		return 3, true
-	}
-	return 0, false
-}
-
-func networkRank(grant string) (int, bool) {
-	switch grant {
-	case "":
-		return 0, true
-	case authz.NetworkGearAdmin:
-		return 1, true
 	}
 	return 0, false
 }
@@ -161,18 +149,17 @@ func appRank(level AppLevel) (int, bool) {
 }
 
 // Valid reports whether x names an account, known levels, at least one role
-// (a console role, custom ones included, app access or a network grant,
-// F-1287-01) and a known reason. An empty entry in Roles is refused.
+// (a console role, custom ones included, or app access, F-1287-01) and a
+// known reason. An empty entry in Roles is refused.
 func (x Designation) Valid() error {
 	cr, okC := consoleRank(x.ConsoleRole)
 	ar, okA := appRank(x.AppRole)
-	nr, okN := networkRank(x.Network)
 	switch {
 	case x.Sub == "":
 		return errors.New("accounts: a designation names no account")
-	case !okC || !okA || !okN || slices.Contains(x.Roles, ""):
+	case !okC || !okA || slices.Contains(x.Roles, ""):
 		return errors.New("accounts: a designation names an unknown role")
-	case cr == 0 && len(x.Roles) == 0 && ar == 0 && nr == 0:
+	case cr == 0 && len(x.Roles) == 0 && ar == 0:
 		return errors.New("accounts: a designation names no role")
 	}
 	for _, r := range reasons {
@@ -200,13 +187,14 @@ type execer interface {
 }
 
 // put writes x's row as it is: its roles column the full role set, or NULL
-// for none (storedRoles).
+// for none (storedRoles), and its network column empty, which an older release
+// still inserts and reads (geekdojo/geekdojo-brain#1292).
 func put(ctx context.Context, e execer, x Designation, created time.Time) error {
 	if _, err := e.ExecContext(ctx, `
         INSERT INTO designations (sub, console_role, app_role, network, roles, reason, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT (sub) DO UPDATE SET console_role = excluded.console_role, app_role = excluded.app_role,
             network = excluded.network, roles = excluded.roles, reason = excluded.reason, created_at = excluded.created_at`,
-		x.Sub, x.ConsoleRole, string(x.AppRole), x.Network, storedRoles(x.Roles), string(x.Reason), created.UnixMilli()); err != nil {
+		x.Sub, x.ConsoleRole, string(x.AppRole), "", storedRoles(x.Roles), string(x.Reason), created.UnixMilli()); err != nil {
 		return fmt.Errorf("accounts: designate: %w", err)
 	}
 	return nil
@@ -256,8 +244,6 @@ func (x Designation) set(level Level, value string) (Designation, error) {
 		x.ConsoleRole, x.Roles = value, nil
 	case LevelApp:
 		x.AppRole = AppLevel(value)
-	case LevelNetwork:
-		x.Network = value
 	default:
 		return Designation{}, fmt.Errorf("accounts: unknown designation level %q", level)
 	}
@@ -356,7 +342,7 @@ func (d *Designations) change(ctx context.Context, sub string, edit func(x Desig
 		return err
 	case !write:
 		return nil
-	case x.ConsoleRole == "" && len(x.Roles) == 0 && x.AppRole == "" && x.Network == "":
+	case x.empty():
 		if _, err := tx.ExecContext(ctx, `DELETE FROM designations WHERE sub = ?`, sub); err != nil {
 			return fmt.Errorf("accounts: change a designation: %w", err)
 		}
@@ -401,21 +387,34 @@ type queryer interface {
 // designationColumns are the columns scanRow reads, in its order.
 const designationColumns = `sub, console_role, app_role, network, roles, reason, created_at`
 
-// scanRow reads one row of designationColumns, and its roles column as
-// stored.
-func scanRow(scan func(dest ...any) error) (Designation, sql.NullString, error) {
+// empty reports whether x holds no field, so its row is deleted.
+func (x Designation) empty() bool {
+	return x.ConsoleRole == "" && len(x.Roles) == 0 && x.AppRole == ""
+}
+
+// rowExtras is what a row holds beside its Designation: the roles column
+// as stored, and the network column an older release wrote, which no
+// Designation carries (geekdojo/geekdojo-brain#1292).
+type rowExtras struct {
+	roles   sql.NullString
+	network string
+}
+
+// scanRow reads one row of designationColumns, and its roles and network
+// columns as stored.
+func scanRow(scan func(dest ...any) error) (Designation, rowExtras, error) {
 	var (
 		x       Designation
 		app, rs string
-		stored  sql.NullString
+		st      rowExtras
 		created int64
 	)
-	if err := scan(&x.Sub, &x.ConsoleRole, &app, &x.Network, &stored, &rs, &created); err != nil {
-		return Designation{}, sql.NullString{}, err
+	if err := scan(&x.Sub, &x.ConsoleRole, &app, &st.network, &st.roles, &rs, &created); err != nil {
+		return Designation{}, rowExtras{}, err
 	}
 	x.AppRole, x.Reason, x.CreatedAt = AppLevel(app), Reason(rs), time.UnixMilli(created).UTC()
-	x.Roles = mergeRoles(x.ConsoleRole, stored)
-	return x, stored, nil
+	x.Roles = mergeRoles(x.ConsoleRole, st.roles)
+	return x, st, nil
 }
 
 func get(ctx context.Context, q queryer, sub string) (Designation, bool, error) {
@@ -438,7 +437,7 @@ func (d *Designations) Get(ctx context.Context, sub string) (Designation, bool, 
 // List returns every designation, by account id.
 func (d *Designations) List(ctx context.Context) ([]Designation, error) {
 	var out []Designation
-	err := d.each(ctx, d.db, func(x Designation, _ sql.NullString) { out = append(out, x) })
+	err := d.each(ctx, d.db, func(x Designation, _ rowExtras) { out = append(out, x) })
 	if err != nil {
 		return nil, fmt.Errorf("accounts: list designations: %w", err)
 	}
@@ -450,9 +449,9 @@ type rowsQueryer interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 }
 
-// each calls do with every row, by account id, and its roles column as
-// stored.
-func (d *Designations) each(ctx context.Context, q rowsQueryer, do func(x Designation, stored sql.NullString)) error {
+// each calls do with every row, by account id, and its roles and network
+// columns as stored.
+func (d *Designations) each(ctx context.Context, q rowsQueryer, do func(x Designation, stored rowExtras)) error {
 	rows, err := q.QueryContext(ctx, `SELECT `+designationColumns+` FROM designations ORDER BY sub`)
 	if err != nil {
 		return err
@@ -471,10 +470,12 @@ func (d *Designations) each(ctx context.Context, q rowsQueryer, do func(x Design
 // Normalize writes each row's roles column back as mergeRoles reads it,
 // where what is stored differs, in one transaction: the start sweep's step 3
 // (capabilities.md §7.3, geekdojo/geekdojo-brain#1287), after an older
-// release wrote console_role alone or the column can't be parsed. Only the
-// roles column is written; app_role, network, reason and created_at stay.
-// It returns how many rows it wrote; a run on rows already normal writes
-// none.
+// release wrote console_role alone or the column can't be parsed. A row
+// whose network column holds authz.RetiredNetworkGrant has that column set
+// to empty, or is deleted when it then holds no role
+// (geekdojo/geekdojo-brain#1292); any other network value is left as it is.
+// console_role, app_role, reason and created_at stay. It returns how many
+// rows it wrote or deleted; a run on rows already normal writes none.
 func (d *Designations) Normalize(ctx context.Context) (int, error) {
 	tx, err := d.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -482,19 +483,31 @@ func (d *Designations) Normalize(ctx context.Context) (int, error) {
 	}
 	defer func() { _ = tx.Rollback() }()
 	type fix struct {
-		sub   string
-		roles sql.NullString
+		sub     string
+		roles   sql.NullString
+		network string
+		remove  bool
 	}
 	var fixes []fix
-	if err := d.each(ctx, tx, func(x Designation, stored sql.NullString) {
-		if want := storedRoles(x.Roles); want != stored {
-			fixes = append(fixes, fix{sub: x.Sub, roles: want})
+	if err := d.each(ctx, tx, func(x Designation, st rowExtras) {
+		f := fix{sub: x.Sub, roles: storedRoles(x.Roles), network: st.network}
+		if st.network == authz.RetiredNetworkGrant {
+			f.network, f.remove = "", x.empty()
+		} else if f.roles == st.roles {
+			return
 		}
+		fixes = append(fixes, f)
 	}); err != nil {
 		return 0, fmt.Errorf("accounts: normalize designations: %w", err)
 	}
 	for _, f := range fixes {
-		if _, err := tx.ExecContext(ctx, `UPDATE designations SET roles = ? WHERE sub = ?`, f.roles, f.sub); err != nil {
+		var err error
+		if f.remove {
+			_, err = tx.ExecContext(ctx, `DELETE FROM designations WHERE sub = ?`, f.sub)
+		} else {
+			_, err = tx.ExecContext(ctx, `UPDATE designations SET roles = ?, network = ? WHERE sub = ?`, f.roles, f.network, f.sub)
+		}
+		if err != nil {
 			return 0, fmt.Errorf("accounts: normalize designations: %w", err)
 		}
 	}

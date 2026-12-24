@@ -25,7 +25,7 @@ const (
 	// user or admin (geekdojo/geekdojo-brain#994).
 	OpSetAppAccess
 	// OpSetNetwork sets the account's network grants to RoleChange.Network:
-	// any of join, gear-read and gear-admin.
+	// any of join and gear-read.
 	OpSetNetwork
 	// OpRemoveSecondSteps removes the account's second steps. No role is
 	// taken (geekdojo/geekdojo-brain#1167, #1287).
@@ -585,7 +585,7 @@ func readFailed(err error) error { return fmt.Errorf("authz: role change: read f
 // for a second step or recovery codes (geekdojo/geekdojo-brain#1167; C29's
 // privileged clause superseded). Identity 4.8's
 // accounts.grant_designated_role (geekdojo/geekdojo-brain#990) and 4.12's
-// app-administrator and gear-administrator grants decide on the same fact.
+// app-administrator grant decide on the same fact.
 func DesignationComplete(f AccountFacts) bool {
 	return !f.RequiredActionPending
 }

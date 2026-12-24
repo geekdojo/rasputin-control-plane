@@ -155,6 +155,35 @@ func (u *Users) SetNetwork(ctx context.Context, sub string, grants []string) err
 	return u.readBack(ctx, sub, func(p Person) bool { return sameSet(p.Network, grants) })
 }
 
+// ClearNetworkGrant removes grant from the network grants of every account
+// holding it, keeping its other grants exactly as stored and putting
+// nothing in grant's place, and returns how many accounts it wrote: the
+// start sweep's step 4, which clears the retired gear-admin
+// (geekdojo/geekdojo-brain#1292). It reads every account through the
+// listing People reads (register row T250) and writes each through
+// SetNetwork, with its read-back. A failed or full listing, or a failed
+// write or read-back, ends it with an error; the accounts written before
+// it stay written, and a rerun clears the rest.
+func (u *Users) ClearNetworkGrant(ctx context.Context, grant string) (int, error) {
+	reps, err := u.listed(ctx)
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, rep := range reps {
+		held := attrValues(rep, AttrNetwork)
+		if !slices.Contains(held, grant) {
+			continue
+		}
+		id, _ := rep["id"].(string)
+		if err := u.SetNetwork(ctx, id, slices.DeleteFunc(slices.Clone(held), func(g string) bool { return g == grant })); err != nil {
+			return n, err
+		}
+		n++
+	}
+	return n, nil
+}
+
 // sameSet reports whether a and b hold the same strings.
 func sameSet(a, b []string) bool {
 	x, y := slices.Clone(a), slices.Clone(b)

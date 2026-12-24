@@ -78,12 +78,11 @@ type RoleAdder interface {
 	AddConsoleRole(ctx context.Context, sub, role string) error
 }
 
-// GrantUsers is the account reads and writes the grant makes besides the
-// console role (*Users): the network grants it adds gear-admin to, and the
-// confirmed email a console administrator gets (geekdojo/geekdojo-brain#994).
+// GrantUsers is the account write the grant makes besides the console role
+// (*Users): the confirmed email a console administrator gets
+// (geekdojo/geekdojo-brain#994). No designation gives a network grant
+// (geekdojo/geekdojo-brain#1292).
 type GrantUsers interface {
-	Read(ctx context.Context, sub string) (Person, error)
-	SetNetwork(ctx context.Context, sub string, grants []string) error
 	ConfirmEmail(ctx context.Context, sub string) error
 }
 
@@ -258,8 +257,7 @@ func (g *Granter) grant(ctx context.Context, _ *jobs.StepCtx, sub string) (strin
 // caller holds: each console role of x.Roles added to those held
 // (geekdojo/geekdojo-brain#1287), with the confirmed email when they give
 // accounts.confirm_email read through t (confirmsEmail; ErrNoEmail
-// accepted), gear-admin added to the network grants
-// held now (F-994-03), then app access. It ends no session. The
+// accepted), then app access. It ends no session. The
 // designated-role grant and the first account's give share it. An empty
 // field gives nothing.
 func giveRolesLocked(ctx context.Context, t *authz.RoleTable, roles RoleAdder, users GrantUsers, access LockedGranter, sub string, x Designation) error {
@@ -271,17 +269,6 @@ func giveRolesLocked(ctx context.Context, t *authz.RoleTable, roles RoleAdder, u
 	if confirmsEmail(t, x.Roles) {
 		if err := users.ConfirmEmail(ctx, sub); err != nil && !errors.Is(err, ErrNoEmail) {
 			return err
-		}
-	}
-	if x.Network != "" {
-		p, err := users.Read(ctx, sub)
-		if err != nil {
-			return err
-		}
-		if !slices.Contains(p.Network, x.Network) {
-			if err := users.SetNetwork(ctx, sub, append(slices.Clone(p.Network), x.Network)); err != nil {
-				return err
-			}
 		}
 	}
 	if x.AppRole != "" {
