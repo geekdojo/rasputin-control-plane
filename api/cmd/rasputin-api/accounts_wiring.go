@@ -344,7 +344,7 @@ func wireAccounts(ctx context.Context, d accountsDeps) (accountsWiring, error) {
 	}
 	granter, err := accounts.NewGranter(accounts.GranterDeps{
 		Designations: d.designations, Facts: roleAccounts, Roles: users, Users: users, Access: access, Lock: lock, Log: d.log,
-		StepTimeout: accountsStepTimeout,
+		StepTimeout: accountsStepTimeout, Table: d.roles,
 	})
 	if err != nil {
 		return accountsWiring{}, err
@@ -382,7 +382,7 @@ func wireAccounts(ctx context.Context, d accountsDeps) (accountsWiring, error) {
 		Guard: guard, Users: users, Access: access, Markers: d.markers, Designations: d.designations,
 		Facts: roleAccounts, Revoker: rev, Removed: removed, Held: held, Fresh: fresh, Lock: lock, Log: d.log,
 		Console: d.console, GroupRoles: groupRoles, GroupApps: groupAppRecord, AppSync: appSync,
-		StepTimeout: accountsStepTimeout,
+		StepTimeout: accountsStepTimeout, Roles: d.roles,
 	})
 	if err != nil {
 		return accountsWiring{}, err
@@ -404,13 +404,13 @@ func wireAccounts(ctx context.Context, d accountsDeps) (accountsWiring, error) {
 	if err != nil {
 		return accountsWiring{}, err
 	}
-	directory, err := accounts.NewDirectory(accounts.DirectoryDeps{Users: users, Designations: d.designations})
+	directory, err := accounts.NewDirectory(accounts.DirectoryDeps{Users: users, Designations: d.designations, Roles: d.roles})
 	if err != nil {
 		return accountsWiring{}, err
 	}
 	// The groups read: the directory's groups, which carry their roles, the
 	// record and the one source of each app's shape (#1197).
-	groupsView, err := accounts.NewGroupsView(accounts.GroupsViewDeps{Groups: directory, Record: groupAppRecord, Apps: groupApps})
+	groupsView, err := accounts.NewGroupsView(accounts.GroupsViewDeps{Groups: directory, Record: groupAppRecord, Apps: groupApps, Roles: d.roles})
 	if err != nil {
 		return accountsWiring{}, err
 	}

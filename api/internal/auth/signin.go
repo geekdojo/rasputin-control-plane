@@ -563,7 +563,9 @@ type CallbackResult struct {
 	// Name is the signed-in account's preferred_username, for the login
 	// hook; set only with Cookie.
 	Name string
-	// Admin reports that the minted session holds the admin role, for the
+	// Admin reports that the minted session holds the built-in
+	// Administrator, read from the token's roles, which carry the roles held
+	// through a group too (authz.HoldsAdministrator, register T324), for the
 	// admin sign-in hook; set only with Cookie.
 	Admin bool
 }
@@ -633,7 +635,7 @@ func (s *SignIn) Complete(ctx context.Context, in CallbackInput) CallbackResult 
 		console.Observer.SignedIn(ctx, p.Sub)
 	}
 	return CallbackResult{Status: http.StatusSeeOther, Location: s.d.Landing.SignedIn, Cookie: cookie, Name: p.Name,
-		Admin: p.HasRole(string(authz.Admin))}
+		Admin: authz.HoldsAdministrator(p.Roles)}
 }
 
 // consoleClaims is the console callback's own step before its session is

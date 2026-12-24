@@ -451,7 +451,7 @@ describe('TC-1197-26 the group drawer refuses leaving no administrator', () => {
   const refusedShown = () => (dialog('Staff').textContent ?? '').includes(LAST_ADMIN);
 
   test('clearing Admin, REMOVE A and DELETE GROUP each show the sentence, open no dialog and post nothing', async () => {
-    assert.equal(LAST_ADMIN, 'This would leave no administrator. Give someone else the administrator role first.');
+    assert.equal(LAST_ADMIN, 'This would leave nobody with the Administrator role. Give it to someone else first.');
     const steps: Array<[string, () => Promise<void>]> = [
       [
         '(a)',

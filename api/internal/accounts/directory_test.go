@@ -16,7 +16,7 @@ import (
 // Directory and Waiting.Count read the same accounts.
 type dirUsers struct {
 	people []Listed
-	roles  map[string]string
+	roles  map[string][]string
 	groups map[string][]string
 	// rgroups are the groups with their roles (RoleGroups).
 	rgroups []Group
@@ -36,7 +36,7 @@ func (u *dirUsers) err(cause string) error {
 }
 
 func (u *dirUsers) Directory(context.Context) ([]Listed, error) { return u.people, u.err("list") }
-func (u *dirUsers) RolesByAccount(context.Context) (map[string]string, error) {
+func (u *dirUsers) OwnRolesByAccount(context.Context) (map[string][]string, error) {
 	return u.roles, u.err("roles")
 }
 func (u *dirUsers) RoleGroups(context.Context) ([]Group, error) {
@@ -66,8 +66,19 @@ func (u *dirUsers) People(context.Context) ([]Account, error) {
 
 func (u *dirUsers) ConsoleRoleHolders(context.Context) (map[string]bool, error) {
 	out := map[string]bool{}
-	for s := range u.roles {
-		out[s] = true
+	for s, rs := range u.roles {
+		if len(rs) > 0 {
+			out[s] = true
+		}
+	}
+	// Users.ConsoleRoleHolders' group rule: a member of a group whose role
+	// list is not empty (geekdojo/geekdojo-brain#1288).
+	for s, ids := range u.groups {
+		for _, g := range u.rgroups {
+			if slices.Contains(ids, g.ID) && len(g.Roles) > 0 {
+				out[s] = true
+			}
+		}
 	}
 	return out, nil
 }
@@ -96,7 +107,7 @@ func dirFixture() (*dirUsers, listDes) {
 	u := &dirUsers{
 		people: []Listed{p("holder", true, ""), conf, p("waiter", true, ""), p("designee", true, ""), p("locked", true, AppUser),
 			p("creds", true, AppUser), low, p("off", false, "")},
-		roles:  map[string]string{"holder": "operator", "locked": "viewer"},
+		roles:  map[string][]string{"holder": {"operator"}, "locked": {"viewer"}},
 		groups: map[string][]string{"holder": {"g1", "g2"}},
 		locked: map[string]bool{"locked": true},
 		creds: map[string][]Credential{
@@ -195,7 +206,7 @@ func codesFixture() *dirUsers {
 	u := &dirUsers{
 		people: []Listed{p("on-admin", true, ""), p("on-operator", true, ""), p("on-appadmin", true, AppAdmin), p("on-household", true, ""),
 			p("off-admin", false, ""), p("off-household", false, ""), p("on-plenty", true, "")},
-		roles:     map[string]string{"on-admin": "admin", "on-operator": "operator", "off-admin": "admin", "on-plenty": "operator"},
+		roles:     map[string][]string{"on-admin": {"admin"}, "on-operator": {"operator"}, "off-admin": {"admin"}, "on-plenty": {"operator"}},
 		creds:     map[string][]Credential{},
 		credCalls: map[string]int{},
 	}
@@ -305,8 +316,8 @@ func (a *pathAdmin) Admin(_ context.Context, _, path string, _, out any) (idclie
 
 // TC-1020-15 (the reads): Locked is the brute-force record's disabled
 // field, LastSignIn the newest LOGIN's time or 0, and Directory and
-// RolesByAccount read the listing and each role's holders, the highest
-// role kept.
+// OwnRolesByAccount read the listing and each role's holders, every own
+// role kept (geekdojo/geekdojo-brain#1288).
 func TestUsers_TC1020_15_Reads(t *testing.T) {
 	adm := &pathAdmin{answers: map[string]any{
 		"/admin/realms/rasputin/attack-detection/brute-force/users/u1": map[string]any{"disabled": true, "numFailures": 3},
@@ -345,9 +356,9 @@ func TestUsers_TC1020_15_Reads(t *testing.T) {
 	h := newHarness(t)
 	h.world()
 	h.kc.add(person{sub: "both", name: "both", email: "both@example.invalid", enabled: true, roles: []string{"viewer", "operator"}})
-	roles, err := h.users.RolesByAccount(t.Context())
-	if err != nil || roles[adminA] != "admin" || roles["both"] != "operator" {
-		t.Errorf("RolesByAccount = %v, %v", roles, err)
+	roles, err := h.users.OwnRolesByAccount(t.Context())
+	if err != nil || !slices.Equal(roles[adminA], []string{"admin"}) || !slices.Equal(roles["both"], []string{"operator", "viewer"}) {
+		t.Errorf("OwnRolesByAccount = %v, %v", roles, err)
 	}
 	holders, err := h.users.ConsoleRoleHolders(t.Context())
 	if err != nil || len(holders) != len(roles) || !holders["both"] {

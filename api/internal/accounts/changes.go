@@ -135,6 +135,11 @@ type ChangesDeps struct {
 	// StepTimeout bounds each step; it marks work gone far outside normal
 	// and decides nothing else.
 	StepTimeout time.Duration
+	// Roles is the current role table, through which set_roles, set_email
+	// and grant_waiting read whose email they confirm
+	// (geekdojo/geekdojo-brain#1288). Optional: nil reads the built-in roles
+	// only, as For does over no table.
+	Roles authz.RoleTables
 }
 
 // Changes builds the account workflows.
@@ -381,7 +386,8 @@ func (c *Changes) withdrawField(ctx context.Context, sub string, level Level) er
 // (ERR-CLOSED). Designated: the own roles the new set drops are taken now
 // and recorded (Decision.Keep and Applied, F-1287-05), then the set is
 // recorded as the designation and the job ends. Applied: the set, the
-// confirmed email for an administrator, and the console field withdrawn. No
+// confirmed email when the set gives accounts.confirm_email
+// (confirmsEmail), and the console field withdrawn. No
 // identity session is ended on a raise (geekdojo/geekdojo-brain#1167).
 // #991's role_change steps follow.
 func (c *Changes) setRoles(ctx context.Context, sc *jobs.StepCtx, spec changeSpec) (map[string]any, error) {
@@ -406,7 +412,7 @@ func (c *Changes) setRoles(ctx context.Context, sc *jobs.StepCtx, spec changeSpe
 		if err := c.d.Users.SetConsoleRoles(ctx, sub, roles); err != nil {
 			return written(err)
 		}
-		if slices.Contains(roles, string(authz.Admin)) {
+		if confirmsEmail(tableOf(c.d.Roles), roles) {
 			if err := c.d.Users.ConfirmEmail(ctx, sub); err != nil && !errors.Is(err, ErrNoEmail) {
 				return written(err)
 			}
@@ -565,8 +571,10 @@ func (c *Changes) heldText(sc *jobs.StepCtx) (secret.Value, string, error) {
 }
 
 // setEmail sets the held address: refused when it is on the removed-name
-// list or the list can't be read; set as confirmed for an administrator
-// and unconfirmed (rasputin_email cleared) otherwise; read back.
+// list or the list can't be read; set as confirmed for an account whose
+// console roles, groups included, give accounts.confirm_email
+// (confirmsEmail) and unconfirmed (rasputin_email cleared) otherwise; read
+// back.
 func (c *Changes) setEmail(ctx context.Context, sc *jobs.StepCtx, spec changeSpec) (map[string]any, error) {
 	v, addr, err := c.heldText(sc)
 	if err != nil {
@@ -584,15 +592,15 @@ func (c *Changes) setEmail(ctx context.Context, sc *jobs.StepCtx, spec changeSpe
 	if err != nil {
 		return nil, written(err)
 	}
-	admin := slices.Contains(roles, string(authz.Admin))
-	err = c.d.Users.SetEmail(ctx, spec.AccountID, addr, admin)
+	confirmed := confirmsEmail(tableOf(c.d.Roles), roles)
+	err = c.d.Users.SetEmail(ctx, spec.AccountID, addr, confirmed)
 	switch {
 	case errors.Is(err, idclient.ErrConflict):
 		return nil, failStep(StepChange, sentenceEmailTaken, err)
 	case err != nil:
 		return nil, written(err)
 	}
-	return map[string]any{"outcome": outcomeChanged, "confirmed": admin}, nil
+	return map[string]any{"outcome": outcomeChanged, "confirmed": confirmed}, nil
 }
 
 // confirmEmail copies the account's email into rasputin_email, the one

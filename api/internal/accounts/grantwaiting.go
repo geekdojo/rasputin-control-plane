@@ -57,8 +57,8 @@ func waitingRow(ctx context.Context, des WaitingDesignations, sub string) (Desig
 // grantWaiting is the change: through the guard, as setting the row's
 // console roles (geekdojo/geekdojo-brain#1287), at a fresh sign-in. The row is read again under the lock
 // and must still be the same waiting entry. Applied (a complete account):
-// C23's markers and sessions, the console role, the confirmed email for an
-// administrator, the app access at the row's level, then the row cleared;
+// C23's markers and sessions, the console role, the confirmed email when
+// the roles give accounts.confirm_email, the app access at the row's level, then the row cleared;
 // #991's role_change steps follow. Designated (an incomplete account): the
 // row is confirmed, so the designated-role grant gives it once the
 // account's setup is complete, and the job ends there.
@@ -107,7 +107,7 @@ func (c *Changes) applyWaiting(ctx context.Context, sub string, x Designation) e
 		if err := c.d.Users.SetConsoleRoles(ctx, sub, x.Roles); err != nil {
 			return written(err)
 		}
-		if slices.Contains(x.Roles, string(authz.Admin)) {
+		if confirmsEmail(tableOf(c.d.Roles), x.Roles) {
 			if err := c.d.Users.ConfirmEmail(ctx, sub); err != nil && !errors.Is(err, ErrNoEmail) {
 				return written(err)
 			}

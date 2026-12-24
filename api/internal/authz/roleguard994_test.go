@@ -104,7 +104,7 @@ func TestTC994_08_LastAdmin(t *testing.T) {
 		ch.Target, ch.Fresh = "t", true
 		var rec recorder
 		_, err := guard(t, f).Change(t.Context(), "a", ch, rec.apply)
-		wantRefusal(t, "TC-994-08", err, "last_admin", "This would leave no administrator. Give someone else the administrator role first.")
+		wantRefusal(t, "TC-994-08", err, "last_admin", "This would leave nobody with the Administrator role. Give it to someone else first.")
 		if rec.calls != 0 {
 			t.Errorf("TC-994-08 op %d: apply ran", ch.Op)
 		}
