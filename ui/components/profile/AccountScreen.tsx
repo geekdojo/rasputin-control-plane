@@ -22,6 +22,7 @@ import { ChangeOutcome } from '../accounts/ChangeOutcome';
 import { useAccountChange } from '../accounts/useAccountChange';
 import { errorSentence } from '../../lib/api';
 import type { CurrentUser } from '../../lib/auth';
+import { roleNamesOf } from '../../lib/access';
 import { SIGN_IN_PATH } from '../../lib/bridge';
 import type { ProfileClient } from '../../lib/profile';
 import type { NetworkClient, SaveFile } from '../../lib/radius';
@@ -62,7 +63,7 @@ function SignedIn({ me, host, deps, onFrame }: { me: CurrentUser; host: string; 
   const nudge = useAccountChange({ follow: noFollow, go });
   return (
     <>
-      {me.role && (
+      {(roleNamesOf(me.roleNames) ?? []).length > 0 && (
         <p data-admin-line style={{ ...LINE, marginBottom: 16 }}>
           {adminLine(host)}
         </p>

@@ -90,10 +90,14 @@ type PersonRow struct {
 	LastSignIn int64 `json:"lastSignIn"`
 }
 
-// DesignatedRole is what a designation gives once setup finishes.
+// DesignatedRole is what a designation gives once setup finishes. Role is
+// the old column's built-in role; Roles every designated console role,
+// built-in and custom (Designation.Roles), omitted when none, which the
+// page names (geekdojo/geekdojo-brain#1290).
 type DesignatedRole struct {
-	Role      string `json:"role,omitempty"`
-	AppAccess string `json:"appAccess,omitempty"`
+	Role      string   `json:"role,omitempty"`
+	Roles     []string `json:"roles,omitempty"`
+	AppAccess string   `json:"appAccess,omitempty"`
 }
 
 // Codes is a recovery-codes credential's remaining and total count.
@@ -231,7 +235,7 @@ func (d *Directory) row(ctx context.Context, t *authz.RoleTable, a Listed, own [
 		row.GroupIDs = []string{}
 	}
 	if designated && x.Reason != ReasonWaiting {
-		row.Designated = &DesignatedRole{Role: x.ConsoleRole, AppAccess: string(x.AppRole)}
+		row.Designated = &DesignatedRole{Role: x.ConsoleRole, Roles: slices.Clone(x.Roles), AppAccess: string(x.AppRole)}
 	}
 	row.SignIn, row.Codes = signInOf(creds)
 	row.CodesLow = CodesLow(a.RequireMFA, row.Codes)

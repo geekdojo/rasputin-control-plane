@@ -49,7 +49,7 @@ export const ME_PROFILE: CurrentUser = {
   name: 'maya',
   roles: ['viewer'],
   operations: VIEWER_OPS,
-  role: 'viewer',
+  roleNames: [{ id: 'viewer', name: 'Viewer' }],
   appAccess: 'user',
 };
 
@@ -59,7 +59,7 @@ export const ME_ACCOUNT: CurrentUser = {
   name: 'maya',
   roles: [],
   operations: NONE_OPS,
-  role: null,
+  roleNames: [],
   appAccess: 'none',
   session: 'account',
 };

@@ -74,8 +74,8 @@ func TestIdentitySystemd_MeSocketOnGrant(t *testing.T) {
 	}
 	defer func() { _ = sock.CloseNow() }()
 	me := rolelessC.me(t)
-	if len(me.Operations) == 0 || !slices.Equal(me.Operations, roleOps()) || me.Role != nil {
-		t.Fatalf("R's me before the grant: operations %v, role %v; want the self operations and null", me.Operations, me.Role)
+	if len(me.Operations) == 0 || !slices.Equal(me.Operations, roleOps()) || me.RoleNames == nil || len(me.RoleNames) != 0 {
+		t.Fatalf("R's me before the grant: operations %v, roleNames %v; want the self operations and []", me.Operations, me.RoleNames)
 	}
 	// TC-1285-25 (the real gate's role-less and administrator half): R's
 	// GET /api/nodes is refused for having no role, and A's DELETE of a node
@@ -136,8 +136,8 @@ func TestIdentitySystemd_MeSocketOnGrant(t *testing.T) {
 	}
 	// TC-1285-26: the grant changes operations on the same session.
 	me = rolelessC.me(t)
-	if !slices.Equal(me.Operations, roleOps("viewer")) || me.Role == nil || *me.Role != "viewer" {
-		t.Errorf("R's me after the grant: operations %v, role %v; want the viewer's and viewer on the same session", me.Operations, me.Role)
+	if !slices.Equal(me.Operations, roleOps("viewer")) || !slices.Equal(me.RoleNames, []authz.RoleName{{ID: "viewer", Name: "Viewer"}}) {
+		t.Errorf("R's me after the grant: operations %v, roleNames %v; want the viewer's and Viewer on the same session", me.Operations, me.RoleNames)
 	}
 }
 
@@ -187,7 +187,7 @@ func (c consoleClient) try(method, path, body string) (int, []byte, error) {
 // meView is the part of /api/auth/me this test reads.
 type meView struct {
 	Operations []authz.OperationRef `json:"operations"`
-	Role       *string              `json:"role"`
+	RoleNames  []authz.RoleName     `json:"roleNames"`
 }
 
 // me reads /api/auth/me, failing unless it answers 200; the body is logged.

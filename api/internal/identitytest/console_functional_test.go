@@ -86,6 +86,12 @@ const (
 )
 
 // consoleRig is the door rig with the real console on ci.local.
+// switchRoles is a role table a case switches: Current is the pointed-at
+// table's, or none.
+type switchRoles struct{ p atomic.Pointer[authz.Roles] }
+
+func (s *switchRoles) Current() *authz.RoleTable { return s.p.Load().Current() }
+
 type consoleRig struct {
 	*doorRig
 	conv     *converge.Converger
@@ -98,6 +104,10 @@ type consoleRig struct {
 	// history is the auth service's audit recorder: it takes nothing until
 	// a case points it at its history's Recorder.
 	history consoleHistory
+	// meRoles is the role table the auth service reads a session's roles
+	// through: none, the built-in roles only, until a case points it at
+	// its table (geekdojo/geekdojo-brain#1290, TC-1290-31).
+	meRoles switchRoles
 	session *idclient.Session
 	// idClient is the api's identity client, whose Forwarding a verifier at
 	// either door reaches the identity service through.
@@ -609,7 +619,7 @@ func newConsoleRig(t *testing.T, env *Env) *consoleRig {
 		t.Fatal(err)
 	}
 	if r.authSvc, err = auth.NewService(store, auth.Config{RPID: ConsoleHost, RPOrigins: []string{"https://" + ConsoleHost},
-		Sessions: r.sessions}, &r.history); err != nil {
+		Sessions: r.sessions, Roles: &r.meRoles}, &r.history); err != nil {
 		t.Fatal(err)
 	}
 	verifier, err := idtoken.New(t.Context(), table.Home.Issuer, baselineConsole, client.Forwarding(table.Home.SetForwarded), time.Now)

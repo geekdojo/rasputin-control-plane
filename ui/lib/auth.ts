@@ -5,8 +5,9 @@ const BASE = process.env.NEXT_PUBLIC_API_BASE ?? '';
  * name and console roles. operations is what the session may do, each by
  * number and name (geekdojo/geekdojo-brain#1285), the console's only
  * rendering input (lib/access.ts reads it, failing closed on a malformed
- * value); role is the most privileged console role, null
- * without one, shown as the top bar's badge (geekdojo/geekdojo-brain#1022).
+ * value). roleNames is each role held, by id and name, built-in first
+ * (geekdojo/geekdojo-brain#1290): the top bar's badge and Profile's role
+ * line, display only; nothing decides access from it.
  * preUpdate is set only for a session from before the sign-in update
  * (geekdojo/geekdojo-brain#1005); needsPassword says its account has not
  * chosen its first password yet. appAccess is the account's app access
@@ -20,7 +21,7 @@ export interface CurrentUser {
   name: string;
   roles: string[];
   operations: { no: number; name: string }[];
-  role: 'admin' | 'operator' | 'viewer' | null;
+  roleNames: { id: string; name: string }[];
   preUpdate?: { needsPassword: boolean };
   appAccess?: 'none' | 'user' | 'admin';
   session?: 'console' | 'account';

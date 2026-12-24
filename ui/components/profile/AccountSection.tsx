@@ -9,7 +9,8 @@ import { Btn, FG, Input, SectionLabel } from '../kit';
 import { MONO } from '../ui-theme';
 import { ChangeOutcome } from '../accounts/ChangeOutcome';
 import { useAccountChange } from '../accounts/useAccountChange';
-import { appsWord, roleWord } from '../accounts/state';
+import { appsWord, listWords } from '../accounts/state';
+import { roleNamesOf } from '../../lib/access';
 import type { CurrentUser } from '../../lib/auth';
 import type { ProfileAccount, ProfileClient } from '../../lib/profile';
 import { CHANGE_SENT, EMAIL_NOTE } from './copy';
@@ -23,7 +24,7 @@ export function AccountSection({
   go,
   canEdit,
 }: {
-  me: Pick<CurrentUser, 'role' | 'appAccess'>;
+  me: Pick<CurrentUser, 'roleNames' | 'appAccess'>;
   account: ProfileAccount | null;
   client: Pick<ProfileClient, 'setDisplayName'>;
   go: (next: string) => void;
@@ -75,7 +76,7 @@ export function AccountSection({
         <span data-email>{account?.email || '-'}</span>
         <span style={{ marginLeft: 12, color: FG, fontFamily: MONO }}>{EMAIL_NOTE}</span>
       </Fact>
-      <Fact label="RASPUTIN ROLE">{me.role ? roleWord(me.role) : 'NONE'}</Fact>
+      <Fact label="RASPUTIN ROLE">{listWords((roleNamesOf(me.roleNames) ?? []).map((r) => r.name)) || 'NONE'}</Fact>
       <Fact label="APPS & DEVICES">{me.appAccess ? appsWord(me.appAccess) : '-'}</Fact>
       <ChangeOutcome change={change} sent={CHANGE_SENT} />
     </section>

@@ -26,7 +26,7 @@ interface TopBarProps {
   /** The cluster summary; without it the bar shows RASPUTIN and no stat. */
   summary?: TopBarSummary;
   /** The signed-in person: the name links to Profile, beside the role badge. */
-  me?: { name: string; role: unknown };
+  me?: { name: string; roleNames?: unknown };
   onLogout?: () => void;
 }
 
@@ -110,7 +110,7 @@ export function TopBar({ summary, me, onLogout }: TopBarProps) {
   }, []);
 
   const stats = summary ? summaryStats(summary) : [];
-  const badge = me ? roleBadge(me.role) : null;
+  const badge = me ? roleBadge(me.roleNames) : null;
 
   return (
     <header

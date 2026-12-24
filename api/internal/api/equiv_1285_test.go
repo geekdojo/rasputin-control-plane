@@ -37,7 +37,6 @@ var frozenConsoleLabels = map[string]string{
 	"GET /api/accounts/claims":                           "control:iam",
 	"GET /api/accounts/groups":                           "control:iam",
 	"GET /api/accounts/policy":                           "control:iam",
-	"GET /api/accounts/roles":                            "control:iam",
 	"GET /api/accounts/status":                           "control:iam",
 	"GET /api/accounts/waiting":                          "control:iam",
 	"GET /api/accounts/{id}/devices":                     "control:iam",
@@ -248,7 +247,6 @@ var frozenConsoleAudit = []frozenAuditRow{
 	{"GET /api/accounts/claims", "GET", false, "", false},
 	{"GET /api/accounts/groups", "GET", false, "", false},
 	{"GET /api/accounts/policy", "GET", false, "", false},
-	{"GET /api/accounts/roles", "GET", false, "", false},
 	// Not at 496f2170: geekdojo/geekdojo-brain#1286's two roles reads.
 	{"GET /api/roles", "GET", false, "", false},
 	{"GET /api/roles/operations", "GET", false, "", false},

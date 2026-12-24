@@ -18,6 +18,8 @@ import type { SignInPolicy } from '../lib/accounts-defs';
 import type { DeploymentMode } from '../lib/types';
 import { DrivenSocket, endedJob, mountWith, radiusDeps, RADIUS_OFF, RADIUS_ON, withRadius } from './accounts-harness';
 import { UI_ROOT } from './forbidden-list';
+import { MeContext } from '../lib/me-context';
+import { ME_ADMIN } from './me-fixtures';
 
 // geekdojo/geekdojo-brain#1047 (Identity 9.6, RADIUS in the UI): Enable
 // RADIUS on SIGN-IN POLICY, the RADIUS tab and its page. Every render and
@@ -159,9 +161,11 @@ describe('TC-1047-09 the RADIUS tab comes and goes with the state, without a rel
     const m = await mountWith(
       '/settings/accounts/policy',
       radiusRoute(state),
-      <AccountsLayout>
-        <PolicyTab deps={{ getPolicy: async () => POLICY }} />
-      </AccountsLayout>,
+      <MeContext.Provider value={ME_ADMIN}>
+        <AccountsLayout>
+          <PolicyTab deps={{ getPolicy: async () => POLICY }} />
+        </AccountsLayout>
+      </MeContext.Provider>,
     );
     cleanups.push(m.unmount);
     const labels = () => Array.from(m.container.querySelectorAll('nav[aria-label="Accounts"] a')).map((a) => [a.textContent, a.getAttribute('href')]);

@@ -533,7 +533,6 @@ func (s *Server) routes() *routeMux {
 	gate("GET /api/accounts/groups", needs("accounts.read"), s.handleAccountsGroups)
 	gate("GET /ws/accounts", needs("accounts.read"), s.handleAccountsWS)
 	// The definitions' reads (#1021).
-	gate("GET /api/accounts/roles", needs("accounts.read"), s.handleAccountsRoles)
 	gate("GET /api/accounts/policy", needs("accounts.read"), s.handleAccountsPolicy)
 	gate("GET /api/accounts/claims", needs("accounts.read"), s.handleAccountsClaims)
 	// The roles and the operation table (#1286).

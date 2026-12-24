@@ -13,16 +13,25 @@
 // refused here with the guard's sentence and nothing is sent; otherwise
 // ROLES and REMOVE list whose roles change in a ConfirmModal before sending,
 // and DELETE GROUP adds those lines to the api's own 409 confirmation.
+//
+// ROLES offers every role in the role table (geekdojo/geekdojo-brain#1290);
+// a role a whole table no longer holds shows as "Removed role" and is never
+// offered, and without a readable table there is no role to tick and no
+// SAVE ROLES. A change that would give the signed-in person an operation
+// they lack, through a group they are in or join, is refused up front with
+// the guard's own_gain sentence.
 
 import { useState } from 'react';
 import { ConfirmModal } from '../ConfirmModal';
 import { Btn, DIM, Drawer, FG, Hint, tdStyle } from '../kit';
 import { MONO } from '../ui-theme';
 import { requestChange, type Group, type GroupApp, type PersonRow } from '../../lib/accounts';
-import { ROLE_CHOICES, rowLabel } from './AccessChoices';
+import { rowLabel } from './AccessChoices';
 import { ChangeOutcome } from './ChangeOutcome';
-import { afterOf, changeSentences, LAST_ADMIN, leavesNoAdmin, roleChanges, rolesByGroupOf, type GroupChange } from './roleSets';
+import { assignableOpsOf, ownGain } from './roleModel';
+import { afterOf, changeSentences, LAST_ADMIN, leavesNoAdmin, OWN_GAIN, REMOVED_ROLE, roleChanges, rolesByGroupOf, type GroupChange } from './roleSets';
 import { useAccountChange, type AccountChange, type ChangeDeps, type Send } from './useAccountChange';
+import type { Roles } from './useRoles';
 
 /** The person's whole set of groups with id in it, or without it. */
 export function groupSet(p: PersonRow, id: string, member: boolean): string[] {
@@ -39,33 +48,43 @@ const nameOf = (p: PersonRow) => p.displayName || p.username;
 const noteStyle = { color: DIM, fontSize: 10, fontFamily: MONO, lineHeight: 1.5 } as const;
 const boxStyle = { display: 'flex', gap: 8, alignItems: 'baseline', marginBottom: 4, color: FG, fontSize: 11, fontFamily: MONO } as const;
 
-/** The preset roles a group can carry: an empty set is no role, so None is not one. */
-const GROUP_ROLES = ROLE_CHOICES.filter((c) => c.value !== '');
-
 function toggle(list: string[], v: string, on: boolean): string[] {
   return on ? [...new Set([...list, v])] : list.filter((x) => x !== v);
 }
 
-function RolesSection({ group, change, onSave }: { group: Group; change: AccountChange; onSave: (roles: string[]) => void }) {
-  const [roles, setRoles] = useState<string[]>(group.roles ?? []);
+function RolesSection({ group, read, change, onSave }: { group: Group; read: Roles; change: AccountChange; onSave: (roles: string[]) => void }) {
+  const table = read.table;
+  const [roles, setRoles] = useState<string[]>((group.roles ?? []).filter((id) => table?.some((r) => r.id === id)));
+  const removed = table ? (group.roles ?? []).filter((id) => !table.some((r) => r.id === id)) : [];
   return (
     <section style={{ marginBottom: 16 }}>
       <p style={rowLabel}>ROLES</p>
-      {GROUP_ROLES.map((c) => (
-        <label key={c.value} style={boxStyle}>
-          <input
-            type="checkbox"
-            aria-label={`Role ${c.label}`}
-            checked={roles.includes(c.value)}
-            onChange={(e) => setRoles((r) => toggle(r, c.value, e.target.checked))}
-          />
-          <span style={{ minWidth: 110 }}>{c.label}</span>
-          <span style={noteStyle}>{c.note}</span>
-        </label>
-      ))}
-      <Btn small disabled={change.busy} onClick={() => onSave([...roles].sort())}>
-        SAVE ROLES
-      </Btn>
+      {!table ? (
+        read.tableError && <Hint warn>{read.tableError}</Hint>
+      ) : (
+        <>
+          {table.map((r) => (
+            <label key={r.id} style={boxStyle}>
+              <input
+                type="checkbox"
+                aria-label={`Role ${r.name}`}
+                checked={roles.includes(r.id)}
+                onChange={(e) => setRoles((x) => toggle(x, r.id, e.target.checked))}
+              />
+              <span style={{ minWidth: 110 }}>{r.name}</span>
+              <span style={noteStyle}>{r.description}</span>
+            </label>
+          ))}
+          {removed.map((id) => (
+            <div key={id} style={boxStyle} data-removed-role>
+              <span style={{ minWidth: 110 }}>{REMOVED_ROLE}</span>
+            </div>
+          ))}
+          <Btn small disabled={change.busy} onClick={() => onSave([...roles].sort())}>
+            SAVE ROLES
+          </Btn>
+        </>
+      )}
     </section>
   );
 }
@@ -118,6 +137,8 @@ export function GroupDrawer({
   groups,
   apps,
   people,
+  roles: read,
+  me,
   deps,
   onClose,
 }: {
@@ -126,6 +147,10 @@ export function GroupDrawer({
   groups: readonly Group[];
   apps: readonly GroupApp[];
   people: PersonRow[];
+  /** The role table and operations, read once for the screen. */
+  roles: Roles;
+  /** The signed-in person's account id. */
+  me: string | null;
   deps: ChangeDeps;
   onClose: () => void;
 }) {
@@ -136,8 +161,12 @@ export function GroupDrawer({
   const members = people.filter(inGroup);
   const others = people.filter((p) => !inGroup(p) && !p.waiting);
   const rolesByGroup = rolesByGroupOf(groups);
+  const actor = me ? people.find((p) => p.id === me) : undefined;
 
-  /** The change's role moves, or null when it would leave no administrator (shown inline). */
+  /**
+   * The change's role moves, or null when it would leave no administrator,
+   * or give the signed-in person an operation they lack (shown inline).
+   */
   const movesOf = (c: GroupChange): string[] | null => {
     setRefused(null);
     const changes = roleChanges(people, rolesByGroup, c);
@@ -145,7 +174,18 @@ export function GroupDrawer({
       setRefused(LAST_ADMIN);
       return null;
     }
-    return changeSentences(changes);
+    const mine = changes.find((x) => x.person.id === me);
+    if (mine && read.table && ownGain(assignableOpsOf(mine.before, read.table), assignableOpsOf(mine.after, read.table))) {
+      setRefused(OWN_GAIN);
+      return null;
+    }
+    return changeSentences(changes, read);
+  };
+  /** Whether joining the group gives the signed-in person an operation their row lacks. */
+  const joinGains = (p: PersonRow): boolean => {
+    if (p.id !== me || !actor) return false;
+    const held = new Set((actor.operations ?? []).map((o) => o.no));
+    return (group.operations ?? []).some((o) => !held.has(o.no));
   };
   /** Sends at once when nobody's roles change, else after CONFIRM. */
   const confirmThen = (c: GroupChange, send: Send) => {
@@ -164,6 +204,10 @@ export function GroupDrawer({
       requestChange({ kind: 'accounts.set_groups', spec: { accountId: p.id, groupIds: groupSet(p, group.id, member) } }, token);
     if (member) {
       setRefused(null);
+      if (joinGains(p)) {
+        setRefused(OWN_GAIN);
+        return;
+      }
       void change.run(send);
     } else confirmThen({ kind: 'remove', groupId: group.id, personId: p.id }, send);
   };
@@ -186,7 +230,13 @@ export function GroupDrawer({
             {refused}
           </Hint>
         )}
-        <RolesSection key={`roles/${(group.roles ?? []).join(',')}`} group={group} change={change} onSave={saveRoles} />
+        <RolesSection
+          key={`roles/${(group.roles ?? []).join(',')}/${read.table ? 'read' : 'unread'}`}
+          group={group}
+          read={read}
+          change={change}
+          onSave={saveRoles}
+        />
         <AppsSection key={`apps/${(group.clients ?? []).join(',')}`} group={group} apps={apps} change={change} />
         <p style={rowLabel}>MEMBERS ({members.length})</p>
         {members.length === 0 && <Hint>Nobody is in this group.</Hint>}

@@ -149,7 +149,6 @@ var wantClass = map[string]string{
 	"GET /api/accounts/status":               "op:accounts.read",
 	"GET /api/accounts/groups":               "op:accounts.read",
 	"GET /ws/accounts":                       "op:accounts.read",
-	"GET /api/accounts/roles":                "op:accounts.read",
 	"GET /api/accounts/policy":               "op:accounts.read",
 	"GET /api/roles":                         "op:accounts.read_roles",
 	"GET /api/roles/operations":              "op:accounts.read_roles",
@@ -437,8 +436,8 @@ func TestRouteClasses_TC1002_02_EveryRouteIsClassified(t *testing.T) {
 	if got := classProblems(real, openRoutes, signinSessionRoutes); len(got) != 0 {
 		t.Errorf("routes() class problems:\n%s", strings.Join(got, "\n"))
 	}
-	if n := len(real.rules); n != 165 { // #1020 adds the four Accounts reads, #1022 /ws/me, #1021 the three definitions' reads, #319 Profile's seven, #1033 the signing-key rotation, #322 the audit record's two, #1044 the network credentials' three, geekdojo/geekdojo-brain#1209 the install report, #1027 the app sign-in read and switch, geekdojo/geekdojo-brain#1045 the RADIUS device add, edit and gear file, geekdojo/geekdojo-brain#1047 the RADIUS read, a person's network view and one's own network view and revocation, geekdojo/geekdojo-brain#1029 the caller's apps, geekdojo/geekdojo-brain#1036 a person's devices' five, geekdojo/geekdojo-brain#1286 the two roles reads, geekdojo/geekdojo-brain#1032 the outside apps' six
-		t.Errorf("%d rules recorded, want 165", n)
+	if n := len(real.rules); n != 164 { // #1020 adds the four Accounts reads, #1022 /ws/me, #1021 the three definitions' reads, #319 Profile's seven, #1033 the signing-key rotation, #322 the audit record's two, #1044 the network credentials' three, geekdojo/geekdojo-brain#1209 the install report, #1027 the app sign-in read and switch, geekdojo/geekdojo-brain#1045 the RADIUS device add, edit and gear file, geekdojo/geekdojo-brain#1047 the RADIUS read, a person's network view and one's own network view and revocation, geekdojo/geekdojo-brain#1029 the caller's apps, geekdojo/geekdojo-brain#1036 a person's devices' five, geekdojo/geekdojo-brain#1286 the two roles reads, geekdojo/geekdojo-brain#1032 the outside apps' six; geekdojo/geekdojo-brain#1290 removes the ROLES matrix read
+		t.Errorf("%d rules recorded, want 164", n)
 	}
 }
 

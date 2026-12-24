@@ -1,30 +1,11 @@
 // The Accounts definitions' client (geekdojo/geekdojo-brain#1021, ui.md
-// §2.3-2.4): GET /api/accounts/roles (the ROLES matrix, derived from the
-// authorization rules), /api/accounts/policy (SIGN-IN POLICY, the rules the
-// api enforces) and /api/accounts/claims (CLAIMS and each person's values).
-// Changes go through lib/accounts.ts, as every account change does.
+// §2.3-2.4): GET /api/accounts/policy (SIGN-IN POLICY, the rules the api
+// enforces) and /api/accounts/claims (CLAIMS and each person's values). The
+// roles' reads are lib/roles.ts (geekdojo/geekdojo-brain#1290). Changes go
+// through lib/accounts.ts, as every account change does.
 
 import { useEffect, useState } from 'react';
 import { errorSentence, jsonFetch } from './api';
-
-/** One console role and the capabilities it holds; name "" is no role. */
-export interface RoleRow {
-  name: string;
-  /** The api's label, shown for a role the UI has no choice for. */
-  label: string;
-  capabilities: string[];
-}
-
-export interface CapabilityColumn {
-  name: string;
-  label: string;
-}
-
-/** GET /api/accounts/roles. */
-export interface RoleTable {
-  roles: RoleRow[];
-  capabilities: CapabilityColumn[];
-}
 
 /** GET /api/accounts/policy. */
 export interface SignInPolicy {
@@ -64,10 +45,6 @@ export interface Claims {
   fixed: FixedClaim[];
   /** Account id, then claim name, then values. */
   held: Record<string, Record<string, string[]>>;
-}
-
-export function getRoles(): Promise<RoleTable> {
-  return jsonFetch<RoleTable>('/api/accounts/roles');
 }
 
 export function getPolicy(): Promise<SignInPolicy> {

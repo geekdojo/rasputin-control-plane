@@ -1,6 +1,7 @@
 package api
 
 import (
+	"log/slog"
 	"net/http"
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/authz"
@@ -24,14 +25,22 @@ const (
 // answers 503 roles_unavailable.
 func (s *Server) SetRoles(r RoleTables) { s.roles = r }
 
-// GET /api/roles — every role, built-in first, with its operations.
+// GET /api/roles — every role, built-in first, with its operations. With no
+// table, or a degraded one (the built-in roles only, because the store
+// couldn't be read), it answers 503 roles_unavailable: a list without the
+// custom roles would read as whole, and an editor saving from it would drop
+// them (ERR-CLOSED, geekdojo/geekdojo-brain#1290).
 func (s *Server) handleRoles(w http.ResponseWriter, r *http.Request) {
 	var t *authz.RoleTable
 	if s.roles != nil {
 		t = s.roles.Current()
 	}
-	if t == nil {
-		s.writeCodedError(w, r, http.StatusServiceUnavailable, codeRolesUnavailable, msgRolesUnavailable)
+	if t == nil || t.Degraded() {
+		cause := "unwired"
+		if t != nil {
+			cause = "degraded"
+		}
+		s.writeCodedError(w, r, http.StatusServiceUnavailable, codeRolesUnavailable, msgRolesUnavailable, slog.String("cause", cause))
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"roles": t.Roles()})

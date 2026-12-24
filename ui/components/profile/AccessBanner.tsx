@@ -8,12 +8,13 @@
 import { FG } from '../kit';
 import { accentA, MONO } from '../ui-theme';
 import type { CurrentUser } from '../../lib/auth';
+import { roleNamesOf } from '../../lib/access';
 import { BANNER_ACCESS, BANNER_NO_ACCESS } from './copy';
 
 const SENTENCES: Readonly<Record<string, string>> = { none: BANNER_NO_ACCESS, user: BANNER_ACCESS, admin: BANNER_ACCESS };
 
-export function AccessBanner({ me }: { me: Pick<CurrentUser, 'role' | 'appAccess'> }) {
-  if (me.role || !me.appAccess) return null;
+export function AccessBanner({ me }: { me: Pick<CurrentUser, 'roleNames' | 'appAccess'> }) {
+  if ((roleNamesOf(me.roleNames) ?? []).length > 0 || !me.appAccess) return null;
   const sentence = SENTENCES[me.appAccess];
   if (!sentence) return null;
   return (

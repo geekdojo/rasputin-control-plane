@@ -13,11 +13,14 @@ import { createJob } from '../lib/api';
 import { getRadius, type PersonNetworkView, type RadiusView } from '../lib/radius';
 import type { Job } from '../lib/types';
 import { RadiusProvider, type RadiusDeps } from '../components/accounts/radiusState';
+import type { OperationsRead, RoleView } from '../lib/roles';
+import { BUILT_IN_ROLES, OPS_READ } from './roles-fixtures';
 
-/** A person; effectiveRoles defaults to their own role alone (no group gives one). */
+/** A person; ownRoles defaults to ownRole alone, and effectiveRoles to the own roles (no group gives one). */
 export function person(over: Partial<PersonRow> & { id: string; username: string }): PersonRow {
   return {
-    effectiveRoles: over.ownRole ? [over.ownRole] : [],
+    effectiveRoles: over.ownRoles ?? (over.ownRole ? [over.ownRole] : []),
+    ownRoles: over.ownRole ? [over.ownRole] : [],
     displayName: '',
     email: '',
     emailConfirmed: true,
@@ -54,7 +57,7 @@ export const DES = person({
   username: 'desmond',
   displayName: 'Desmond Hume',
   email: 'desmond@example.com',
-  designated: { role: 'admin' },
+  designated: { role: 'admin', roles: ['admin'] },
 });
 export const LOW = person({
   id: '7f3e0006',
@@ -84,7 +87,7 @@ export const NEWBIE = person({
   emailConfirmed: false,
   appAccess: '',
   waiting: true,
-  designated: { role: 'operator' },
+  designated: { role: 'operator', roles: ['operator'] },
 });
 
 export const STATUS: AccountsStatus = {
@@ -110,6 +113,10 @@ export interface ApiState {
   radius?: RadiusView | (() => Response);
   /** GET /api/accounts/{id}/network's answer, by id; a missing id → 404. */
   network?: Record<string, PersonNetworkView | (() => Response)>;
+  /** GET /api/roles' roles, or a response such as a 503; undefined → the three built-in roles. */
+  roles?: RoleView[] | (() => Response);
+  /** GET /api/roles/operations' answer, or a response; undefined → OPS_READ. */
+  operations?: OperationsRead | (() => Response);
 }
 
 export function apiState(over: Partial<ApiState> = {}): ApiState {
@@ -133,6 +140,8 @@ export function accountsRoute(s: ApiState): Route {
       if (u.endsWith('/api/accounts/waiting')) return json(200, { waiting: s.waiting });
       if (u.endsWith('/api/accounts/groups')) return json(200, s.groups ?? { groups: [{ id: 'g-1', name: 'family' }], apps: [] });
       if (u.endsWith('/api/radius')) return typeof s.radius === 'function' ? s.radius() : json(200, s.radius ?? RADIUS_OFF);
+      if (u.endsWith('/api/roles')) return typeof s.roles === 'function' ? s.roles() : json(200, { roles: s.roles ?? BUILT_IN_ROLES });
+      if (u.endsWith('/api/roles/operations')) return typeof s.operations === 'function' ? s.operations() : json(200, s.operations ?? OPS_READ);
       const net = /\/api\/accounts\/([^/]+)\/network$/.exec(u);
       if (net) {
         const v = s.network?.[decodeURIComponent(net[1])];

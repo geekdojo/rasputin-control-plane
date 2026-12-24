@@ -21,7 +21,7 @@ afterEach(async () => {
   while (cleanups.length) await cleanups.pop()?.();
 });
 
-const ME = { sub: 's', name: 'b-1', roles: ['admin'], operations: ADMIN_OPS, role: 'admin' };
+const ME = { sub: 's', name: 'b-1', roles: ['admin'], operations: ADMIN_OPS, roleNames: [{ id: 'admin', name: 'Administrator' }] };
 
 /** Records router.replace instead of navigating. */
 function fakeRouter(): { router: AppRouterInstance; replaced: string[] } {

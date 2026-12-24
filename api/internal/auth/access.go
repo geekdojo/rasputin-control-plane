@@ -74,25 +74,23 @@ func (s *Service) appAccess(ctx context.Context, p Principal) *string {
 	return &level
 }
 
-// displayRole is the most privileged console role p's account holds now,
-// read through the role reader, for an account session's me: display only,
-// since the session's capabilities stay self (F-319-03). It is nil under
-// the same rule as appAccess, and when the account holds no role.
-func (s *Service) displayRole(ctx context.Context, p Principal) *string {
+// displayRoles is the roles p's account holds now, read through the role
+// reader and named through the current role table, for an account
+// session's me: display only, since the session's operations stay self
+// (F-319-03). An account session's principal carries no table, so the
+// table is the service's current one. It is empty under the same rule as
+// appAccess, and when the account holds no role the table names.
+func (s *Service) displayRoles(ctx context.Context, p Principal) []authz.RoleName {
 	a := s.readyAccess(ctx, p)
 	if a == nil {
-		return nil
+		return []authz.RoleName{}
 	}
 	roles, err := a.roles.ConsoleRoles(ctx, p.Sub)
 	if err != nil {
 		a.unread(ctx, p, "roles", err)
-		return nil
+		return []authz.RoleName{}
 	}
-	if r, ok := authz.TopRole(roles); ok {
-		role := string(r)
-		return &role
-	}
-	return nil
+	return roleTable(s.cfg.Roles).Named(roles)
 }
 
 // unread writes the one WARN of a read me leaves out: what was read, the

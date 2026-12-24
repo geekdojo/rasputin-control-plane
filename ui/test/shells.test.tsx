@@ -270,7 +270,7 @@ describe('TC-1022-12 a reconnect catches up a missed frame', () => {
 
 describe('TC-1022-13 the top bar', () => {
   const cases: Array<[string, unknown, string | null]> = [
-    ['admin', ME_ADMIN, 'ADMIN'],
+    ['admin', ME_ADMIN, 'ADMINISTRATOR'],
     ['operator', ME_OPERATOR, 'OPERATOR'],
     ['viewer', ME_VIEWER, 'VIEWER'],
     ['no role', ME_NONE, null],
@@ -287,7 +287,7 @@ describe('TC-1022-13 the top bar', () => {
       const link = Array.from(header.querySelectorAll('a')).find((a) => a.textContent === who);
       assert.equal(link?.getAttribute('href'), '/profile', 'the name links to Profile');
       const bar = header.textContent ?? '';
-      for (const b of ['ADMIN', 'OPERATOR', 'VIEWER']) assert.equal(bar.includes(b), b === badge, `badge ${b}`);
+      for (const b of ['ADMINISTRATOR', 'OPERATOR', 'VIEWER']) assert.equal(bar.includes(b), b === badge, `badge ${b}`);
       if (name === 'no role' || name === 'root') {
         assert.ok(bar.includes('RASPUTIN'), 'the account bar shows RASPUTIN');
         for (const s of ['CLUSTER', ...STATS]) assert.ok(!bar.includes(s), `the ${s} stat in the account bar`);
@@ -587,7 +587,7 @@ describe('TC-1022-08 a /ws/me frame that grants a read swaps in the console shel
     let me: unknown = ME_NONE;
     const { r, api, ws } = await renderSettings('/settings/cluster', () => me);
     assert.equal(sideNav(r.container), null);
-    me = { ...ME_NONE, operations: VIEWER_OPS, role: 'viewer' };
+    me = { ...ME_NONE, operations: VIEWER_OPS, roleNames: [{ id: 'viewer', name: 'Viewer' }] };
     const before = api.calls.length;
     await ws.on('/ws/me')[0].message({ type: 'me.changed' });
     assert.ok(sideNav(r.container), 'the side nav');
@@ -678,7 +678,7 @@ describe('TC-1022-28 who calls the waiting routes', () => {
 
   test('case 3: an admin loses accounts.read', async () => {
     const { r, ws, accounts, setMe, waitingReads } = await adminShowing2();
-    setMe({ ...ME_ADMIN, operations: OPERATOR_OPS, role: 'operator' });
+    setMe({ ...ME_ADMIN, operations: OPERATOR_OPS, roleNames: [{ id: 'operator', name: 'Operator' }] });
     await ws.on('/ws/me')[0].message({ type: 'me.changed' });
     const reads = waitingReads();
     assert.ok(accounts.closeCalls > 0, '/ws/accounts was closed');
@@ -707,7 +707,7 @@ describe('TC-1022-28 who calls the waiting routes', () => {
     let me: unknown = ME_VIEWER;
     const { r, ws, waitingReads } = await renderSettings('/', () => me, () => json(200, { waiting: 2 }));
     assert.deepEqual(ws.on('/ws/accounts'), []);
-    me = { ...ME_VIEWER, operations: ADMIN_OPS, role: 'admin' };
+    me = { ...ME_VIEWER, operations: ADMIN_OPS, roleNames: [{ id: 'admin', name: 'Administrator' }] };
     await ws.on('/ws/me')[0].message({ type: 'me.changed' });
     const accounts = ws.on('/ws/accounts');
     assert.equal(accounts.length, 1, 'one /ws/accounts socket');

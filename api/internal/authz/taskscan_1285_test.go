@@ -22,7 +22,6 @@ const authzPath = "github.com/geekdojo/rasputin-control-plane/api/internal/authz
 // taskAllowlist is the declarations that may read the task table: authz's
 // table and its row type, its index, the task list itself, the built-in
 // roles' expansion and the self and repair sets, TaskOperations, and the
-// ROLES matrix (accounts.RoleMatrix, display only until 11.6), and the
 // operation and task lists GET /api/roles/operations answers for the role
 // editor (geekdojo/geekdojo-brain#1286: OperationList, OperationView,
 // TaskList, TaskInfo, taskTitles; display only). #1286's role table reads no
@@ -31,7 +30,6 @@ var taskAllowlist = map[string]bool{
 	"authz.operationTable": true, "authz.operationInfo": true, "authz.operations": true, "authz.indexOperations": true,
 	"authz.Task": true, "authz.tasks": true, "authz.tasksSet": true, "authz.builtinRoles": true, "authz.roleSets": true,
 	"authz.selfSet": true, "authz.repairSet": true, "authz.TaskOperations": true,
-	"accounts.RoleMatrix": true,
 	"authz.OperationList": true, "authz.OperationView": true, "authz.TaskList": true, "authz.TaskInfo": true, "authz.taskTitles": true,
 }
 

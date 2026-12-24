@@ -17,7 +17,7 @@ import type { CurrentUser } from '../lib/auth';
 import { ADMIN_OPS, NONE_OPS, OPERATOR_OPS, VIEWER_OPS, opsWithout } from './me-fixtures';
 
 function me(operations: unknown, extra: Partial<CurrentUser> = {}): CurrentUser {
-  return { sub: 's', name: 'n', roles: [], role: null, ...extra, operations } as CurrentUser;
+  return { sub: 's', name: 'n', roles: [], roleNames: [], ...extra, operations } as CurrentUser;
 }
 
 // TC-319-26/27 (geekdojo/geekdojo-brain#319): Profile is /profile, not a
@@ -46,20 +46,20 @@ const refused = (name: string, m: Me): Row => ({ name, me: m, shell: 'account', 
 
 // TC-1022-04: every surface against the role-by-surface table.
 const TABLE: Row[] = [
-  { name: 'admin', me: me(ADMIN_OPS, { role: 'admin' }), shell: 'console', banner: true, tabs: ALL_TABS, allowed: ROUTES },
-  { name: 'operator', me: me(OPERATOR_OPS, { role: 'operator' }), shell: 'console', banner: false, tabs: READ_TABS, allowed: READ_ROUTES },
-  { name: 'viewer', me: me(VIEWER_OPS, { role: 'viewer' }), shell: 'console', banner: false, tabs: READ_TABS, allowed: READ_ROUTES },
+  { name: 'admin', me: me(ADMIN_OPS, { roleNames: [{ id: 'admin', name: 'Administrator' }] }), shell: 'console', banner: true, tabs: ALL_TABS, allowed: ROUTES },
+  { name: 'operator', me: me(OPERATOR_OPS, { roleNames: [{ id: 'operator', name: 'Operator' }] }), shell: 'console', banner: false, tabs: READ_TABS, allowed: READ_ROUTES },
+  { name: 'viewer', me: me(VIEWER_OPS, { roleNames: [{ id: 'viewer', name: 'Viewer' }] }), shell: 'console', banner: false, tabs: READ_TABS, allowed: READ_ROUTES },
   { name: 'no role', me: me(NONE_OPS), shell: 'account', banner: false, tabs: [], allowed: ['/profile'] },
   {
     name: 'pre-update',
-    me: me(ADMIN_OPS, { role: 'admin', preUpdate: { needsPassword: true } }),
+    me: me(ADMIN_OPS, { roleNames: [{ id: 'admin', name: 'Administrator' }], preUpdate: { needsPassword: true } }),
     shell: 'console',
     banner: true,
     tabs: ALL_TABS,
     allowed: ROUTES,
   },
   refused('unknown-only', me([{ no: 900, name: 'VIEW' }, { no: 2, name: 'nodes.read ' }, { no: 2, name: 'admin' }])),
-  refused('operations missing', { sub: 's', name: 'n', roles: [], role: null } as unknown as CurrentUser),
+  refused('operations missing', { sub: 's', name: 'n', roles: [], roleNames: [] } as unknown as CurrentUser),
   refused('operations null', me(null)),
   refused('operations a string', me('nodes.read')),
   refused('operations a number', me(7)),
@@ -131,21 +131,29 @@ describe('landingFor, roleBadge and sameAccess', () => {
     assert.equal(routeAllowed(me(NONE_OPS), '/settings'), false, 'the account shell renders NoAccess at /settings');
   });
 
-  test('roleBadge names the three roles and nothing else', () => {
-    assert.equal(roleBadge('admin'), 'ADMIN');
-    assert.equal(roleBadge('operator'), 'OPERATOR');
-    assert.equal(roleBadge('viewer'), 'VIEWER');
-    for (const r of [null, undefined, 'root', 'Admin', 7]) assert.equal(roleBadge(r), null, String(r));
+  // TC-1290-20: the badge is the first role name, then " +N"; nothing for none or a malformed list.
+  test('roleBadge names the first role and counts the rest', () => {
+    assert.equal(roleBadge([]), null);
+    assert.equal(roleBadge([{ id: 'r-help', name: 'Helpers' }]), 'HELPERS');
+    assert.equal(
+      roleBadge([
+        { id: 'admin', name: 'Administrator' },
+        { id: 'viewer', name: 'Viewer' },
+        { id: 'r-help', name: 'Helpers' },
+      ]),
+      'ADMINISTRATOR +2',
+    );
+    for (const r of [undefined, null, 'admin', 7, {}, [{ id: 'admin' }], [{ id: 'admin', name: '' }], [null]]) assert.equal(roleBadge(r), null, JSON.stringify(r));
   });
 
-  // TC-1285-24: sameAccess compares operation sets, role, name and appAccess.
-  test('sameAccess compares known operations, role and name', () => {
-    const a = me(ADMIN_OPS, { role: 'admin', name: 'x' });
-    assert.equal(sameAccess(a, me([...ADMIN_OPS].reverse(), { role: 'admin', name: 'x' })), true, 'order');
-    assert.equal(sameAccess(a, me([...ADMIN_OPS, { no: 999, name: 'bogus' }], { role: 'admin', name: 'x' })), true, 'unknown ignored');
-    assert.equal(sameAccess(a, me(opsWithout(ADMIN_OPS, 'accounts.read'), { role: 'admin', name: 'x' })), false, 'an operation');
-    assert.equal(sameAccess(a, me(ADMIN_OPS, { role: 'operator', name: 'x' })), false, 'role');
-    assert.equal(sameAccess(a, me(ADMIN_OPS, { role: 'admin', name: 'y' })), false, 'name');
+  // TC-1285-24: sameAccess compares operation sets, role names, name and appAccess.
+  test('sameAccess compares known operations, role names and name', () => {
+    const a = me(ADMIN_OPS, { roleNames: [{ id: 'admin', name: 'Administrator' }], name: 'x' });
+    assert.equal(sameAccess(a, me([...ADMIN_OPS].reverse(), { roleNames: [{ id: 'admin', name: 'Administrator' }], name: 'x' })), true, 'order');
+    assert.equal(sameAccess(a, me([...ADMIN_OPS, { no: 999, name: 'bogus' }], { roleNames: [{ id: 'admin', name: 'Administrator' }], name: 'x' })), true, 'unknown ignored');
+    assert.equal(sameAccess(a, me(opsWithout(ADMIN_OPS, 'accounts.read'), { roleNames: [{ id: 'admin', name: 'Administrator' }], name: 'x' })), false, 'an operation');
+    assert.equal(sameAccess(a, me(ADMIN_OPS, { roleNames: [{ id: 'operator', name: 'Operator' }], name: 'x' })), false, 'role names');
+    assert.equal(sameAccess(a, me(ADMIN_OPS, { roleNames: [{ id: 'admin', name: 'Administrator' }], name: 'y' })), false, 'name');
     // TC-319-26: a change of app access is a change (the banner swaps).
     const u = me(NONE_OPS, { name: 'x', appAccess: 'none' });
     assert.equal(sameAccess(u, me(NONE_OPS, { name: 'x', appAccess: 'user' })), false, 'appAccess');
@@ -153,5 +161,36 @@ describe('landingFor, roleBadge and sameAccess', () => {
     assert.equal(sameAccess(u, me(NONE_OPS, { name: 'x', appAccess: 'none' })), true, 'the same appAccess');
     assert.equal(sameAccess(a, null), false);
     assert.equal(sameAccess(null, null), true);
+  });
+});
+
+describe('role names and the Accounts sub-tabs (geekdojo/geekdojo-brain#1290)', () => {
+  // TC-1290-21: a renamed role is a change; identical names and operations are not; a stray role key is ignored.
+  test('sameAccess compares roleNames, not a role key', () => {
+    const helpers = me(VIEWER_OPS, { roleNames: [{ id: 'r-help', name: 'Helpers' }] });
+    assert.equal(sameAccess(helpers, me(VIEWER_OPS, { roleNames: [{ id: 'r-help', name: 'Helpers 2' }] })), false, 'renamed');
+    assert.equal(sameAccess(helpers, me(VIEWER_OPS, { roleNames: [{ id: 'r-help', name: 'Helpers' }] })), true, 'identical');
+    const stray = { ...me(VIEWER_OPS, { roleNames: [{ id: 'r-help', name: 'Helpers' }] }), role: 'admin' } as CurrentUser;
+    assert.equal(sameAccess(helpers, stray), true, 'a stray role key');
+  });
+
+  // TC-1290-22: ROLES, ACTIVITY and APPS each gate on their own read.
+  const SUBS: Array<[string, 'accounts.read_roles' | 'audit.read' | 'identity.clients.read']> = [
+    ['/settings/accounts/roles', 'accounts.read_roles'],
+    ['/settings/accounts/activity', 'audit.read'],
+    ['/settings/accounts/apps', 'identity.clients.read'],
+  ];
+  const ACCOUNTS_ONLY = [{ no: 2, name: 'nodes.read' }, ...ADMIN_OPS.filter((o) => o.name === 'accounts.read')];
+  test('each sub-tab needs its own read', () => {
+    const tabs = [{ href: '/settings/accounts' }, ...SUBS.map(([href]) => ({ href }))];
+    const only = me(ACCOUNTS_ONLY);
+    assert.deepEqual(settingsTabsFor(only, tabs), [{ href: '/settings/accounts' }], 'accounts.read alone keeps PEOPLE only');
+    for (const [path, op] of SUBS) {
+      assert.equal(routeNeed(path), op, path);
+      assert.equal(routeAllowed(only, path), false, `${path} with accounts.read alone`);
+      const plus = me([...ACCOUNTS_ONLY, ...ADMIN_OPS.filter((o) => o.name === op)]);
+      assert.equal(routeAllowed(plus, path), true, `${path} with ${op}`);
+      assert.deepEqual(settingsTabsFor(plus, tabs), [{ href: '/settings/accounts' }, { href: path }], `${path} tab`);
+    }
   });
 });

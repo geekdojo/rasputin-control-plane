@@ -66,9 +66,9 @@ var assignableOps = opsWhere(func(op operationInfo) bool { return op.Assignable 
 // repair session.
 func (s Set) HoldsAssignable() bool { return !s.and(assignableOps).empty() }
 
-// TaskOperations is every live operation of the given tasks. Only the ROLES
-// matrix reads it (accounts.RoleMatrix), to keep its columns until story
-// 11.6; no check does (TC-1285-06).
+// TaskOperations is every live operation of the given tasks. No check
+// reads it (TC-1285-06); since the ROLES matrix went
+// (geekdojo/geekdojo-brain#1290), only tests do.
 func TaskOperations(ts ...Task) Set { return tasksSet(ts...) }
 
 // Privileged reports whether s holds any privileged operation (§1.2).

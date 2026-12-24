@@ -378,3 +378,35 @@ func TestUsers_TC1020_15_Reads(t *testing.T) {
 		t.Errorf("Directory lacks the target as stored: %+v", listed)
 	}
 }
+
+// TC-1290-28: a designation's console roles reach the row as
+// designated.roles, built-in and custom alike; a designation with none
+// leaves the key out (geekdojo/geekdojo-brain#1290).
+func TestDirectory_TC1290_28_DesignatedRoles(t *testing.T) {
+	u, _ := dirFixture()
+	des := listDes{ds: []Designation{
+		{Sub: "designee", ConsoleRole: "operator", Roles: []string{"operator", "r-129012901290"}, Reason: ReasonPrivileged},
+		{Sub: "apps", AppRole: AppAdmin, Reason: ReasonPrivileged},
+	}}
+	d, err := NewDirectory(DirectoryDeps{Users: u, Designations: des})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := d.List(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range rows {
+		b, _ := json.Marshal(r.Designated)
+		switch r.ID {
+		case "designee":
+			if r.Designated == nil || !slices.Equal(r.Designated.Roles, []string{"operator", "r-129012901290"}) {
+				t.Errorf("TC-1290-28 designee: %s", b)
+			}
+		case "apps":
+			if r.Designated == nil || strings.Contains(string(b), `"roles"`) {
+				t.Errorf("TC-1290-28 no roles: %s, want no roles key", b)
+			}
+		}
+	}
+}

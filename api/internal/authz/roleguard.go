@@ -373,6 +373,12 @@ func (g *RoleGuard) decide(ctx context.Context, actorSub string, ch RoleChange) 
 	if r := unknownValue(t, ch); r != nil {
 		return Decision{}, r
 	}
+	// A person's or a group's roles are written whole, and a degraded table
+	// can't see the custom roles the set would drop, so it refuses the write
+	// as decideRole does (ERR-CLOSED, geekdojo/geekdojo-brain#1290).
+	if t.Degraded() && (ch.Op == OpSetRole || ch.Op == OpSetGroupRole) {
+		return Decision{}, refuse(CodeRolesUnavailable, SentenceRolesUnavailable)
+	}
 	if slices.Contains(roleOps, ch.Op) {
 		effs, target, err := g.effects(ctx, t, ch)
 		if err != nil {

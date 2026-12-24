@@ -4,11 +4,12 @@
 // facts, change access, CONFIRM EMAIL, CHANGE EMAIL, RESET PASSWORD, REMOVE
 // SECOND STEPS, UNLOCK, SIGN OUT EVERYWHERE, DISABLE or ENABLE, and DELETE.
 // Each is a Job, or a fresh sign-in first; the destructive ones answer 409
-// with a consequence sentence to confirm. The role row is the person's own
-// role, open on an administrator's own account too; under it the drawer says
-// which roles their groups give them, and refuses up front an own role that
-// would leave no enabled administrator. GROUPS lists their groups with each
-// group's roles (geekdojo/geekdojo-brain#1197). While RADIUS is enabled,
+// with a consequence sentence to confirm. RASPUTIN ROLES is the person's own
+// roles, a set (geekdojo/geekdojo-brain#1290); in one's own drawer a role can
+// be cleared, not ticked. Under it the drawer says which roles their groups
+// give them, and refuses up front a set that would leave no enabled
+// administrator. GROUPS lists their groups with each group's roles
+// (geekdojo/geekdojo-brain#1197). While RADIUS is enabled,
 // NETWORK shows their network access and credentials
 // (geekdojo/geekdojo-brain#1047).
 
@@ -20,13 +21,24 @@ import { AccessChoices, rowLabel } from './AccessChoices';
 import { ChangeOutcome } from './ChangeOutcome';
 import { PersonClaims } from './PersonClaims';
 import { PersonDevices } from './PersonDevices';
-import { groupsGiveLine, LAST_ADMIN, leavesNoAdmin, ownRoleAfter, rolesWords } from './roleSets';
-import { appsWord, lastSignInWords, personState, roleWord, signInWords } from './state';
+import { groupsGiveLine, LAST_ADMIN, leavesNoAdmin, ownRolesAfter, rolesWords, type RoleNamer } from './roleSets';
+import { appsWord, lastSignInWords, personState, signInWords } from './state';
+import type { Roles } from './useRoles';
 import { useAccountChange, type AccountChange, type ChangeDeps } from './useAccountChange';
 import { PersonNetwork } from './PersonNetwork';
 
-/** The changes SAVE ACCESS sends: only what differs from the person's access. */
-export function accessChanges(p: PersonRow, apps: string, role: string): Change[] {
+/** The person's own roles a whole table holds: what the drawer offers and compares against. */
+export function ownRolesIn(p: PersonRow, table: readonly { id: string }[] | null): string[] {
+  return table ? (p.ownRoles ?? []).filter((id) => table.some((r) => r.id === id)).sort() : [];
+}
+
+/**
+ * The changes SAVE ACCESS sends: only what differs from the person's
+ * access. set_roles carries the whole own set, sorted, and goes only when
+ * the set changed and the role table was read whole (roles is then
+ * non-null); without a table no role change is sent (ERR-CLOSED).
+ */
+export function accessChanges(p: PersonRow, apps: string, roles: readonly string[] | null, before: readonly string[] = []): Change[] {
   const out: Change[] = [];
   if (apps !== p.appAccess) {
     out.push(
@@ -35,8 +47,8 @@ export function accessChanges(p: PersonRow, apps: string, role: string): Change[
         : { kind: 'accounts.revoke_access', spec: { accountId: p.id } },
     );
   }
-  // set_roles carries the person's whole own role set (geekdojo/geekdojo-brain#1287); None is [].
-  if (role !== p.ownRole) out.push({ kind: 'accounts.set_roles', spec: { accountId: p.id, roles: role ? [role] : [] } });
+  const set = roles ? [...new Set(roles)].sort() : null;
+  if (set && set.join('\n') !== [...before].sort().join('\n')) out.push({ kind: 'accounts.set_roles', spec: { accountId: p.id, roles: set } });
   return out;
 }
 
@@ -53,12 +65,26 @@ export function Fact({ label, children }: { label: string; children: ReactNode }
 
 const noteStyle = { color: DIM, fontSize: 10, fontFamily: MONO, lineHeight: 1.5, margin: '0 0 12px' } as const;
 
-function AccessBlock({ person, people, change }: { person: PersonRow; people: readonly PersonRow[]; change: AccountChange }) {
+function AccessBlock({
+  person,
+  people,
+  change,
+  roles: read,
+  own,
+}: {
+  person: PersonRow;
+  people: readonly PersonRow[];
+  change: AccountChange;
+  roles: Roles;
+  own: boolean;
+}) {
+  const before = ownRolesIn(person, read.table);
   const [apps, setApps] = useState(person.appAccess);
-  const [role, setRole] = useState(person.ownRole);
-  const changes = accessChanges(person, apps, role);
-  const noAdmin = role !== person.ownRole && leavesNoAdmin(people, new Map([[person.id, ownRoleAfter(person, role)]]));
-  const fromGroups = groupsGiveLine(person.roleFrom);
+  const [roles, setRoles] = useState<string[]>(before);
+  const changes = accessChanges(person, apps, read.table ? roles : null, before);
+  const roleChanged = changes.some((c) => c.kind === 'accounts.set_roles');
+  const noAdmin = roleChanged && leavesNoAdmin(people, new Map([[person.id, ownRolesAfter(person, roles)]]));
+  const fromGroups = groupsGiveLine(person.roleFrom, read);
   const note = (
     <>
       {fromGroups && (
@@ -76,7 +102,7 @@ function AccessBlock({ person, people, change }: { person: PersonRow; people: re
   return (
     <section style={{ margin: '16px 0' }}>
       <p style={rowLabel}>ACCESS</p>
-      <AccessChoices person={person} apps={apps} role={role} onApps={setApps} onRole={setRole} roleNote={note} />
+      <AccessChoices person={person} apps={apps} onApps={setApps} roles={roles} onRoles={setRoles} read={read} own={own} held={before} roleNote={note} />
       <Btn
         variant="primary"
         small
@@ -90,7 +116,7 @@ function AccessBlock({ person, people, change }: { person: PersonRow; people: re
 }
 
 /** GROUPS: the person's groups, each with its roles, or the groups read's sentence. */
-function PersonGroups({ person, groups }: { person: PersonRow; groups: { data: Group[] | null; error: string | null } }) {
+function PersonGroups({ person, groups, namer }: { person: PersonRow; groups: { data: Group[] | null; error: string | null }; namer: RoleNamer }) {
   const ids = person.groupIds ?? [];
   return (
     <section style={{ margin: '16px 0' }} data-person-groups>
@@ -109,7 +135,7 @@ function PersonGroups({ person, groups }: { person: PersonRow; groups: { data: G
                   g && (
                     <tr key={id} data-person-group={id}>
                       <td style={tdStyle}>{g.name}</td>
-                      <td style={tdStyle}>{rolesWords(g.roles ?? [])}</td>
+                      <td style={tdStyle}>{rolesWords(g.roles ?? [], namer)}</td>
                     </tr>
                   )
                 );
@@ -127,6 +153,7 @@ export function PersonDrawer({
   people,
   groups,
   me,
+  roles,
   deps,
   onClose,
 }: {
@@ -137,6 +164,8 @@ export function PersonDrawer({
   groups: { data: Group[] | null; error: string | null };
   /** The signed-in person's account id. */
   me: string | null;
+  /** The role table and operations, read once for the screen. */
+  roles: Roles;
   deps: ChangeDeps;
   onClose: () => void;
 }) {
@@ -161,7 +190,10 @@ export function PersonDrawer({
         <Fact label="STATE">{state}</Fact>
         {person.designated && (
           <Fact label="STARTS AT NEXT SIGN-IN">
-            {[person.designated.role && roleWord(person.designated.role), person.designated.appAccess && `APPS ${appsWord(person.designated.appAccess)}`]
+            {[
+              (person.designated.roles ?? []).length > 0 && rolesWords(person.designated.roles ?? [], roles),
+              person.designated.appAccess && `APPS ${appsWord(person.designated.appAccess)}`,
+            ]
               .filter(Boolean)
               .join(', ') || '-'}
           </Fact>
@@ -174,8 +206,15 @@ export function PersonDrawer({
         )}
         <Fact label="LAST SIGN-IN">{lastSignInWords(person.lastSignIn)}</Fact>
 
-        <AccessBlock key={`${person.appAccess}/${person.ownRole}`} person={person} people={people} change={change} />
-        <PersonGroups person={person} groups={groups} />
+        <AccessBlock
+          key={`${person.appAccess}/${(person.ownRoles ?? []).join(',')}/${roles.table ? 'read' : 'unread'}`}
+          person={person}
+          people={people}
+          change={change}
+          roles={roles}
+          own={own}
+        />
+        <PersonGroups person={person} groups={groups} namer={roles} />
         <PersonClaims person={person} own={own} deps={deps} />
         <PersonNetwork id={id} own={own} change={change} />
         <PersonDevices person={person} deps={deps} />

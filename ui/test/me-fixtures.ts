@@ -25,7 +25,7 @@ export function opsWithout(ops: readonly OperationRef[], ...names: OperationName
   return ops.filter((o) => !(names as string[]).includes(o.name));
 }
 
-export const ME_ADMIN: CurrentUser = { sub: 's-admin', name: 'ada', roles: ['admin'], operations: ADMIN_OPS, role: 'admin' };
-export const ME_OPERATOR: CurrentUser = { sub: 's-op', name: 'otto', roles: ['operator'], operations: OPERATOR_OPS, role: 'operator' };
-export const ME_VIEWER: CurrentUser = { sub: 's-viewer', name: 'vera', roles: ['viewer'], operations: VIEWER_OPS, role: 'viewer' };
-export const ME_NONE: CurrentUser = { sub: 's-none', name: 'nell', roles: [], operations: NONE_OPS, role: null };
+export const ME_ADMIN: CurrentUser = { sub: 's-admin', name: 'ada', roles: ['admin'], operations: ADMIN_OPS, roleNames: [{ id: 'admin', name: 'Administrator' }] };
+export const ME_OPERATOR: CurrentUser = { sub: 's-op', name: 'otto', roles: ['operator'], operations: OPERATOR_OPS, roleNames: [{ id: 'operator', name: 'Operator' }] };
+export const ME_VIEWER: CurrentUser = { sub: 's-viewer', name: 'vera', roles: ['viewer'], operations: VIEWER_OPS, roleNames: [{ id: 'viewer', name: 'Viewer' }] };
+export const ME_NONE: CurrentUser = { sub: 's-none', name: 'nell', roles: [], operations: NONE_OPS, roleNames: [] };

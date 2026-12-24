@@ -11,7 +11,7 @@ import { Btn, Input, SectionLabel, srOnly, tdStyle, thStyle } from '../kit';
 import { ACCENT, MONO } from '../ui-theme';
 import { SECTION } from '../settings/routes';
 import { requestChange, type PersonRow } from '../../lib/accounts';
-import { rolesWords } from './roleSets';
+import { rolesWords, type RoleNamer } from './roleSets';
 import { appsWord, lastSignInWords, personState, signInWords } from './state';
 import type { AccountChange } from './useAccountChange';
 
@@ -24,10 +24,13 @@ export function PeopleTable({
   people,
   onOpen,
   change,
+  namer,
 }: {
   people: PersonRow[];
   onOpen: (p: PersonRow) => void;
   change: AccountChange;
+  /** How a role is named (useRoles). */
+  namer: RoleNamer;
 }) {
   const [filter, setFilter] = useState('');
   const shown = people.filter((p) => matches(p, filter));
@@ -76,7 +79,7 @@ export function PeopleTable({
                   {p.displayName}
                 </td>
                 <td style={tdStyle} data-role>
-                  {rolesWords(p.effectiveRoles ?? [])}
+                  {rolesWords(p.effectiveRoles ?? [], namer)}
                 </td>
                 <td style={tdStyle}>{appsWord(p.appAccess)}</td>
                 <td style={tdStyle}>{signInWords(p.signIn)}</td>
