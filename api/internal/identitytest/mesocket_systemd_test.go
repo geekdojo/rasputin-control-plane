@@ -157,9 +157,19 @@ func (s *consoleStack) consoleClient(cookie string) consoleClient {
 // call sends method to path with body and returns the status and body.
 func (c consoleClient) call(t *testing.T, method, path, body string) (int, []byte) {
 	t.Helper()
+	status, b, err := c.try(method, path, body)
+	if err != nil {
+		t.Fatalf("%s /%s: %v", method, path, err)
+	}
+	return status, b
+}
+
+// try is call returning the request's error, for a wait on an api that may
+// not be listening yet.
+func (c consoleClient) try(method, path, body string) (int, []byte, error) {
 	req, err := http.NewRequest(method, c.base+path, strings.NewReader(body))
 	if err != nil {
-		t.Fatal(err)
+		return 0, nil, err
 	}
 	if body != "" {
 		req.Header.Set("Content-Type", "application/json")
@@ -167,11 +177,11 @@ func (c consoleClient) call(t *testing.T, method, path, body string) (int, []byt
 	req.Header.Set("Origin", strings.TrimSuffix(c.base, "/"))
 	resp, err := c.c.Do(req)
 	if err != nil {
-		t.Fatalf("%s /%s: %v", method, path, err)
+		return 0, nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	b, _ := io.ReadAll(resp.Body)
-	return resp.StatusCode, b
+	return resp.StatusCode, b, nil
 }
 
 // meView is the part of /api/auth/me this test reads.

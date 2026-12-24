@@ -112,6 +112,10 @@ type Request struct {
 	// password, that begins ${vault.: a vault placeholder no app holds
 	// (geekdojo/geekdojo-brain#1027). The value itself is never kept.
 	VaultSecret bool
+	// SAMLIssuer is a RouteSAML request's AuthnRequest Issuer, and SAMLErr
+	// set when its SAMLRequest can't be read (geekdojo/geekdojo-brain#1032).
+	SAMLIssuer string
+	SAMLErr    error
 	// Guard is the request as adminguard reads it, and GuardErr what its
 	// FromRequest returned.
 	Guard    adminguard.Input

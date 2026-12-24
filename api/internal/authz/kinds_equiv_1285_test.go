@@ -129,6 +129,10 @@ var frozenKinds = map[string]frozenKind{
 	"system.update":                      {"control", "updates"},
 	"trust.converge":                     {"sysOnly", ""},
 	"updates.security_check":             {"sysOnly", ""},
+
+	// geekdojo/geekdojo-brain#1032 adds the re-import acknowledgement after
+	// 496f2170, decided as its control-of-iam neighbours.
+	"identity.acknowledge_reimport": {"control", "iam"},
 }
 
 // frozenBundles is what each submitter held at 496f2170, as capability

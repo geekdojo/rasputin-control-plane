@@ -62,7 +62,7 @@ func ResetFlow() []Node {
 	}
 }
 
-// Aliases are every flow the rules own: the seven sign-in variants', in
+// Aliases are every flow the rules own: the six sign-in variants', in
 // order, then the reset flow's.
 func Aliases() []string {
 	out := make([]string, 0, len(Variants)+1)

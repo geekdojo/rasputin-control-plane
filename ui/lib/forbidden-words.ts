@@ -9,10 +9,24 @@
 // does not. A multi-word entry matches across any run of white space, a line
 // break included. An exemption removes its one exact string, in its one file,
 // before matching.
+//
+// A rendered exemption (`rendered: true`) is for a value the api sends that a
+// person must copy exactly (D23's rule, applied by geekdojo/geekdojo-brain#1032
+// to the identity service's address path). It covers its exact string only
+// in the text the DOM scan reads inside an element marked
+// `data-exempt-file="<its file>"`, never in that file's source and never in
+// any other text on the page. A source exemption never applies to the DOM.
+
+export interface Exemption {
+  file: string;
+  text: string;
+  reason: string;
+  rendered?: boolean;
+}
 
 export interface ForbiddenList {
   words: string[];
-  exemptions: { file: string; text: string; reason: string }[];
+  exemptions: Exemption[];
 }
 
 export interface Hit {
@@ -36,13 +50,14 @@ export function wordPattern(word: string): RegExp {
 
 /**
  * The hits in text. `file`, when given, is the path (relative to ui/) whose
- * exemptions apply.
+ * exemptions apply: its source exemptions, or with `rendered` its rendered
+ * ones, for the text of an element marked with that file.
  */
-export function findForbidden(list: ForbiddenList, text: string, file?: string): Hit[] {
+export function findForbidden(list: ForbiddenList, text: string, file?: string, rendered = false): Hit[] {
   let t = text;
   if (file !== undefined) {
     for (const ex of list.exemptions) {
-      if (ex.file === file && ex.text !== '') {
+      if (ex.file === file && ex.text !== '' && (ex.rendered === true) === rendered) {
         t = t.split(ex.text).join(' '.repeat(ex.text.length));
       }
     }

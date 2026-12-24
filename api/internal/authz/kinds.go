@@ -241,7 +241,8 @@ var kindTable = func() map[string]rule {
 	add(control, "identity.converge")
 	add(repairOr, "identity.restart")
 	add(repairOnly, "identity.restore_data")
-	add(control, "identity.clients.add", "identity.clients.edit", "identity.clients.remove", "identity.rotate_signing_key")
+	add(control, "identity.clients.add", "identity.clients.edit", "identity.clients.remove", "identity.rotate_signing_key",
+		"identity.acknowledge_reimport")
 	add(never, "os.identity_db_init", "os.identity_rollback", "identity.service_exit")
 	add(appTier, "app.sso_reopen_window")
 	// The logout relay (geekdojo/geekdojo-brain#1029) is a System workflow

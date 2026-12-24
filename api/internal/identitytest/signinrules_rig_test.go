@@ -51,7 +51,6 @@ import (
 // The rig's test app clients, each bound to a variant through AppBindings.
 const (
 	rulesAppClients     = "rasputin-test-apps"
-	rulesAdministering  = "rasputin-test-administering"
 	rulesAdminsFirst    = "rasputin-test-admins-first"
 	rulesNetworkDevices = "rasputin-test-network"
 	rulesOtherApp       = "rasputin-test-other"
@@ -60,7 +59,7 @@ const (
 
 // rulesAppBindings are the test clients' variants.
 var rulesAppBindings = map[string]flows.Variant{
-	rulesAppClients: flows.AppClients, rulesAdministering: flows.Administering,
+	rulesAppClients:  flows.AppClients,
 	rulesAdminsFirst: flows.AdminsFirst, rulesNetworkDevices: flows.NetworkDevices, rulesOtherApp: flows.AppClients,
 }
 

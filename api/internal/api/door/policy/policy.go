@@ -310,6 +310,9 @@ func (s *Service) Check(ctx context.Context, r Request) Decision {
 		}
 		return badRequest(reason, adminguard.Sentence(err))
 	}
+	if d, ok := s.saml(ctx, r); !ok {
+		return d
+	}
 	client, d, ok := s.client(ctx, r)
 	if !ok {
 		return d
@@ -375,6 +378,30 @@ func (s *Service) appSecret(ctx context.Context, r Request, client string) (Deci
 	app, ok, err := s.d.AppClients.AppClient(ctx, client)
 	if err != nil || (ok && app.SecretPaused) {
 		return refuse(http.StatusServiceUnavailable, ReasonAppsPaused, sentenceAppsPaused), false
+	}
+	return Decision{}, true
+}
+
+// sentenceSAMLRequest is the answer to a SAML request the door can't read.
+const sentenceSAMLRequest = "This sign-in request can't be read."
+
+// saml is RouteSAML's client rule (geekdojo/geekdojo-brain#1032): the
+// request's AuthnRequest must be readable, its Issuer must belong at the
+// door (a source error refuses too), and a client bound stricter than the
+// realm default is paused while the rules are not intact (B90).
+func (s *Service) saml(ctx context.Context, r Request) (Decision, bool) {
+	if r.Route != RouteSAML {
+		return Decision{}, true
+	}
+	if r.SAMLErr != nil || r.SAMLIssuer == "" {
+		return badRequest("saml_request", sentenceSAMLRequest), false
+	}
+	ok, err := s.belongs(ctx, r.Door, r.SAMLIssuer)
+	if err != nil || !ok {
+		return badRequest("client_door", sentenceClientWrongDoor), false
+	}
+	if s.d.Bindings.ClientPaused(r.SAMLIssuer) {
+		return refuse(http.StatusServiceUnavailable, ReasonClientPaused, sentenceClientPaused), false
 	}
 	return Decision{}, true
 }
@@ -659,6 +686,23 @@ type NoAppClients struct{}
 // AppClient answers that no app client exists.
 func (NoAppClients) AppClient(context.Context, string) (AppClient, bool, error) {
 	return AppClient{}, false, nil
+}
+
+// JoinAppClients is the app clients of two sources
+// (geekdojo/geekdojo-brain#1032): the catalog's first, whose found answer is
+// final, so the outside source is never asked for an id the catalog holds,
+// and so an outside entry can never stand in for an installed app; then the
+// outside source. Either source's error refuses.
+func JoinAppClients(catalog, outside AppClients) AppClients { return joined{catalog, outside} }
+
+type joined struct{ catalog, outside AppClients }
+
+func (j joined) AppClient(ctx context.Context, clientID string) (AppClient, bool, error) {
+	a, ok, err := j.catalog.AppClient(ctx, clientID)
+	if err != nil || ok {
+		return a, ok, err
+	}
+	return j.outside.AppClient(ctx, clientID)
 }
 
 // NoActionsIssued has issued no action: until the launcher issues them, every

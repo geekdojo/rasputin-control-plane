@@ -10,6 +10,7 @@ package converge
 // removed and never compared (F-1027-16).
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -58,9 +59,16 @@ type appMapperRead struct {
 // groups-shaped app; any other mapper is deleted), and reads it all back. A
 // difference left after the writes is an error.
 func (c *Converger) EnsureAppClient(ctx context.Context, a flows.AppClient) (AppClientOutcome, error) {
+	return c.EnsureClientRules(ctx, flows.RenderAppClient(a))
+}
+
+// EnsureClientRules is EnsureAppClient for rules already rendered: an
+// outside OIDC client's (flows.RenderAppClient) or an outside SAML client's
+// (flows.RenderSAMLClient), through the same writes and read-back
+// (geekdojo/geekdojo-brain#1032).
+func (c *Converger) EnsureClientRules(ctx context.Context, want flows.AppClientRules) (AppClientOutcome, error) {
 	c.d.Lock.Lock()
 	defer c.d.Lock.Unlock()
-	want := flows.RenderAppClient(a)
 	var top []struct{ ID, Alias string }
 	if err := c.get(ctx, "/authentication/flows", &top); err != nil {
 		return AppClientOutcome{}, err
@@ -180,7 +188,10 @@ func appClientBody(want flows.AppClientRules, have map[string]json.RawMessage, f
 		delete(body, k)
 	}
 	body["clientId"] = want.ClientID
-	body["protocol"] = "openid-connect"
+	body["protocol"] = cmp.Or(want.Protocol, "openid-connect")
+	if want.Name != "" {
+		body["name"] = want.Name
+	}
 	for k, v := range want.Switches {
 		body[k] = v
 	}
@@ -298,6 +309,13 @@ func appClientDiff(want flows.AppClientRules, st appClientState, flowID string) 
 	_ = json.Unmarshal(st.rep["secret"], &secret)
 	if want.Secret != "" && secret != want.Secret {
 		fields = append(fields, "secret")
+	}
+	if want.Name != "" {
+		var name string
+		_ = json.Unmarshal(st.rep["name"], &name)
+		if name != want.Name {
+			fields = append(fields, "name")
+		}
 	}
 	var uris, origins []string
 	_ = json.Unmarshal(st.rep["redirectUris"], &uris)

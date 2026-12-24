@@ -29,7 +29,6 @@ const SAMPLES: [string, string, string[]?][] = [
   ['accountPermanentlyDisabledMessage', 'This account is locked after too many failed sign-ins. Ask an administrator to unlock it.'],
   ['rasputinDenyNoAppAccess', "Your account doesn't have access to apps yet. Ask an administrator."],
   ['rasputinDenyRequireSecondStep', 'This account requires a second step, and none that it holds works here. Ask an administrator to reset your second steps, or, if you are the only administrator, use the repair code on the control plane.'],
-  ['rasputinDenyOutsideServerSecondStep', 'Signing in to this app needs a second step. Add a passkey, security key or authenticator app in Your account, then try again.'],
   ['rasputinDenyAdminsFirst', 'This app is waiting for an administrator to sign in to it first. Try again later.'],
   ['rasputinDenyNoNetworkGrant', "Your account doesn't have access to network devices. Ask an administrator."],
   ['rasputinDenyOldPasskey', "That passkey was made before Rasputin's sign-in changed and no longer works. Use your newer passkey or your password."],
@@ -63,9 +62,16 @@ test('TC-988-14: no value promises email', () => {
   }
 });
 
+// TC-1032-02: the administering variant is retired, so its deny sentence's
+// key is gone from the bundle.
+test('TC-1032-02: the bundle has no rasputinDenyOutsideServerSecondStep', () => {
+  assert.equal(bundle.has('rasputinDenyOutsideServerSecondStep'), false);
+  for (const [k, v] of bundle) assert.doesNotMatch(v, /^Signing in to this app needs a second step/, `${k} still holds the administering sentence`);
+});
+
 test('TC-988-14: each Deny access key is a sentence a person reads: a capital first, a full stop last', () => {
   const deny = [...bundle.keys()].filter((k) => k.startsWith('rasputinDeny'));
-  assert.equal(deny.length, 8);
+  assert.equal(deny.length, 7);
   for (const k of deny) {
     const v = text(k);
     assert.match(v, /^[A-Z]/, `${k} starts with a capital`);

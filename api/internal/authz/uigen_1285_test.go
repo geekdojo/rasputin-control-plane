@@ -84,7 +84,7 @@ func TestUIGenerated(t *testing.T) {
 	}
 }
 
-// TC-1285-20: the files hold the 138 live operations with Go's numbers and
+// TC-1285-20: the files hold the 140 live operations (#1032 adds 140 and 141) with Go's numbers and
 // read flags, and leave out 24; a one-character edit to a temp copy of
 // either file fails the comparison, naming that file.
 func TestUIGenerated_TC1285_20(t *testing.T) {
@@ -97,8 +97,8 @@ func TestUIGenerated_TC1285_20(t *testing.T) {
 			roles = string(b)
 		}
 	}
-	if n := strings.Count(ops, ": { no: "); n != 138 {
-		t.Errorf("operations.gen.ts holds %d operations, want 138", n)
+	if n := strings.Count(ops, ": { no: "); n != 140 {
+		t.Errorf("operations.gen.ts holds %d operations, want 140", n)
 	}
 	if strings.Contains(ops, "no: 24,") {
 		t.Error("operations.gen.ts holds the retired 24")

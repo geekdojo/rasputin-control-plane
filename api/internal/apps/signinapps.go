@@ -69,14 +69,20 @@ func (s *SignInApps) For(ctx context.Context, sub string) ([]SignInApp, error) {
 	if err != nil {
 		return nil, fmt.Errorf("apps: the person's app access: %w", err)
 	}
-	out := []SignInApp{}
 	if !ok {
-		return out, nil
+		return []SignInApp{}, nil
 	}
+	return s.All(ctx)
+}
+
+// All is every app with sign-in on, with its sign-out, whoever asks: the
+// APPS page's catalog (geekdojo/geekdojo-brain#1032).
+func (s *SignInApps) All(ctx context.Context) ([]SignInApp, error) {
 	apps, err := s.signsIn(ctx)
 	if err != nil {
 		return nil, err
 	}
+	out := []SignInApp{}
 	for _, a := range apps {
 		out = append(out, SignInApp{Name: a.Name, SignOut: SignOutOf(a.SSO)})
 	}

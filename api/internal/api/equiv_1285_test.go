@@ -182,6 +182,15 @@ var frozenConsoleLabels = map[string]string{
 	// Administrator's alone, as the Accounts reads are.
 	"GET /api/roles":            "control:iam",
 	"GET /api/roles/operations": "control:iam",
+
+	// Not at 496f2170: geekdojo/geekdojo-brain#1032's six outside-apps
+	// routes, each deciding as its 496f2170 neighbour of the same label.
+	"GET /api/identity/clients":                 "control:iam",
+	"GET /api/identity/signing-key/certificate": "control:iam",
+	"POST /api/identity/clients":                "job:identity.clients.add",
+	"PATCH /api/identity/clients/{id}":          "job:identity.clients.edit",
+	"DELETE /api/identity/clients/{id}":         "job:identity.clients.remove",
+	"POST /api/identity/signing-key/reimported": "job:identity.acknowledge_reimport",
 }
 
 // frozenAccountLabels is every rule the account mux recorded at 496f2170.
@@ -382,6 +391,14 @@ var frozenConsoleAudit = []frozenAuditRow{
 	{"PUT /api/console/root-password", "PUT", true, "actions", false},
 	{"PUT /api/enroll/operator-key", "PUT", true, "actions", false},
 	{"PUT /api/me/require-mfa", "PUT", false, "", true},
+
+	// Not at 496f2170: geekdojo/geekdojo-brain#1032's six outside-apps routes.
+	{"GET /api/identity/clients", "GET", false, "", false},
+	{"GET /api/identity/signing-key/certificate", "GET", false, "", false},
+	{"POST /api/identity/clients", "POST", false, "", false},
+	{"PATCH /api/identity/clients/{id}", "PATCH", false, "", false},
+	{"DELETE /api/identity/clients/{id}", "DELETE", false, "", false},
+	{"POST /api/identity/signing-key/reimported", "POST", false, "", false},
 }
 
 var frozenAccountAudit = []frozenAuditRow{

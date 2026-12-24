@@ -1428,12 +1428,20 @@ func main() {
 	// The logout relay's register (#1029): the revoker's session ender
 	// records each sign-out's job in it, and its apps step reads it.
 	logoutReg := newLogoutRegister(identityW.mode, doorsOn)
+	// The outside apps and devices (#1032), under keycloak only: built, and
+	// their three workflows registered, before runner.Recover.
+	outsideW, err := buildOutside(ctx, outsideDeps{mode: identityW.mode, dbPath: dbPath, late: appSSOW.late, vault: appSSOW.vault,
+		secrets: secretsSvc, storeState: appStoreState{monitor: readiness.monitor}, runner: runner, now: time.Now, log: logger})
+	if err != nil {
+		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: outside apps", "err", err.Error())
+		os.Exit(1)
+	}
 	acct, err := wireAccounts(ctx, accountsDeps{mode: identityW.mode, admin: identityW.session, dbPath: dbPath, mac: mac,
 		console: me.console, moved: authStore, kinds: kindPolicy, runner: runner, listDir: identityDenylists, tiles: appSSOW.clients,
 		designations: designations, markers: markersW, firstAdmins: firstAdmins, clock: clockFact, lock: accountsLock,
 		networkHook: networkHookFor(identityW.session, cryptorand.Reader, accountsLock, signOff),
 		appsHook:    logoutReg.appsHook(), wrapSessions: logoutReg.wrapSessions(), signInApps: signInAppsFor(appsStore), devicesHook: devicesHook,
-		roles: rolesW.roles, roleLoader: rolesW.loader, roleAlerts: roleAlertsVia(&roleAlertHolder), log: logger})
+		roles: rolesW.roles, roleLoader: rolesW.loader, roleAlerts: roleAlertsVia(&roleAlertHolder), outside: outsideW.groupApps(), log: logger})
 	if err != nil {
 		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: accounts", "err", err.Error())
 		os.Exit(1)
@@ -1503,7 +1511,7 @@ func main() {
 	// identity.converge, identity.migrate and identity.arm (#981), under keycloak only.
 	identityConv, err := identityConvergeWiring(identityConvergeDeps{mode: identityW.mode, session: identityW.session, monitor: identityState.monitor,
 		ledger: jobStore, settings: setupStore, createArmed: atrest.CreateSecretFile, stat: os.Stat,
-		console: consoleConvergeInputs(doorsOn, consoleHost(), doorTable, meshCallbackURL(mw.docker, meshSignInCfg)), firstRun: authStore.FirstRun, appBindings: appSSOW.clients.Bindings,
+		console: consoleConvergeInputs(doorsOn, consoleHost(), doorTable, meshCallbackURL(mw.docker, meshSignInCfg)), firstRun: authStore.FirstRun, appBindings: mergeBindings(appSSOW.clients.Bindings, outsideW.bindings),
 		clock: clockFact, rand: cryptorand.Reader, now: time.Now, log: logger})
 	if err != nil {
 		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: identity converge", "err", err.Error())
@@ -2231,12 +2239,13 @@ func main() {
 	if acct.signInApps != nil { // Profile's APPS block (#1029), under keycloak only
 		srv.SetSignInApps(acct.signInApps)
 	}
-	acct.installWaiting(srv)                                   // how many people wait for access (#990), under keycloak only
-	acct.installRequests(srv)                                  // every account change (#994), under keycloak only
-	meshDevs.install(srv)                                      // a person's own private-network devices (#1036), under keycloak only
-	netCreds.install(srv)                                      // a person's network credentials (#1044), under keycloak only
-	acct.installAccountsPage(srv)                              // the Accounts page's reads, socket and reset acknowledgement (#1020), under keycloak only
-	identityConv.installSigningKey(srv)                        // the signing key's compromise rotation (#1033), under keycloak only
+	acct.installWaiting(srv)            // how many people wait for access (#990), under keycloak only
+	acct.installRequests(srv)           // every account change (#994), under keycloak only
+	meshDevs.install(srv)               // a person's own private-network devices (#1036), under keycloak only
+	netCreds.install(srv)               // a person's network credentials (#1044), under keycloak only
+	acct.installAccountsPage(srv)       // the Accounts page's reads, socket and reset acknowledgement (#1020), under keycloak only
+	identityConv.installSigningKey(srv) // the signing key's compromise rotation (#1033), under keycloak only
+	outsideW.install(ctx, srv, identityConv.keeper, setupStore, storeFirst)
 	if acct.directory != nil && identityState.monitor != nil { // the Accounts page's status strip (#1020)
 		srv.SetAccountsStatus(apipkg.AccountsStatusDeps{Identity: identityState.monitor, Doors: accountsDoors(doorM),
 			HomeHost: doorTable.Home.Host, AppHost: doorTable.App.Host, Apps: accounts.NoAppSignIns{}})
@@ -2633,7 +2642,7 @@ func main() {
 		homeDoor, appDoorH := mountDoors(ctx, doorMountDeps{
 			mode: identityW.mode, table: doorTable, doorsOn: doorsOn, readiness: doorReady,
 			throttle: identityState.events.doorThrottle(), version: identityState.events.doorVersion(),
-			bindings: identityConv.doorBindings(), appClients: appSSOW.clients, exchanges: appSSOW.clients,
+			bindings: identityConv.doorBindings(), appClients: policy.JoinAppClients(appSSOW.clients, outsideW.appClients()), exchanges: appSSOW.clients,
 			identityCA: identityCAPEM(identityCA), dataDir: dataDir, upstream: identityW.upstream, themeDir: identityTheme,
 			consoleOrigin: "https://" + consoleHost(),
 			installName:   func(ctx context.Context) (string, error) { return setupStore.Get(ctx, setup.KeyInstallName) },

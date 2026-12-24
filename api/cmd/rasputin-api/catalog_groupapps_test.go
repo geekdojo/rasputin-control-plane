@@ -57,7 +57,7 @@ func TestCatalogGroupApps_TC1205_19(t *testing.T) {
 // shape; the groups app can be chosen and the role app is refused with the
 // takes-role sentence naming it.
 func TestWireAccounts_TC1205_20_CatalogApps(t *testing.T) {
-	got, err := groupAppSource(mealieImmich).GroupApps(t.Context())
+	got, err := groupAppSource(mealieImmich, nil).GroupApps(t.Context())
 	want := []accounts.GroupApp{{ClientID: flows.ConsoleClient, Name: "Rasputin", Shape: accounts.ShapeRole},
 		{ClientID: "app-A", Name: "Mealie", Shape: accounts.ShapeGroups}, {ClientID: "app-B", Name: "Immich", Shape: accounts.ShapeRole}}
 	if err != nil || !reflect.DeepEqual(got, want) {

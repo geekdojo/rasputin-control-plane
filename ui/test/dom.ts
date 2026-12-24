@@ -20,15 +20,23 @@ const READ_ATTRIBUTES = ['title', 'aria-label', 'placeholder', 'alt'];
  * Fails, naming each word and where it was read, when the rendered DOM under
  * root shows a forbidden word (ui/forbidden-words.json) in its text or in a
  * title, aria-label, placeholder or alt attribute. render() and click() call
- * it, so every DOM test asserts the scan (geekdojo/geekdojo-brain#988).
+ * it, so every DOM test asserts the scan (geekdojo/geekdojo-brain#988). The
+ * text inside an element marked data-exempt-file is read on its own, under
+ * that file's rendered exemptions only (lib/forbidden-words.ts); its
+ * attributes, and all other text, are read under none.
  */
 export function assertNoForbiddenWords(root: Node): void {
   const problems: string[] = [];
   const texts: string[] = [];
-  const walk = (n: Node) => {
-    if (n.nodeType === 3) texts.push(n.nodeValue ?? '');
+  const exempt: { file: string; text: string }[] = [];
+  const walk = (n: Node, file?: string) => {
+    if (n.nodeType === 3) {
+      if (file === undefined) texts.push(n.nodeValue ?? '');
+      else exempt.push({ file, text: n.nodeValue ?? '' });
+    }
     if (n.nodeType === 1) {
       const el = n as Element;
+      file = el.getAttribute('data-exempt-file') ?? file;
       for (const a of READ_ATTRIBUTES) {
         const v = el.getAttribute(a);
         if (v) {
@@ -37,11 +45,15 @@ export function assertNoForbiddenWords(root: Node): void {
         }
       }
     }
-    n.childNodes.forEach(walk);
+    n.childNodes.forEach((c) => walk(c, file));
   };
   walk(root);
   const hits = findForbidden(forbiddenList, texts.join(' '));
   if (hits.length) problems.push(describeHits(hits, 'the text'));
+  for (const e of exempt) {
+    const h = findForbidden(forbiddenList, e.text, e.file, true);
+    if (h.length) problems.push(describeHits(h, `the text marked ${e.file}`));
+  }
   if (problems.length) throw new Error(`a page shows a forbidden word: ${problems.join('; ')}`);
 }
 

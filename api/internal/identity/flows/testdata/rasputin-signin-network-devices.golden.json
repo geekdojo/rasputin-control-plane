@@ -187,7 +187,7 @@
         "requirement": "REQUIRED",
         "configAlias": "rasputin-signin-network-devices-access-gate-attribute",
         "config": {
-          "attribute_expected_value": "^(gear-read|gear-admin)$",
+          "attribute_expected_value": "^gear-read$",
           "attribute_name": "rasputin_network",
           "include_group_attributes": "false",
           "not": "true",

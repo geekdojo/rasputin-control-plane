@@ -21,6 +21,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -165,12 +166,25 @@ func TestIdentity_UpgradeFromStableTheme(t *testing.T) {
 	// leaves the email scope with exactly the confirmed-email mapper,
 	// creates rasputin-app-email with it, advances the ledger to 2, writes
 	// nothing a second time, and the console sign-in page still serves.
+	//
+	// TC-1032-06: the previous release's converge left the administering
+	// flow holding a sub-flow and an authenticator config; m0003 removes all
+	// three and the ledger reaches 3. (Fresh equals upgraded over
+	// migrations.All is TC-981-17's.)
+	retired := administeringAsConverged(t, env)
 	runner := rig.runner(t, env, migrations.All)
 	if _, err := runner.Run(t.Context()); err != nil {
 		t.Fatalf("migrations: %v", err)
 	}
-	if applied, want, err := runner.Lagging(t.Context()); err != nil || applied != 2 || want != 2 {
-		t.Errorf("ledger %d of %d (%v), want 2 of 2", applied, want, err)
+	if applied, want, err := runner.Lagging(t.Context()); err != nil || applied != 3 || want != 3 {
+		t.Errorf("ledger %d of %d (%v), want 3 of 3", applied, want, err)
+	}
+	retired.wantGone(t, env)
+	if again := rig.converge(t); slices.Contains(again, "flows."+retired.alias) {
+		t.Errorf("converge after m0003 repaired %v", again)
+	}
+	if a := rig.conv.Alerts(t.Context(), time.Now()); len(a) != 0 {
+		t.Errorf("alerts after m0003 and converge = %+v, want none", a)
 	}
 	checkConfirmedEmail(t, env)
 	writes = rig.admin.writeCount()
@@ -182,6 +196,81 @@ func TestIdentity_UpgradeFromStableTheme(t *testing.T) {
 	}
 	if pg := page(t); pg.ID != "login-login" || pg.Theme != rasputinTheme {
 		t.Errorf("after m0002: page %s theme %q, want login-login with theme %q", pg.ID, pg.Theme, rasputinTheme)
+	}
+}
+
+// administering is the retired administering flow as the previous
+// release's converge left it: the top-level flow, a sub-flow under it and an
+// authenticator config on an execution in that sub-flow.
+type administering struct {
+	alias, subFlowID, configID string
+}
+
+// administeringAsConverged gives the imported realm's administering flow
+// shell what the previous release's converge wrote into it: a sub-flow and
+// a configured execution.
+func administeringAsConverged(t *testing.T, env *Env) administering {
+	t.Helper()
+	const alias, sub = "rasputin-signin-administering", "rasputin-signin-administering-second-step"
+	api, _ := baselineAdmin(t, env)
+	if status, _, _ := api.do(http.MethodGet, "/authentication/flows/"+alias+"/executions", nil); status != http.StatusOK {
+		api.must(http.StatusCreated, http.MethodPost, "/authentication/flows",
+			map[string]any{"alias": alias, "providerId": "basic-flow", "topLevel": true, "builtIn": false})
+	}
+	api.must(http.StatusCreated, http.MethodPost, "/authentication/flows/"+alias+"/executions/flow",
+		map[string]string{"alias": sub, "type": "basic-flow", "provider": "registration-page-form", "description": ""})
+	api.must(http.StatusCreated, http.MethodPost, "/authentication/flows/"+url.PathEscape(sub)+"/executions/execution",
+		map[string]string{"provider": "deny-access-authenticator"})
+	_, out := api.must(http.StatusOK, http.MethodGet, "/authentication/flows/"+alias+"/executions", nil)
+	var execs []struct {
+		ID                 string `json:"id"`
+		FlowID             string `json:"flowId"`
+		ProviderID         string `json:"providerId"`
+		DisplayName        string `json:"displayName"`
+		AuthenticationFlow bool   `json:"authenticationFlow"`
+	}
+	if err := json.Unmarshal(out, &execs); err != nil {
+		t.Fatal(err)
+	}
+	r := administering{alias: alias}
+	for _, e := range execs {
+		switch {
+		case e.AuthenticationFlow && e.DisplayName == sub:
+			r.subFlowID = e.FlowID
+		case e.ProviderID == "deny-access-authenticator":
+			loc, _ := api.must(http.StatusCreated, http.MethodPost, "/authentication/executions/"+e.ID+"/config",
+				map[string]any{"alias": "rasputin-administering-deny", "config": map[string]string{"denyErrorMessage": "x"}})
+			r.configID = loc[strings.LastIndex(loc, "/")+1:]
+		}
+	}
+	if r.subFlowID == "" || r.configID == "" {
+		t.Fatalf("the administering flow as converged: sub-flow %q, config %q; executions %s", r.subFlowID, r.configID, out)
+	}
+	return r
+}
+
+// wantGone fails unless the flow, its sub-flow and its config are all
+// absent.
+func (r administering) wantGone(t *testing.T, env *Env) {
+	t.Helper()
+	api, _ := baselineAdmin(t, env)
+	_, out := api.must(http.StatusOK, http.MethodGet, "/authentication/flows", nil)
+	var top []struct {
+		Alias string `json:"alias"`
+	}
+	if err := json.Unmarshal(out, &top); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range top {
+		if f.Alias == r.alias {
+			t.Errorf("the administering flow is still in the realm")
+		}
+	}
+	if status, _, _ := api.do(http.MethodGet, "/authentication/flows/"+r.subFlowID, nil); status != http.StatusNotFound {
+		t.Errorf("its sub-flow answers %d, want 404", status)
+	}
+	if status, _, _ := api.do(http.MethodGet, "/authentication/config/"+r.configID, nil); status != http.StatusNotFound {
+		t.Errorf("its authenticator config answers %d, want 404", status)
 	}
 }
 

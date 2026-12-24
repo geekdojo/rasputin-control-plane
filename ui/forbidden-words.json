@@ -1,5 +1,5 @@
 {
-  "comment": "The words people never read on a Rasputin page: engine names and authenticator brands (ui.md §4.4; principles.md:78-90 and :100-105). One list, read by every scan: the sign-in theme's (ui/identity-theme/test), the console source scan (ui/test/forbidden-words-console.test.ts), the DOM test hook (ui/test/dom.ts) and the CI walk (api/internal/identitytest). Matching is case-insensitive from a word start, with a multi-word entry matched across any white space (lib/forbidden-words.ts). An exemption is one exact string in one file, with its reason; it covers nothing else.",
+  "comment": "The words people never read on a Rasputin page: engine names and authenticator brands (ui.md §4.4; principles.md:78-90 and :100-105). One list, read by every scan: the sign-in theme's (ui/identity-theme/test), the console source scan (ui/test/forbidden-words-console.test.ts), the DOM test hook (ui/test/dom.ts) and the CI walk (api/internal/identitytest). Matching is case-insensitive from a word start, with a multi-word entry matched across any white space (lib/forbidden-words.ts). An exemption is one exact string in one file, with its reason; it covers nothing else. A rendered exemption (rendered: true) covers its exact string only in the text the DOM scan reads inside an element marked data-exempt-file with its file, a value the api sends that a person copies exactly, and never in source or anywhere else on the page.",
   "words": [
     "Keycloak",
     "realm",
@@ -34,6 +34,12 @@
       "file": "app/(authed)/mesh/keys/page.tsx",
       "text": "tailscale up --login-server=<your-rasputin-mesh-url> --auth-key=",
       "reason": "The private-network app's install command, which a person copies and pastes verbatim; Bryce's ruling D23 (2026-11-02) makes the app's store name and install command the second exception to the vendor-neutral copy rule."
+    },
+    {
+      "file": "components/accounts/AppsTab.tsx",
+      "text": "/realms/rasputin",
+      "rendered": true,
+      "reason": "The path inside the four sign-in addresses Accounts → APPS shows for an outside server or device to copy (issuer, discovery, SAML metadata, SAML sign-in), which the identity service serves under this path and which a person must type exactly; it applies D23 (2026-11-02, text a person must copy is shown as it is) under the Epic decision of 2026-12-23 for geekdojo/geekdojo-brain#1032. It covers only the address values, never the word in a label, help text or anywhere else."
     }
   ]
 }

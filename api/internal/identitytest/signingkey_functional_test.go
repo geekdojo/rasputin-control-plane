@@ -325,8 +325,8 @@ func TestSigningKey_AgainstPinnedKeycloak(t *testing.T) {
 
 	t.Run("TC-1033-27 install on the armed realm", func(t *testing.T) {
 		ids, err := rig.runner.Run(t.Context())
-		if err != nil || !slices.Equal(ids, []int{1, 2}) {
-			t.Fatalf("migrations = %v, %v; want m0001 and m0002 applied", ids, err)
+		if err != nil || !slices.Equal(ids, []int{1, 2, 3}) {
+			t.Fatalf("migrations = %v, %v; want m0001, m0002 and m0003 applied", ids, err)
 		}
 		comps := componentNames(t, rig.admin, baselineRealm)
 		ours, ok := comps[signingkey.ComponentName]

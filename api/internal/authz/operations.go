@@ -14,7 +14,7 @@ type Operation uint16
 
 // lastOperation is the largest number assigned. A new operation takes the
 // next number never used and raises it.
-const lastOperation Operation = 139
+const lastOperation Operation = 141
 
 // operationInfo is one line of the operation table: its number, name, the
 // sentence the screens show, its task and its flags (§1.2). A retired line
@@ -177,6 +177,8 @@ var operationTable = []operationInfo{
 	{No: 137, Name: "accounts.issue_device_certificate", Task: TaskSelf, Sentence: "get one's own Wi-Fi certificate", Self: true},
 	{No: 138, Name: "repair", Task: TaskRepair, Sentence: "a break-glass repair session's own routes; no role or account holds it"},
 	{No: 139, Name: "accounts.read_roles", Task: TaskIAM, Sentence: "read the roles, what each carries, and the operation table (`GET /api/roles`, `GET /api/roles/operations`; new)", Privileged: true, Assignable: true},
+	{No: 140, Name: "identity.clients.read", Task: TaskIdentity, Sentence: "read the outside apps and devices, the addresses they need and the signing certificate", Privileged: true, Assignable: true},
+	{No: 141, Name: "identity.acknowledge_reimport", Task: TaskIdentity, Sentence: "mark a device as having the new signing certificate", Privileged: true, Assignable: true},
 }
 
 // operations is operationTable indexed by number, checked at init.

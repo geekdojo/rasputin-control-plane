@@ -157,6 +157,8 @@ var pinnedOperations = []opLine{
 	{137, "accounts.issue_device_certificate", "self", false, true, false, false, false},
 	{138, "repair", "repair", false, false, false, false, false},
 	{139, "accounts.read_roles", "iam", false, false, true, true, false},
+	{140, "identity.clients.read", "identity", false, false, true, true, false},
+	{141, "identity.acknowledge_reimport", "identity", false, false, true, true, false},
 }
 
 // span is the numbers lo to hi, inclusive.
@@ -200,8 +202,8 @@ func TestTC1284_01_OperationTableIsPinned(t *testing.T) {
 	for _, l := range pinnedOperations {
 		want[l.No] = l
 	}
-	if len(want) != 139 || len(pinnedOperations) != 139 {
-		t.Fatalf("TC-1284-01 literal has %d lines, %d numbers, want 139", len(pinnedOperations), len(want))
+	if len(want) != 141 || len(pinnedOperations) != 141 {
+		t.Fatalf("TC-1284-01 literal has %d lines, %d numbers, want 141", len(pinnedOperations), len(want))
 	}
 	got := map[Operation]opLine{}
 	for _, op := range operationTable {
@@ -257,8 +259,8 @@ func TestTC1284_02_OperationFlags(t *testing.T) {
 			assign = append(assign, op.No)
 		}
 	}
-	if lastOperation != 139 || maxNo != lastOperation {
-		t.Errorf("TC-1284-02 lastOperation = %d, largest number %d, want 139", lastOperation, maxNo)
+	if lastOperation != 141 || maxNo != lastOperation {
+		t.Errorf("TC-1284-02 lastOperation = %d, largest number %d, want 141", lastOperation, maxNo)
 	}
 	if len(tasks()) != 15 {
 		t.Errorf("TC-1284-02 %d tasks, want 15", len(tasks()))
@@ -270,10 +272,10 @@ func TestTC1284_02_OperationFlags(t *testing.T) {
 	}{
 		{"read", read, span(1, 14)},
 		{"self", self, numbers(span(128, 130), span(132, 137))},
-		{"privileged", priv, numbers(span(15, 23), span(25, 127), []Operation{139})},
-		{"assignable", assign, numbers(span(1, 23), span(25, 127), []Operation{139})},
+		{"privileged", priv, numbers(span(15, 23), span(25, 127), []Operation{139, 140, 141})},
+		{"assignable", assign, numbers(span(1, 23), span(25, 127), []Operation{139, 140, 141})},
 		{"retired", retired, []Operation{24}},
-		{"live", liveOps, numbers(span(1, 23), span(25, 139))},
+		{"live", liveOps, numbers(span(1, 23), span(25, 141))},
 	} {
 		slices.Sort(c.got)
 		if !slices.Equal(c.got, c.want) {
@@ -281,8 +283,8 @@ func TestTC1284_02_OperationFlags(t *testing.T) {
 		}
 	}
 	for name, n := range map[string][2]int{
-		"read": {len(read), 14}, "self": {len(self), 9}, "privileged": {len(priv), 113},
-		"assignable": {len(assign), 127}, "retired": {len(retired), 1}, "live": {len(liveOps), 138},
+		"read": {len(read), 14}, "self": {len(self), 9}, "privileged": {len(priv), 115},
+		"assignable": {len(assign), 129}, "retired": {len(retired), 1}, "live": {len(liveOps), 140},
 	} {
 		if n[0] != n[1] {
 			t.Errorf("TC-1284-02 %d %s operations, want %d", n[0], name, n[1])
@@ -297,7 +299,7 @@ func TestTC1284_03_MalformedTablePanics(t *testing.T) {
 		"duplicate number": {ok, {No: 1, Name: "b", Task: TaskView}},
 		"duplicate name":   {ok, {No: 2, Name: "a", Task: TaskView}},
 		"number 0":         {{No: 0, Name: "z", Task: TaskView}},
-		"number 140":       {{No: 140, Name: "z", Task: TaskView}},
+		"number 142":       {{No: 142, Name: "z", Task: TaskView}},
 		"live, no task":    {{No: 3, Name: "z"}},
 	} {
 		func() {
@@ -309,8 +311,8 @@ func TestTC1284_03_MalformedTablePanics(t *testing.T) {
 			indexOperations(table)
 		}()
 	}
-	if n := len(indexOperations(operationTable)); n != 139 {
-		t.Errorf("TC-1284-03 shipped table indexes %d lines, want 139", n)
+	if n := len(indexOperations(operationTable)); n != 141 {
+		t.Errorf("TC-1284-03 shipped table indexes %d lines, want 141", n)
 	}
 	// A retired line needs no task.
 	indexOperations([]operationInfo{ok, {No: 2, Name: "r", Retired: true}})
@@ -329,19 +331,19 @@ func TestTC1284_04_SetIndexedByNumber(t *testing.T) {
 		sets[r] = heldSet(r)
 	}
 	for name, s := range sets {
-		for _, o := range []Operation{0, 24, 140, 65535} {
+		for _, o := range []Operation{0, 24, 142, 65535} {
 			if s.HasOp(o) {
 				t.Errorf("TC-1284-04 %s holds %d", name, o)
 			}
 		}
 	}
-	if n := len(members(all)); n != 138 {
-		t.Errorf("TC-1284-04 every live operation is %d numbers, want 138", n)
+	if n := len(members(all)); n != 140 {
+		t.Errorf("TC-1284-04 every live operation is %d numbers, want 140", n)
 	}
 	if heldSet("viewer", "operator") != heldSet("operator") {
 		t.Error("TC-1284-04 two sets holding the same operations compare unequal")
 	}
-	if (Set{}).withOp(24) != (Set{}) || (Set{}).withOp(0) != (Set{}) || (Set{}).withOp(140) != (Set{}) {
+	if (Set{}).withOp(24) != (Set{}) || (Set{}).withOp(0) != (Set{}) || (Set{}).withOp(142) != (Set{}) {
 		t.Error("TC-1284-04 a number that is not live was added to a set")
 	}
 }
@@ -353,7 +355,7 @@ func TestTC1284_05_BuiltinRoleSets(t *testing.T) {
 		s    Subject
 		want []Operation
 	}{
-		"admin":    {Subject{Sub: "x", Roles: []string{"admin"}}, numbers(span(1, 23), span(25, 127), []Operation{139}, self)},
+		"admin":    {Subject{Sub: "x", Roles: []string{"admin"}}, numbers(span(1, 23), span(25, 127), []Operation{139, 140, 141}, self)},
 		"operator": {Subject{Sub: "x", Roles: []string{"operator"}}, numbers(span(1, 23), span(25, 28), span(31, 38), self)},
 		"viewer":   {Subject{Sub: "x", Roles: []string{"viewer"}}, numbers(span(1, 14), self)},
 		"none":     {Subject{Sub: "x"}, self},

@@ -54,4 +54,5 @@ type Migration struct {
 var All = []Migration{
 	{ID: 1, Name: "signing-key", Apply: applySigningKey},
 	{ID: 2, Name: "confirmed-email", Apply: applyConfirmedEmail},
+	{ID: 3, Name: "retire-administering-flow", Apply: applyRetireAdministering},
 }

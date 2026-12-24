@@ -87,7 +87,7 @@ func (failingGroupApps) GroupApps(context.Context) ([]GroupApp, error) {
 // the zero shape and an unknown one are errors; a prefix means nothing.
 func TestGroupApps_TC1196_02_SourceFailsClosed(t *testing.T) {
 	ctx := context.Background()
-	for what, src := range map[string]GroupAppSource{"unlisted": StaticGroupApps{gaA}, "nil": nil, "no outside apps": NoOutsideApps{}} {
+	for what, src := range map[string]GroupAppSource{"unlisted": StaticGroupApps{gaA}, "nil": nil, "empty": StaticGroupApps{}} {
 		m, err := groupAppsOf(ctx, src)
 		if err != nil {
 			t.Fatal(err)
@@ -113,7 +113,7 @@ func TestGroupApps_TC1196_02_SourceFailsClosed(t *testing.T) {
 			t.Errorf("TC-1196-02 %s at request time: %v, want an error", what, err)
 		}
 	}
-	m, err := groupAppsOf(ctx, GroupAppSources{StaticGroupApps{{ClientID: "zz-c", Name: "ZZ", Shape: ShapeGroups}}, NoOutsideApps{}})
+	m, err := groupAppsOf(ctx, GroupAppSources{StaticGroupApps{{ClientID: "zz-c", Name: "ZZ", Shape: ShapeGroups}}, StaticGroupApps{}})
 	if err != nil {
 		t.Fatal(err)
 	}

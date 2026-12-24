@@ -295,7 +295,7 @@ func TestDoor_CrossOriginAndSAML(t *testing.T) {
 	f := newFixture(t)
 	cross := http.Header{"Sec-Fetch-Site": {"cross-site"}, "Origin": {"https://app.ci.internal"}}
 	saml := realmPrefix + "protocol/saml"
-	f.wantPass(App, req{method: http.MethodPost, target: saml, form: url.Values{"SAMLRequest": {"x"}}, header: cross}, "a cross-site SAML POST")
+	f.wantPass(App, req{method: http.MethodPost, target: saml, form: url.Values{"SAMLRequest": {samlRequest("immich", false)}}, header: cross}, "a cross-site SAML POST")
 	f.want400(App, req{method: http.MethodPost, target: saml, body: "<xml/>", ctype: "text/xml"}, "a SAML POST that is not url-encoded")
 	for _, c := range []struct {
 		k      Kind

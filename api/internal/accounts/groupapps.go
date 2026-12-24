@@ -49,13 +49,6 @@ type StaticGroupApps []GroupApp
 // GroupApps is the list.
 func (s StaticGroupApps) GroupApps(context.Context) ([]GroupApp, error) { return slices.Clone(s), nil }
 
-// NoOutsideApps is the outside apps' source before Identity 7.6 lists them
-// (geekdojo/geekdojo-brain#1032): none. It follows NoClaimApps' precedent.
-type NoOutsideApps struct{}
-
-// GroupApps lists no app.
-func (NoOutsideApps) GroupApps(context.Context) ([]GroupApp, error) { return nil, nil }
-
 // GroupAppSources joins its sources, in order. A source that fails fails
 // the whole read.
 type GroupAppSources []GroupAppSource

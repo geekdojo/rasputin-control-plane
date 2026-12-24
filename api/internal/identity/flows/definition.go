@@ -33,7 +33,7 @@ const (
 	denyMessageKey            = "denyErrorMessage"
 	appAccessPattern          = "^(user|admin)$"
 	appAdminPattern           = "^admin$"
-	networkAccessPattern      = "^(gear-read|gear-admin)$"
+	networkAccessPattern      = "^gear-read$"
 	subFlowNotExecutedSetting = "not-executed"
 )
 
@@ -78,7 +78,6 @@ const (
 	// P4). The deny is reached only when neither second-step sub-flow ran,
 	// the codes sub-flow included, so it names no recovery code.
 	SentenceRequireMFA      = "This account requires a second step, and none that it holds works here. Ask an administrator to reset your second steps, or, if you are the only administrator, use the repair code on the control plane."
-	SentenceAdministering   = "Signing in to this app needs a second step. Add a passkey, security key or authenticator app in Your account, then try again."
 	SentenceAdminsFirst     = "This app is waiting for an administrator to sign in to it first. Try again later."
 	SentenceNoNetworkAccess = "Your account doesn't have access to network devices. Ask an administrator."
 	// SentenceResetNoCodes is the reset flow's answer to an account with no
@@ -162,24 +161,10 @@ func boolString(v bool) string {
 	return "false"
 }
 
-// authenticate holds the cookie and the sign-in sub-flow as alternatives,
-// except at Administering, where every sign-in is fresh.
+// authenticate holds the cookie and the sign-in sub-flow as alternatives.
 func (b builder) authenticate(v Variant) []Node {
 	signIn := Node{Alias: b.name("sign-in"), Requirement: Alternative, Children: b.signIn(v)}
-	if v == Administering {
-		signIn.Requirement = Required
-		return []Node{signIn}
-	}
 	return []Node{{Provider: ProviderCookie, Requirement: Alternative}, signIn}
-}
-
-// secondStepMarker is the marker that says the account holds a second step
-// this variant's sign-in can ask for.
-func secondStepMarker(v Variant) string {
-	if v == Administering {
-		return MarkerSecondStepAny
-	}
-	return SecondStepMarker(v.Door())
 }
 
 // signIn is the password form, then the two second-step sub-flows (at most
@@ -191,7 +176,7 @@ func (b builder) signIn(v Variant) []Node {
 		{Provider: ProviderPasswordForm, Requirement: Required},
 		{Alias: webauthnFlow, Requirement: Conditional, Children: []Node{
 			b.noPasskeyUsed("second-step-webauthn-no-passkey"),
-			b.attribute("second-step-webauthn-marker", secondStepMarker(v), "true", false, false),
+			b.attribute("second-step-webauthn-marker", SecondStepMarker(door), "true", false, false),
 			b.attribute("second-step-webauthn-door", WebAuthnMarker(door), "true", false, false),
 			{Provider: ProviderPasskey, Requirement: Alternative},
 			{Provider: ProviderSecurityKey, Requirement: Alternative},
@@ -200,7 +185,7 @@ func (b builder) signIn(v Variant) []Node {
 		}},
 		{Alias: codesFlow, Requirement: Conditional, Children: []Node{
 			b.noPasskeyUsed("second-step-codes-no-passkey"),
-			b.attribute("second-step-codes-marker", secondStepMarker(v), "true", false, false),
+			b.attribute("second-step-codes-marker", SecondStepMarker(door), "true", false, false),
 			b.attribute("second-step-codes-door", WebAuthnMarker(door), "true", true, false),
 			{Provider: ConditionUserConfigured, Requirement: Required},
 			{Provider: ProviderOTP, Requirement: Alternative},
@@ -231,14 +216,10 @@ type branch struct {
 	sentence  string
 }
 
-// branches are v's deny branches: at Administering one branch over every
-// account (C22); at every other variant the one branch over an account that
+// branches are v's deny branches: the one branch over an account that
 // requires a second step (geekdojo/geekdojo-brain#1167 P4). No branch is
 // keyed on a role or grant.
-func branches(v Variant) []branch {
-	if v == Administering {
-		return []branch{{part: "every-account", sentence: SentenceAdministering}}
-	}
+func branches(Variant) []branch {
 	return []branch{requireMFABranch()}
 }
 
@@ -256,7 +237,7 @@ func requireMFABranch() branch {
 func (b builder) gate(v Variant) (Node, bool) {
 	var attr, pattern, sentence string
 	switch v {
-	case HomeMesh, AppClients, Administering:
+	case HomeMesh, AppClients:
 		attr, pattern, sentence = attrAppRole, appAccessPattern, SentenceNoAppAccess
 	case AdminsFirst:
 		attr, pattern, sentence = attrAppRole, appAdminPattern, SentenceAdminsFirst

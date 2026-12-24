@@ -123,7 +123,7 @@ func newMFARig(t *testing.T, r *methodsRig) *mfaRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	appSync, err := accounts.NewGroupAppSync(accounts.GroupAppSyncDeps{Users: r.users, Record: groupApps, Apps: accounts.NoOutsideApps{},
+	appSync, err := accounts.NewGroupAppSync(accounts.GroupAppSyncDeps{Users: r.users, Record: groupApps, Apps: accounts.StaticGroupApps{},
 		Lock: r.lock, Log: log})
 	if err != nil {
 		t.Fatal(err)

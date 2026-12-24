@@ -142,6 +142,8 @@ export const ADMIN_OPERATIONS = [
   { no: 136, name: 'accounts.enrol_gear_code' },
   { no: 137, name: 'accounts.issue_device_certificate' },
   { no: 139, name: 'accounts.read_roles' },
+  { no: 140, name: 'identity.clients.read' },
+  { no: 141, name: 'identity.acknowledge_reimport' },
 ];
 
 export const OPERATOR_OPERATIONS = [

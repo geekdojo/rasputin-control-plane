@@ -124,7 +124,7 @@ func TestIntegrity_ApplyingIsNotDrift(t *testing.T) {
 		"clock synced":  func(r *rig) { r.storeHash(); r.inputs.ClockSynced = true },
 		"an app's binding": func(r *rig) {
 			r.storeHash()
-			r.inputs.AppBindings = map[string]flows.Variant{"rasputin-console": flows.Administering}
+			r.inputs.AppBindings = map[string]flows.Variant{"rasputin-console": flows.AdminsFirst}
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

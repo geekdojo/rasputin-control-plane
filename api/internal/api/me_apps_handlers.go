@@ -21,6 +21,9 @@ const (
 // SignInAppsReader is the caller's sign-in apps (*apps.SignInApps).
 type SignInAppsReader interface {
 	For(ctx context.Context, sub string) ([]apps.SignInApp, error)
+	// All is every app with sign-in on, for the APPS page's catalog
+	// (geekdojo/geekdojo-brain#1032).
+	All(ctx context.Context) ([]apps.SignInApp, error)
 }
 
 // SetSignInApps installs the read GET /api/me/apps answers from; until then

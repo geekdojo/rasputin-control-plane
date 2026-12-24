@@ -104,7 +104,10 @@ type accountsDeps struct {
 	roles      accounts.ConsoleRoleTables
 	roleLoader *accounts.RoleLoader
 	roleAlerts accounts.ConsoleRoleAlerts
-	log        *slog.Logger
+	// outside is the outside apps a group can list
+	// (geekdojo/geekdojo-brain#1032); nil lists none.
+	outside accounts.GroupAppSource
+	log     *slog.Logger
 }
 
 // accountsRunner is the job runner as the accounts submit to it
@@ -365,7 +368,7 @@ func wireAccounts(ctx context.Context, d accountsDeps) (accountsWiring, error) {
 	if err != nil {
 		return accountsWiring{}, err
 	}
-	groupApps := groupAppSource(d.tiles)
+	groupApps := groupAppSource(d.tiles, d.outside)
 	appSync, err := accounts.NewGroupAppSync(accounts.GroupAppSyncDeps{Users: users, Record: groupAppRecord, Apps: groupApps,
 		Lock: lock, Log: d.log})
 	if err != nil {
@@ -533,12 +536,16 @@ func (w accountsWiring) drainSinks(sinks convergeSinks) convergeSinks {
 // Rasputin's console, which takes a role Rasputin computes (rasputin_roles),
 // so choosing it answers why it can't be chosen; the catalog apps, by the
 // claim shape their tiles declare (tiles, geekdojo/geekdojo-brain#1205); and
-// the outside apps, none until Identity 7.6 (geekdojo/geekdojo-brain#1032).
-func groupAppSource(tiles shapedApps) accounts.GroupAppSource {
+// the outside apps, by their shape (outside, geekdojo/geekdojo-brain#1032),
+// none when nil.
+func groupAppSource(tiles shapedApps, outside accounts.GroupAppSource) accounts.GroupAppSource {
+	if outside == nil {
+		outside = accounts.StaticGroupApps{}
+	}
 	return accounts.GroupAppSources{
 		accounts.StaticGroupApps{{ClientID: flows.ConsoleClient, Name: "Rasputin", Shape: accounts.ShapeRole}},
 		catalogGroupApps{tiles: tiles},
-		accounts.NoOutsideApps{},
+		outside,
 	}
 }
 
