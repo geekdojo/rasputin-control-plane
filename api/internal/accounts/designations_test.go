@@ -156,12 +156,12 @@ INSERT INTO designations VALUES ('old', 'admin', 'admin', 'first_admin', 1);`, "
 	}
 	_ = rows.Close()
 	x, ok, err := d.Get(t.Context(), "old")
-	if !slices.Contains(cols, "network") || err != nil || !ok || x.Network != "" || x.ConsoleRole != "admin" || x.Reason != ReasonFirstAdmin {
+	if !slices.Contains(cols, "network") || err != nil || !ok || x.ConsoleRole != "admin" || x.Reason != ReasonFirstAdmin {
 		t.Errorf("columns %v, old row %+v %v %v", cols, x, ok, err)
 	}
 
 	ctx := t.Context()
-	if err := d.Choose(ctx, "c", LevelNetwork, "gear-admin"); err != nil {
+	if err := d.Choose(ctx, "c", LevelApp, "admin"); err != nil {
 		t.Fatal(err)
 	}
 	if err := d.ChooseRoles(ctx, "c", []string{"admin"}); err != nil {
@@ -170,16 +170,16 @@ INSERT INTO designations VALUES ('old', 'admin', 'admin', 'first_admin', 1);`, "
 	if err := d.ChooseRoles(ctx, "c", []string{"viewer"}); err != nil {
 		t.Fatal(err)
 	}
-	if x, _, _ := d.Get(ctx, "c"); x.ConsoleRole != "viewer" || x.Network != "gear-admin" || x.Reason != ReasonPrivileged {
+	if x, _, _ := d.Get(ctx, "c"); x.ConsoleRole != "viewer" || x.AppRole != AppAdmin || x.Reason != ReasonPrivileged {
 		t.Errorf("after the choices: %+v", x)
 	}
-	if err := d.Designate(ctx, Designation{Sub: "c", ConsoleRole: "operator", Network: "gear-admin", Reason: ReasonReset}); err != nil {
+	if err := d.Designate(ctx, Designation{Sub: "c", ConsoleRole: "operator", AppRole: AppAdmin, Reason: ReasonReset}); err != nil {
 		t.Fatal(err)
 	}
 	if x, _, _ := d.Get(ctx, "c"); x.ConsoleRole != "operator" || x.Reason != ReasonReset {
 		t.Errorf("a re-designation keeps the higher: %+v", x)
 	}
-	for _, l := range []Level{LevelConsole, LevelNetwork} {
+	for _, l := range []Level{LevelConsole, LevelApp} {
 		if err := d.Withdraw(ctx, "c", l); err != nil {
 			t.Fatal(err)
 		}
@@ -190,7 +190,7 @@ INSERT INTO designations VALUES ('old', 'admin', 'admin', 'first_admin', 1);`, "
 	if err := d.Withdraw(ctx, "nobody", LevelApp); err != nil {
 		t.Errorf("withdrawing from no designation: %v", err)
 	}
-	for _, bad := range []error{d.Choose(ctx, "c", LevelNetwork, "gear-root"), d.Choose(ctx, "c", "nowhere", "x"), d.Choose(ctx, "c", LevelApp, "")} {
+	for _, bad := range []error{d.Choose(ctx, "c", "network", "gear-admin"), d.Choose(ctx, "c", "nowhere", "x"), d.Choose(ctx, "c", LevelApp, "")} {
 		if bad == nil {
 			t.Error("a bad choice was accepted")
 		}
@@ -287,7 +287,6 @@ func TestDesignations_TC1004_13(t *testing.T) {
 		want  Designation
 	}{
 		{LevelApp, string(AppAdmin), Designation{AppRole: AppAdmin}},
-		{LevelNetwork, "gear-admin", Designation{Network: "gear-admin"}},
 		{LevelConsole, "operator", Designation{ConsoleRole: "operator"}},
 	} {
 		stored("c", ReasonWaiting)
@@ -298,7 +297,7 @@ func TestDesignations_TC1004_13(t *testing.T) {
 			must(d.Choose(ctx, "c", c.level, c.value))
 		}
 		x := get("c")
-		if x.ConsoleRole != c.want.ConsoleRole || x.AppRole != c.want.AppRole || x.Network != c.want.Network ||
+		if x.ConsoleRole != c.want.ConsoleRole || x.AppRole != c.want.AppRole ||
 			x.Reason != ReasonPrivileged || !x.CreatedAt.Equal(clock) {
 			t.Errorf("Choose(%s=%s) on waiting: %+v, want only that field, grant, created now", c.level, c.value, x)
 		}

@@ -216,8 +216,8 @@ func TestTC994_11_RaisesPrivilege(t *testing.T) {
 		{"no access to user", withApp(""), RoleChange{Op: OpSetAppAccess, AppRole: AppRoleUser}, false},
 		{"user to admin", withApp(AppRoleUser), RoleChange{Op: OpSetAppAccess, AppRole: AppRoleAdmin}, true},
 		{"admin held to admin", withApp(AppRoleAdmin), RoleChange{Op: OpSetAppAccess, AppRole: AppRoleAdmin}, false},
-		{"join to join and gear-admin", withNet(NetworkJoin), RoleChange{Op: OpSetNetwork, Network: []string{NetworkJoin, NetworkGearAdmin}}, true},
-		{"gear-admin held to gear-admin and join", withNet(NetworkGearAdmin), RoleChange{Op: OpSetNetwork, Network: []string{NetworkGearAdmin, NetworkJoin}}, false},
+		// geekdojo/geekdojo-brain#1292: no network grant is privileged.
+		{"join to join and gear-read", withNet(NetworkJoin), RoleChange{Op: OpSetNetwork, Network: []string{NetworkJoin, NetworkGearRead}}, false},
 	}
 	for _, r := range rows {
 		f := newFake(complete("a", "admin"), complete("b", "admin"), r.f)
@@ -262,7 +262,6 @@ func TestTC994_11_RaisesPrivilege(t *testing.T) {
 func TestTC994_11_RaiseDesignates(t *testing.T) {
 	for _, ch := range []RoleChange{
 		{Op: OpSetAppAccess, AppRole: AppRoleAdmin},
-		{Op: OpSetNetwork, Network: []string{NetworkGearAdmin}},
 		{Op: OpSetRole, Roles: []string{"operator"}},
 	} {
 		f := newFake(complete("a", "admin"), AccountFacts{Sub: "t", Username: "maya", Enabled: true, RequiredActionPending: true})
@@ -286,7 +285,8 @@ func TestPrivilegedLevels(t *testing.T) {
 		{AccountFacts{Roles: []string{"viewer", "operator"}}, Levels{Console: "operator"}},
 		{AccountFacts{Roles: []string{"admin", "operator", "viewer"}}, Levels{Console: "admin"}},
 		{AccountFacts{AppRole: AppRoleAdmin}, Levels{App: true}},
-		{AccountFacts{Network: []string{NetworkGearAdmin}}, Levels{Gear: true}},
+		// geekdojo/geekdojo-brain#1292: a stored retired grant is no level.
+		{AccountFacts{Network: []string{RetiredNetworkLevel}}, Levels{}},
 	} {
 		got := PrivilegedLevels(c.f)
 		if got != c.want || HoldsPrivilege(c.f) != !c.want.Empty() {

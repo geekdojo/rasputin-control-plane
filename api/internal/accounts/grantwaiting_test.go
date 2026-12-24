@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/geekdojo/rasputin-control-plane/api/internal/authz"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/jobs"
 	"github.com/geekdojo/rasputin-control-plane/logkit/logkittest"
 )
@@ -203,7 +202,6 @@ func TestGrantWaiting_TC1004_15_LesserGrant(t *testing.T) {
 		network string
 	}{
 		{"app administration", KindGrantAccess, AccessSpec{AccountID: "w", Level: string(AppAdmin)}, nil, "admin", ""},
-		{"gear administration", KindSetNetwork, NetworkSpec{AccountID: "w", Grants: []string{authz.NetworkGearAdmin}}, nil, "user", authz.NetworkGearAdmin},
 		{"console operator", KindSetRoles, RoleSpec{AccountID: "w", Roles: []string{"operator"}}, []string{"operator"}, "user", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

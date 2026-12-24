@@ -34,12 +34,13 @@ func (s sweepOK) CheckLocked(context.Context) bool { return bool(s) }
 
 type sweepNone struct{}
 
-func (sweepNone) Groups(context.Context) ([]accounts.Group, error) { return nil, nil }
-func (sweepNone) Normalize(context.Context) (int, error)           { return 0, nil }
-func (sweepNone) Ready(context.Context) error                      { return nil }
-func (sweepNone) Set(context.Context, string, []string) error      { return nil }
-func (sweepNone) Delete(context.Context, string) error             { return nil }
-func (sweepNone) All(context.Context) (map[string][]string, error) { return nil, nil }
+func (sweepNone) Groups(context.Context) ([]accounts.Group, error)       { return nil, nil }
+func (sweepNone) Normalize(context.Context) (int, error)                 { return 0, nil }
+func (sweepNone) Ready(context.Context) error                            { return nil }
+func (sweepNone) Set(context.Context, string, []string) error            { return nil }
+func (sweepNone) ClearNetworkGrant(context.Context, string) (int, error) { return 0, nil }
+func (sweepNone) Delete(context.Context, string) error                   { return nil }
+func (sweepNone) All(context.Context) (map[string][]string, error)       { return nil, nil }
 
 // failedSweep is a start sweep whose console-role step failed, identity
 // ready.

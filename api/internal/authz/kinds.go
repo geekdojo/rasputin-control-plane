@@ -233,7 +233,7 @@ var kindTable = func() map[string]rule {
 		"accounts.sign_out", "accounts.set_display_name", "accounts.revoke_device_certificate", "accounts.remove_mesh_device")
 	add(self,
 		"accounts.remove_credential", "accounts.rename_credential", "accounts.set_network_password",
-		"accounts.enrol_gear_code", "accounts.issue_device_certificate", "accounts.set_require_mfa")
+		"accounts.issue_device_certificate", "accounts.set_require_mfa")
 	add(control, "accounts.define_group", "accounts.delete_group", "accounts.define_claim", "accounts.delete_claim",
 		"accounts.set_group_role", "accounts.set_group_apps")
 	add(sysOnly, "accounts.grant_designated_role")

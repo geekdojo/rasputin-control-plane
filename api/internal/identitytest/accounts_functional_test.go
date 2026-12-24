@@ -938,6 +938,7 @@ func accountsCases(t *testing.T, c *consoleRig) {
 	t.Run("TC-1044-26 to TC-1044-29 CI-R13 network credentials through a fresh sign-in", r.tc1044)
 	t.Run("TC-1286-29 to TC-1286-32 T395 T396 the console roles kept equal to the role table", r.tc1286)
 	t.Run("TC-1287-17 TC-1287-23 TC-1287-38 TC-1287-39 TC-1287-40 several roles, groups carrying any role", r.tc1287)
+	t.Run("TC-1292-16 TC-1292-17 the start sweep clears the retired gear-admin", r.tc1292)
 	// Last: TC-1194-29 changes the actor's own role (geekdojo/geekdojo-brain#1194).
 	t.Run("TC-1194-28 T298 T299 T300 role reads through groups", r.tc1194Reads)
 	t.Run("TC-1194-29 the last administrator counted by effective role", r.tc1194LastAdmin)

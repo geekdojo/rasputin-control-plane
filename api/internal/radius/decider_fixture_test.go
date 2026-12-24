@@ -309,7 +309,7 @@ func newDrig(t *testing.T) *drig {
 		{id: disID, name: "dis", enabled: false, grants: []Level{LevelGearRead}, verifier: v},
 		{id: noVerID, name: "nov", enabled: true, grants: []Level{LevelGearRead}},
 		{id: noGrantID, name: "nogrant", enabled: true, verifier: v},
-		{id: adminID, name: "admin", enabled: true, grants: []Level{LevelGearAdmin, LevelGearRead}, verifier: v},
+		{id: adminID, name: "admin", enabled: true, grants: []Level{levelRetired, LevelGearRead}, verifier: v},
 	} {
 		r.accounts.add(a)
 	}

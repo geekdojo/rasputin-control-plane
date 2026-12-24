@@ -24,6 +24,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/geekdojo/rasputin-control-plane/api/internal/authz"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/dbutil"
 )
 
@@ -129,6 +130,9 @@ func NewStore(ctx context.Context, db *sql.DB) (*Store, error) {
 	if _, err := db.ExecContext(ctx, schema); err != nil {
 		return nil, fmt.Errorf("radius: apply schema: %w", err)
 	}
+	if err := clearRetiredProfileLevel(ctx, db); err != nil {
+		return nil, err
+	}
 	return &Store{db: db}, nil
 }
 
@@ -139,7 +143,26 @@ func OpenStore(ctx context.Context, path string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := clearRetiredProfileLevel(ctx, db); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	return &Store{db: db}, nil
+}
+
+// clearRetiredProfileLevel removes the retired gear-admin level an older
+// release stored in a device's profile (authz.RetiredNetworkLevel,
+// geekdojo/geekdojo-brain#1292), keeping every other level as stored, so
+// the device's EDIT passes checkProfile again. A profile that isn't JSON is
+// never parsed and stays as it is. It runs on every open; once cleared it
+// changes no row.
+func clearRetiredProfileLevel(ctx context.Context, db *sql.DB) error {
+	path := `$."` + authz.RetiredNetworkLevel + `"`
+	if _, err := db.ExecContext(ctx, `UPDATE radius_devices SET profile = json_remove(profile, ?1)
+        WHERE CASE WHEN json_valid(profile) THEN json_type(profile, ?1) IS NOT NULL ELSE 0 END`, path); err != nil {
+		return fmt.Errorf("radius: clear the retired profile level: %w", err)
+	}
+	return nil
 }
 
 // Close closes the database handle.

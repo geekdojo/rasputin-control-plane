@@ -94,7 +94,6 @@ type PersonRow struct {
 type DesignatedRole struct {
 	Role      string `json:"role,omitempty"`
 	AppAccess string `json:"appAccess,omitempty"`
-	Network   string `json:"network,omitempty"`
 }
 
 // Codes is a recovery-codes credential's remaining and total count.
@@ -232,7 +231,7 @@ func (d *Directory) row(ctx context.Context, t *authz.RoleTable, a Listed, own [
 		row.GroupIDs = []string{}
 	}
 	if designated && x.Reason != ReasonWaiting {
-		row.Designated = &DesignatedRole{Role: x.ConsoleRole, AppAccess: string(x.AppRole), Network: x.Network}
+		row.Designated = &DesignatedRole{Role: x.ConsoleRole, AppAccess: string(x.AppRole)}
 	}
 	row.SignIn, row.Codes = signInOf(creds)
 	row.CodesLow = CodesLow(a.RequireMFA, row.Codes)

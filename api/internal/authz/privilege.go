@@ -8,24 +8,29 @@ const (
 	AppRoleUser  = "user"
 	AppRoleAdmin = "admin"
 
-	NetworkJoin      = "join"
-	NetworkGearRead  = "gear-read"
-	NetworkGearAdmin = "gear-admin"
+	NetworkJoin     = "join"
+	NetworkGearRead = "gear-read"
 )
 
+// RetiredNetworkLevel is the gear administrator grant an older release
+// stored in rasputin_network, a designation's network column and a device
+// profile's levels. It is retired (geekdojo/geekdojo-brain#1292): nothing
+// checks or accepts it, and it gives no access anywhere. Only the code that
+// clears an older release's stored value names it.
+const RetiredNetworkLevel = "gear-admin"
+
 // NetworkGrants are every network grant, in no meaningful order.
-func NetworkGrants() []string { return []string{NetworkJoin, NetworkGearRead, NetworkGearAdmin} }
+func NetworkGrants() []string { return []string{NetworkJoin, NetworkGearRead} }
 
 // Levels are the privileged levels an account holds (C3): its privileged
-// console role (admin or operator, "" for none), app administrator, and
-// gear administrator.
+// console role (admin or operator, "" for none) and app administrator.
 type Levels struct {
-	Console   string
-	App, Gear bool
+	Console string
+	App     bool
 }
 
 // Empty reports whether l holds no privileged level.
-func (l Levels) Empty() bool { return l.Console == "" && !l.App && !l.Gear }
+func (l Levels) Empty() bool { return l.Console == "" && !l.App }
 
 // PrivilegedLevels is the one definition of privilege (F-994-06): the
 // privileged levels f holds. The guard, the account requests, the
@@ -36,7 +41,6 @@ func PrivilegedLevels(f AccountFacts) Levels {
 		l.Console = consoleLevel(f.Roles, held)
 	}
 	l.App = f.AppRole == AppRoleAdmin
-	l.Gear = slices.Contains(f.Network, NetworkGearAdmin)
 	return l
 }
 
@@ -66,22 +70,19 @@ func consoleLevel(roles []string, held Set) string {
 func HoldsPrivilege(f AccountFacts) bool { return !PrivilegedLevels(f).Empty() }
 
 // RaisesPrivilege reports whether ch, applied to the account f describes,
-// adds a privileged app or network level f lacks. own says ch is to the
-// requester's own account: there any network grant f lacks is a raise too,
-// so giving yourself network access needs a fresh sign-in, and removing
-// your own needs none (Bryce, 2026-12-24; geekdojo/geekdojo-brain#1054). A
-// console role change is judged by RoleGuard.Raises over the role table
-// instead (geekdojo/geekdojo-brain#1287), so OpSetRole here raises nothing.
+// adds a privileged app level f lacks. own says ch is to the requester's
+// own account: there any network grant f lacks is a raise, so giving
+// yourself network access needs a fresh sign-in, and removing your own
+// needs none (Bryce, 2026-12-24; geekdojo/geekdojo-brain#1054). A console
+// role change is judged by RoleGuard.Raises over the role table instead
+// (geekdojo/geekdojo-brain#1287), so OpSetRole here raises nothing, and no
+// network grant is privileged otherwise (geekdojo/geekdojo-brain#1292).
 func RaisesPrivilege(f AccountFacts, ch RoleChange, own bool) bool {
-	have := PrivilegedLevels(f)
 	switch ch.Op {
 	case OpSetAppAccess:
-		return ch.AppRole == AppRoleAdmin && !have.App
+		return ch.AppRole == AppRoleAdmin && !PrivilegedLevels(f).App
 	case OpSetNetwork:
-		if own && slices.ContainsFunc(ch.Network, func(g string) bool { return !slices.Contains(f.Network, g) }) {
-			return true
-		}
-		return slices.Contains(ch.Network, NetworkGearAdmin) && !have.Gear
+		return own && slices.ContainsFunc(ch.Network, func(g string) bool { return !slices.Contains(f.Network, g) })
 	}
 	return false
 }

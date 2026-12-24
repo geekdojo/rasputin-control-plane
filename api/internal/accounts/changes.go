@@ -476,36 +476,28 @@ func (c *Changes) grant(ctx context.Context, sub string, level AppLevel) error {
 	return failStep(StepChange, sentenceChange, err)
 }
 
-// setNetwork is set_network's change. A designated gear administrator gets
-// the requested set without gear-admin, its additions and removals
-// applied, and gear-admin is recorded (F-994-03). Applied, the network
-// field is withdrawn; a raise ends no session (geekdojo/geekdojo-brain#1167).
-// The set is read back. The job ends there unless a grant was removed,
+// setNetwork is set_network's change. No network grant is privileged
+// (geekdojo/geekdojo-brain#1292), so the change is always applied, never
+// designated, and the guard refuses an unknown grant before anything is
+// written. The set is read back. The job ends there unless a grant was removed,
 // which #991's network_change steps follow.
 func (c *Changes) setNetwork(ctx context.Context, sc *jobs.StepCtx, spec changeSpec) (map[string]any, error) {
 	sub := spec.AccountID
 	var out map[string]any
 	removed := false
 	ch := authz.RoleChange{Target: sub, Op: authz.OpSetNetwork, Network: spec.Grants, Fresh: c.d.Fresh.Take(sc.JobID)}
-	err := c.guarded(ctx, sc, ch, func(ctx context.Context, d authz.Decision) error {
+	err := c.guarded(ctx, sc, ch, func(ctx context.Context, _ authz.Decision) error {
 		p, err := c.d.Users.Read(ctx, sub)
 		if err != nil {
 			return failStep(StepChange, sentenceChange, err)
 		}
 		want := slices.Compact(slices.Sorted(slices.Values(spec.Grants)))
-		if d.Kind == authz.Designate {
-			want = slices.DeleteFunc(want, func(g string) bool { return g == authz.NetworkGearAdmin })
-		}
 		removed = slices.ContainsFunc(p.Network, func(g string) bool { return !slices.Contains(want, g) })
 		if err := c.d.Users.SetNetwork(ctx, sub, want); err != nil {
 			return written(err)
 		}
-		if d.Kind == authz.Designate {
-			out = designated(d)
-			return c.choose(ctx, sub, LevelNetwork, authz.NetworkGearAdmin)
-		}
 		out = map[string]any{"outcome": outcomeApplied}
-		return c.withdrawField(ctx, sub, LevelNetwork)
+		return nil
 	})
 	if err != nil {
 		return nil, err

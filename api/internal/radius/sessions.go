@@ -152,7 +152,7 @@ func parseClass(v string) (Level, string, string, bool) {
 	}
 	level := Level(f[0])
 	switch level {
-	case LevelJoin, LevelGearRead, LevelGearAdmin:
+	case LevelJoin, LevelGearRead:
 	default:
 		return "", "", "", false
 	}

@@ -413,7 +413,7 @@ func TestTC1000_15_DesignationVariants(t *testing.T) {
 func TestTC1167_31_NoSecondStepWait(t *testing.T) {
 	_ = AccountFacts{RequireMFA: true}
 	for _, ch := range []RoleChange{
-		{Op: OpSetRole, Roles: []string{"admin"}}, {Op: OpSetAppAccess, AppRole: AppRoleAdmin}, {Op: OpSetNetwork, Network: []string{NetworkGearAdmin}},
+		{Op: OpSetRole, Roles: []string{"admin"}}, {Op: OpSetAppAccess, AppRole: AppRoleAdmin},
 	} {
 		f := newFake(complete("a", "admin"), AccountFacts{Sub: "t", Username: "maya", Enabled: true})
 		ch.Target, ch.Fresh = "t", true

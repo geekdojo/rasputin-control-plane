@@ -831,14 +831,14 @@ func (r *resetRig) tc32(t *testing.T) {
 }
 
 // TC-1287-05: a password reset of an account holding console admin, app
-// admin and gear-admin sets the temporary password and ends its sessions,
+// admin and gear-read sets the temporary password and ends its sessions,
 // and takes nothing else: the account still holds all three, and
 // rasputin.db has no designation for it (geekdojo/geekdojo-brain#1287).
 func (r *resetRig) tc1287_05(t *testing.T) {
 	name := "reset-1287-admin"
 	id, _ := r.user(t, name)
 	r.grantRole(t, id, "admin")
-	r.setAttrs(t, id, map[string][]string{"rasputin_app_role": {"admin"}, accounts.AttrNetwork: {"join", "gear-admin"}})
+	r.setAttrs(t, id, map[string][]string{"rasputin_app_role": {"admin"}, accounts.AttrNetwork: {"join", "gear-read"}})
 	if _, err := r.sessions.Create(t.Context(), auth.Principal{Sub: id, Name: name, Roles: []string{"admin"},
 		Session: auth.SessionRef{SID: "sid-reset-1287"}}); err != nil {
 		t.Fatal(err)
@@ -865,8 +865,8 @@ func (r *resetRig) tc1287_05(t *testing.T) {
 	if v, _ := attrs["rasputin_app_role"].([]any); len(v) != 1 || v[0] != "admin" {
 		t.Errorf("app access %v, want admin kept", v)
 	}
-	if v, _ := attrs[accounts.AttrNetwork].([]any); !slices.Contains(v, any("gear-admin")) {
-		t.Errorf("network %v, want gear-admin kept", v)
+	if v, _ := attrs[accounts.AttrNetwork].([]any); !slices.Contains(v, any("gear-read")) {
+		t.Errorf("network %v, want gear-read kept", v)
 	}
 	if _, ok, err := r.designations.Get(t.Context(), id); err != nil || ok {
 		t.Errorf("a designation row for the account (%v)", err)

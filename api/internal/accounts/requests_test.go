@@ -161,7 +161,7 @@ func TestObserver_F994_01_UserEvent(t *testing.T) {
 	}{
 		{"complete, login", &Designation{Sub: "u", AppRole: AppAdmin, Reason: ReasonPrivileged}, complete, nil,
 			events.UserEvent{Type: "LOGIN", UserID: "u"}, true, false},
-		{"complete, totp stored", &Designation{Sub: "u", Network: "gear-admin", Reason: ReasonPrivileged}, complete, nil,
+		{"complete, totp stored", &Designation{Sub: "u", AppRole: AppUser, Reason: ReasonPrivileged}, complete, nil,
 			events.UserEvent{Type: "UPDATE_TOTP", UserID: "u"}, true, false},
 		{"complete, credential stored", &Designation{Sub: "u", ConsoleRole: "operator", Reason: ReasonPrivileged}, complete, nil,
 			events.UserEvent{Type: "UPDATE_CREDENTIAL", UserID: "u"}, true, false},

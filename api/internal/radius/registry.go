@@ -61,7 +61,7 @@ const (
 	sentenceUses            = "Choose at least one use for this device: signing in to it, or putting devices on the network."
 	sentenceTransport       = "Choose udp or radsec as the device's transport."
 	sentenceDisconnectPort  = "The Disconnect port must be a number from 1 to 65535, or off."
-	sentenceProfileLevel    = "A device profile sets attributes only for join, gear-read or gear-admin."
+	sentenceProfileLevel    = "A device profile sets attributes only for join or gear-read."
 	sentenceAttrUnknown     = "That isn't a reply attribute a device profile can set."
 	sentenceTransportChange = "A device's transport can't be changed. Remove the device and add it again."
 	sentenceRadSecCA        = "Enable RADIUS before adding a RadSec device: its certificate comes from RADIUS's certificate authority, which enabling RADIUS creates."
@@ -472,7 +472,7 @@ func checkFields(in DeviceInput) (DeviceSpec, *Refused) {
 }
 
 // profileLevels are the levels a device profile sets attributes for.
-var profileLevels = map[Level]bool{LevelJoin: true, LevelGearRead: true, LevelGearAdmin: true}
+var profileLevels = map[Level]bool{LevelJoin: true, LevelGearRead: true}
 
 // checkProfile checks each level and each attribute through
 // CheckCustomAttr.

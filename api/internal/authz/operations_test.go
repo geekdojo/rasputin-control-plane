@@ -153,7 +153,8 @@ var pinnedOperations = []opLine{
 	{133, "accounts.rename_credential", "self", false, true, false, false, false},
 	{134, "accounts.set_require_mfa", "self", false, true, false, false, false},
 	{135, "accounts.set_network_password", "self", false, true, false, false, false},
-	{136, "accounts.enrol_gear_code", "self", false, true, false, false, false},
+	// TC-1292-22: retired by geekdojo/geekdojo-brain#1292; 136 is never reused.
+	{136, "accounts.enrol_gear_code", "", false, false, false, false, true},
 	{137, "accounts.issue_device_certificate", "self", false, true, false, false, false},
 	{138, "repair", "repair", false, false, false, false, false},
 	{139, "accounts.read_roles", "iam", false, false, true, true, false},
@@ -271,11 +272,12 @@ func TestTC1284_02_OperationFlags(t *testing.T) {
 		want []Operation
 	}{
 		{"read", read, span(1, 14)},
-		{"self", self, numbers(span(128, 130), span(132, 137))},
+		// TC-1292-22: 136 is retired (geekdojo/geekdojo-brain#1292).
+		{"self", self, numbers(span(128, 130), span(132, 135), []Operation{137})},
 		{"privileged", priv, numbers(span(15, 23), span(25, 127), []Operation{139, 140, 141})},
 		{"assignable", assign, numbers(span(1, 23), span(25, 127), []Operation{139, 140, 141})},
-		{"retired", retired, []Operation{24}},
-		{"live", liveOps, numbers(span(1, 23), span(25, 141))},
+		{"retired", retired, []Operation{24, 136}},
+		{"live", liveOps, numbers(span(1, 23), span(25, 135), span(137, 141))},
 	} {
 		slices.Sort(c.got)
 		if !slices.Equal(c.got, c.want) {
@@ -283,8 +285,8 @@ func TestTC1284_02_OperationFlags(t *testing.T) {
 		}
 	}
 	for name, n := range map[string][2]int{
-		"read": {len(read), 14}, "self": {len(self), 9}, "privileged": {len(priv), 115},
-		"assignable": {len(assign), 129}, "retired": {len(retired), 1}, "live": {len(liveOps), 140},
+		"read": {len(read), 14}, "self": {len(self), 8}, "privileged": {len(priv), 115},
+		"assignable": {len(assign), 129}, "retired": {len(retired), 2}, "live": {len(liveOps), 139},
 	} {
 		if n[0] != n[1] {
 			t.Errorf("TC-1284-02 %d %s operations, want %d", n[0], name, n[1])
@@ -331,26 +333,29 @@ func TestTC1284_04_SetIndexedByNumber(t *testing.T) {
 		sets[r] = heldSet(r)
 	}
 	for name, s := range sets {
-		for _, o := range []Operation{0, 24, 142, 65535} {
+		// TC-1292-23: retired 136 is never held.
+		for _, o := range []Operation{0, 24, 136, 142, 65535} {
 			if s.HasOp(o) {
 				t.Errorf("TC-1284-04 %s holds %d", name, o)
 			}
 		}
 	}
-	if n := len(members(all)); n != 140 {
-		t.Errorf("TC-1284-04 every live operation is %d numbers, want 140", n)
+	if n := len(members(all)); n != 139 {
+		t.Errorf("TC-1284-04 every live operation is %d numbers, want 139", n)
 	}
 	if heldSet("viewer", "operator") != heldSet("operator") {
 		t.Error("TC-1284-04 two sets holding the same operations compare unequal")
 	}
-	if (Set{}).withOp(24) != (Set{}) || (Set{}).withOp(0) != (Set{}) || (Set{}).withOp(142) != (Set{}) {
+	if (Set{}).withOp(24) != (Set{}) || (Set{}).withOp(136) != (Set{}) || (Set{}).withOp(0) != (Set{}) || (Set{}).withOp(142) != (Set{}) {
 		t.Error("TC-1284-04 a number that is not live was added to a set")
 	}
 }
 
 // TC-1284-05: For returns the built-in roles' operations plus the self task.
 func TestTC1284_05_BuiltinRoleSets(t *testing.T) {
-	self := span(128, 137)
+	// TC-1292-24: the self task is today's minus the retired 136
+	// (geekdojo/geekdojo-brain#1292), and nothing else changes.
+	self := numbers(span(128, 135), []Operation{137})
 	cases := map[string]struct {
 		s    Subject
 		want []Operation
@@ -564,8 +569,9 @@ func TestTC1284_12_RepairBridgeSelfSets(t *testing.T) {
 		t.Errorf("TC-1284-12 repair session capabilities = %v, want [repair]", got)
 	}
 	br := BridgeGrant("a").Capabilities()
-	if got := members(br); !slices.Equal(got, span(128, 137)) {
-		t.Errorf("TC-1284-12 bridge grant holds %v, want 128..137", got)
+	// TC-1292-24: 136 is retired (geekdojo/geekdojo-brain#1292).
+	if got := members(br); !slices.Equal(got, numbers(span(128, 135), []Operation{137})) {
+		t.Errorf("TC-1284-12 bridge grant holds %v, want 128..135 and 137", got)
 	}
 	if got := capsOf(br); !slices.Equal(got, []string{"self"}) {
 		t.Errorf("TC-1284-12 bridge grant capabilities = %v, want [self]", got)

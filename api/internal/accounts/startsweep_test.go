@@ -46,11 +46,22 @@ type sweepGroups struct {
 	log    *sweepCalls
 	groups []Group
 	err    error
+	// cleared and clearErr are ClearNetworkGrant's answer; grants the
+	// grants it was asked to clear (geekdojo/geekdojo-brain#1292).
+	cleared  int
+	clearErr error
+	grants   []string
 }
 
 func (s *sweepGroups) Groups(context.Context) ([]Group, error) {
 	s.log.add("groups")
 	return s.groups, s.err
+}
+
+func (s *sweepGroups) ClearNetworkGrant(_ context.Context, grant string) (int, error) {
+	s.log.add("network")
+	s.grants = append(s.grants, grant)
+	return s.cleared, s.clearErr
 }
 
 type sweepDes struct {
@@ -133,7 +144,8 @@ func TestNewStartSweep_RefusesNil(t *testing.T) {
 // TC-1287-29: before identity is ready a pass runs nothing and takes no
 // lock; once ready the steps run in order under one hold of the lock, the
 // sweep is done, its channel closed, and one INFO carries the counts and
-// the run's duration from the injected clock, and no name.
+// the run's duration from the injected clock, and no name. TC-1292-11:
+// step 4 clears the retired gear-admin last, and its count is in the INFO.
 func TestStartSweep_TC1287_29_Order(t *testing.T) {
 	r := newSweepRig(t)
 	r.ready.err = errors.New("not ready")
@@ -144,10 +156,17 @@ func TestStartSweep_TC1287_29_Order(t *testing.T) {
 	}
 	r.ready.err = nil
 	r.des.n = 2
+	r.users.cleared = 3
 	r.users.groups = []Group{{ID: "g1"}}
 	r.sweep.PassEnded(t.Context(), 2)
-	if got := r.calls.all(); !slices.Equal(got, []string{"console_roles", "group_roles", "groups", "normalize"}) {
+	if got := r.calls.all(); !slices.Equal(got, []string{"console_roles", "group_roles", "groups", "normalize", "network"}) {
 		t.Errorf("calls %v", got)
+	}
+	if !slices.Equal(r.users.grants, []string{"gear-admin"}) {
+		t.Errorf("TC-1292-11 cleared %v, want gear-admin", r.users.grants)
+	}
+	if err := r.sweep.Gate(t.Context()); err != nil {
+		t.Errorf("TC-1292-11 Gate = %v, want nil", err)
 	}
 	if done, failed, _ := r.sweep.state(); !done || failed != "" || r.lock.n.Load() != 1 {
 		t.Errorf("done %v failed %q, lock %d", done, failed, r.lock.n.Load())
@@ -161,13 +180,13 @@ func TestStartSweep_TC1287_29_Order(t *testing.T) {
 	if len(recs) != 1 || recs[0].Level != slog.LevelInfo {
 		t.Fatalf("%d done records", len(recs))
 	}
-	for k, want := range map[string]string{"designations_normalized": "2", "group_rows_pruned": "0", "duration_ms": "250"} {
+	for k, want := range map[string]string{"designations_normalized": "2", "group_rows_pruned": "0", "network_grants_cleared": "3", "duration_ms": "250"} {
 		if v, _ := logkittest.Attr(recs[0], k); v != want {
 			t.Errorf("%s = %q, want %q", k, v, want)
 		}
 	}
 	r.sweep.PassEnded(t.Context(), 3)
-	if len(r.calls.all()) != 4 || r.lock.n.Load() != 1 {
+	if len(r.calls.all()) != 5 || r.lock.n.Load() != 1 {
 		t.Error("a done sweep ran again")
 	}
 }
@@ -183,6 +202,8 @@ func TestStartSweep_TC1287_30_Failures(t *testing.T) {
 		{"console roles", sweepStepConsoleRoles, "check", func(r *sweepRig) { r.console.ok = false }},
 		{"group roles", sweepStepGroupRoles, "check", func(r *sweepRig) { r.groups.ok = false }},
 		{"designations", sweepStepDesignations, "other", func(r *sweepRig) { r.des.err = errors.New("disk") }},
+		// TC-1292-11: step 4's failure names network_grants.
+		{"network grants", sweepStepNetwork, "other", func(r *sweepRig) { r.users.clearErr = errors.New("down") }},
 	} {
 		r := newSweepRig(t)
 		c.break_(r)
@@ -201,7 +222,13 @@ func TestStartSweep_TC1287_30_Failures(t *testing.T) {
 		if k, _ := logkittest.Attr(recs[0], "err_kind"); k != c.kind {
 			t.Errorf("%s: err_kind %v", c.name, k)
 		}
-		r.console.ok, r.groups.ok, r.des.err = true, true, nil
+		if c.step == sweepStepDesignations && slices.Contains(r.calls.all(), "network") {
+			t.Error("TC-1292-11 step 4 ran after step 3 failed")
+		}
+		if err := r.sweep.Gate(t.Context()); !errors.Is(err, ErrAccountsUpdateFailed) {
+			t.Errorf("%s: Gate = %v, want ErrAccountsUpdateFailed", c.name, err)
+		}
+		r.console.ok, r.groups.ok, r.des.err, r.users.clearErr = true, true, nil, nil
 		r.sweep.PassEnded(t.Context(), 3)
 		if done, failed, _ := r.sweep.state(); !done || failed != "" {
 			t.Errorf("%s: after a good pass done %v failed %q", c.name, done, failed)
@@ -250,7 +277,8 @@ func TestStartSweep_TC1287_31_SafeToRepeat(t *testing.T) {
 		}
 		n, _ := logkittest.Attr(*done, "designations_normalized")
 		p, _ := logkittest.Attr(*done, "group_rows_pruned")
-		if i == 1 && (n != "0" || p != "0") {
+		c, _ := logkittest.Attr(*done, "network_grants_cleared")
+		if i == 1 && (n != "0" || p != "0" || c != "0") {
 			t.Errorf("the second run wrote %v designations, pruned %v rows", n, p)
 		}
 	}
@@ -414,5 +442,34 @@ func TestSweepCheck_TC1287_36(t *testing.T) {
 	c.Committed(t.Context(), "n1")
 	if strings.Contains(strings.Join(events, ","), "accounts.sweep") {
 		t.Error("the check wrote the sweep's records")
+	}
+}
+
+// TC-1292-11: while step 4 fails, the commit check rolls the update back,
+// and the record names no account.
+func TestStartSweep_TC1292_11_NetworkStepHoldsCommit(t *testing.T) {
+	r := newSweepRig(t)
+	r.users.clearErr = errors.New("down")
+	c, err := NewSweepCheck(r.sweep, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.sweep.PassEnded(t.Context(), 1)
+	if ok, s, err := c.Pass(t.Context(), t.Context(), "n1", "j1", nil); ok || err != nil ||
+		s != "Rasputin couldn't finish updating accounts after the update, so it was rolled back." {
+		t.Errorf("Pass = %v %q %v", ok, s, err)
+	}
+	for _, rec := range r.rec.Records() {
+		rec.Attrs(func(a slog.Attr) bool {
+			if a.Key == "sub" || a.Key == "account" || a.Key == "username" {
+				t.Errorf("a record names an account: %s", a.Key)
+			}
+			return true
+		})
+	}
+	r.users.clearErr = nil
+	r.sweep.PassEnded(t.Context(), 2)
+	if err := r.sweep.Gate(t.Context()); err != nil {
+		t.Errorf("after a good pass Gate = %v", err)
 	}
 }

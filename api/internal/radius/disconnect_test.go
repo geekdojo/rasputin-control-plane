@@ -526,7 +526,8 @@ func TestMustDisconnect_TC1046_14(t *testing.T) {
 		{"certificate, record removed, join held", acct(true, v, nil, LevelJoin), true, cert, true},
 		{"EAP-TTLS, join removed", acct(true, v, nil, LevelGearRead), true, ttls, true},
 		{"gear-read, gear-read removed", acct(true, v, nil, LevelJoin), true, gear, true},
-		{"gear-read holder given gear-admin", acct(true, v, nil, LevelGearRead, LevelGearAdmin), true, gear, true},
+		// geekdojo/geekdojo-brain#1292: a stored gear-admin is ignored.
+		{"gear-read holder with a stored gear-admin", acct(true, v, nil, LevelGearRead, levelRetired), true, gear, false},
 		{"gear-read, no verifier, gear-read held", acct(true, secret.Value{}, nil, LevelGearRead), true, gear, true},
 		{"EAP-TTLS, no verifier, join held", acct(true, secret.Value{}, nil, LevelJoin), true, ttls, true},
 		{"certificate kept, join held, verifier", acct(true, v, rec, LevelJoin), true, cert, false},

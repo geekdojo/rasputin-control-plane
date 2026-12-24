@@ -126,7 +126,6 @@ const (
 	reasonWaiting        = "waiting"
 	reasonLocked         = "locked"
 	reasonGrantMissing   = "no_grant"
-	reasonGearAdmin      = "gear_admin_needs_code"
 	reasonDeviceUse      = "device_use"
 	reasonSerial         = "serial_mismatch"
 )
@@ -430,17 +429,16 @@ func waiting(now, last time.Time, count int) bool {
 }
 
 // passwordLevel is the level a password login gets, or the refusal's
-// reason. A gear login needs gear-read; gear-admin is refused until its
-// authenticator code exists (Identity 9.7), whatever else is held. An inner
-// tunnel needs join.
+// reason. A gear login needs gear-read, and any other value held, the
+// retired grant included (authz.RetiredNetworkLevel,
+// geekdojo/geekdojo-brain#1292), is ignored.
+// An inner tunnel needs join.
 func passwordLevel(acct NetworkAccount, inner bool) (Level, string) {
 	switch {
 	case inner && acct.HasGrant(LevelJoin):
 		return LevelJoin, ""
 	case inner:
 		return "", reasonGrantMissing
-	case acct.HasGrant(LevelGearAdmin):
-		return "", reasonGearAdmin
 	case acct.HasGrant(LevelGearRead):
 		return LevelGearRead, ""
 	}

@@ -15,6 +15,10 @@ import (
 
 type frozenKind struct{ shape, cap string }
 
+// 2026-12-24, geekdojo/geekdojo-brain#1292: the entry
+// "accounts.enrol_gear_code" {"self", ""} is removed. Operation 136 is
+// retired and its kind is gone from kindTable (TC-1292-25); every other kind
+// is still compared.
 var frozenKinds = map[string]frozenKind{
 	"accounts.clear_network_password":    {"others", "iam"},
 	"accounts.confirm_email":             {"others", "iam"},
@@ -26,7 +30,6 @@ var frozenKinds = map[string]frozenKind{
 	"accounts.delete_group":              {"control", "iam"},
 	"accounts.disable":                   {"others", "iam"},
 	"accounts.enable":                    {"others", "iam"},
-	"accounts.enrol_gear_code":           {"self", ""},
 	"accounts.grant_access":              {"others", "iam"},
 	"accounts.grant_designated_role":     {"sysOnly", ""},
 	"accounts.grant_waiting":             {"others", "iam"},

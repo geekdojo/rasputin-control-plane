@@ -21,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/geekdojo/rasputin-control-plane/api/internal/authz"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/radius"
 	"github.com/geekdojo/rasputin-control-plane/logkit/logkittest"
 	"github.com/geekdojo/rasputin-control-plane/proto"
@@ -195,15 +196,18 @@ func tc1043_03(ctx context.Context, b *bridgeRig, s *RenderedServer) error {
 	return nil
 }
 
-// TC-1043-04: gear-admin, with or without gear-read, is refused with the
-// wrong-password reject, reason gear_admin_needs_code.
+// TC-1043-04, rewritten by TC-1292-18 (geekdojo/geekdojo-brain#1292): with
+// gear-admin stored and no sweep run, gear-admin alone gets the
+// wrong-password reject with the api's reason no_grant, and gear-admin with
+// gear-read is a read-level accept, never Administrative-User.
 func tc1043_04(ctx context.Context, b *bridgeRig, s *RenderedServer) error {
 	const pw = "identitytest-r1-admin-password"
-	admin, err := b.account(ctx, "adm", fixtureSpec{grants: []radius.Level{radius.LevelGearAdmin}, password: pw})
+	retired := radius.Level(authz.RetiredNetworkLevel)
+	admin, err := b.account(ctx, "adm", fixtureSpec{grants: []radius.Level{retired}, password: pw})
 	if err != nil {
 		return err
 	}
-	both, err := b.account(ctx, "admrd", fixtureSpec{grants: []radius.Level{radius.LevelGearAdmin, radius.LevelGearRead}, password: pw})
+	both, err := b.account(ctx, "admrd", fixtureSpec{grants: []radius.Level{retired, radius.LevelGearRead}, password: pw})
 	if err != nil {
 		return err
 	}
@@ -211,18 +215,23 @@ func tc1043_04(ctx context.Context, b *bridgeRig, s *RenderedServer) error {
 	if rejects["wrong password"], err = want(ctx, s, AccessReject, "a wrong password", "", admin.name, "identitytest-admin-wrong"); err != nil {
 		return err
 	}
-	for name, f := range map[string]fixture{"gear-admin": admin, "gear-admin and gear-read": both} {
-		n := len(b.rec.Records())
-		if rejects[name], err = want(ctx, s, AccessReject, name+" with the right password", "", f.name, pw); err != nil {
-			return err
-		}
-		rec, err := b.lastRecord(n)
-		if err != nil {
-			return err
-		}
-		if rec.reason != "gear_admin_needs_code" {
-			return fmt.Errorf("%s: the api's record has reason %q, want gear_admin_needs_code", name, rec.reason)
-		}
+	n := len(b.rec.Records())
+	if rejects["gear-admin"], err = want(ctx, s, AccessReject, "gear-admin with the right password", "", admin.name, pw); err != nil {
+		return err
+	}
+	rec, err := b.lastRecord(n)
+	if err != nil {
+		return err
+	}
+	if rec.reason != "no_grant" {
+		return fmt.Errorf("gear-admin: the api's record has reason %q, want no_grant", rec.reason)
+	}
+	d, err := want(ctx, s, AccessAccept, "gear-admin and gear-read with the right password", "", both.name, pw)
+	if err != nil {
+		return err
+	}
+	if !d.has(attrNASPrompt) || d.has("Service-Type = Administrative-User") {
+		return fmt.Errorf("gear-admin and gear-read: the accept is %q; want %s", d.attrs, attrNASPrompt)
 	}
 	return sameReject("TC-1043-04", rejects, "wrong password")
 }

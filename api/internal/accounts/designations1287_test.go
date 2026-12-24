@@ -166,7 +166,7 @@ func TestDesignations_TC1287_27_CustomRoleAlone(t *testing.T) {
 func TestDesignations_TC1287_33_Normalize(t *testing.T) {
 	d, _ := openDesignations(t)
 	for _, q := range []string{
-		`INSERT INTO designations (sub, console_role, app_role, network, reason, created_at, roles) VALUES ('reset', 'admin', 'admin', 'gear-admin', 'reset', 11, NULL)`,
+		`INSERT INTO designations (sub, console_role, app_role, network, reason, created_at, roles) VALUES ('reset', 'admin', 'admin', '', 'reset', 11, NULL)`,
 		`INSERT INTO designations (sub, console_role, app_role, network, reason, created_at, roles) VALUES ('older', 'viewer', '', '', 'grant', 12, '["operator","r-aaaaaaaaaaaa"]')`,
 		`INSERT INTO designations (sub, console_role, app_role, network, reason, created_at, roles) VALUES ('ok', 'operator', 'user', '', 'waiting', 13, '["operator"]')`,
 	} {
