@@ -10,7 +10,7 @@ import { ROLE_CHOICES } from './AccessChoices';
 import { listWords, personName } from './state';
 
 /** The guard's own sentence for a change that leaves no enabled administrator (roleguard.go). */
-export const LAST_ADMIN = 'This would leave no administrator. Give someone else the administrator role first.';
+export const LAST_ADMIN = 'This would leave nobody with the Administrator role. Give it to someone else first.';
 
 /** A role's label: its ROLE_CHOICES label, else the name itself. */
 export function roleTitle(name: string): string {

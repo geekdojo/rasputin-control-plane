@@ -174,12 +174,7 @@ func stateToken(parts ...string) string {
 // don't cover those of the roles held now: a set comparison, which for one
 // built-in role against another is the old rank's answer, since the
 // built-in roles nest.
-func (a *Acks) table() *authz.RoleTable {
-	if a.d.Roles == nil {
-		return nil
-	}
-	return a.d.Roles.Current()
-}
+func (a *Acks) table() *authz.RoleTable { return tableOf(a.d.Roles) }
 
 // appRankOf is an app access level's rank, 0 for none or unknown.
 func appRankOf(level string) int {

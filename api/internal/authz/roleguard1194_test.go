@@ -13,7 +13,7 @@ import (
 // Roles on groups 1 (geekdojo/geekdojo-brain#1194): the guard judges each
 // affected account's effective console role, before and after.
 
-const lastAdminSentence = "This would leave no administrator. Give someone else the administrator role first."
+const lastAdminSentence = "This would leave nobody with the Administrator role. Give it to someone else first."
 
 // countApply is an apply func that counts its calls and writes the change
 // to f, so later reads see it.

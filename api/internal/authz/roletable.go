@@ -96,6 +96,11 @@ func (t *RoleTable) set(ids []string) Set {
 	return s
 }
 
+// Gives is the operations the roles in ids give, read through t: a role t
+// lacks gives none, and a nil table is the built-in roles only. It holds no
+// self operation, which For adds for a principal.
+func (t *RoleTable) Gives(ids []string) Set { return t.set(ids) }
+
 // RoleView is one role as GET /api/roles answers it.
 type RoleView struct {
 	ID          string         `json:"id"`

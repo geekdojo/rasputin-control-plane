@@ -71,5 +71,8 @@ func (s Set) HoldsAssignable() bool { return !s.and(assignableOps).empty() }
 // 11.6; no check does (TC-1285-06).
 func TaskOperations(ts ...Task) Set { return tasksSet(ts...) }
 
+// Privileged reports whether s holds any privileged operation (§1.2).
+func (s Set) Privileged() bool { return s.privileged() }
+
 // Covers reports whether s holds every operation t holds.
 func (s Set) Covers(t Set) bool { return s.covers(t) }

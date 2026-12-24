@@ -240,7 +240,7 @@ func TestAccounts_TC1194_30_OwnRole(t *testing.T) {
 	}
 	var r *authz.Refusal
 	if len(runner.errs) != 1 || !errors.As(runner.errs[0], &r) || r.Code != "last_admin" ||
-		r.Sentence != "This would leave no administrator. Give someone else the administrator role first." {
+		r.Sentence != "This would leave nobody with the Administrator role. Give it to someone else first." {
 		t.Errorf("TC-1194-30 (b): guard %v, want last_admin", runner.errs)
 	}
 	if runner.applied != 0 || runner.accounts.role("sub-alice") != "admin" {
@@ -406,7 +406,7 @@ func (g fakeGroups) Page(context.Context) (accounts.GroupsPage, error) { return 
 
 // oneGroup is a groups read holding one group.
 func oneGroup(id, name string) fakeGroups {
-	return fakeGroups{page: accounts.GroupsPage{Groups: []accounts.GroupRow{{ID: id, Name: name}}}}
+	return fakeGroups{page: accounts.GroupsPage{Groups: []accounts.GroupRow{{ID: id, Name: name, Operations: []authz.OperationRef{}}}}}
 }
 
 // TC-1020-16 (the route's part): a failed read answers 503
@@ -487,10 +487,11 @@ func TestAccounts_TC1020_18_Groups(t *testing.T) {
 		t.Errorf("unwired: %d", w.Code)
 	}
 	// Both goldens rewritten on purpose for geekdojo/geekdojo-brain#1197:
-	// the body now carries "apps" too.
+	// the body now carries "apps" too; and for #1288, each group's
+	// "operations".
 	f.srv.SetAccountsDirectory(fakeDirectory{}, oneGroup("g1", "Family"))
 	w := f.do(t, http.MethodGet, "/api/accounts/groups", "", admin)
-	if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != `{"groups":[{"id":"g1","name":"Family"}],"apps":[]}` {
+	if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != `{"groups":[{"id":"g1","name":"Family","operations":[]}],"apps":[]}` {
 		t.Errorf("groups: %d %s", w.Code, w.Body.String())
 	}
 	f.srv.SetAccountsDirectory(fakeDirectory{}, fakeGroups{})
@@ -578,8 +579,11 @@ func TestAccounts_TC1197_22_GroupsCarryApps(t *testing.T) {
 	admin := f.authenticateAs(t, "sub-alice", "alice", "admin")
 	f.srv.SetAccountsDirectory(fakeDirectory{}, groupsViewOf(t, viewDeps()))
 	w := f.do(t, http.MethodGet, "/api/accounts/groups", "", admin)
-	const want = `{"groups":[{"id":"g1","name":"Family","roles":["operator"],"clients":["app-a"]},{"id":"g2","name":"Kids"},` +
-		`{"id":"g3","name":"Staff"}],"apps":[{"clientId":"app-a","name":"Mealie","shape":"groups"},` +
+	// Each group carries its roles' operations (geekdojo/geekdojo-brain#1288).
+	opsOf, _ := json.Marshal((*authz.RoleTable)(nil).Gives([]string{"operator"}).Operations())
+	want := `{"groups":[{"id":"g1","name":"Family","roles":["operator"],"clients":["app-a"],"operations":` + string(opsOf) + `},` +
+		`{"id":"g2","name":"Kids","operations":[]},` +
+		`{"id":"g3","name":"Staff","operations":[]}],"apps":[{"clientId":"app-a","name":"Mealie","shape":"groups"},` +
 		`{"clientId":"rasputin-console","name":"Rasputin","shape":"role"}]}`
 	if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != want {
 		t.Errorf("TC-1197-22: %d %s", w.Code, w.Body.String())

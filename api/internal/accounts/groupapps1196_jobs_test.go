@@ -485,7 +485,7 @@ func TestGroupApps_TC1196_17_Requests(t *testing.T) {
 	if err != nil || ans.Confirm == nil || ans.Jobs != nil {
 		t.Fatalf("TC-1196-17 the batch: %+v, %v", ans, err)
 	}
-	if want := groupAppsSentence([]string{"operator"}, 1) + " " + groupSentence(1); ans.Confirm.Sentence != want {
+	if want := groupAppsSentence(nil, []string{"operator"}, 1) + " " + groupSentence(1); ans.Confirm.Sentence != want {
 		t.Errorf("TC-1196-17 the batch's sentence %q, want %q", ans.Confirm.Sentence, want)
 	}
 	ans, err = h.requests.RequestAll(t.Context(), adminSubmitter, "sid", ins(), ans.Confirm.Token)

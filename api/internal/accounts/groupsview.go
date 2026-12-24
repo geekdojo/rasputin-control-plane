@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"slices"
+
+	"github.com/geekdojo/rasputin-control-plane/api/internal/authz"
 )
 
 // The Accounts page's groups read (GET /api/accounts/groups,
@@ -15,11 +17,14 @@ import (
 
 // GroupRow is one group as the groups read returns it. Clients is the apps
 // that receive it, the rows that count (countedGroupApps), absent when none.
+// Operations is what its roles give, read through the role table, never
+// nil and never a self operation (geekdojo/geekdojo-brain#1288).
 type GroupRow struct {
-	ID      string   `json:"id"`
-	Name    string   `json:"name"`
-	Roles   []string `json:"roles,omitempty"`
-	Clients []string `json:"clients,omitempty"`
+	ID         string               `json:"id"`
+	Name       string               `json:"name"`
+	Roles      []string             `json:"roles,omitempty"`
+	Clients    []string             `json:"clients,omitempty"`
+	Operations []authz.OperationRef `json:"operations"`
 }
 
 // GroupAppRow is one app a group can be asked to list.
@@ -45,6 +50,10 @@ type GroupsViewDeps struct {
 	Groups GroupLister
 	Record GroupAppReader
 	Apps   GroupAppSource
+	// Roles is the current role table, through which each group's
+	// operations are read (geekdojo/geekdojo-brain#1288). Optional: nil
+	// reads the built-in roles only, as For does over no table.
+	Roles authz.RoleTables
 }
 
 // GroupsView is the groups read.
@@ -76,9 +85,11 @@ func (v *GroupsView) Page(ctx context.Context) (GroupsPage, error) {
 		return GroupsPage{}, readErr("group_app_source", err)
 	}
 	counted := countedGroupApps(groups, rows, apps)
+	t := tableOf(v.d.Roles)
 	out := GroupsPage{Groups: make([]GroupRow, 0, len(groups)), Apps: make([]GroupAppRow, 0, len(apps))}
 	for _, g := range groups {
-		out.Groups = append(out.Groups, GroupRow{ID: g.ID, Name: g.Name, Roles: g.Roles, Clients: counted[g.ID]})
+		out.Groups = append(out.Groups, GroupRow{ID: g.ID, Name: g.Name, Roles: g.Roles, Clients: counted[g.ID],
+			Operations: t.Gives(g.Roles).Operations()})
 	}
 	for _, a := range apps {
 		out.Apps = append(out.Apps, GroupAppRow(a))
