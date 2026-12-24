@@ -8,6 +8,7 @@ package identitytest
 // back-channel logout (F-1054-21).
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/url"
@@ -49,7 +50,8 @@ func (r *accountsRig) tc1054OwnNetwork(t *testing.T) {
 	}
 	held := slices.Clone(before.Network)
 	t.Cleanup(func() {
-		if err := r.users.SetNetwork(ctx, id, held); err != nil {
+		// t.Context() has ended by now (F-1054-25).
+		if err := r.users.SetNetwork(context.Background(), id, held); err != nil {
 			t.Errorf("put the actor's network grants back: %v", err)
 		}
 	})
