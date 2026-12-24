@@ -146,6 +146,13 @@ func (p *portless) startJoin(ctx context.Context, s *consoleStack, c, login, hos
 // appRole sets the account's app access, rasputin_app_role, to role.
 func appRole(t *testing.T, admin *idclient.Session, id, role string) {
 	t.Helper()
+	userAttribute(t, admin, id, "rasputin_app_role", role)
+}
+
+// userAttribute sets the account's attribute name to values, keeping its
+// other attributes.
+func userAttribute(t *testing.T, admin *idclient.Session, id, name string, values ...string) {
+	t.Helper()
 	path := "/admin/realms/" + baselineRealm + "/users/" + id
 	var rep map[string]any
 	if _, err := admin.Admin(t.Context(), http.MethodGet, path, nil, &rep); err != nil {
@@ -155,10 +162,10 @@ func appRole(t *testing.T, admin *idclient.Session, id, role string) {
 	if attrs == nil {
 		attrs = map[string]any{}
 	}
-	attrs["rasputin_app_role"] = []string{role}
+	attrs[name] = values
 	rep["attributes"] = attrs
 	if _, err := admin.Admin(t.Context(), http.MethodPut, path, rep, nil); err != nil {
-		t.Fatalf("give %s app access %s: %v", id, role, err)
+		t.Fatalf("set %s's %s to %v: %v", id, name, values, err)
 	}
 }
 

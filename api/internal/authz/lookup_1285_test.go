@@ -29,8 +29,8 @@ func TestLookups_TC1285_02(t *testing.T) {
 			t.Errorf("Operation(%d).Name() = %q, want %q", op.No, got, op.Name)
 		}
 	}
-	if live != 138 {
-		t.Errorf("%d live operations, want 138", live)
+	if live != 140 { // #1032 adds 140 and 141
+		t.Errorf("%d live operations, want 140", live)
 	}
 	for _, bad := range []string{"", "Node.Reboot", "node.reboot ", "no.such.operation", "app.backchannel_logout"} {
 		if got := OperationNamed(bad); got != 0 {
@@ -50,8 +50,8 @@ func TestLookups_TC1285_02(t *testing.T) {
 	}
 	all := opsWhere(func(operationInfo) bool { return true }).withOp(24)
 	ops := all.Operations()
-	if len(ops) != 138 || !slices.IsSortedFunc(ops, func(a, b OperationRef) int { return int(a.No) - int(b.No) }) {
-		t.Errorf("every operation lists %d, sorted %v; want 138 by number", len(ops), slices.IsSortedFunc(ops, func(a, b OperationRef) int { return int(a.No) - int(b.No) }))
+	if len(ops) != 140 || !slices.IsSortedFunc(ops, func(a, b OperationRef) int { return int(a.No) - int(b.No) }) {
+		t.Errorf("every operation lists %d, sorted %v; want 140 by number", len(ops), slices.IsSortedFunc(ops, func(a, b OperationRef) int { return int(a.No) - int(b.No) }))
 	}
 	for _, o := range ops {
 		if o.No == 24 || o.Name != operations[o.No].Name {

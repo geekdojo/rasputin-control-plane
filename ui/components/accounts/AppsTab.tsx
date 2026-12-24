@@ -8,9 +8,11 @@
 // its own. FROM THE CATALOG is read-only. OUTSIDE APPS AND DEVICES lists each
 // with its id to copy, EDIT and REMOVE, and ADD AN OUTSIDE APP. SIGNING KEY
 // holds REPLACE AFTER A COMPROMISE… and the devices still to be given the new
-// signing certificate, each with I UPDATED THIS DEVICE.
+// signing certificate, each with I UPDATED THIS DEVICE. REMOVE asks first, in
+// the Accounts screens' ConfirmModal, naming the app (F-1032-31).
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { ConfirmModal } from '../ConfirmModal';
 import { Btn, CopyButton, DIM, FG, Hint, PageBody, tdStyle } from '../kit';
 import { ACCENT, MONO } from '../ui-theme';
 import { errorSentence } from '../../lib/api';
@@ -33,6 +35,16 @@ import { useAccountChange } from './useAccountChange';
 
 export const APPS_UNREAD = "The sign-in settings could not be read. Try again.";
 export const UNREADABLE_ROW = "Rasputin can't read this app's settings, so it can't sign people in. Remove it and add it again.";
+/** The question REMOVE asks before it sends anything. */
+export const removeQuestion = (name: string) => `Remove ${name}? It stops signing people in until it is added again.`;
+
+/**
+ * The file an address value's exemption is keyed to (ui/forbidden-words.json):
+ * the DOM scan reads the value element's text under this file's exemptions,
+ * which cover only the exact path the identity service serves its addresses
+ * under. Nothing else on the page is read under them.
+ */
+export const ADDRESS_EXEMPTION_FILE = 'components/accounts/AppsTab.tsx';
 export const REIMPORT_LINE = 'Import the signing certificate into each device below.';
 
 export interface AppsTabDeps {
@@ -64,7 +76,9 @@ function Address({ label, value }: { label: string; value: string }) {
   return (
     <div data-address={label} style={{ display: 'flex', gap: 12, alignItems: 'center', marginBottom: 6, fontSize: 11, fontFamily: MONO }}>
       <span style={{ color: DIM, minWidth: 150, fontSize: 9, letterSpacing: '0.1em' }}>{label}</span>
-      <span style={{ color: FG, wordBreak: 'break-all' }}>{value}</span>
+      <span data-exempt-file={ADDRESS_EXEMPTION_FILE} style={{ color: FG, wordBreak: 'break-all' }}>
+        {value}
+      </span>
       <CopyButton value={value} ariaLabel={`Copy ${label}`} />
     </div>
   );
@@ -95,6 +109,7 @@ export function AppsTab({ deps = DEFAULT_APPS_DEPS }: { deps?: AppsTabDeps }) {
   const [error, setError] = useState<string | null>(null);
   const [dialog, setDialog] = useState<{ app: OutsideApp | null } | null>(null);
   const [acked, setAcked] = useState<string[]>([]);
+  const [removing, setRemoving] = useState<OutsideApp | null>(null);
   const remove = useAccountChange(useMemo(() => ({ follow: noFollow, go: goTo }), []));
   const rotate = useAccountChange(useMemo(() => ({ follow: noFollow, go: goTo }), []));
 
@@ -188,7 +203,7 @@ export function AppsTab({ deps = DEFAULT_APPS_DEPS }: { deps?: AppsTabDeps }) {
                           EDIT
                         </Btn>
                       )}
-                      <Btn small variant="danger" aria-label={`REMOVE ${o.name}`} disabled={remove.busy} onClick={() => void remove.run(() => deps.remove(o.id))}>
+                      <Btn small variant="danger" aria-label={`REMOVE ${o.name}`} disabled={remove.busy} onClick={() => setRemoving(o)}>
                         REMOVE
                       </Btn>
                     </div>
@@ -199,6 +214,20 @@ export function AppsTab({ deps = DEFAULT_APPS_DEPS }: { deps?: AppsTabDeps }) {
           </table>
         )}
         <ChangeOutcome change={remove} />
+        {removing && (
+          <ConfirmModal
+            title="CONFIRM"
+            message={removeQuestion(removing.name)}
+            confirmLabel="REMOVE"
+            danger
+            onConfirm={() => {
+              const id = removing.id;
+              setRemoving(null);
+              void remove.run(() => deps.remove(id));
+            }}
+            onCancel={() => setRemoving(null)}
+          />
+        )}
         <div style={{ marginTop: 8 }}>
           <Btn small onClick={() => setDialog({ app: null })}>
             ADD AN OUTSIDE APP

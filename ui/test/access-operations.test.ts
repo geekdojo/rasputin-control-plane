@@ -50,7 +50,8 @@ describe('TC-1285-21 operationsOf and holds fail closed', () => {
 
 type Role = 'admin' | 'operator' | 'viewer' | 'none';
 
-// The 32 (authed) pages at 496f2170.
+// The 32 (authed) pages at 496f2170, and Accounts → APPS, which
+// geekdojo/geekdojo-brain#1032 adds after it under /settings/accounts.
 const FROZEN_PAGES = [
   '/',
   '/alerts',
@@ -73,6 +74,7 @@ const FROZEN_PAGES = [
   '/settings',
   '/settings/accounts',
   '/settings/accounts/activity',
+  '/settings/accounts/apps',
   '/settings/accounts/claims',
   '/settings/accounts/groups',
   '/settings/accounts/radius',
@@ -107,6 +109,8 @@ const FROZEN: Record<Role, { shell: string; landing: string; refused: string[] }
       '/settings/accounts/',
       '/settings/accounts/activity',
       '/settings/accounts/activity/',
+      '/settings/accounts/apps',
+      '/settings/accounts/apps/',
       '/settings/accounts/claims',
       '/settings/accounts/claims/',
       '/settings/accounts/groups',
@@ -127,6 +131,8 @@ const FROZEN: Record<Role, { shell: string; landing: string; refused: string[] }
       '/settings/accounts/',
       '/settings/accounts/activity',
       '/settings/accounts/activity/',
+      '/settings/accounts/apps',
+      '/settings/accounts/apps/',
       '/settings/accounts/claims',
       '/settings/accounts/claims/',
       '/settings/accounts/groups',
@@ -160,7 +166,7 @@ function pagesWithoutNeed(pages: readonly string[]): string[] {
 }
 
 describe('TC-1285-22 landing, shell and pages answer as at 496f2170', () => {
-  test('the pages are the frozen 32, and every one has a need', () => {
+  test('the pages are the frozen 32 and #1032\'s APPS, and every one has a need', () => {
     const pages = pagePaths(path.join(UI_ROOT, 'app', '(authed)'));
     assert.deepEqual(pages, FROZEN_PAGES);
     assert.deepEqual(pagesWithoutNeed(pages), []);

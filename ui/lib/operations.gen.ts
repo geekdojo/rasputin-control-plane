@@ -142,6 +142,8 @@ export const OPERATIONS = {
   'accounts.issue_device_certificate': { no: 137, read: false },
   'repair': { no: 138, read: false },
   'accounts.read_roles': { no: 139, read: false },
+  'identity.clients.read': { no: 140, read: false },
+  'identity.acknowledge_reimport': { no: 141, read: false },
 } as const;
 
 export type OperationName = keyof typeof OPERATIONS;

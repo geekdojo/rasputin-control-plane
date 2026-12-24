@@ -24,6 +24,24 @@ test('TC-988-05: the matcher hits from a word start, across white space', () => 
   assert.deepEqual(words('tailscale up', ex.file), ['Tailscale'], 'the exemption covers nothing but its exact string');
 });
 
+// TC-1032-26: a rendered exemption covers its exact string only as a
+// rendered value marked with its file, never in that file's source.
+test('TC-1032-26: the address-path exemption is rendered-only, exact and one file', () => {
+  const ex = forbiddenList.exemptions.find((e) => e.rendered);
+  assert.ok(ex, 'no rendered exemption');
+  assert.equal(forbiddenList.exemptions.filter((e) => e.rendered).length, 1);
+  assert.deepEqual([ex.file, ex.text], ['components/accounts/AppsTab.tsx', '/realms/rasputin']);
+  const words = (text: string, file?: string, rendered?: boolean) => findForbidden(forbiddenList, text, file, rendered).map((h) => h.word);
+  const issuer = 'https://sso.example/realms/rasputin';
+  assert.deepEqual(words(issuer, ex.file, true), [], 'the marked value');
+  assert.deepEqual(words(issuer, ex.file), ['realm'], 'the source scan of the same file');
+  assert.deepEqual(words(issuer, 'components/accounts/GroupsTab.tsx', true), ['realm'], 'another file');
+  assert.deepEqual(words('the realm', ex.file, true), ['realm'], 'the word itself');
+  assert.deepEqual(words('https://sso.example/realms/other', ex.file, true), ['realm'], 'another path');
+  const src = forbiddenList.exemptions[0];
+  assert.deepEqual(words(src.text, src.file, true), ['Tailscale'], 'a source exemption read as rendered');
+});
+
 test('TC-988-05: an identifier and a code comment naming an engine are not read', () => {
   const src = `// Keycloak serves this\nconst keycloakClient = 1;\nexport const x = keycloakClient;\n`;
   assert.deepEqual(scanSource(forbiddenList, 'lib/fixture.ts', src), []);

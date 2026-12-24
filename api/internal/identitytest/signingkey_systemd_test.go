@@ -45,8 +45,10 @@ import (
 	"time"
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/doors"
+	idclient "github.com/geekdojo/rasputin-control-plane/api/internal/identity/client"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/converge"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/signingkey"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/identitytest/signin"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/jobs"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/looptls"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/proctest"
@@ -110,16 +112,16 @@ func TestIdentitySystemd_SigningKey(t *testing.T) {
 		ss.rotate(t, admin, before)
 	})
 	t.Run("TC-1032-25 the re-import list and its acknowledgement", func(t *testing.T) { ss.reimportAck(t, admin) })
-	t.Run("TC-1032-40 the api starts and other apps sign in beside one bad row", func(t *testing.T) { ss.badRowRestart(t) })
+	t.Run("TC-1032-40 the api starts and other apps sign in beside one bad row", func(t *testing.T) { ss.badRowRestart(t, admin) })
 }
 
 // badRowRestart is TC-1032-40: an outside server and a SAML device added
 // through their Jobs, and one row a newer release could write, kind proxy;
-// the api restarts to ready with no FATAL; the server's and the device's
-// sign-ins reach the sign-in page at the app door while the bad row's is
-// refused; the APPS read lists the bad row as unreadable, and the remove
-// Job deletes it.
-func (ss *signingStack) badRowRestart(t *testing.T) {
+// the api restarts to ready with no FATAL; the server completes its code
+// flow and the device its SAML POST round trip in Chromium at the app door,
+// while the bad row's AuthnRequest is refused; the APPS read lists the bad
+// row as unreadable, and the remove Job deletes it.
+func (ss *signingStack) badRowRestart(t *testing.T, admin *idclient.Session) {
 	table, err := doors.New(consoleCID)
 	if err != nil {
 		t.Fatal(err)
@@ -137,7 +139,10 @@ func (ss *signingStack) badRowRestart(t *testing.T) {
 		ss.awaitJob(t, "TC-1032-40: the add job succeeded", acc.Job)
 	}
 	add(`{"kind":"server","protocol":"oidc","name":"TC-1032 server","client":"public","redirectUris":["` + appBase + `/tc1032/cb"]}`)
-	add(`{"kind":"device","protocol":"saml","name":"TC-1032 device","entityId":"https://fw.tc1032.example/saml","acs":["https://fw.tc1032.example/acs"],"roleAttribute":"role"}`)
+	// The device's ACS is one the browser tab answers itself (acsPath).
+	const deviceID, deviceHost = "https://fw.tc1032.example/saml", "fw.tc1032.example"
+	deviceACS := "https://" + deviceHost + acsPath
+	add(`{"kind":"device","protocol":"saml","name":"TC-1032 device","entityId":"` + deviceID + `","acs":["` + deviceACS + `"],"roleAttribute":"role"}`)
 	rw, err := sql.Open("sqlite", "file:"+filepath.Join(ss.dataDir, "rasputin.db")+"?_pragma=busy_timeout(5000)")
 	if err != nil {
 		t.Fatal(err)
@@ -194,9 +199,48 @@ func (ss *signingStack) badRowRestart(t *testing.T) {
 	// The device's binding is stricter than the realm default, so it is
 	// paused until the restarted api's converge finds the rules intact.
 	ss.await("TC-1032-40: the device beside the bad row reaches the sign-in page", func() (bool, string) {
-		status, body := get("the device's AuthnRequest", authn("https://fw.tc1032.example/saml"))
+		status, body := get("the device's AuthnRequest", authn(deviceID))
 		return status == http.StatusOK && strings.Contains(body, "kc-form-login"), fmt.Sprintf("status %d", status)
 	})
+	// The two good clients complete their sign-ins beside the bad row
+	// (F-1032-27), as one person holding app access and gear-read.
+	const person = "tc1032-40-person"
+	personID, personPw := ss.account(t, admin, person, "")
+	defer personPw.Destroy()
+	t.Cleanup(func() {
+		if _, err := admin.Admin(context.Background(), http.MethodDelete, "/admin/realms/"+baselineRealm+"/users/"+personID, nil, nil); err != nil {
+			t.Errorf("delete the fixture %s: %v", person, err)
+		}
+	})
+	appRole(t, admin, personID, "user")
+	userAttribute(t, admin, personID, "rasputin_network", "gear-read")
+	sc, err := signin.New(signin.Config{Transport: ss.clientFrom(netip.MustParseAddr("127.0.0.41"), nil).Transport,
+		Issuer: appBase + "/realms/" + baselineRealm, ClientID: serverID, RedirectURI: appBase + "/tc1032/cb",
+		Rand: ss.cfg.Rand, Logger: ss.cfg.Logger})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, err := sc.PasswordCodeFlow(ss.ctx, person, personPw); err != nil {
+		t.Errorf("TC-1032-40: the server's code flow beside the bad row: %v (pages %v)", err, res.PageIDs)
+	} else if res.Claims.Sub != personID || !slices.Contains(res.Claims.Aud, serverID) {
+		t.Errorf("TC-1032-40: the server's ID token is for %s, audience %v; want %s for %s", res.Claims.Sub, res.Claims.Aud, personID, serverID)
+	}
+	status, desc := get("the realm's SAML descriptor", appBase+"/realms/"+baselineRealm+"/protocol/saml/descriptor")
+	if status != http.StatusOK {
+		t.Fatalf("TC-1032-40: the descriptor answered %d", status)
+	}
+	sp := samlSP(t, []byte(desc), appBase+"/realms/"+baselineRealm, deviceID, deviceACS)
+	tb := newTab(t, ss.browser(ss.ctx, table.App), appBase)
+	resp, toACSHost := samlBrowserSignIn(t, tb, authn(deviceID), deviceHost, person, personPw)
+	if !slices.Equal(toACSHost, []string{"POST " + acsPath}) {
+		t.Errorf("TC-1032-40: the device's ACS host received %v, want only the browser's POST", toACSHost)
+	}
+	if info, err := sp.RetrieveAssertionInfo(resp); err != nil {
+		t.Errorf("TC-1032-40: gosaml2 refused the device's response beside the bad row: %v", err)
+	} else if info.NameID != person || !slices.Contains(info.Values.GetAll("role"), "gear-read") {
+		t.Errorf("TC-1032-40: the device's assertion names %q with role %v; want %s with gear-read", info.NameID, info.Values.GetAll("role"), person)
+	}
+
 	q := url.Values{"client_id": {serverID}, "redirect_uri": {appBase + "/tc1032/cb"}, "response_type": {"code"}, "scope": {"openid"},
 		"state": {"s"}, "code_challenge": {"E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"}, "code_challenge_method": {"S256"}}
 	if status, body := get("the server's authorization request", appBase+"/realms/"+baselineRealm+"/protocol/openid-connect/auth?"+q.Encode()); status != http.StatusOK ||

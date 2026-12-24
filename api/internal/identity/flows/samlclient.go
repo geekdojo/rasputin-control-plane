@@ -82,11 +82,15 @@ func RenderSAMLClient(s SAMLClient) AppClientRules {
 		r.Binding, attr = NetworkDevices, attrNetwork
 	}
 	if s.RoleAttribute != "" {
+		// The config holds only keys with a value: the identity service drops
+		// a key whose value is "" when it stores a mapper (measured against
+		// the pinned 26.8.2, F-1032-21), so a "" key would never read back
+		// equal and converge would refuse the client.
 		r.Mappers = append(r.Mappers, AppMapper{
 			Name: SAMLRoleMapperName, Protocol: ProtocolSAML, ProtocolMapper: "saml-user-attribute-mapper",
 			Config: map[string]string{
 				"user.attribute": attr, "attribute.name": s.RoleAttribute,
-				"attribute.nameformat": "Basic", "friendly.name": "", "aggregate.attrs": "false",
+				"attribute.nameformat": "Basic", "aggregate.attrs": "false",
 			},
 		})
 	}

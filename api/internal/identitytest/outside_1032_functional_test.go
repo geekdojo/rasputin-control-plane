@@ -386,6 +386,61 @@ var (
 	nameIDRE   = regexp.MustCompile(`(<(?:saml:)?NameID[^>]*>)([^<]+)(</(?:saml:)?NameID>)`)
 )
 
+// samlSP is gosaml2's service provider for the device entityID at acsURL,
+// trusting only the signing certificate the realm's descriptor (served under
+// issuer) lists.
+func samlSP(t *testing.T, descriptor []byte, issuer, entityID, acsURL string) *saml2.SAMLServiceProvider {
+	t.Helper()
+	cm := x509CertRE.FindSubmatch(descriptor)
+	if cm == nil {
+		t.Fatalf("the descriptor lists no certificate: %.200q", descriptor)
+	}
+	cert, err := x509.ParseCertificate(certDER(t, cm[1]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &saml2.SAMLServiceProvider{
+		IdentityProviderSSOURL: issuer + "/protocol/saml", IdentityProviderIssuer: issuer,
+		ServiceProviderIssuer: entityID, AssertionConsumerServiceURL: acsURL, AudienceURI: entityID,
+		IDPCertificateStore: &dsig.MemoryX509CertificateStore{Roots: []*x509.Certificate{cert}},
+	}
+}
+
+// samlBrowserSignIn signs name in, in tb, at the device's AuthnRequest auth,
+// and waits for the post page to post itself to the ACS, which the tab
+// answers (acsPath). It returns the one SAMLResponse the browser posted and
+// every request the ACS host received, as method and path.
+func samlBrowserSignIn(t *testing.T, tb *tab, auth, acsHost, name string, pw secret.Value) (string, []string) {
+	t.Helper()
+	if id := tb.navigate(auth); id != "login-login" {
+		t.Fatalf("the device's sign-in opened %q", id)
+	}
+	tb.step(chromedp.Evaluate[chromedp.Void](`(() => {
+  const u = document.getElementById('username'); if (u) u.value = `+jsString(name)+`;
+  document.getElementById('password').value = `+jsString(string(pw.Reveal()))+`;
+})()`), "fill the form")
+	tb.submit(chromedp.Click(chromedp.CSS("#kc-login")), "sign in")
+	// The post page posts itself: wait for the fact, the ACS's page showing.
+	tb.step(chromedp.WaitVisible(chromedp.CSS(`body[data-page-id="rasputin-stub"]`)), "wait for the SAML auto-post to reach the ACS")
+	tb.mu.Lock()
+	posts := slices.Clone(tb.acsPosts)
+	var toACSHost []string
+	for _, rq := range tb.requests {
+		if u, err := url.Parse(rq.url); err == nil && u.Hostname() == acsHost {
+			toACSHost = append(toACSHost, rq.method+" "+u.Path)
+		}
+	}
+	tb.mu.Unlock()
+	if len(posts) != 1 {
+		t.Fatalf("the browser posted %d times to the ACS, want once", len(posts))
+	}
+	form, err := url.ParseQuery(posts[0])
+	if err != nil || form.Get("SAMLResponse") == "" {
+		t.Fatalf("the ACS POST carries no SAMLResponse: %v", err)
+	}
+	return form.Get("SAMLResponse"), toACSHost
+}
+
 func certDER(t *testing.T, b64 []byte) []byte {
 	t.Helper()
 	der, err := base64.StdEncoding.DecodeString(strings.Join(strings.Fields(string(b64)), ""))
@@ -403,52 +458,16 @@ func certDER(t *testing.T, b64 []byte) []byte {
 func (o *outsideRig) tc23(t *testing.T, browserCtx context.Context, entityID, acsURL string) {
 	auth := o.samlAuthURL(t, entityID, acsURL)
 	desc := o.ts33Client(t, o.sites).send(http.MethodGet, o.appBase()+"/realms/rasputin/protocol/saml/descriptor", nil, nil)
-	cm := x509CertRE.FindSubmatch(desc.body)
-	if desc.status != http.StatusOK || cm == nil {
+	if desc.status != http.StatusOK {
 		t.Fatalf("the descriptor: %d %.200q", desc.status, desc.body)
 	}
-	cert, err := x509.ParseCertificate(certDER(t, cm[1]))
-	if err != nil {
-		t.Fatal(err)
-	}
-	sp := &saml2.SAMLServiceProvider{
-		IdentityProviderSSOURL: o.appBase() + "/realms/rasputin/protocol/saml", IdentityProviderIssuer: o.appBase() + "/realms/rasputin",
-		ServiceProviderIssuer: entityID, AssertionConsumerServiceURL: acsURL, AudienceURI: entityID,
-		IDPCertificateStore: &dsig.MemoryX509CertificateStore{Roots: []*x509.Certificate{cert}},
-	}
+	sp := samlSP(t, desc.body, o.appBase()+"/realms/rasputin", entityID, acsURL)
 
 	gearRead := o.account(t, "tc1032-gear-read", map[string][]string{"rasputin_network": {"gear-read"}})
-	tb := newTab(t, browserCtx, o.appBase())
-	if id := tb.navigate(auth); id != "login-login" {
-		t.Fatalf("the device's sign-in opened %q", id)
-	}
-	tb.step(chromedp.Evaluate[chromedp.Void](`(() => {
-  const u = document.getElementById('username'); if (u) u.value = `+jsString(gearRead.name)+`;
-  document.getElementById('password').value = `+jsString(string(gearRead.pw.Reveal()))+`;
-})()`), "fill the form")
-	tb.submit(chromedp.Click(chromedp.CSS("#kc-login")), "sign in")
-	// The post page posts itself: wait for the fact, the ACS's page showing.
-	tb.step(chromedp.WaitVisible(chromedp.CSS(`body[data-page-id="rasputin-stub"]`)), "wait for the SAML auto-post to reach the ACS")
-	tb.mu.Lock()
-	posts := slices.Clone(tb.acsPosts)
-	var toACSHost []string
-	for _, rq := range tb.requests {
-		if u, err := url.Parse(rq.url); err == nil && u.Hostname() == AppSiteHost {
-			toACSHost = append(toACSHost, rq.method+" "+u.Path)
-		}
-	}
-	tb.mu.Unlock()
-	if len(posts) != 1 {
-		t.Fatalf("the browser posted %d times to the ACS, want once", len(posts))
-	}
+	resp, toACSHost := samlBrowserSignIn(t, newTab(t, browserCtx, o.appBase()), auth, AppSiteHost, gearRead.name, gearRead.pw)
 	if !slices.Equal(toACSHost, []string{"POST " + acsPath}) {
 		t.Errorf("the ACS host received %v, want only the browser's POST", toACSHost)
 	}
-	form, err := url.ParseQuery(posts[0])
-	if err != nil || form.Get("SAMLResponse") == "" {
-		t.Fatalf("the ACS POST carries no SAMLResponse: %v", err)
-	}
-	resp := form.Get("SAMLResponse")
 	info, err := sp.RetrieveAssertionInfo(resp)
 	if err != nil {
 		t.Fatalf("gosaml2 refused the response: %v", err)

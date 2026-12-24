@@ -1,11 +1,20 @@
 // The DOM must exist before react-dom loads: keep this import first.
-import { button, click, json, type, type Call } from './dom';
+import { assertNoForbiddenWords, button, click, json, type, type Call } from './dom';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, test } from 'node:test';
 import AccountsAppsPage from '../app/(authed)/settings/accounts/apps/page';
-import { APPS_UNREAD, AppsTab, DEFAULT_APPS_DEPS, REIMPORT_LINE, UNREADABLE_ROW, type AppsTabDeps } from '../components/accounts/AppsTab';
+import {
+  ADDRESS_EXEMPTION_FILE,
+  APPS_UNREAD,
+  AppsTab,
+  DEFAULT_APPS_DEPS,
+  REIMPORT_LINE,
+  UNREADABLE_ROW,
+  removeQuestion,
+  type AppsTabDeps,
+} from '../components/accounts/AppsTab';
 import { WHAT_IS_IT } from '../components/accounts/OutsideAppDialog';
 import type { IdentityClients, OutsideApp } from '../lib/outside-apps';
 import { mountWith } from './accounts-harness';
@@ -93,6 +102,14 @@ async function mount(state: Parameters<typeof route>[0], copied: string[] = []) 
 const dialog = () => document.querySelector('[data-outside-dialog]') as HTMLElement | null;
 const input = (root: ParentNode, label: string) => root.querySelector(`[aria-label="${label}"]`) as HTMLInputElement;
 const writes = (calls: Call[]) => calls.filter((c) => c.method !== 'GET');
+const confirmBox = () => document.querySelector('[role="dialog"][aria-label="CONFIRM"]') as HTMLElement | null;
+
+/** A copy of the mounted page with edit applied, for the scan to read. */
+function pageWith(container: HTMLElement, edit: (page: HTMLElement) => void): HTMLElement {
+  const page = container.cloneNode(true) as HTMLElement;
+  edit(page);
+  return page;
+}
 
 describe('TC-1032-26 copy buttons, and the secret is never shown', () => {
   test('each address and each client id has a CopyButton', async () => {
@@ -138,6 +155,45 @@ describe('TC-1032-26 copy buttons, and the secret is never shown', () => {
   });
 });
 
+describe('TC-1032-26 the scan leg: only /realms/rasputin inside the four address values is exempt', () => {
+  test('the page passes, and realm anywhere else on that same page fails', async () => {
+    const m = await mount({ view: VIEW });
+    const marked = Array.from(m.container.querySelectorAll('[data-exempt-file]'));
+    assert.equal(marked.length, 4, 'exactly the four address values are marked');
+    for (const el of marked) {
+      assert.equal(el.getAttribute('data-exempt-file'), ADDRESS_EXEMPTION_FILE);
+      assert.ok(el.closest('[data-address]'), 'a marked element outside the address rows');
+    }
+    assert.doesNotThrow(() => assertNoForbiddenWords(m.container));
+    const fails: Record<string, (page: HTMLElement) => void> = {
+      'an address label': (p) => {
+        p.querySelector('[data-address="ISSUER"] span')!.textContent = 'REALM ISSUER';
+      },
+      "the api's requirement sentence": (p) => {
+        const hint = Array.from(p.querySelectorAll('*')).find((e) => e.textContent === VIEW.requirement)!;
+        hint.textContent = 'Your realm must be reachable.';
+      },
+      "an app's name in the list": (p) => {
+        p.querySelector('[data-outside="ext-1"] td')!.textContent = 'realm proxy';
+      },
+      'another path inside an address value': (p) => {
+        p.querySelector('[data-address="ISSUER"] [data-exempt-file]')!.textContent = 'https://sso.ci.example/realms/other';
+      },
+      'the exact path outside an address value': (p) => {
+        const span = document.createElement('span');
+        span.textContent = 'https://sso.ci.example/realms/rasputin';
+        p.querySelector('[data-outside-apps]')!.appendChild(span);
+      },
+      "an address value's attribute": (p) => {
+        p.querySelector('[data-address="ISSUER"] [data-exempt-file]')!.setAttribute('title', 'https://sso.ci.example/realms/rasputin');
+      },
+    };
+    for (const [where, edit] of Object.entries(fails)) {
+      assert.throws(() => assertNoForbiddenWords(pageWith(m.container, edit)), /forbidden: realm/, where);
+    }
+  });
+});
+
 describe('TC-1032-27 downloads, the re-import list, an unreadable row and the mode sentence', () => {
   const reimport = [
     { clientId: 'https://fw.example/saml', name: 'Firewall' },
@@ -174,6 +230,7 @@ describe('TC-1032-27 downloads, the re-import list, an unreadable row and the mo
     assert.ok(button(bad, 'REMOVE Old proxy'));
     assertAbsent(bad.querySelector('button[aria-label="EDIT Old proxy"]'), 'an unreadable row can be edited');
     await click(button(bad, 'REMOVE Old proxy'));
+    await click(button(confirmBox()!, 'REMOVE'));
     const removed = writes(m.calls).at(-1)!;
     assert.equal(removed.method, 'DELETE');
     assert.equal(new URL(removed.url, 'http://x').pathname, '/api/identity/clients/ext-3');
@@ -233,6 +290,27 @@ describe('TC-1032-28 the dialog flow', () => {
     assert.ok(input(d, 'Address scheme'));
     await click(input(d, 'It signs in by SAML'));
     assert.ok(input(d, 'Entity ID'), 'SAML under ADVANCED does not switch the fields');
+  });
+
+  // F-1032-31: REMOVE asks first, naming the app; CANCEL sends nothing.
+  test('REMOVE asks for confirmation naming the app before it sends the remove', async () => {
+    const m = await mount({ view: VIEW });
+    await click(button(m.container, 'REMOVE Firewall'));
+    const box = confirmBox();
+    assert.ok(box, 'REMOVE sent without asking');
+    assert.ok(box.textContent?.includes(removeQuestion('Firewall')));
+    assert.equal(removeQuestion('Firewall'), 'Remove Firewall? It stops signing people in until it is added again.');
+    assert.equal(writes(m.calls).length, 0, 'the remove was sent before it was confirmed');
+    await click(button(box, 'CANCEL'));
+    assertAbsent(confirmBox(), 'the question stays after CANCEL');
+    assert.equal(writes(m.calls).length, 0, 'CANCEL sent the remove');
+    await click(button(m.container, 'REMOVE Firewall'));
+    await click(button(confirmBox()!, 'REMOVE'));
+    const sent = writes(m.calls);
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].method, 'DELETE');
+    assert.equal(new URL(sent[0].url, 'http://x').pathname, '/api/identity/clients/ext-2');
+    assertAbsent(confirmBox(), 'the question stays after REMOVE');
   });
 
   test("an api 400 sentence is shown verbatim beside the field it names", async () => {

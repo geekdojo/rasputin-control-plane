@@ -4,8 +4,9 @@
 // a letter, digit or _), a multi-word entry across any white space. It is the
 // one Go copy, because Go tests read the list too (the sign-in theme walk,
 // geekdojo/geekdojo-brain#988, and the api's own sentences,
-// geekdojo/geekdojo-brain#330). The exemptions cover console source files,
-// which no Go reader scans, so it applies none.
+// geekdojo/geekdojo-brain#330). The exemptions cover console source files
+// and values the console's DOM test scan reads, neither of which a Go reader
+// scans, so it applies none.
 package forbiddenwords
 
 import (

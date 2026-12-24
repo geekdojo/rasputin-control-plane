@@ -106,8 +106,8 @@ var wantClass = map[string]string{
 	// TC-1033-25: the signing key's compromise rotation (geekdojo/geekdojo-brain#1033).
 	"POST /api/identity/signing-key/rotate": "job:identity.rotate_signing_key",
 	// TC-1032-16: the outside apps and devices (geekdojo/geekdojo-brain#1032).
-	"GET /api/identity/clients":                 "control:iam",
-	"GET /api/identity/signing-key/certificate": "control:iam",
+	"GET /api/identity/clients":                 "op:identity.clients.read",
+	"GET /api/identity/signing-key/certificate": "op:identity.clients.read",
 	"POST /api/identity/clients":                "job:identity.clients.add",
 	"PATCH /api/identity/clients/{id}":          "job:identity.clients.edit",
 	"DELETE /api/identity/clients/{id}":         "job:identity.clients.remove",

@@ -115,6 +115,17 @@ func TestRenderAppClient_TC1032_03_HashesPinned(t *testing.T) {
 	if r := RenderAppClient(confidentialApp()); r.Secret != SecretRef(testAppID) || r.Protocol != "" || r.Name != "" {
 		t.Errorf("confidential app: secret %q protocol %q name %q", r.Secret, r.Protocol, r.Name)
 	}
+	// F-1032-22: a catalog app's reference follows its app id even when its
+	// client id is another; only an outside client, with no app id, is keyed
+	// by its client id.
+	other := confidentialApp()
+	other.ClientID = "rules-other-app"
+	if r := RenderAppClient(other); r.Secret != SecretRef(testAppID) {
+		t.Errorf("catalog app with client id %q: secret %q, want %q", other.ClientID, r.Secret, SecretRef(testAppID))
+	}
+	if r := RenderAppClient(AppClient{ClientID: "ext-1", Kind: KindOwnerSecret}); r.Secret != "${vault.ext-1-oidc}" {
+		t.Errorf("outside client: secret %q, want ${vault.ext-1-oidc}", r.Secret)
+	}
 }
 
 // TC-1032-04: an outside SAML device and server render to the listed client.
@@ -153,9 +164,14 @@ func TestRenderSAMLClient_TC1032_04(t *testing.T) {
 		if device {
 			wantAttr, wantBinding = "rasputin_network", NetworkDevices
 		}
+		// The config is exactly what the identity service stores back: no key
+		// whose value is "" (F-1032-21).
+		wantConfig := map[string]string{
+			"user.attribute": wantAttr, "attribute.name": "role", "attribute.nameformat": "Basic", "aggregate.attrs": "false",
+		}
 		if len(r.Mappers) != 1 || r.Mappers[0].Name != "rasputin role" || r.Mappers[0].ProtocolMapper != "saml-user-attribute-mapper" ||
-			r.Mappers[0].Config["user.attribute"] != wantAttr || r.Mappers[0].Config["attribute.name"] != "role" {
-			t.Errorf("device %v: mappers %+v", device, r.Mappers)
+			!maps.Equal(r.Mappers[0].Config, wantConfig) {
+			t.Errorf("device %v: mappers %+v, want config %v", device, r.Mappers, wantConfig)
 		}
 		if r.Binding != wantBinding || !r.Switches["enabled"] {
 			t.Errorf("device %v: binding %v enabled %v", device, r.Binding, r.Switches["enabled"])

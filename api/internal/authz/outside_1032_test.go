@@ -3,8 +3,8 @@ package authz
 import "testing"
 
 // TC-1032-19: rows 140 and 141 are identity, privileged and assignable, the
-// largest number is 141, the ack kind needs control of iam, and rows 117-120
-// are unchanged.
+// largest number is 141, the ack kind is a control kind declaring 141, the
+// add, edit and remove kinds declare 117-119, and rows 117-120 are unchanged.
 func TestOperations_TC1032_19(t *testing.T) {
 	want := map[Operation]opLine{
 		117: {117, "identity.clients.add", "identity", false, false, true, true, false},
@@ -26,8 +26,13 @@ func TestOperations_TC1032_19(t *testing.T) {
 	if found != len(want) || lastOperation != 141 {
 		t.Errorf("found %d of %d rows; lastOperation %d", found, len(want), lastOperation)
 	}
-	if r, ok := kindTable["identity.acknowledge_reimport"]; !ok || r.shape != control || r.cap != IAM {
-		t.Errorf("identity.acknowledge_reimport = %+v, %v; want ctl(IAM)", r, ok)
+	if r, ok := kindTable["identity.acknowledge_reimport"]; !ok || r.shape != control || KindOperation("identity.acknowledge_reimport") != 141 {
+		t.Errorf("identity.acknowledge_reimport = %+v, %v; want control, operation 141", r, ok)
+	}
+	for k, op := range map[string]Operation{"identity.clients.add": 117, "identity.clients.edit": 118, "identity.clients.remove": 119} {
+		if got := KindOperation(k); got != op {
+			t.Errorf("KindOperation(%s) = %d, want %d", k, got, op)
+		}
 	}
 	if !For(Subject{Sub: "x", Roles: []string{"admin"}}).HasOp(140) || For(Subject{Sub: "x", Roles: []string{"operator"}}).HasOp(140) ||
 		For(Subject{Sub: "x", Roles: []string{"viewer"}}).HasOp(141) {

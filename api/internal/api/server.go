@@ -507,10 +507,11 @@ func (s *Server) routes() *routeMux {
 	gate("POST /api/accounts/jobs", anyJob(), s.handleAccountJob)
 	// The signing key's compromise rotation (#1033).
 	gate("POST /api/identity/signing-key/rotate", job(signingkey.RotateKind), s.handleRotateSigningKey)
-	// The outside apps and devices (#1032): the reads under iam, each write
-	// submitting its Job, which the runner records.
-	gate("GET /api/identity/clients", needs(authz.NeedControl(authz.IAM)), s.handleIdentityClients)
-	gate("GET /api/identity/signing-key/certificate", needs(authz.NeedControl(authz.IAM)), s.handleSigningCertificate)
+	// The outside apps and devices (#1032): the reads declare
+	// identity.clients.read, each write submits its Job, which the runner
+	// records.
+	gate("GET /api/identity/clients", needs("identity.clients.read"), s.handleIdentityClients)
+	gate("GET /api/identity/signing-key/certificate", needs("identity.clients.read"), s.handleSigningCertificate)
 	gate("POST /api/identity/clients", job(outside.KindAdd), s.handleOutsideAdd)
 	gate("PATCH /api/identity/clients/{id}", job(outside.KindEdit), s.handleOutsideEdit)
 	gate("DELETE /api/identity/clients/{id}", job(outside.KindRemove), s.handleOutsideRemove)

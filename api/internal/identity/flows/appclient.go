@@ -183,7 +183,7 @@ func RenderAppClient(a AppClient) AppClientRules {
 	}
 	maps.Copy(r.Attributes, BackchannelAttributes(a.BackchannelURL))
 	if !public {
-		r.Secret = "${vault." + ClientVaultKey(a.ClientID) + "}"
+		r.Secret = clientSecretRef(a)
 	}
 	if a.PKCE || public {
 		r.Attributes[attrPKCE] = "S256"
@@ -255,6 +255,17 @@ func VaultKey(appID string) string { return ClientVaultKey(AppClientID(appID)) }
 // file vault: an app client's and an outside client's alike
 // (geekdojo/geekdojo-brain#1032).
 func ClientVaultKey(clientID string) string { return clientID + "-oidc" }
+
+// clientSecretRef is the vault reference a's secret field holds: a catalog
+// app's is keyed by its app id (SecretRef), whatever its client id, and only
+// an outside client, which has no app id, is keyed by its client id
+// (geekdojo/geekdojo-brain#1032; F-1032-22).
+func clientSecretRef(a AppClient) string {
+	if a.AppID != "" {
+		return SecretRef(a.AppID)
+	}
+	return "${vault." + ClientVaultKey(a.ClientID) + "}"
+}
 
 // SecretRef is the vault reference an app client's secret field holds.
 func SecretRef(appID string) string { return "${vault." + VaultKey(appID) + "}" }
