@@ -99,7 +99,7 @@ func TestIdentitySystemd_AuditRecord_TC322_42(t *testing.T) {
 	// The administrator's gated write, whatever it answers, and Job.
 	status, b := adminC.call(t, http.MethodDelete, auditWritePath, "")
 	t.Logf("the administrator's node removal: %d %s", status, b)
-	body := fmt.Sprintf(`{"changes":[{"kind":%q,"spec":{"accountId":%q,"role":"viewer"}}]}`, accounts.KindSetRoles, rolelessID)
+	body := fmt.Sprintf(`{"changes":[{"kind":%q,"spec":{"accountId":%q,"roles":["viewer"]}}]}`, accounts.KindSetRoles, rolelessID)
 	status, b = adminC.call(t, http.MethodPost, "api/accounts/jobs", body)
 	var submitted struct {
 		Jobs []string `json:"jobs"`

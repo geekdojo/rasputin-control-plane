@@ -183,7 +183,7 @@ func (r *accountsRig) tc1020Live(t *testing.T) {
 func (r *accountsRig) tc1020Designated(t *testing.T) {
 	const name = "acct-desig"
 	id, pw := r.user(t, name, flows.ActionRecoveryCodes)
-	_, pending, err := r.ask(t, r.actor, accounts.KindSetRoles, spec("accountId", id, "role", "admin"), "")
+	_, pending, err := r.ask(t, r.actor, accounts.KindSetRoles, rolesSpec(id, "admin"), "")
 	if err != nil || pending == nil {
 		t.Fatalf("set_roles admin did not ask for a fresh sign-in: %v", err)
 	}

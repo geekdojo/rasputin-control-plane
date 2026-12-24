@@ -615,7 +615,7 @@ func TestTC1194_20_UnknownGroupRole(t *testing.T) {
 // own_account.
 func TestTC1194_21_KindTableOwnSetRoles(t *testing.T) {
 	p := newPolicy(t, &fakeApps{})
-	own := func(sub string) []byte { return []byte(`{"accountId":"` + sub + `","role":"viewer"}`) }
+	own := func(sub string) []byte { return []byte(`{"accountId":"` + sub + `","roles":["viewer"]}`) }
 	if err := p.Authorize(t.Context(), "accounts.set_roles", own("s-admin"), adminSub); err != nil {
 		t.Errorf("TC-1194-21 an administrator's own set_roles: %v", err)
 	}
@@ -629,7 +629,7 @@ func TestTC1194_21_KindTableOwnSetRoles(t *testing.T) {
 			t.Errorf("TC-1194-21 %s's own set_roles: %q, want %s", name, got, CodeNotPermitted)
 		}
 	}
-	if got := code(p.Authorize(t.Context(), "accounts.set_roles", []byte(`{"role":"viewer"}`), adminSub)); got != CodeNoTarget {
+	if got := code(p.Authorize(t.Context(), "accounts.set_roles", []byte(`{"roles":["viewer"]}`), adminSub)); got != CodeNoTarget {
 		t.Errorf("TC-1194-21 no accountId: %q, want %s", got, CodeNoTarget)
 	}
 	if got := code(p.Authorize(t.Context(), "accounts.grant_waiting", []byte(`{"accountId":"s-admin"}`), adminSub)); got != CodeOwnAccount {

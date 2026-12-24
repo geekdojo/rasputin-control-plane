@@ -388,6 +388,13 @@ func (r *accountsRig) consoleRoles(t *testing.T, id string) []string {
 	return roles
 }
 
+// rolesSpec is a set_roles spec: the account and the console roles it is
+// set to (geekdojo/geekdojo-brain#1287 retired the single role field).
+func rolesSpec(id string, roles ...string) string {
+	b, _ := json.Marshal(accounts.RoleSpec{AccountID: id, Roles: append([]string{}, roles...)})
+	return string(b)
+}
+
 func spec(fields ...string) string {
 	var b strings.Builder
 	b.WriteString("{")
@@ -422,7 +429,7 @@ func (r *accountsRig) tc36(t *testing.T) {
 	if status, m := me(t, open.c); asked || status != http.StatusOK {
 		t.Fatalf("the sign-in before the change: asked %v, /api/auth/me %d %v", asked, status, m)
 	}
-	_, pending, err := r.ask(t, r.actor, accounts.KindSetRoles, spec("accountId", id, "role", "admin"), "")
+	_, pending, err := r.ask(t, r.actor, accounts.KindSetRoles, rolesSpec(id, "admin"), "")
 	if err != nil || pending == nil {
 		t.Fatalf("set_roles admin did not ask for a fresh sign-in: %v", err)
 	}
@@ -456,7 +463,7 @@ func (r *accountsRig) tc36(t *testing.T) {
 	}
 
 	// TC-1167-70: the lowering to no role.
-	ans, pending, err := r.ask(t, r.actor, accounts.KindSetRoles, spec("accountId", id, "role", ""), "")
+	ans, pending, err := r.ask(t, r.actor, accounts.KindSetRoles, rolesSpec(id), "")
 	switch {
 	case err != nil:
 		t.Fatalf("set_roles none: %v", err)
@@ -673,7 +680,7 @@ func (r *accountsRig) tc39(t *testing.T) {
 	const name = "acct-c24"
 	id, pw := r.user(t, name)
 	r.enrol(t, id, name, pw, true)
-	roles := spec("accountId", id, "role", "admin")
+	roles := rolesSpec(id, "admin")
 	steps := spec("accountId", id)
 	// Earlier cases' jobs of these kinds stay in the ledger: this case
 	// counts only the ones its own requests would add.

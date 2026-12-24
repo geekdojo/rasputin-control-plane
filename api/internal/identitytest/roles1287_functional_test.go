@@ -181,16 +181,21 @@ func (r *accountsRig) tc1287(t *testing.T) {
 	}
 
 	// TC-1287-17 (CAP-G1): an account holding only rAcct1287, with
-	// UPDATE_PASSWORD pending and directly in G, giving G operator is
+	// UPDATE_PASSWORD pending and directly in a group G17 that carries no
+	// role, giving G17 operator (which neither G17 nor the account holds) is
 	// refused own_gain, and nothing changes.
+	g17 := r.group1195(t, "TC1287 Own gain")
 	m, _ := r.member1195(t, "tc1287-member")
 	r.mapRole(t, m, rAcct1287)
 	r.pending(t, m, "UPDATE_PASSWORD")
-	r.joinGroup(t, m, gid)
-	mappings := r.groupMappings(t, gid)
-	b0, e0 := r.groupRows(t, gid)
+	r.joinGroup(t, m, g17)
+	mappings := r.groupMappings(t, g17)
+	b0, e0 := r.groupRows(t, g17)
+	if slices.Contains(mappings, "operator") || slices.Contains(b0, "operator") {
+		t.Fatalf("TC-1287-17: G17 already carries operator: mappings %v, rows %v", mappings, b0)
+	}
 	by := authz.Person(authz.Subject{Sub: m, Roles: []string{rAcct1287}, Table: r.roleTable.Current()})
-	j, err := r.runner.SubmitFor(t.Context(), by, accounts.KindSetGroupRole, accounts.GroupRoleSpec{GroupID: gid, Roles: []string{"operator", rRead1287}},
+	j, err := r.runner.SubmitFor(t.Context(), by, accounts.KindSetGroupRole, accounts.GroupRoleSpec{GroupID: g17, Roles: []string{"operator"}},
 		nil) // own_gain is decided before the fresh sign-in is read
 
 	if err != nil {
@@ -199,8 +204,8 @@ func (r *accountsRig) tc1287(t *testing.T) {
 	if j = r.job(t, j.ID); j.Status != jobs.StatusFailed || j.Error != "You can't give yourself access. Ask another administrator." {
 		t.Errorf("TC-1287-17: job %s %q, want own_gain", j.Status, j.Error)
 	}
-	if b, e := r.groupRows(t, gid); !slices.Equal(r.groupMappings(t, gid), mappings) || !slices.Equal(b, b0) || !slices.Equal(e, e0) {
-		t.Errorf("TC-1287-17: G changed: mappings %v, rows %v %v", r.groupMappings(t, gid), b, e)
+	if b, e := r.groupRows(t, g17); !slices.Equal(r.groupMappings(t, g17), mappings) || !slices.Equal(b, b0) || !slices.Equal(e, e0) {
+		t.Errorf("TC-1287-17: G17 changed: mappings %v, rows %v %v", r.groupMappings(t, g17), b, e)
 	}
 
 	// TC-1287-39: two direct roles, then one.

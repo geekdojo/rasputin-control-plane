@@ -156,18 +156,26 @@ func TestRequests_TC1287_13_FreshOnRoleRaise(t *testing.T) {
 		}
 	}
 	// The own-roles read Raises makes fails; the facts read the
-	// acknowledgement makes does not.
+	// acknowledgement makes does not. The Jobs the cases above submitted
+	// finish first, so the fault reaches only this request's reads, and the
+	// fault is swapped under the fake's lock.
+	h.runner.Wait()
 	own := "/users/" + target + "/role-mappings/clients/" + consoleUUID
-	h.kc.fail = func(m, p string) error {
+	setFail := func(f func(m, p string) error) {
+		h.kc.mu.Lock()
+		h.kc.fail = f
+		h.kc.mu.Unlock()
+	}
+	setFail(func(m, p string) error {
 		if m == http.MethodGet && p == own {
 			return &idclient.Error{Op: "admin", Path: p, Status: http.StatusServiceUnavailable, Kind: idclient.ErrUnreachable}
 		}
 		return nil
-	}
+	})
 	if ask(target, []string{"viewer"}) == nil {
 		t.Error("a failed read asked no fresh sign-in")
 	}
-	h.kc.fail = nil
+	setFail(nil)
 	var unread int
 	for _, rec := range h.clog.Records() {
 		if ev, _ := logkittest.Attr(rec, "event"); ev == "accounts.request.facts_unreadable" && rec.Level == slog.LevelWarn {
