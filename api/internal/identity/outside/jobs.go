@@ -80,14 +80,21 @@ func (s *Service) done(sc *jobs.StepCtx, event string, r Row) (json.RawMessage, 
 	return json.Marshal(map[string]string{"id": r.ID(), "clientId": r.ClientID})
 }
 
-// begin decodes an add's or an edit's spec and takes its held secret, if it
-// holds one. On a failure the caller puts the secret back (keep), so a
-// re-run can finish.
+// begin decodes an add's or an edit's spec, re-checks its fields with the
+// routes' own checks (a job submitted through POST /api/jobs never passed
+// them), and takes its held secret, if it holds one. A refused spec fails
+// with the check's sentence before anything is written. On a failure the
+// caller puts the secret back (keep), so a re-run can finish.
 func (s *Service) begin(sc *jobs.StepCtx) (JobSpec, secret.Value, error) {
 	var spec JobSpec
 	if err := json.Unmarshal(sc.Spec, &spec); err != nil {
 		return JobSpec{}, secret.Value{}, errSpec
 	}
+	checked, ref := checkFields(Input{Kind: spec.Kind, Protocol: spec.Protocol, Shape: spec.Shape, Spec: spec.Spec})
+	if ref != nil {
+		return JobSpec{}, secret.Value{}, stepError(ref.Sentence)
+	}
+	spec.Kind, spec.Protocol, spec.Shape, spec.Spec = checked.Kind, checked.Protocol, checked.Shape, checked.Spec
 	if !spec.SecretHeld {
 		return spec, secret.Value{}, nil
 	}
