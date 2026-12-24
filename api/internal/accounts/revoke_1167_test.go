@@ -84,7 +84,7 @@ func TestChanges_TC1167_32_GrantsRefreshOpenConsole(t *testing.T) {
 		c.kc.add(person{sub: "p", name: "p", email: "p@example.invalid", enabled: true, creds: []string{"password", "recovery-authn-codes"},
 			actions: []any{}, appRole: "user", offline: map[string][]string{appUUID: {"off"}}})
 		cookie := c.openConsole(t, "p", "sid-p")
-		r := c.run(t, adminSubmitter, KindSetRoles, RoleSpec{AccountID: "p", Role: "admin"}, true, "")
+		r := c.run(t, adminSubmitter, KindSetRoles, RoleSpec{AccountID: "p", Roles: []string{"admin"}}, true, "")
 		if r.job.Status != jobs.StatusSucceeded || r.out(StepChange)["outcome"] != outcomeApplied {
 			t.Fatalf("job %s %q, change %v", r.job.Status, r.job.Error, r.out(StepChange))
 		}
@@ -168,7 +168,7 @@ func otherUntouched(t *testing.T, c *changeHarness, oc secret.Value) {
 func TestSetRoles_TC1167_61_RaiseRefreshes(t *testing.T) {
 	c := newChangeHarness(t)
 	tc, oc := roleTarget(t, c)
-	r := c.run(t, adminSubmitter, KindSetRoles, RoleSpec{AccountID: "t", Role: "viewer"}, true, "")
+	r := c.run(t, adminSubmitter, KindSetRoles, RoleSpec{AccountID: "t", Roles: []string{"viewer"}}, true, "")
 	if r.job.Status != jobs.StatusSucceeded || r.out(StepChange)["outcome"] != outcomeApplied {
 		t.Fatalf("job %s %q, change %v", r.job.Status, r.job.Error, r.out(StepChange))
 	}
@@ -184,7 +184,7 @@ func TestSetRoles_TC1167_61_RaiseRefreshes(t *testing.T) {
 	noSessionEnded(t, c)
 	otherUntouched(t, c, oc)
 
-	r = c.run(t, adminSubmitter, KindSetRoles, RoleSpec{AccountID: "t", Role: "admin"}, true, "")
+	r = c.run(t, adminSubmitter, KindSetRoles, RoleSpec{AccountID: "t", Roles: []string{"admin"}}, true, "")
 	if r.job.Status != jobs.StatusSucceeded {
 		t.Fatalf("admin: job %s %q", r.job.Status, r.job.Error)
 	}
@@ -202,7 +202,7 @@ func TestSetRoles_TC1167_61_RaiseRefreshes(t *testing.T) {
 func TestSetRoles_TC1167_62_LowerToNone(t *testing.T) {
 	c := newChangeHarness(t)
 	tc, oc := roleTarget(t, c, "viewer")
-	r := c.run(t, adminSubmitter, KindSetRoles, RoleSpec{AccountID: "t", Role: ""}, true, "")
+	r := c.run(t, adminSubmitter, KindSetRoles, RoleSpec{AccountID: "t", Roles: []string{}}, true, "")
 	if r.job.Status != jobs.StatusSucceeded {
 		t.Fatalf("job %s %q", r.job.Status, r.job.Error)
 	}
@@ -228,7 +228,7 @@ func TestSetRoles_TC1167_63_LowerFromAdmin(t *testing.T) {
 	c.kc.mu.Lock()
 	c.kc.users[adminB].rep["enabled"] = false
 	c.kc.mu.Unlock()
-	r := c.run(t, adminSubmitter, KindSetRoles, RoleSpec{AccountID: "t", Role: "operator"}, true, "")
+	r := c.run(t, adminSubmitter, KindSetRoles, RoleSpec{AccountID: "t", Roles: []string{"operator"}}, true, "")
 	if r.job.Status != jobs.StatusSucceeded {
 		t.Fatalf("job %s %q", r.job.Status, r.job.Error)
 	}

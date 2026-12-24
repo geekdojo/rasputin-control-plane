@@ -3,8 +3,10 @@ import { button, click, json, render, settle, stubFetch, type Call, type Route }
 import assert from 'node:assert/strict';
 import { afterEach, describe, test } from 'node:test';
 import { AccountsScreen } from '../components/accounts/AccountsScreen';
+import { giveAccessChanges } from '../components/accounts/GiveAccessDialog';
 import { NO_GROUP_APPS, TAKES_ROLE_NOTE } from '../components/accounts/GroupDrawer';
 import { GROUPS_LINE, GroupsTab } from '../components/accounts/GroupsTab';
+import { accessChanges } from '../components/accounts/PersonDrawer';
 import { ROLES_LINE, RolesTab } from '../components/accounts/RolesTab';
 import {
   changeSentences,
@@ -574,7 +576,7 @@ describe('TC-1197-17 your own role is open (supersedes TC-1020-02 own-role half 
     assert.ok(!(d.textContent ?? '').includes("You can't change your own role."));
     await click(radio(d, 'RASPUTIN ROLE: Viewer'));
     await click(button(dialog(ME.username), 'SAVE ACCESS'));
-    assert.deepEqual(bodyOf(posts(m.calls)[0]), { changes: [{ kind: 'accounts.set_roles', spec: { accountId: ME.id, role: 'viewer' } }] });
+    assert.deepEqual(bodyOf(posts(m.calls)[0]), { changes: [{ kind: 'accounts.set_roles', spec: { accountId: ME.id, roles: ['viewer'] } }] });
   });
 });
 
@@ -727,4 +729,26 @@ describe('TC-1197-28 GIVE ACCESS shows each group with its roles', () => {
       assert.equal(posts(m.calls).length, 1);
     });
   }
+});
+
+describe('TC-1287-41 set_roles carries roles, never role', () => {
+  const setRoles = (cs: { kind: string; spec: object }[]) => cs.filter((c) => c.kind === 'accounts.set_roles').map((c) => c.spec);
+
+  test('GIVE ACCESS sends roles:[role] when a role is chosen, and no set_roles for None', () => {
+    const base = { apps: '', groupIds: [], emailTheirs: false };
+    assert.deepEqual(setRoles(giveAccessChanges('p1', { ...base, role: 'operator' })), [{ accountId: 'p1', roles: ['operator'] }]);
+    assert.deepEqual(setRoles(giveAccessChanges('p1', { ...base, role: '' })), []);
+  });
+
+  test('SAVE ACCESS sends roles:[role], roles:[] for None, and no set_roles when only apps change', () => {
+    const p = P({ id: 'p1', username: 'vera', ownRole: 'viewer', appAccess: 'user' });
+    assert.deepEqual(setRoles(accessChanges(p, 'user', 'operator')), [{ accountId: 'p1', roles: ['operator'] }]);
+    assert.deepEqual(setRoles(accessChanges(p, 'user', '')), [{ accountId: 'p1', roles: [] }]);
+    const appsOnly = accessChanges(p, 'admin', 'viewer');
+    assert.deepEqual(setRoles(appsOnly), []);
+    assert.deepEqual(appsOnly.map((c) => c.kind), ['accounts.grant_access']);
+    for (const c of [...accessChanges(p, 'user', 'admin'), ...giveAccessChanges('p1', { apps: '', role: 'admin', groupIds: [], emailTheirs: false })]) {
+      assert.equal('role' in c.spec, false);
+    }
+  });
 });

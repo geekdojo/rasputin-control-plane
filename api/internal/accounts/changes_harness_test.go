@@ -46,9 +46,9 @@ type recDes struct {
 	log   *callLog
 }
 
-func (d recDes) Designate(ctx context.Context, x Designation) error {
-	d.log.add("designate")
-	return d.inner.Designate(ctx, x)
+func (d recDes) ChooseRoles(ctx context.Context, sub string, roles []string) error {
+	d.log.add("choose-roles:" + strings.Join(roles, ","))
+	return d.inner.ChooseRoles(ctx, sub, roles)
 }
 
 func (d recDes) Choose(ctx context.Context, sub string, level Level, value string) error {
@@ -169,7 +169,7 @@ func newChangeHarness(t *testing.T) *changeHarness {
 	if c.changes, err = NewChanges(ChangesDeps{Guard: recGuard{inner: h.guard, log: h.log}, Users: h.users, Access: h.access,
 		Markers: recMarkers{inner: mw, log: h.log}, Designations: recDes{inner: h.designations, log: h.log},
 		Facts: h.ra, Revoker: h.rev, Removed: c.removedC, Held: c.held, Fresh: c.fresh, Lock: h.lock, Log: slogger,
-		Console: h.rc, GroupRoles: c.groupRoles, Sources: h.ra, GroupApps: c.groupAppRec, AppSync: c.appSync,
+		Console: h.rc, GroupRoles: c.groupRoles, GroupApps: c.groupAppRec, AppSync: c.appSync,
 		StepTimeout: time.Minute}); err != nil {
 		t.Fatal(err)
 	}

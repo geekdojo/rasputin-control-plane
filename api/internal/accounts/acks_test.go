@@ -66,9 +66,9 @@ func TestAcks_TC1020_10_KindsAndToken(t *testing.T) {
 		name, kind, spec string
 		confirm          bool
 	}{
-		{"admin to viewer", KindSetRoles, `"role":"viewer"`, true},
-		{"admin to none", KindSetRoles, `"role":""`, true},
-		{"admin to admin", KindSetRoles, `"role":"admin"`, false},
+		{"admin to viewer", KindSetRoles, `"roles":["viewer"]`, true},
+		{"admin to none", KindSetRoles, `"roles":[]`, true},
+		{"admin to admin", KindSetRoles, `"roles":["admin"]`, false},
 		{"app admin to user", KindGrantAccess, `"level":"user"`, true},
 		{"app admin to admin", KindGrantAccess, `"level":"admin"`, false},
 	} {
@@ -79,7 +79,7 @@ func TestAcks_TC1020_10_KindsAndToken(t *testing.T) {
 	}
 	// Raising changes don't confirm.
 	f.m[ackTarget] = authz.AccountFacts{Sub: ackTarget, Username: "maya", Roles: []string{"viewer"}, Enabled: true, AppRole: "user"}
-	for _, spec := range []string{`"role":"operator"`, `"role":"viewer"`} {
+	for _, spec := range []string{`"roles":["operator"]`, `"roles":["viewer"]`} {
 		if got, err := a.Confirm(t.Context(), KindSetRoles, []byte(`{"accountId":"`+ackTarget+`",`+spec+`}`), ""); err != nil || got != nil {
 			t.Errorf("set_roles %s: %+v, %v, want none", spec, got, err)
 		}
@@ -181,7 +181,7 @@ func TestAcks_TC1020_12_FailsClosed(t *testing.T) {
 	f := &mapFacts{err: errors.New("down")}
 	a := newAcksFor(t, f, NoAppSignIns{})
 	for _, c := range []struct{ kind, spec string }{
-		{KindSetRoles, `{"accountId":"x","role":"viewer"}`},
+		{KindSetRoles, `{"accountId":"x","roles":["viewer"]}`},
 		{KindGrantAccess, `{"accountId":"x","level":"user"}`},
 		{ResetKind, `{"accountId":"x"}`},
 	} {

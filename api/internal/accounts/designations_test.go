@@ -22,10 +22,11 @@ func openDesignations(t *testing.T) (*Designations, string) {
 	return d, path
 }
 
-// TC-990-33: the model service. Designate upserts and keeps the higher
-// role; DesignateTx in a transaction that rolls back leaves no row; Get on
-// an absent account reports absent; List returns every row; Clear removes
-// one; an unreadable table is an error from each method.
+// TC-990-33: the model service. Designate records a row as it is,
+// replacing the one there (the rank-keeping upsert went with the reset's
+// re-designation, geekdojo/geekdojo-brain#1287); Get on an absent account
+// reports absent; List returns every row; Clear removes one; an unreadable
+// table is an error from each method.
 func TestDesignations_TC990_33(t *testing.T) {
 	d, _ := openDesignations(t)
 	ctx := t.Context()
@@ -35,34 +36,18 @@ func TestDesignations_TC990_33(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	must(d.Designate(ctx, Designation{Sub: "a", ConsoleRole: "viewer", AppRole: AppAdmin, Reason: ReasonPrivileged}))
-	must(d.Designate(ctx, Designation{Sub: "a", ConsoleRole: "admin", AppRole: AppUser, Reason: ReasonRepair}))
+	must(d.Designate(ctx, Designation{Sub: "a", ConsoleRole: "admin", AppRole: AppAdmin, Reason: ReasonPrivileged}))
+	must(d.Designate(ctx, Designation{Sub: "a", ConsoleRole: "viewer", AppRole: AppUser, Reason: ReasonRepair}))
 	got, ok, err := d.Get(ctx, "a")
-	if err != nil || !ok || got.ConsoleRole != "admin" || got.AppRole != AppAdmin || got.Reason != ReasonRepair {
-		t.Errorf("after the upsert: %+v %v %v, want admin and app admin kept, reason repair", got, ok, err)
+	if err != nil || !ok || got.ConsoleRole != "viewer" || got.AppRole != AppUser || got.Reason != ReasonRepair {
+		t.Errorf("after the second Designate: %+v %v %v, want it as written", got, ok, err)
 	}
-	// A designation that raises nothing keeps the reason it had.
-	must(d.Designate(ctx, Designation{Sub: "a", ConsoleRole: "viewer", Reason: ReasonMoved}))
-	if got, _, _ := d.Get(ctx, "a"); got.Reason != ReasonRepair || got.ConsoleRole != "admin" {
-		t.Errorf("a lower designation changed the row: %+v", got)
-	}
-
-	tx, err := d.db.BeginTx(ctx, nil)
-	must(err)
-	must(d.DesignateTx(ctx, tx, Designation{Sub: "rolled", ConsoleRole: "admin", Reason: ReasonFirstAdmin}))
-	must(tx.Rollback())
-	if _, ok, err := d.Get(ctx, "rolled"); ok || err != nil {
-		t.Errorf("a rolled-back designation left a row: %v %v", ok, err)
-	}
-	tx, err = d.db.BeginTx(ctx, nil)
-	must(err)
-	must(d.DesignateTx(ctx, tx, Designation{Sub: "first", ConsoleRole: "admin", AppRole: AppAdmin, Reason: ReasonFirstAdmin}))
-	must(tx.Commit())
+	must(d.Designate(ctx, Designation{Sub: "first", ConsoleRole: "admin", AppRole: AppAdmin, Reason: ReasonFirstAdmin}))
 	if got, ok, _ := d.Get(ctx, "first"); !ok || got.ConsoleRole != "admin" || got.AppRole != AppAdmin || got.Reason != ReasonFirstAdmin {
 		t.Errorf("a stored first-run designation: %+v", got)
 	}
-	if err := d.DesignateTx(ctx, nil, Designation{Sub: "x", ConsoleRole: "admin", Reason: ReasonPrivileged}); err == nil {
-		t.Error("DesignateTx with no transaction succeeded")
+	if err := d.Designate(ctx, Designation{Sub: "x", Reason: ReasonPrivileged}); err == nil {
+		t.Error("Designate of a row naming no role succeeded")
 	}
 
 	if _, ok, err := d.Get(ctx, "absent"); ok || err != nil {
@@ -179,10 +164,10 @@ INSERT INTO designations VALUES ('old', 'admin', 'admin', 'first_admin', 1);`, "
 	if err := d.Choose(ctx, "c", LevelNetwork, "gear-admin"); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.Choose(ctx, "c", LevelConsole, "admin"); err != nil {
+	if err := d.ChooseRoles(ctx, "c", []string{"admin"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.Choose(ctx, "c", LevelConsole, "viewer"); err != nil {
+	if err := d.ChooseRoles(ctx, "c", []string{"viewer"}); err != nil {
 		t.Fatal(err)
 	}
 	if x, _, _ := d.Get(ctx, "c"); x.ConsoleRole != "viewer" || x.Network != "gear-admin" || x.Reason != ReasonPrivileged {
@@ -231,7 +216,7 @@ INSERT INTO designations VALUES ('old', 'admin', 'admin', 'first_admin', 1);`, "
 	if _, err := h.designations.db.ExecContext(ctx, `DROP TABLE designations`); err != nil {
 		t.Fatal(err)
 	}
-	r := h.run(t, adminSubmitter, KindSetRoles, RoleSpec{AccountID: target, Role: "operator"}, true, "")
+	r := h.run(t, adminSubmitter, KindSetRoles, RoleSpec{AccountID: target, Roles: []string{"operator"}}, true, "")
 	if r.job.Status != jobs.StatusFailed || r.job.Error != sentenceDesignation || len(h.log.only("add-console")) != 0 {
 		t.Errorf("the step: %s %q, roles %v", r.job.Status, r.job.Error, h.log.only("add-console"))
 	}
@@ -307,7 +292,11 @@ func TestDesignations_TC1004_13(t *testing.T) {
 	} {
 		stored("c", ReasonWaiting)
 		clock = clock.Add(time.Minute)
-		must(d.Choose(ctx, "c", c.level, c.value))
+		if c.level == LevelConsole {
+			must(d.ChooseRoles(ctx, "c", []string{c.value})) // the console level's one writer (#1287)
+		} else {
+			must(d.Choose(ctx, "c", c.level, c.value))
+		}
 		x := get("c")
 		if x.ConsoleRole != c.want.ConsoleRole || x.AppRole != c.want.AppRole || x.Network != c.want.Network ||
 			x.Reason != ReasonPrivileged || !x.CreatedAt.Equal(clock) {
@@ -316,7 +305,7 @@ func TestDesignations_TC1004_13(t *testing.T) {
 		must(d.Clear(ctx, "c"))
 	}
 	// Choose on a moved (not waiting) row keeps the other fields, as before.
-	must(d.Choose(ctx, "m1", LevelConsole, "operator"))
+	must(d.ChooseRoles(ctx, "m1", []string{"operator"}))
 	if x := get("m1"); x.ConsoleRole != "operator" || x.AppRole != AppAdmin || x.Reason != ReasonMoved {
 		t.Errorf("Choose on a moved row: %+v, want the app field and reason kept", x)
 	}

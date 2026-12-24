@@ -26,6 +26,14 @@ const (
 	msgUnknownAccountChange = "That isn't an account change Rasputin knows."
 	msgInvalidAccountChange = "The request must be a JSON object with a kind, a spec the kind takes and, for a kind that takes one, a valid value, and be no larger than 8 KiB."
 	msgAccountsNotReady     = "The sign-in service isn't ready, so the change wasn't started. Try again."
+
+	// The start sweep's answers (geekdojo/geekdojo-brain#1287): while it runs
+	// with identity ready, and after a run failed (F-1287-09), which waits on
+	// the sweep's own retry, not on the person.
+	codeAccountsUpdating     = "accounts_updating"
+	msgAccountsUpdating      = "Rasputin is updating accounts. Try again in a moment."
+	codeAccountsUpdateFailed = "accounts_update_failed"
+	msgAccountsUpdateFailed  = "Rasputin couldn't finish updating accounts, so the change wasn't started. It keeps trying on its own, and account changes are paused until it succeeds."
 )
 
 // AccountRequester decides an account change request, alone or in a batch
@@ -185,11 +193,22 @@ func (s *Server) writeAccountAnswer(w http.ResponseWriter, r *http.Request, kind
 		s.writeCodedError(w, r, http.StatusBadRequest, codeInvalidRequest, invalidMsg,
 			slog.String("kind", kind), slog.String("cause", bad.Cause))
 		return
+	case errors.Is(err, accounts.ErrAccountsUpdating):
+		s.writeCodedError(w, r, http.StatusServiceUnavailable, codeAccountsUpdating, msgAccountsUpdating, slog.String("kind", kind))
+		return
+	case errors.Is(err, accounts.ErrAccountsUpdateFailed):
+		s.writeCodedError(w, r, http.StatusServiceUnavailable, codeAccountsUpdateFailed, msgAccountsUpdateFailed, slog.String("kind", kind))
+		return
 	case errors.Is(err, accounts.ErrIdentityUnavailable):
-		// The acknowledgement's facts read failed: nothing was submitted
-		// (F-1020-07).
+		// Identity isn't ready before the start sweep ran, or the
+		// acknowledgement's facts read failed: nothing was submitted
+		// (F-1020-07, F-1287-03).
+		cause := "acks"
+		if errors.Is(err, accounts.ErrIdentityNotReady) {
+			cause = "not_ready"
+		}
 		s.writeCodedError(w, r, http.StatusServiceUnavailable, codeIdentityNotReady, msgAccountsNotReady,
-			slog.String("kind", kind), slog.String("cause", "acks"))
+			slog.String("kind", kind), slog.String("cause", cause))
 		return
 	default:
 		// The identity error names the account in its path, so only a

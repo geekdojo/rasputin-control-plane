@@ -58,7 +58,7 @@ const (
 type ChangeUsers interface {
 	Read(ctx context.Context, sub string) (Person, error)
 	ConsoleRoles(ctx context.Context, sub string) ([]string, error)
-	SetConsoleRole(ctx context.Context, sub, role string) error
+	SetConsoleRoles(ctx context.Context, sub string, roles []string) error
 	SetAppRole(ctx context.Context, sub string, level AppLevel) error
 	SetNetwork(ctx context.Context, sub string, grants []string) error
 	SetEnabled(ctx context.Context, sub string, enabled bool) error
@@ -92,8 +92,8 @@ type ChangeMarkers interface {
 
 // ChangeDesignations is the designations the changes write (*Designations).
 type ChangeDesignations interface {
-	Designate(ctx context.Context, x Designation) error
 	Choose(ctx context.Context, sub string, level Level, value string) error
+	ChooseRoles(ctx context.Context, sub string, roles []string) error
 	Withdraw(ctx context.Context, sub string, level Level) error
 	Clear(ctx context.Context, sub string) error
 }
@@ -120,11 +120,9 @@ type ChangesDeps struct {
 	Fresh   *Fresh
 	// Console rewrites or ends the open console sessions of every account a
 	// group change affects (console_sessions); GroupRoles is the api's
-	// record of each group's roles; Sources reads a person's own roles, so a
-	// reset sets aside only those (geekdojo/geekdojo-brain#1195).
+	// record of each group's roles (geekdojo/geekdojo-brain#1195).
 	Console    auth.RoleSessions
 	GroupRoles GroupRoleRecord
-	Sources    OwnRolesReader
 	// GroupApps is the api's record of the apps each group lists, and
 	// AppSync the sync that gives each member what it implies, run by the
 	// group Jobs' group_apps step (geekdojo/geekdojo-brain#1196).
@@ -149,7 +147,7 @@ type Changes struct {
 func NewChanges(d ChangesDeps) (*Changes, error) {
 	if d.Guard == nil || d.Users == nil || d.Access == nil || d.Markers == nil || d.Designations == nil ||
 		d.Facts == nil || d.Revoker == nil || d.Removed == nil || d.Held == nil || d.Fresh == nil || d.Lock == nil || d.Log == nil ||
-		d.Console == nil || d.GroupRoles == nil || d.Sources == nil || d.GroupApps == nil || d.AppSync == nil {
+		d.Console == nil || d.GroupRoles == nil || d.GroupApps == nil || d.AppSync == nil {
 		return nil, errors.New("accounts: NewChanges: a collaborator is nil")
 	}
 	if d.StepTimeout <= 0 {
@@ -210,10 +208,12 @@ func (c *Changes) terminal(_ context.Context, jobID string, _ bool, _ string) {
 	c.d.Fresh.Drop(jobID)
 }
 
-// changeSpec is every account spec's fields, as a step reads them.
+// changeSpec is every account spec's fields, as a step reads them. Roles is
+// set_roles' whole set, nil when the spec carries none (a payload held from
+// an earlier release, which named one role).
 type changeSpec struct {
 	AccountID    string   `json:"accountId"`
-	Role         string   `json:"role"`
+	Roles        []string `json:"roles"`
 	Level        string   `json:"level"`
 	Grants       []string `json:"grants"`
 	CredentialID string   `json:"credentialId"`
@@ -265,11 +265,14 @@ func (c *Changes) failed(sc *jobs.StepCtx, kind, name string, err error) error {
 	attrs := []any{"event", kind + ".failed", "step", name}
 	var ie *idclient.Error
 	var ref *authz.Refusal
+	var bad *InvalidRequest
 	switch {
 	case errors.As(err, &ie):
 		attrs = append(attrs, "status", ie.Status, "kind", fmt.Sprint(ie.Kind))
 	case errors.As(err, &ref):
 		attrs = append(attrs, "code", ref.Code)
+	case errors.As(err, &bad):
+		attrs = append(attrs, "cause", bad.Cause)
 	}
 	level := slog.LevelWarn
 	if errors.Is(err, ErrNotKept) {
@@ -354,6 +357,14 @@ func (c *Changes) choose(ctx context.Context, sub string, level Level, value str
 	return nil
 }
 
+// chooseRoles records an administrator's choice of console roles for sub.
+func (c *Changes) chooseRoles(ctx context.Context, sub string, roles []string) error {
+	if err := c.d.Designations.ChooseRoles(ctx, sub, roles); err != nil {
+		return failStep(StepChange, sentenceDesignation, err)
+	}
+	return nil
+}
+
 // withdrawField withdraws level's pending field for sub, after the level
 // was applied or removed.
 func (c *Changes) withdrawField(ctx context.Context, sub string, level Level) error {
@@ -363,24 +374,39 @@ func (c *Changes) withdrawField(ctx context.Context, sub string, level Level) er
 	return nil
 }
 
-// setRoles is set_roles' change: through the guard, at a fresh sign-in
-// for a raise. A designation records the choice and ends the job. Applied:
-// the role, the confirmed email for an administrator, and the console field
-// withdrawn. No identity session is ended on a raise
-// (geekdojo/geekdojo-brain#1167). #991's role_change steps follow.
+// setRoles is set_roles' change: the spec's whole set of the person's own
+// roles (geekdojo/geekdojo-brain#1287), through the guard, at a fresh
+// sign-in for a raise. A spec with no roles, which only a payload held from
+// an earlier release carries, is refused before anything changes
+// (ERR-CLOSED). Designated: the own roles the new set drops are taken now
+// and recorded (Decision.Keep and Applied, F-1287-05), then the set is
+// recorded as the designation and the job ends. Applied: the set, the
+// confirmed email for an administrator, and the console field withdrawn. No
+// identity session is ended on a raise (geekdojo/geekdojo-brain#1167).
+// #991's role_change steps follow.
 func (c *Changes) setRoles(ctx context.Context, sc *jobs.StepCtx, spec changeSpec) (map[string]any, error) {
 	sub := spec.AccountID
+	if spec.Roles == nil {
+		return nil, failStep(StepChange, sentenceSpec, &InvalidRequest{Cause: "spec"})
+	}
+	roles := authz.RoleSet(spec.Roles)
 	var out map[string]any
-	ch := authz.RoleChange{Target: sub, Op: authz.OpSetRole, Role: spec.Role, Fresh: c.d.Fresh.Take(sc.JobID)}
+	ch := authz.RoleChange{Target: sub, Op: authz.OpSetRole, Roles: roles, Fresh: c.d.Fresh.Take(sc.JobID)}
 	d, err := c.decided(ctx, sc, ch, func(ctx context.Context, d authz.Decision) error {
 		if d.Kind == authz.Designate {
+			if d.Applied != nil {
+				if err := c.d.Users.SetConsoleRoles(ctx, sub, d.Keep); err != nil {
+					return written(err)
+				}
+				recordEffects(sc, d.Applied, causeOwn, "")
+			}
 			out = designated(d)
-			return c.choose(ctx, sub, LevelConsole, d.Role)
+			return c.chooseRoles(ctx, sub, d.Roles)
 		}
-		if err := c.d.Users.SetConsoleRole(ctx, sub, spec.Role); err != nil {
+		if err := c.d.Users.SetConsoleRoles(ctx, sub, roles); err != nil {
 			return written(err)
 		}
-		if spec.Role == string(authz.Admin) {
+		if slices.Contains(roles, string(authz.Admin)) {
 			if err := c.d.Users.ConfirmEmail(ctx, sub); err != nil && !errors.Is(err, ErrNoEmail) {
 				return written(err)
 			}

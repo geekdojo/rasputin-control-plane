@@ -134,6 +134,12 @@ type fakeKC struct {
 	// defs are the realm's groups, memberships, user profile and client
 	// scopes (geekdojo/geekdojo-brain#994 PR 2).
 	defs fakeDefs
+	// clientRoles are the console client's roles beyond the built-in ones
+	// (geekdojo/geekdojo-brain#1287); a role read of any other name is a 404.
+	clientRoles []string
+	// dropConsoleAdd answers an account's console role POST and keeps
+	// nothing, so the read-back differs (ErrNotKept).
+	dropConsoleAdd bool
 }
 
 func notFound(path string) error {
@@ -189,6 +195,9 @@ func (k *fakeKC) Admin(_ context.Context, method, path string, in, out any) (idc
 		}
 		return idclient.Response{Status: 200}, nil
 	case parts[0] == "clients" && len(parts) == 4 && parts[2] == "roles":
+		if !slices.Contains(authz.RoleNames(), parts[3]) && !slices.Contains(k.clientRoles, parts[3]) {
+			return idclient.Response{}, notFound(rel)
+		}
 		answer(out, map[string]any{"id": "role-" + parts[3], "name": parts[3]})
 		return idclient.Response{Status: 200}, nil
 	case parts[0] == "clients" && len(parts) == 5 && parts[4] == "users":
@@ -374,6 +383,9 @@ func (k *fakeKC) Admin(_ context.Context, method, path string, in, out any) (idc
 		for _, r := range reps {
 			name, _ := r["name"].(string)
 			k.log.add("add-console:" + name)
+			if k.dropConsoleAdd {
+				continue
+			}
 			x.console = append(x.console, name)
 			// The role's holders list it from now on, as the identity
 			// service's does.
@@ -705,6 +717,9 @@ type harness struct {
 	// lock is the one accounts lock; guard the real guard over it.
 	lock  *countingLock
 	guard *authz.RoleGuard
+	// roles is the guard's role table, built-in only until a case replaces
+	// it (geekdojo/geekdojo-brain#1287).
+	roles *authz.Roles
 	ra    RoleAccounts
 	// dbPath is the harness's rasputin.db.
 	dbPath string
@@ -750,7 +765,10 @@ func newHarness(t *testing.T) *harness {
 	h.ra = ra
 	h.lock = &countingLock{}
 	lock := h.lock
-	h.guard, err = authz.NewRoleGuard(ra, lock)
+	if h.roles, err = authz.NewRoles(authz.NewRoleTable(nil)); err != nil {
+		t.Fatal(err)
+	}
+	h.guard, err = authz.NewRoleGuard(ra, lock, h.roles)
 	if err != nil {
 		t.Fatal(err)
 	}

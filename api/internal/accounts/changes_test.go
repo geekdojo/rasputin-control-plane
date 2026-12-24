@@ -40,7 +40,7 @@ func TestChanges_TC994_01_Designation(t *testing.T) {
 	} {
 		h := newChangeHarness(t)
 		h.kc.add(person{sub: "maya", name: "maya", email: "maya@example.invalid", enabled: true, creds: c.creds, actions: c.actions})
-		r := h.run(t, adminSubmitter, KindSetRoles, RoleSpec{AccountID: "maya", Role: "operator"}, true, "")
+		r := h.run(t, adminSubmitter, KindSetRoles, RoleSpec{AccountID: "maya", Roles: []string{"operator"}}, true, "")
 		out := r.out(StepChange)
 		if c.applied {
 			_, designated := h.designation(t, "maya")
@@ -272,8 +272,8 @@ func TestChanges_TC994_06_EveryPrivilegedGrantIsFresh(t *testing.T) {
 		typed      func(sub string) any
 		write      string
 	}{
-		{KindSetRoles, `"role":"admin"`, func(s string) any { return RoleSpec{AccountID: s, Role: "admin"} }, "add-console:admin"},
-		{KindSetRoles, `"role":"operator"`, func(s string) any { return RoleSpec{AccountID: s, Role: "operator"} }, "add-console:operator"},
+		{KindSetRoles, `"roles":["admin"]`, func(s string) any { return RoleSpec{AccountID: s, Roles: []string{"admin"}} }, "add-console:admin"},
+		{KindSetRoles, `"roles":["operator"]`, func(s string) any { return RoleSpec{AccountID: s, Roles: []string{"operator"}} }, "add-console:operator"},
 		{KindGrantAccess, `"level":"admin"`, func(s string) any { return AccessSpec{AccountID: s, Level: "admin"} }, "set-attr:admin"},
 		{KindSetNetwork, `"grants":["gear-admin"]`, func(s string) any { return NetworkSpec{AccountID: s, Grants: []string{"gear-admin"}} }, "set-rasputin_network:gear-admin"},
 	}
@@ -314,7 +314,7 @@ func TestChanges_TC994_06_EveryPrivilegedGrantIsFresh(t *testing.T) {
 	}
 	h := newChangeHarness(t)
 	h.kc.add(person{sub: "t", name: "t", email: "t@example.invalid", enabled: true, console: []string{"operator"}, actions: []any{}})
-	ans, err := h.confirmed(t, adminSubmitter, "sid", RequestInput{Kind: KindSetRoles, Spec: json.RawMessage(`{"accountId":"t","role":"viewer"}`)})
+	ans, err := h.confirmed(t, adminSubmitter, "sid", RequestInput{Kind: KindSetRoles, Spec: json.RawMessage(`{"accountId":"t","roles":["viewer"]}`)})
 	if err != nil || ans.Fresh != nil || ans.Job == nil {
 		t.Fatalf("a lowering: %+v, %v", ans, err)
 	}
@@ -348,7 +348,7 @@ func TestChanges_TC994_12_LockSerializes(t *testing.T) {
 		}
 	}
 	submit := func() string {
-		j, err := h.runner.SubmitFor(t.Context(), adminSubmitter, KindSetRoles, RoleSpec{AccountID: "t", Role: "operator"},
+		j, err := h.runner.SubmitFor(t.Context(), adminSubmitter, KindSetRoles, RoleSpec{AccountID: "t", Roles: []string{"operator"}},
 			func(id string) error { h.fresh.Mark(id); return nil })
 		if err != nil {
 			t.Fatal(err)
@@ -390,7 +390,7 @@ func TestChanges_TC994_13_RaiseEndsNoSession(t *testing.T) {
 		spec  any
 		write string
 	}{
-		{KindSetRoles, RoleSpec{AccountID: "t", Role: "operator"}, "add-console:operator"},
+		{KindSetRoles, RoleSpec{AccountID: "t", Roles: []string{"operator"}}, "add-console:operator"},
 		{KindGrantAccess, AccessSpec{AccountID: "t", Level: "admin"}, "set-attr:admin"},
 		{KindSetNetwork, NetworkSpec{AccountID: "t", Grants: []string{"gear-admin"}}, "set-rasputin_network:gear-admin"},
 	}
@@ -419,7 +419,10 @@ func TestChanges_TC994_13_RaiseEndsNoSession(t *testing.T) {
 func TestChanges_TC994_14_Withdrawal(t *testing.T) {
 	seed := func(t *testing.T, h *changeHarness, sub string) {
 		t.Helper()
-		for _, c := range [][2]string{{string(LevelConsole), "operator"}, {string(LevelApp), "admin"}, {string(LevelNetwork), "gear-admin"}} {
+		if err := h.designations.ChooseRoles(t.Context(), sub, []string{"operator"}); err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range [][2]string{{string(LevelApp), "admin"}, {string(LevelNetwork), "gear-admin"}} {
 			if err := h.designations.Choose(t.Context(), sub, Level(c[0]), c[1]); err != nil {
 				t.Fatal(err)
 			}
@@ -427,7 +430,7 @@ func TestChanges_TC994_14_Withdrawal(t *testing.T) {
 	}
 	h := newChangeHarness(t)
 	seed(t, h, target)
-	h.run(t, adminSubmitter, KindSetRoles, RoleSpec{AccountID: target, Role: "viewer"}, false, "")
+	h.run(t, adminSubmitter, KindSetRoles, RoleSpec{AccountID: target, Roles: []string{"viewer"}}, false, "")
 	if x, _ := h.designation(t, target); x.ConsoleRole != "" || x.AppRole != AppAdmin || x.Network != "gear-admin" {
 		t.Errorf("after set_roles viewer: %+v", x)
 	}
@@ -464,11 +467,11 @@ func TestChanges_TC994_14_Withdrawal(t *testing.T) {
 // system re-designation still keeps the higher.
 func TestChanges_TC994_15_LatestChoiceWins(t *testing.T) {
 	h := newChangeHarness(t)
-	h.run(t, adminSubmitter, KindSetRoles, RoleSpec{AccountID: target, Role: "admin"}, true, "")
+	h.run(t, adminSubmitter, KindSetRoles, RoleSpec{AccountID: target, Roles: []string{"admin"}}, true, "")
 	if x, _ := h.designation(t, target); x.ConsoleRole != "admin" {
 		t.Fatalf("pending %+v", x)
 	}
-	h.run(t, adminSubmitter, KindSetRoles, RoleSpec{AccountID: target, Role: "operator"}, true, "")
+	h.run(t, adminSubmitter, KindSetRoles, RoleSpec{AccountID: target, Roles: []string{"operator"}}, true, "")
 	if x, _ := h.designation(t, target); x.ConsoleRole != "operator" {
 		t.Errorf("after set_roles operator the pending role is %+v", x)
 	}
@@ -480,7 +483,7 @@ func TestChanges_TC994_15_LatestChoiceWins(t *testing.T) {
 	h = newChangeHarness(t)
 	h.kc.add(person{sub: "adm", name: "adm", email: "adm@example.invalid", enabled: true, console: []string{"admin"}, directAdmin: true,
 		creds: completeCreds, actions: []any{}})
-	if err := h.designations.Choose(t.Context(), "adm", LevelConsole, "operator"); err != nil {
+	if err := h.designations.ChooseRoles(t.Context(), "adm", []string{"operator"}); err != nil {
 		t.Fatal(err)
 	}
 	// A reset's re-designation (removing second steps re-designates nothing
@@ -611,7 +614,7 @@ func TestChanges_TC994_23_FreshMarks(t *testing.T) {
 	}
 	h := newChangeHarness(t)
 	h.complete(target)
-	r := h.run(t, adminSubmitter, KindSetRoles, RoleSpec{AccountID: target, Role: "admin"}, false, "")
+	r := h.run(t, adminSubmitter, KindSetRoles, RoleSpec{AccountID: target, Roles: []string{"admin"}}, false, "")
 	recs := h.clog.Matching(slog.LevelWarn, "change: failed")
 	code := ""
 	if len(recs) == 1 {
@@ -738,7 +741,7 @@ func TestChanges_TC994_28_RevocationKinds(t *testing.T) {
 	}
 	for _, kind := range []string{KindDelete, KindDecline} {
 		h := newChangeHarness(t)
-		if err := h.designations.Choose(t.Context(), target, LevelConsole, "operator"); err != nil {
+		if err := h.designations.ChooseRoles(t.Context(), target, []string{"operator"}); err != nil {
 			t.Fatal(err)
 		}
 		r := h.run(t, adminSubmitter, kind, AccountSpec{AccountID: target}, false, "")
@@ -768,7 +771,7 @@ func TestChanges_TC994_32_Granter(t *testing.T) {
 		t.Errorf("gear: %s %q, network %q", r.job.Status, r.job.Error, h.attr("g", AttrNetwork))
 	}
 	h.kc.add(person{sub: "c", name: "c", email: "c@example.invalid", enabled: true, creds: completeCreds, actions: []any{}})
-	if err := h.designations.Choose(t.Context(), "c", LevelConsole, "admin"); err != nil {
+	if err := h.designations.ChooseRoles(t.Context(), "c", []string{"admin"}); err != nil {
 		t.Fatal(err)
 	}
 	if r := h.grant(t, "c"); r.job.Status != jobs.StatusSucceeded || h.attr("c", "rasputin_email") != "c@example.invalid" {
@@ -818,11 +821,7 @@ func TestChanges_TC994_33_MovedAdministrator(t *testing.T) {
 // only once it is released.
 func TestChanges_TC994_34_SharedLock(t *testing.T) {
 	h := newChangeHarness(t)
-	redes, err := NewRedesignator(RedesignatorDeps{Facts: h.ra, Sources: h.ra, Designations: h.designations, Users: h.users, Lock: h.lock})
-	if err != nil {
-		t.Fatal(err)
-	}
-	reset, err := ResetPasswordWorkflow(ResetDeps{Users: h.users, Held: h.held, Checker: acceptAll{}, Revoker: h.rev, Redesignate: redes,
+	reset, err := ResetPasswordWorkflow(ResetDeps{Users: h.users, Held: h.held, Checker: acceptAll{}, Revoker: h.rev,
 		Lock: h.lock, Log: slog.New(slog.DiscardHandler), StepTimeout: time.Minute})
 	if err != nil {
 		t.Fatal(err)
@@ -830,7 +829,7 @@ func TestChanges_TC994_34_SharedLock(t *testing.T) {
 	h.runner.Register(reset)
 	h.kc.add(person{sub: "self", name: "self", email: "s@example.invalid", enabled: true, actions: []any{}, creds: []string{"password", "otp", "webauthn"}})
 	h.kc.add(person{sub: "d", name: "d", email: "d@example.invalid", enabled: true, creds: completeCreds, actions: []any{}})
-	if err := h.designations.Choose(t.Context(), "d", LevelConsole, "operator"); err != nil {
+	if err := h.designations.ChooseRoles(t.Context(), "d", []string{"operator"}); err != nil {
 		t.Fatal(err)
 	}
 	h.lock.Lock()
@@ -893,7 +892,7 @@ func TestChanges_F994_18_AdminConfirmsTheAddress(t *testing.T) {
 	} {
 		h := newChangeHarness(t)
 		h.kc.add(person{sub: "full", name: "full", email: "full@example.invalid", enabled: true, creds: completeCreds, actions: []any{}})
-		r := h.run(t, adminSubmitter, KindSetRoles, RoleSpec{AccountID: "full", Role: c.role}, true, "")
+		r := h.run(t, adminSubmitter, KindSetRoles, RoleSpec{AccountID: "full", Roles: []string{c.role}}, true, "")
 		if r.job.Status != jobs.StatusSucceeded || r.out(StepChange)["outcome"] != outcomeApplied || !slices.Contains(h.consoleOf("full"), c.role) {
 			t.Fatalf("%s: job %s %q, outcome %v, console %v", c.role, r.job.Status, r.job.Error, r.out(StepChange), h.consoleOf("full"))
 		}

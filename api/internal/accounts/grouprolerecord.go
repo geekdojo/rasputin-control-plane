@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"slices"
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/authz"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/dbutil"
@@ -13,11 +14,21 @@ import (
 // (geekdojo/geekdojo-brain#1195): one row per group and role in rasputin.db.
 // accounts.set_group_role writes it after the identity service kept the
 // change, accounts.delete_group removes a group's rows, and the integrity
-// check (GroupRoleIntegrity) puts the identity service back to it. The
-// table is new in this release, so no earlier shape exists to migrate.
+// check (GroupRoleIntegrity) puts the identity service back to it.
+//
+// A group carries any role of the role table (geekdojo/geekdojo-brain#1287,
+// capabilities.md §7.2): group_roles holds only the built-in roles, which an
+// older release's integrity check knows, and group_roles_ext, of the same
+// columns, every other role, so a fallback's check never meets a role it
+// would refuse.
 
 const groupRolesSchema = `
 CREATE TABLE IF NOT EXISTS group_roles (
+    group_id TEXT NOT NULL,
+    role     TEXT NOT NULL,
+    PRIMARY KEY (group_id, role)
+);
+CREATE TABLE IF NOT EXISTS group_roles_ext (
     group_id TEXT NOT NULL,
     role     TEXT NOT NULL,
     PRIMARY KEY (group_id, role)
@@ -69,26 +80,58 @@ func (g *GroupRoles) Close() error {
 	return g.db.Close()
 }
 
-// rows is the table as groupRows, each set normalised as console roles.
-func (g *GroupRoles) rows() groupRows {
+// builtin and ext are the two tables as groupRows, each set normalised as
+// console roles.
+func (g *GroupRoles) builtin() groupRows {
 	return groupRows{db: g.db, label: "group roles", clear: `DELETE FROM group_roles WHERE group_id = ?`,
 		insert: `INSERT INTO group_roles (group_id, role) VALUES (?, ?)`,
 		all:    `SELECT group_id, role FROM group_roles ORDER BY group_id, role`, norm: authz.RoleSet}
 }
 
-// Set makes roles the group's whole set of rows, in one transaction; none
-// removes every row of the group.
-func (g *GroupRoles) Set(ctx context.Context, groupID string, roles []string) error {
-	return g.rows().set(ctx, groupID, roles)
+func (g *GroupRoles) ext() groupRows {
+	return groupRows{db: g.db, label: "group roles", clear: `DELETE FROM group_roles_ext WHERE group_id = ?`,
+		insert: `INSERT INTO group_roles_ext (group_id, role) VALUES (?, ?)`,
+		all:    `SELECT group_id, role FROM group_roles_ext ORDER BY group_id, role`, norm: authz.RoleSet}
 }
 
-// Delete removes every row of the group.
+// Set makes roles the group's whole set of rows, in one transaction: the
+// built-in roles in group_roles and every other role in group_roles_ext.
+// None removes every row of the group from both.
+func (g *GroupRoles) Set(ctx context.Context, groupID string, roles []string) error {
+	var builtin, other []string
+	for _, r := range roles {
+		if slices.Contains(authz.RoleNames(), r) {
+			builtin = append(builtin, r)
+		} else {
+			other = append(other, r)
+		}
+	}
+	return inTx(ctx, g.db, "group roles", func(tx *sql.Tx) error {
+		if err := g.builtin().setTx(ctx, tx, groupID, builtin); err != nil {
+			return err
+		}
+		return g.ext().setTx(ctx, tx, groupID, other)
+	})
+}
+
+// Delete removes every row of the group, from both tables.
 func (g *GroupRoles) Delete(ctx context.Context, groupID string) error {
 	return g.Set(ctx, groupID, nil)
 }
 
-// All is every group's recorded roles, each set sorted. A group with no
-// rows is not in it.
+// All is every group's recorded roles, both tables' as one set, sorted. A
+// group with no rows is not in it.
 func (g *GroupRoles) All(ctx context.Context) (map[string][]string, error) {
-	return g.rows().read(ctx)
+	out, err := g.builtin().read(ctx)
+	if err != nil {
+		return nil, err
+	}
+	more, err := g.ext().read(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for id, rs := range more {
+		out[id] = authz.RoleSet(append(out[id], rs...))
+	}
+	return out, nil
 }

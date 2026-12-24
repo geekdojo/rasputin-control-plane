@@ -32,7 +32,7 @@ export function giveAccessChanges(
 ): Change[] {
   const out: Change[] = [];
   if (choice.apps) out.push({ kind: 'accounts.grant_access', spec: { accountId: id, level: choice.apps } });
-  if (choice.role) out.push({ kind: 'accounts.set_roles', spec: { accountId: id, role: choice.role } });
+  if (choice.role) out.push({ kind: 'accounts.set_roles', spec: { accountId: id, roles: [choice.role] } });
   if (choice.groupIds.length) out.push({ kind: 'accounts.set_groups', spec: { accountId: id, groupIds: choice.groupIds } });
   if (choice.emailTheirs) out.push({ kind: 'accounts.confirm_email', spec: { accountId: id } });
   if (choice.network?.length) out.push({ kind: 'accounts.set_network', spec: { accountId: id, grants: choice.network } });

@@ -55,7 +55,7 @@ func NewFirstAdmin(d FirstAdminDeps) (*FirstAdmin, error) {
 }
 
 // firstAdminRoles are what the first account is given.
-var firstAdminRoles = Designation{ConsoleRole: string(authz.Admin), AppRole: AppAdmin}
+var firstAdminRoles = Designation{ConsoleRole: string(authz.Admin), Roles: []string{string(authz.Admin)}, AppRole: AppAdmin}
 
 // Give takes the accounts lock and runs GiveLocked.
 func (f *FirstAdmin) Give(ctx context.Context, sub string) error {

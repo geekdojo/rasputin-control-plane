@@ -111,9 +111,11 @@ func TestRepairReset_TC321_39_OrderAndEffects(t *testing.T) {
 	if !slices.Equal(names, want) {
 		t.Errorf("steps %v, want %v", names, want)
 	}
-	x, ok := h.designation(t, repairSub)
-	if !ok || x.ConsoleRole != "admin" || x.AppRole != AppAdmin || x.Network != authz.NetworkGearAdmin || x.Reason != ReasonRepair {
-		t.Errorf("designation %+v %v", x, ok)
+	// TC-1287-03: the repair reset changes credentials only. The account
+	// keeps its console admin role, app admin and gear-admin, and no
+	// designation is written.
+	if x, ok := h.designation(t, repairSub); ok {
+		t.Errorf("TC-1287-03 a designation was written: %+v", x)
 	}
 	if got := h.credsOf(repairSub); !slices.Equal(got, []string{"password"}) {
 		t.Errorf("credentials left %v, want the password alone", got)
@@ -121,18 +123,23 @@ func TestRepairReset_TC321_39_OrderAndEffects(t *testing.T) {
 	if got := h.actionsOf(repairSub); !slices.Contains(got, any(flows.ActionRecoveryCodes)) {
 		t.Errorf("required actions %v", got)
 	}
-	if len(h.consoleOf(repairSub)) != 0 || h.attr(repairSub, AttrAppRole) != "user" || h.attr(repairSub, AttrNetwork) != "join" {
-		t.Errorf("not demoted: console %v, app %q, network %q", h.consoleOf(repairSub), h.attr(repairSub, AttrAppRole), h.attr(repairSub, AttrNetwork))
+	if !slices.Equal(h.consoleOf(repairSub), []string{"admin"}) || h.attr(repairSub, AttrAppRole) != "admin" || h.attr(repairSub, AttrNetwork) != "join,gear-admin" {
+		t.Errorf("TC-1287-03 levels changed: console %v, app %q, network %q", h.consoleOf(repairSub), h.attr(repairSub, AttrAppRole), h.attr(repairSub, AttrNetwork))
 	}
 	calls := h.log.all()
-	des, del, after, actions, demote := index(calls, "designate"), index(calls, "delete-credential"), index(calls, "after-removal"),
-		index(calls, "set-actions"), index(calls, "remove-console:admin")
-	reset, logout := index(calls, "reset-password"), index(calls, "logout")
-	if des < 0 || !(des < del && del < after && after < actions && actions < demote && demote < reset && reset < logout) {
-		t.Errorf("order: designate %d, delete %d, markers %d, action %d, demote %d, reset-password %d, logout %d: %v",
-			des, del, after, actions, demote, reset, logout, calls)
+	if got := h.log.only("remove-console", "add-console", "designate"); len(got) != 0 {
+		t.Errorf("TC-1287-03 role writes %v", got)
 	}
-	for _, e := range []string{"offline-delete:so", "console", "moved", StepApps} {
+	del, after, actions := index(calls, "delete-credential"), index(calls, "after-removal"), index(calls, "set-actions")
+	reset, logout := index(calls, "reset-password"), index(calls, "logout")
+	if del < 0 || !(del < after && after < actions && actions < reset && reset < logout) {
+		t.Errorf("TC-1287-03 order: delete %d, markers %d, action %d, reset-password %d, logout %d: %v",
+			del, after, actions, reset, logout, calls)
+	}
+	if h.attr(repairSub, flows.AttrRequireMFA) == "true" {
+		t.Errorf("TC-1287-03 require-a-second-step left on")
+	}
+	for _, e := range []string{"offline-delete:so", "console", StepApps} {
 		if index(calls[reset:], e) < 0 {
 			t.Errorf("%s did not follow the temporary password: %v", e, calls[reset:])
 		}
@@ -164,8 +171,9 @@ func failing(method, path string, n int) func(string, string) error {
 }
 
 // TC-321-40 (F-321-27): each write in clear_second_steps failing in turn
-// fails the job there, before set_temporary, with every level not yet
-// taken still recorded and the sentence true at that stop; set_temporary's
+// fails the job there, before set_temporary, with no designation written
+// and no role taken (geekdojo/geekdojo-brain#1287) and the sentence true at
+// that stop; set_temporary's
 // and the sessions' failures say what was already removed; nothing stays
 // held, on success, failure and Recover alike.
 func TestRepairReset_TC321_40_PartWayFailures(t *testing.T) {
@@ -175,18 +183,12 @@ func TestRepairReset_TC321_40_PartWayFailures(t *testing.T) {
 		fail       func(string, string) error
 		notStarted bool
 	}{
-		{clearFacts, failing(http.MethodGet, user+"/role-mappings/clients/"+consoleUUID+"/composite", 1), true},
-		// The facts read no credentials since #1167, so the first
-		// credentials read is the delete's.
 		{clearCredentials, failing(http.MethodGet, user+"/credentials", 1), false},
 		{clearCredentials, failing(http.MethodDelete, user+"/credentials/id-webauthn-2", 1), false},
 		{clearMarkers, failing(http.MethodPut, user, 1), false},
 		{clearRequiredAction, failing(http.MethodPut, user, 2), false},
-		{clearDemote, failing(http.MethodDelete, user+"/role-mappings/clients/"+consoleUUID, 1), false},
-		{clearDemote, failing(http.MethodPut, user, 3), false},
-		{clearDemote, failing(http.MethodPut, user, 4), false},
 		// TC-1167-43: the setting goes last.
-		{clearRequireMFA, failing(http.MethodPut, user, 5), false},
+		{clearRequireMFA, failing(http.MethodPut, user, 3), false},
 	} {
 		h := newRepairHarness(t)
 		h.kc.fail = c.fail
@@ -208,12 +210,10 @@ func TestRepairReset_TC321_40_PartWayFailures(t *testing.T) {
 		if k, _ := logkittest.Attr(recs[0], "kind"); k != c.kind {
 			t.Errorf("%s: kind %q", c.kind, k)
 		}
-		if !c.notStarted {
-			x, ok := h.designation(t, repairSub)
-			if !ok || x.Reason != ReasonRepair || x.ConsoleRole != "admin" || x.AppRole != AppAdmin || x.Network != authz.NetworkGearAdmin {
-				t.Errorf("%s: designation %+v %v", c.kind, x, ok)
-			}
-		} else if _, ok := h.designation(t, repairSub); ok || index(h.log.all(), "delete-credential") >= 0 {
+		if x, ok := h.designation(t, repairSub); ok {
+			t.Errorf("%s: a designation was written: %+v", c.kind, x)
+		}
+		if c.notStarted && index(h.log.all(), "delete-credential") >= 0 {
 			t.Errorf("%s: something was written before the failure", c.kind)
 		}
 		if h.held.size() != 0 {
@@ -222,20 +222,6 @@ func TestRepairReset_TC321_40_PartWayFailures(t *testing.T) {
 		if strings.Contains(h.clog.Text(), repairPw) {
 			t.Errorf("%s: the password is in a record", c.kind)
 		}
-	}
-
-	// The designation write.
-	h := newRepairHarness(t)
-	if err := h.designations.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if r := h.reset(t, repairSub, repairPw); r.job.Error != sentenceRepairNotStarted || index(h.log.all(), "delete-credential") >= 0 {
-		t.Errorf("designation: %q", r.job.Error)
-	}
-	if recs := h.clearFailures(); len(recs) != 1 {
-		t.Errorf("designation: %d records", len(recs))
-	} else if k, _ := logkittest.Attr(recs[0], "kind"); k != clearDesignation {
-		t.Errorf("designation: kind %q", k)
 	}
 
 	// set_temporary and the sessions.
@@ -259,13 +245,13 @@ func TestRepairReset_TC321_40_PartWayFailures(t *testing.T) {
 			return nil
 		}
 	}
-	h = newRepairHarness(t)
+	h := newRepairHarness(t)
 	h.kc.fail = status(http.StatusBadRequest)
 	check("a fault", h.reset(t, repairSub, repairPw), sentenceRepairNotSet)
 	h = newRepairHarness(t)
 	h.kc.fail = status(http.StatusInternalServerError)
 	check("a policy 500", h.reset(t, repairSub, listedPw),
-		"This person's second steps, recovery codes and roles were removed, but the temporary password was refused: "+
+		"This person's second steps and recovery codes were removed, but the temporary password was refused: "+
 			"That password is too common. Choose another. Make a new repair code and reset their sign-in again with another password.")
 	h = newRepairHarness(t)
 	check("nothing held", h.reset(t, repairSub, ""), sentenceRepairNotSet)

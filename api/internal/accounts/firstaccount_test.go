@@ -239,12 +239,14 @@ func TestFacts_TC990_35(t *testing.T) {
 	}
 }
 
-// AddConsoleRole gives a known console role only, by its representation.
+// AddConsoleRole gives a role the console client holds, by its
+// representation; a name it lacks fails at the lookup, with nothing given
+// (TC-1287-22: the vocabulary is the guard's, not a built-in list here).
 func TestAddConsoleRole(t *testing.T) {
 	kc, users := harnessUsers(t)
 	kc.add(person{sub: "s", name: "n", email: "e@x.invalid", enabled: true})
-	if err := users.AddConsoleRole(t.Context(), "s", "owner"); err == nil {
-		t.Error("an unknown role was given")
+	if err := users.AddConsoleRole(t.Context(), "s", "owner"); err == nil || len(kc.log.only("add-console")) != 0 {
+		t.Error("a role the console client lacks was given")
 	}
 	if err := users.AddConsoleRole(t.Context(), "", "admin"); err == nil {
 		t.Error("no account was accepted")

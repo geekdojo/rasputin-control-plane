@@ -83,17 +83,13 @@ func (u *Users) RoleGroups(ctx context.Context) ([]Group, error) {
 // SetGroupRoles makes roles the group's whole set of console roles, none to
 // clear them (geekdojo/geekdojo-brain#1195, register row T323): the roles
 // held and not wanted are removed, the wanted ones not held given, and the
-// set read back (setConsoleRoles). A role that is not one of RoleNames is
-// refused before any call; a group that doesn't exist is authz.ErrNoGroup;
-// a read-back holding another set is ErrNotKept.
+// set read back (setConsoleRoles). The roles are any of the role table's,
+// which the guard decided (geekdojo/geekdojo-brain#1287); a name the console
+// client lacks fails at its lookup, with nothing given. A group that doesn't
+// exist is authz.ErrNoGroup; a read-back holding another set is ErrNotKept.
 func (u *Users) SetGroupRoles(ctx context.Context, id string, roles []string) error {
 	if id == "" {
 		return errors.New("accounts: no group id")
-	}
-	for _, r := range roles {
-		if !slices.Contains(authz.RoleNames(), r) {
-			return fmt.Errorf("accounts: %q is not a console role", r)
-		}
 	}
 	cid, err := u.consoleClientID(ctx)
 	if err != nil {

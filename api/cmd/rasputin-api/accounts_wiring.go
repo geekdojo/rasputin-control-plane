@@ -206,6 +206,15 @@ type accountsWiring struct {
 	// to it (geekdojo/geekdojo-brain#1286).
 	roleLoader   *accounts.RoleLoader
 	consoleRoles *accounts.ConsoleRoleIntegrity
+	// groupRoles is the group roles' record and designations main's one
+	// Designations, which the start sweep prunes and normalises; sweep is
+	// the start sweep, gated the account requests behind it and sweepCheck
+	// its commit check, all built by withSweep (geekdojo/geekdojo-brain#1287).
+	groupRoles   *accounts.GroupRoles
+	designations *accounts.Designations
+	sweep        *accounts.StartSweep
+	gated        apipkg.AccountRequester
+	sweepCheck   *accounts.SweepCheck
 }
 
 // signInAccounts are the accounts' parts of the console's sign-in
@@ -269,7 +278,7 @@ func wireAccounts(ctx context.Context, d accountsDeps) (accountsWiring, error) {
 	// The one accounts lock: the guard, the revoker, the grant and the marker
 	// writer share it.
 	lock := d.lock
-	guard, err := authz.NewRoleGuard(roleAccounts, lock)
+	guard, err := authz.NewRoleGuard(roleAccounts, lock, d.roles)
 	if err != nil {
 		return accountsWiring{}, err
 	}
@@ -312,13 +321,8 @@ func wireAccounts(ctx context.Context, d accountsDeps) (accountsWiring, error) {
 		return accountsWiring{}, err
 	}
 	held := accounts.NewHeld()
-	redesignator, err := accounts.NewRedesignator(accounts.RedesignatorDeps{Facts: roleAccounts, Sources: roleAccounts,
-		Designations: d.designations, Users: users, Lock: lock})
-	if err != nil {
-		return accountsWiring{}, err
-	}
 	reset, err := accounts.ResetPasswordWorkflow(accounts.ResetDeps{Users: users, Held: held, Checker: checker, Revoker: rev,
-		Redesignate: redesignator, Lock: lock, Log: d.log, StepTimeout: accountsStepTimeout})
+		Lock: lock, Log: d.log, StepTimeout: accountsStepTimeout})
 	if err != nil {
 		return accountsWiring{}, err
 	}
@@ -377,7 +381,7 @@ func wireAccounts(ctx context.Context, d accountsDeps) (accountsWiring, error) {
 	changes, err := accounts.NewChanges(accounts.ChangesDeps{
 		Guard: guard, Users: users, Access: access, Markers: d.markers, Designations: d.designations,
 		Facts: roleAccounts, Revoker: rev, Removed: removed, Held: held, Fresh: fresh, Lock: lock, Log: d.log,
-		Console: d.console, GroupRoles: groupRoles, Sources: roleAccounts, GroupApps: groupAppRecord, AppSync: appSync,
+		Console: d.console, GroupRoles: groupRoles, GroupApps: groupAppRecord, AppSync: appSync,
 		StepTimeout: accountsStepTimeout,
 	})
 	if err != nil {
@@ -396,7 +400,7 @@ func wireAccounts(ctx context.Context, d accountsDeps) (accountsWiring, error) {
 		appSignIns = apps.ConsequenceApps{Apps: signIn}
 	}
 	acks, err := accounts.NewAcks(accounts.AcksDeps{Facts: roleAccounts, Apps: appSignIns, Groups: users,
-		GroupRoles: users, GroupAppRows: groupAppRecord})
+		GroupRoles: users, GroupAppRows: groupAppRecord, Roles: d.roles})
 	if err != nil {
 		return accountsWiring{}, err
 	}
@@ -482,6 +486,7 @@ func wireAccounts(ctx context.Context, d accountsDeps) (accountsWiring, error) {
 		repairResets: repairResets, repairReset: repairReset,
 		acks: acks, directory: directory, groups: groupsView, notifier: accounts.NewNotifier(), claims: claims, policy: accountsPolicy(checker),
 		codes: codes, groupSink: groupSink, integrity: integrity, appSync: appSync, groupApps: groupAppRecord,
+		groupRoles: groupRoles, designations: d.designations,
 		signIn: signInAccounts{firstAdmins: d.firstAdmins, firstAdmin: firstAdmin, setup: mfaSetup, codesSetup: codesSetup,
 			requireMFA: requireMFA, roles: users}}, nil
 }
@@ -505,11 +510,39 @@ func (w accountsWiring) register(r interface{ Register(jobs.Workflow) }) {
 	}
 }
 
-// installRequests gives the api the account changes, under keycloak only.
+// installRequests gives the api the account changes behind the start
+// sweep's gate (geekdojo/geekdojo-brain#1287), under keycloak only. Before
+// withSweep built the gate nothing is installed, so the route answers 503
+// identity_not_ready rather than pass a request the sweep hasn't cleared.
 func (w accountsWiring) installRequests(srv interface{ SetAccountRequests(apipkg.AccountRequester) }) {
-	if w.requests != nil {
-		srv.SetAccountRequests(w.requests)
+	if w.gated != nil {
+		srv.SetAccountRequests(w.gated)
 	}
+}
+
+// withSweep builds the start sweep, the account requests' gate over it and
+// its commit check (geekdojo/geekdojo-brain#1287), under keycloak only: it
+// runs once identity's readiness fact exists, after wireAccounts. ready is
+// that fact and now the clock its duration is measured on.
+func (w accountsWiring) withSweep(ready accounts.SweepReadiness, now func() time.Time, log *slog.Logger) (accountsWiring, error) {
+	if w.requests == nil {
+		return w, nil
+	}
+	if ready == nil || now == nil || log == nil {
+		return w, errors.New("accounts: the start sweep's collaborator is nil under keycloak")
+	}
+	sweep, err := accounts.NewStartSweep(accounts.StartSweepDeps{Lock: w.lock, ConsoleRoles: w.consoleRoles, Groups: w.integrity,
+		Record: w.groupRoles, Users: w.users, Designations: w.designations, Ready: ready, Now: now, Log: log})
+	if err != nil {
+		return w, err
+	}
+	check, err := accounts.NewSweepCheck(sweep, log)
+	if err != nil {
+		return w, err
+	}
+	w.sweep, w.sweepCheck = sweep, check
+	w.gated = accounts.GatedRequests{Next: w.requests, Sweep: sweep}
+	return w, nil
 }
 
 // drainSinks adds the designation observer to the drain's user sinks
@@ -520,7 +553,8 @@ func (w accountsWiring) installRequests(srv interface{ SetAccountRequests(apipkg
 // then the role loader to its pass sinks and the console-role integrity
 // check to its admin and pass sinks, the loader first, so a pass that
 // recovers the table checks against it (geekdojo/geekdojo-brain#1286),
-// under keycloak only.
+// under keycloak only. The start sweep goes last in the pass sinks, so it
+// runs on the pass the checks before it saw (geekdojo/geekdojo-brain#1287).
 func (w accountsWiring) drainSinks(sinks convergeSinks) convergeSinks {
 	if w.observer != nil {
 		sinks.user = append(append([]events.UserSink(nil), sinks.user...), w.observer, w.notifier)
@@ -528,6 +562,9 @@ func (w accountsWiring) drainSinks(sinks convergeSinks) convergeSinks {
 			w.consoleRoles)
 		sinks.pass = append(append([]events.PassSink(nil), sinks.pass...), w.groupSink, w.integrity, w.appSync,
 			w.roleLoader, w.consoleRoles)
+		if w.sweep != nil {
+			sinks.pass = append(sinks.pass, w.sweep)
+		}
 	}
 	return sinks
 }

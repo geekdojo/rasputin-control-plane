@@ -90,7 +90,7 @@ func TestIdentitySystemd_MeSocketOnGrant(t *testing.T) {
 
 	// 2. A gives R viewer through the GIVE ACCESS request: not privileged,
 	// so the answer is the submitted Job and no fresh sign-in.
-	body := fmt.Sprintf(`{"changes":[{"kind":%q,"spec":{"accountId":%q,"role":"viewer"}}]}`, accounts.KindSetRoles, rolelessID)
+	body := fmt.Sprintf(`{"changes":[{"kind":%q,"spec":{"accountId":%q,"roles":["viewer"]}}]}`, accounts.KindSetRoles, rolelessID)
 	status, b := adminC.call(t, http.MethodPost, "api/accounts/jobs", body)
 	var submitted struct {
 		Jobs []string `json:"jobs"`

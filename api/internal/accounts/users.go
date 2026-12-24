@@ -665,13 +665,12 @@ func (u *Users) Credentials(ctx context.Context, sub string) ([]string, error) {
 	return out, nil
 }
 
-// AddConsoleRole gives the account the console role role.
+// AddConsoleRole gives the account the console role role, built-in or
+// custom (geekdojo/geekdojo-brain#1287); a name the console client lacks
+// fails at its lookup, with nothing given.
 func (u *Users) AddConsoleRole(ctx context.Context, sub, role string) error {
-	if sub == "" {
-		return errors.New("accounts: no account id")
-	}
-	if !slices.Contains(authz.RoleNames(), role) {
-		return fmt.Errorf("accounts: %q is not a console role", role)
+	if sub == "" || role == "" {
+		return errors.New("accounts: no account id or role")
 	}
 	id, err := u.consoleClientID(ctx)
 	if err != nil {

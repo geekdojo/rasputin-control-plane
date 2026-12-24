@@ -250,20 +250,21 @@ func (g *Granter) grant(ctx context.Context, _ *jobs.StepCtx, sub string) (strin
 }
 
 // giveRolesLocked gives sub the roles x names, under the accounts lock its
-// caller holds: the console role (with the confirmed email for an
-// administrator, ErrNoEmail accepted), gear-admin added to the network
-// grants held now (F-994-03), then app access. It ends no session. The
+// caller holds: each console role of x.Roles added to those held
+// (geekdojo/geekdojo-brain#1287), with the confirmed email when admin is
+// among them (ErrNoEmail accepted), gear-admin added to the network grants
+// held now (F-994-03), then app access. It ends no session. The
 // designated-role grant and the first account's give share it. An empty
 // field gives nothing.
 func giveRolesLocked(ctx context.Context, roles RoleAdder, users GrantUsers, access LockedGranter, sub string, x Designation) error {
-	if x.ConsoleRole != "" {
-		if err := roles.AddConsoleRole(ctx, sub, x.ConsoleRole); err != nil {
+	for _, r := range x.Roles {
+		if err := roles.AddConsoleRole(ctx, sub, r); err != nil {
 			return err
 		}
-		if x.ConsoleRole == string(authz.Admin) {
-			if err := users.ConfirmEmail(ctx, sub); err != nil && !errors.Is(err, ErrNoEmail) {
-				return err
-			}
+	}
+	if slices.Contains(x.Roles, string(authz.Admin)) {
+		if err := users.ConfirmEmail(ctx, sub); err != nil && !errors.Is(err, ErrNoEmail) {
+			return err
 		}
 	}
 	if x.Network != "" {

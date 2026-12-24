@@ -102,12 +102,29 @@ func accountJobsRouteWith(t *testing.T, signIn bool, facts accounts.FactsReader,
 		t.Fatal(err)
 	}
 	rq, err := accounts.NewRequests(accounts.RequestsDeps{Authorizer: kp, Runner: sub, Held: accounts.NewHeld(), Facts: facts,
-		Credentials: allCreds{}, Clock: syncedClock{}, Acks: acks, Log: slog.New(slog.DiscardHandler)})
+		Credentials: allCreds{}, Clock: syncedClock{}, Acks: acks, Raises: factRaises{facts}, Log: slog.New(slog.DiscardHandler)})
 	if err != nil {
 		t.Fatal(err)
 	}
 	f.srv.SetAccountRequests(rq)
 	return f, sub
+}
+
+// factRaises judges a set_roles raise on the target's facts as the guard
+// does for built-in roles: a raise is a role the target's own do not cover
+// (geekdojo/geekdojo-brain#1287). Any other change is unjudged, so it asks
+// for a fresh sign-in, as with no judge.
+type factRaises struct{ facts accounts.FactsReader }
+
+func (r factRaises) Raises(ctx context.Context, ch authz.RoleChange) (bool, error) {
+	if ch.Op != authz.OpSetRole {
+		return false, errors.New("unjudged")
+	}
+	f, err := r.facts.Facts(ctx, ch.Target)
+	if err != nil {
+		return false, err
+	}
+	return !(*authz.RoleTable)(nil).Covers(f.Roles, ch.Roles), nil
 }
 
 func postAccountJob(f *apiFixture, body string, cookie *http.Cookie) *httptest.ResponseRecorder {
@@ -154,7 +171,7 @@ func TestAccountJobs_TC994_30_TheRoute(t *testing.T) {
 		t.Errorf("remove_credential: %d %s, jobs %v", w.Code, w.Body.String(), sub.jobs)
 	}
 	viewer := f.authenticateAs(t, "sub-v", "v", "viewer")
-	w = postAccountJob(f, `{"kind":"accounts.set_roles","spec":{"accountId":"sub-self","role":"viewer"}}`, viewer)
+	w = postAccountJob(f, `{"kind":"accounts.set_roles","spec":{"accountId":"sub-self","roles":["viewer"]}}`, viewer)
 	if e := coded(t, w); w.Code != http.StatusForbidden || e.Code != "job_not_permitted" {
 		t.Errorf("a viewer's set_roles: %d %+v", w.Code, e)
 	}
@@ -215,7 +232,7 @@ func TestAccountJobs_TC994_20_Input(t *testing.T) {
 func TestAccountJobs_TC994_21_DependencyDown(t *testing.T) {
 	f, _ := accountJobsRoute(t, false)
 	admin := f.authenticateAs(t, "sub-alice", "alice", "admin")
-	w := postAccountJob(f, `{"kind":"accounts.set_roles","spec":{"accountId":"sub-bob","role":"admin"}}`, admin)
+	w := postAccountJob(f, `{"kind":"accounts.set_roles","spec":{"accountId":"sub-bob","roles":["admin"]}}`, admin)
 	if e := coded(t, w); w.Code != http.StatusServiceUnavailable || e.Code != "identity_not_ready" || len(f.logs.withAttr("cause", "no_signin")) != 1 {
 		t.Errorf("no sign-in: %d %+v", w.Code, e)
 	}

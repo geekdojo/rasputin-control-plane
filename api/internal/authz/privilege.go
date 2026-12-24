@@ -66,18 +66,12 @@ func consoleLevel(roles []string, held Set) string {
 func HoldsPrivilege(f AccountFacts) bool { return !PrivilegedLevels(f).Empty() }
 
 // RaisesPrivilege reports whether ch, applied to the account f describes,
-// adds a privileged level f lacks, or gives a privileged console role that
-// gains a privileged operation f's roles lack (raisesRoles, over f's roles with
-// ch.Role added: the guard's own judgement on the same facts).
+// adds a privileged app or network level f lacks. A console role change is
+// judged by RoleGuard.Raises over the role table instead
+// (geekdojo/geekdojo-brain#1287), so OpSetRole here raises nothing.
 func RaisesPrivilege(f AccountFacts, ch RoleChange) bool {
 	have := PrivilegedLevels(f)
 	switch ch.Op {
-	case OpSetRole:
-		after := slices.Clone(f.Roles)
-		if ch.Role != "" {
-			after = append(after, ch.Role)
-		}
-		return raisesRoles(RoleSet(f.Roles), RoleSet(after))
 	case OpSetAppAccess:
 		return ch.AppRole == AppRoleAdmin && !have.App
 	case OpSetNetwork:

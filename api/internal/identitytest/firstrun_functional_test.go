@@ -709,11 +709,11 @@ func (r *firstRunRig) tc1167_21(t *testing.T, a person) {
 	// The recovery codes stay a default action until converge's next run
 	// (TC-990-24, after this case), so the sign-up asks for them.
 	r.atConsole(t, second, r.saveCodes(t, second, r.register(t, second, r.openForm(t, second), "")))
-	if err := r.users.SetConsoleRole(t.Context(), r.idOf(t, second.name), string(authz.Admin)); err != nil {
+	if err := r.users.SetConsoleRoles(t.Context(), r.idOf(t, second.name), []string{string(authz.Admin)}); err != nil {
 		t.Fatal(err)
 	}
 	// The second administrator's set_roles writes the role as Users does.
-	if err := r.users.SetConsoleRole(t.Context(), aID, string(authz.Operator)); err != nil {
+	if err := r.users.SetConsoleRoles(t.Context(), aID, []string{string(authz.Operator)}); err != nil {
 		t.Fatal(err)
 	}
 	r.settle(t)

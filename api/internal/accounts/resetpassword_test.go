@@ -46,7 +46,6 @@ type resetHarness struct {
 	wf      jobs.Workflow
 	rlog    *logkittest.Recorder
 	action  *ResetAction
-	redes   *Redesignator
 }
 
 func newResetHarness(t *testing.T) *resetHarness {
@@ -66,10 +65,7 @@ func newResetHarness(t *testing.T) *resetHarness {
 	}
 	slogger, rec := logkittest.New()
 	h.rlog = rec
-	if h.redes, err = NewRedesignator(RedesignatorDeps{Facts: h.ra, Sources: h.ra, Designations: h.designations, Users: h.users, Lock: h.lock}); err != nil {
-		t.Fatal(err)
-	}
-	if h.wf, err = ResetPasswordWorkflow(ResetDeps{Users: h.users, Held: h.held, Checker: h.checker, Revoker: h.rev, Redesignate: h.redes,
+	if h.wf, err = ResetPasswordWorkflow(ResetDeps{Users: h.users, Held: h.held, Checker: h.checker, Revoker: h.rev,
 		Lock: h.lock, Log: slogger, StepTimeout: time.Minute}); err != nil {
 		t.Fatal(err)
 	}
@@ -332,7 +328,7 @@ func TestResetWorkflow_TC992_21_EndSessionsAndCleanup(t *testing.T) {
 	if _, err := ResetPasswordWorkflow(ResetDeps{}); err == nil {
 		t.Error("ResetPasswordWorkflow accepted no collaborators")
 	}
-	d := ResetDeps{Users: h.users, Held: h.held, Checker: h.checker, Revoker: h.rev, Redesignate: h.redes, Lock: h.lock,
+	d := ResetDeps{Users: h.users, Held: h.held, Checker: h.checker, Revoker: h.rev, Lock: h.lock,
 		Log: slog.New(slog.DiscardHandler)}
 	if _, err := ResetPasswordWorkflow(d); err == nil {
 		t.Error("ResetPasswordWorkflow accepted no step timeout")

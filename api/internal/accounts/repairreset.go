@@ -18,12 +18,11 @@ import (
 )
 
 // The break-glass repair reset (geekdojo/geekdojo-brain#321, C1): a repair
-// session resets one administrator's or designated account's sign-in. The
-// account's privileged levels are recorded as its designation (reason
-// repair), its second steps and recovery codes are deleted, recovery codes
-// become a required action, its roles are taken away, and it gets a
-// temporary password; then its sessions end. Once its setup is complete
-// again, accounts.grant_designated_role gives its roles back (C29).
+// session resets one administrator's or designated account's sign-in. Its
+// second steps and recovery codes are deleted, recovery codes become a
+// required action, and it gets a temporary password; then its sessions end.
+// It keeps every role and level it holds and records no designation: a
+// reset changes credentials only (geekdojo/geekdojo-brain#1287).
 
 // RepairResetKind is the repair reset's job kind. The kind table lets only a
 // repair session submit it (authz repairOnly).
@@ -45,26 +44,23 @@ var ErrNotRepairTarget = errors.New("accounts: the account is not an administrat
 const (
 	sentenceRepairNotStarted = "Rasputin couldn't start this person's repair reset, so nothing was removed. " +
 		"This repair session's reset is spent: make a new repair code to try again."
-	sentenceRepairStopped = "The repair reset stopped part way: some of this person's second steps, recovery codes or roles " +
+	sentenceRepairStopped = "The repair reset stopped part way: some of this person's second steps or recovery codes " +
 		"may already be removed, and their password wasn't changed, so they may not be able to sign in. " +
 		"Make a new repair code and reset their sign-in again."
-	sentenceRepairNotSet = "This person's second steps, recovery codes and roles were removed, but the temporary password " +
+	sentenceRepairNotSet = "This person's second steps and recovery codes were removed, but the temporary password " +
 		"wasn't set, so they can't sign in. Make a new repair code and reset their sign-in again."
-	sentenceRepairRefusedHead = "This person's second steps, recovery codes and roles were removed, but the temporary password was refused: "
+	sentenceRepairRefusedHead = "This person's second steps and recovery codes were removed, but the temporary password was refused: "
 	sentenceRepairRefusedTail = "Make a new repair code and reset their sign-in again with another password."
-	sentenceRepairSessions    = "This person's second steps, recovery codes and roles were removed and the temporary password " +
+	sentenceRepairSessions    = "This person's second steps and recovery codes were removed and the temporary password " +
 		"is set, but not all of their sessions could be ended. Make a new repair code and reset their sign-in again to end them."
 )
 
 // The parts of clear_second_steps a failure's record names (its kind).
 const (
 	clearSpec           = "spec"
-	clearFacts          = "facts"
-	clearDesignation    = "designation"
 	clearCredentials    = "credentials"
 	clearMarkers        = "markers"
 	clearRequiredAction = "required_action"
-	clearDemote         = "demote"
 	clearRequireMFA     = "require_mfa"
 )
 
@@ -257,13 +253,12 @@ func repairSetSentence(se *StepError) string {
 }
 
 // clearSecondSteps is the repair reset's first step, under the one accounts
-// lock: the account's privileged levels recorded as its designation (reason
-// repair, keeping the higher), every second step and the recovery codes
-// deleted (the password kept), the markers recomputed, recovery codes made
-// a required action, the levels taken away, then the account's "require a
-// second step" setting turned off. A run that stops part way
-// leaves the account locked out, never open, with every level not yet taken
-// still recorded, and never reaches set_temporary.
+// lock: every second step and the recovery codes deleted (the password
+// kept), the markers recomputed, recovery codes made a required action, then
+// the account's "require a second step" setting turned off. No role or level
+// is taken and nothing is designated (geekdojo/geekdojo-brain#1287). A run
+// that stops part way leaves the account locked out, never open, and never
+// reaches set_temporary.
 func (c *Changes) clearSecondSteps(users RepairResetUsers) jobs.DoFn {
 	return func(sc *jobs.StepCtx) (json.RawMessage, error) {
 		var spec ResetSpec
@@ -286,17 +281,6 @@ func (c *Changes) clearSecondSteps(users RepairResetUsers) jobs.DoFn {
 // returns how many credentials it deleted, and on a failure the part that
 // failed.
 func (c *Changes) clearAccount(ctx context.Context, users RepairResetUsers, sub string) (int, string, error) {
-	f, err := c.d.Facts.Facts(ctx, sub)
-	if err != nil {
-		return 0, clearFacts, err
-	}
-	lv, err := ownLevels(ctx, c.d.Sources, f)
-	if err != nil {
-		return 0, clearFacts, err
-	}
-	if err := designateLevels(ctx, c.d.Designations, sub, lv, ReasonRepair); err != nil {
-		return 0, clearDesignation, err
-	}
 	n, err := deleteCredentials(ctx, c.d.Users, sub, func(t string) bool { return markers.IsSecondStep(t) || t == markers.TypeRecoveryCodes })
 	if err != nil {
 		return n, clearCredentials, err
@@ -306,9 +290,6 @@ func (c *Changes) clearAccount(ctx context.Context, users RepairResetUsers, sub 
 	}
 	if err := users.AddRequiredAction(ctx, sub, flows.ActionRecoveryCodes); err != nil {
 		return n, clearRequiredAction, err
-	}
-	if err := demoteLevels(ctx, c.d.Users, sub, lv); err != nil {
-		return n, clearDemote, err
 	}
 	// The "require a second step" setting goes last, so a run that stops
 	// part way leaves it on (geekdojo/geekdojo-brain#1167 P6).
@@ -327,7 +308,7 @@ func (c *Changes) clearFailed(sc *jobs.StepCtx, part string, err error) error {
 		"event", "repair_reset.clear_failed", "kind", part, "cause", ErrKind(err))
 	sentence := sentenceRepairStopped
 	switch part {
-	case clearSpec, clearFacts, clearDesignation:
+	case clearSpec:
 		sentence = sentenceRepairNotStarted
 	}
 	return failStep(StepClearSecondSteps, sentence, err)

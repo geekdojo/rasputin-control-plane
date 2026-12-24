@@ -163,7 +163,7 @@ func TestTC1194_07_CountedOnce(t *testing.T) {
 	if admins, _ := f.EnabledAdmins(t.Context()); !slices.Equal(admins, []string{"x"}) {
 		t.Fatalf("TC-1194-07: administrators %v, want [x]", admins)
 	}
-	for _, ch := range []RoleChange{{Target: "x", Op: OpSetRole, Role: ""}, {Target: "x", Op: OpSetGroups, Groups: []string{}}} {
+	for _, ch := range []RoleChange{{Target: "x", Op: OpSetRole, Roles: nil}, {Target: "x", Op: OpSetGroups, Groups: []string{}}} {
 		f := world()
 		n := 0
 		if d, err := guard(t, f).Change(t.Context(), "x", ch, countApply(f, ch, &n)); err != nil || d.Kind != Apply || n != 1 {
@@ -188,7 +188,7 @@ func TestTC1194_07_CountedOnce(t *testing.T) {
 func TestTC1194_08_KeptThroughGroup(t *testing.T) {
 	f := newFake(complete("y", "viewer"))
 	f.group("G", "admin", "y")
-	ch := RoleChange{Target: "y", Op: OpSetRole, Role: ""}
+	ch := RoleChange{Target: "y", Op: OpSetRole, Roles: nil}
 	n := 0
 	d, err := guard(t, f).Change(t.Context(), "y", ch, countApply(f, ch, &n))
 	if err != nil || d.Kind != Apply || d.Raises || n != 1 {
@@ -202,7 +202,7 @@ func TestTC1194_09_LowerOwnRole(t *testing.T) {
 	f := newFake(complete("x", "admin"), complete("z", "admin"))
 	g := guard(t, f)
 	for _, role := range []string{"operator", "viewer", ""} {
-		ch := RoleChange{Target: "x", Op: OpSetRole, Role: role}
+		ch := RoleChange{Target: "x", Op: OpSetRole, Roles: roleList(role)}
 		n := 0
 		d, err := g.Change(t.Context(), "x", ch, countApply(f, ch, &n))
 		var r *Refusal
@@ -229,7 +229,7 @@ func TestTC1194_09_LowerOwnRole(t *testing.T) {
 func TestTC1194_10_LastAdminOwnRole(t *testing.T) {
 	for _, role := range []string{"operator", ""} {
 		f := newFake(complete("x", "admin"))
-		ch := RoleChange{Target: "x", Op: OpSetRole, Role: role}
+		ch := RoleChange{Target: "x", Op: OpSetRole, Roles: roleList(role)}
 		n := 0
 		_, err := guard(t, f).Change(t.Context(), "x", ch, countApply(f, ch, &n))
 		wantRefusal(t, "TC-1194-10 "+role, err, "last_admin", lastAdminSentence)
@@ -249,7 +249,7 @@ func TestTC1194_11_OwnChangesThroughGroups(t *testing.T) {
 		return f
 	}
 	for _, ch := range []RoleChange{
-		{Target: "x", Op: OpSetRole, Role: "viewer"},
+		{Target: "x", Op: OpSetRole, Roles: []string{"viewer"}},
 		{Target: "x", Op: OpSetGroups, Groups: []string{}},
 		{Op: OpSetGroupRole, Group: "G", Roles: []string{"operator"}},
 		{Op: OpDeleteGroup, Group: "G"},
@@ -283,7 +283,7 @@ func TestTC1194_12_OtherOwnRefusals(t *testing.T) {
 		{RoleChange{Op: OpRemoveSecondSteps}, "own_second_steps", "You can't remove your own second steps here."},
 	} {
 		rl := &readLog{fakeAccounts: newFake(complete("a", "admin"), complete("b", "admin"))}
-		g, err := NewRoleGuard(rl, &sync.Mutex{})
+		g, err := NewRoleGuard(rl, &sync.Mutex{}, builtinTables())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -394,7 +394,7 @@ func TestTC1194_15_RaisesMatchesTheGuard(t *testing.T) {
 		}
 		rl := &readLog{fakeAccounts: r.f}
 		lock := &sync.Mutex{}
-		g, err := NewRoleGuard(rl, lock)
+		g, err := NewRoleGuard(rl, lock, builtinTables())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -439,7 +439,7 @@ func TestTC1194_16_Concurrency(t *testing.T) {
 			results [2]error
 			kinds   [2]Kind
 		)
-		for j, ch := range []RoleChange{{Target: "x", Op: OpSetRole, Role: "viewer"}, {Target: "y", Op: OpSetGroups, Groups: []string{}}} {
+		for j, ch := range []RoleChange{{Target: "x", Op: OpSetRole, Roles: []string{"viewer"}}, {Target: "y", Op: OpSetGroups, Groups: []string{}}} {
 			wg.Go(func() {
 				<-start
 				d, err := g.Change(context.Background(), ch.Target, ch, func(_ context.Context, d Decision) error {
@@ -505,7 +505,7 @@ func TestTC1194_18_ReadsFailClosed(t *testing.T) {
 		return f
 	}
 	ops := []RoleChange{
-		{Target: "t", Op: OpSetRole, Role: ""},
+		{Target: "t", Op: OpSetRole, Roles: nil},
 		{Target: "t", Op: OpSetGroups, Groups: []string{"H"}},
 		{Op: OpSetGroupRole, Group: "G", Roles: []string{"viewer"}},
 		{Op: OpDeleteGroup, Group: "G"},
@@ -524,7 +524,7 @@ func TestTC1194_18_ReadsFailClosed(t *testing.T) {
 	reached := map[string]bool{}
 	for _, ch := range ops {
 		rl := &readLog{fakeAccounts: world()}
-		g, _ := NewRoleGuard(rl, &sync.Mutex{})
+		g, _ := NewRoleGuard(rl, &sync.Mutex{}, builtinTables())
 		if _, err := g.Change(t.Context(), "a", ch, (&recorder{}).apply); err != nil {
 			t.Fatalf("TC-1194-18 op %d with no fault: %v", ch.Op, err)
 		}
@@ -580,7 +580,7 @@ func TestTC1194_19_ActorFirst(t *testing.T) {
 				f.facts["a"] = *actor
 			}
 			rl := &readLog{fakeAccounts: f}
-			g, _ := NewRoleGuard(rl, &sync.Mutex{})
+			g, _ := NewRoleGuard(rl, &sync.Mutex{}, builtinTables())
 			var rec recorder
 			_, err := g.Change(t.Context(), "a", ch, rec.apply)
 			wantRefusal(t, "TC-1194-19 "+name, err, "not_permitted", "Only an administrator can change roles.")
@@ -600,7 +600,7 @@ func TestTC1194_20_UnknownGroupRole(t *testing.T) {
 		f := newFake(complete("a", "admin"))
 		f.group("G", "", "a")
 		rl := &readLog{fakeAccounts: f}
-		g, _ := NewRoleGuard(rl, &sync.Mutex{})
+		g, _ := NewRoleGuard(rl, &sync.Mutex{}, builtinTables())
 		var rec recorder
 		_, err := g.Change(t.Context(), "a", RoleChange{Op: OpSetGroupRole, Group: "G", Roles: roleList(role), Fresh: true}, rec.apply)
 		wantRefusal(t, "TC-1194-20 "+role, err, "unknown_role", "That role doesn't exist.")
@@ -615,7 +615,7 @@ func TestTC1194_20_UnknownGroupRole(t *testing.T) {
 // own_account.
 func TestTC1194_21_KindTableOwnSetRoles(t *testing.T) {
 	p := newPolicy(t, &fakeApps{})
-	own := func(sub string) []byte { return []byte(`{"accountId":"` + sub + `","role":"viewer"}`) }
+	own := func(sub string) []byte { return []byte(`{"accountId":"` + sub + `","roles":["viewer"]}`) }
 	if err := p.Authorize(t.Context(), "accounts.set_roles", own("s-admin"), adminSub); err != nil {
 		t.Errorf("TC-1194-21 an administrator's own set_roles: %v", err)
 	}
@@ -629,7 +629,7 @@ func TestTC1194_21_KindTableOwnSetRoles(t *testing.T) {
 			t.Errorf("TC-1194-21 %s's own set_roles: %q, want %s", name, got, CodeNotPermitted)
 		}
 	}
-	if got := code(p.Authorize(t.Context(), "accounts.set_roles", []byte(`{"role":"viewer"}`), adminSub)); got != CodeNoTarget {
+	if got := code(p.Authorize(t.Context(), "accounts.set_roles", []byte(`{"roles":["viewer"]}`), adminSub)); got != CodeNoTarget {
 		t.Errorf("TC-1194-21 no accountId: %q, want %s", got, CodeNoTarget)
 	}
 	if got := code(p.Authorize(t.Context(), "accounts.grant_waiting", []byte(`{"accountId":"s-admin"}`), adminSub)); got != CodeOwnAccount {

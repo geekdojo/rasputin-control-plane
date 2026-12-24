@@ -94,11 +94,11 @@ func TestResetSetAside_TC1167_42(t *testing.T) {
 	}
 }
 
-// TC-1167-43: the repair reset of an administrator that requires a second
-// step deletes its second steps and codes, adds the codes action, and turns
-// the setting off as clear_second_steps' last write; the Granter waits while
-// either action is pending, and once both are done with codes and no second
-// step, the levels come back and the designation clears.
+// TC-1167-43 (revised by geekdojo/geekdojo-brain#1287): the repair reset of
+// an administrator that requires a second step deletes its second steps and
+// codes, adds the codes action, and turns the setting off as
+// clear_second_steps' last write. It takes no level, so the administrator
+// keeps console admin and app admin throughout and nothing is designated.
 func TestRepairReset_TC1167_43(t *testing.T) {
 	h := newRepairHarness(t)
 	h.kc.mu.Lock()
@@ -117,16 +117,11 @@ func TestRepairReset_TC1167_43(t *testing.T) {
 	if h.attr(repairSub, flows.AttrRequireMFA) != "" {
 		t.Error("the setting is still on")
 	}
-	if g := h.grant(t, repairSub); g.outcome(t, StepCheck) != outcomeWaiting {
-		t.Errorf("actions pending: check %q", g.outcome(t, StepCheck))
-	}
-	h.doneWithoutSecondStep(repairSub)
-	if g := h.grant(t, repairSub); g.outcome(t, StepGrantRole) != outcomeGranted || !slices.Contains(h.consoleOf(repairSub), "admin") ||
-		h.attr(repairSub, AttrAppRole) != "admin" {
-		t.Errorf("done: grant %q, console %v, app %q", g.outcome(t, StepGrantRole), h.consoleOf(repairSub), h.attr(repairSub, AttrAppRole))
+	if !slices.Contains(h.consoleOf(repairSub), "admin") || h.attr(repairSub, AttrAppRole) != "admin" {
+		t.Errorf("levels taken: console %v, app %q", h.consoleOf(repairSub), h.attr(repairSub, AttrAppRole))
 	}
 	if _, found := h.designation(t, repairSub); found {
-		t.Error("the designation outlived the grant")
+		t.Error("the repair reset wrote a designation")
 	}
 }
 

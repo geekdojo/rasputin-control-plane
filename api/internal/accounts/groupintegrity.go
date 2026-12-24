@@ -129,10 +129,18 @@ func (g *GroupRoleIntegrity) PassEnded(ctx context.Context, _ uint64) {
 // back is one ERROR, the critical alert and the control lock, and a check
 // due again. A check that finds no difference clears the alert. A read that
 // fails leaves the state as it was, with one WARN per outage, and a check
-// due again.
+// due again. It takes the accounts lock and runs CheckLocked.
 func (g *GroupRoleIntegrity) Check(ctx context.Context) {
 	g.d.Lock.Lock()
 	defer g.d.Lock.Unlock()
+	g.CheckLocked(ctx)
+}
+
+// CheckLocked is Check for a caller already holding the accounts lock (the
+// start sweep, geekdojo/geekdojo-brain#1287). It reports whether every group
+// now holds its recorded roles: false for a failed read or a group not put
+// back.
+func (g *GroupRoleIntegrity) CheckLocked(ctx context.Context) bool {
 	g.mu.Lock()
 	g.due = false
 	g.mu.Unlock()
@@ -146,7 +154,7 @@ func (g *GroupRoleIntegrity) Check(ctx context.Context) {
 			g.log.LogAttrs(ctx, slog.LevelWarn, "The groups' roles could not be read, so they are checked again on the next pass.",
 				slog.String("event", "accounts.group_roles.unreadable"), slog.String("err_kind", ErrKind(err)))
 		}
-		return
+		return false
 	}
 	var restored, failed []string
 	for _, gr := range groups {
@@ -163,6 +171,7 @@ func (g *GroupRoleIntegrity) Check(ctx context.Context) {
 		}
 	}
 	g.decide(ctx, restored, failed)
+	return len(failed) == 0
 }
 
 // read is the record and every group with its roles.

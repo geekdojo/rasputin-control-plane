@@ -13,7 +13,7 @@ import (
 // allOps are every op the guard decides, with a change that names a known
 // value for each.
 var allOps = []RoleChange{
-	{Op: OpSetRole, Role: "viewer"},
+	{Op: OpSetRole, Roles: []string{"viewer"}},
 	{Op: OpDisable},
 	{Op: OpDelete},
 	{Op: OpSetAppAccess, AppRole: AppRoleUser},
@@ -98,7 +98,7 @@ func TestTC994_07_OwnAccount(t *testing.T) {
 // removing the second steps, which keeps the role.
 func TestTC994_08_LastAdmin(t *testing.T) {
 	one := []string{"t"}
-	for _, ch := range []RoleChange{{Op: OpSetRole, Role: "operator"}, {Op: OpDisable}, {Op: OpDelete}} {
+	for _, ch := range []RoleChange{{Op: OpSetRole, Roles: []string{"operator"}}, {Op: OpDisable}, {Op: OpDelete}} {
 		f := newFake(complete("a", "admin"), complete("t", "admin"))
 		f.admins = one
 		ch.Target, ch.Fresh = "t", true
@@ -148,7 +148,7 @@ func TestTC994_09_ActorReread(t *testing.T) {
 				f.factsErr["a"] = c.readErr
 			}
 			rl := &readLog{fakeAccounts: f}
-			g, err := NewRoleGuard(rl, &sync.Mutex{})
+			g, err := NewRoleGuard(rl, &sync.Mutex{}, builtinTables())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -178,7 +178,7 @@ func TestTC994_10_UnknownValues(t *testing.T) {
 		code string
 		text string
 	}{
-		{RoleChange{Op: OpSetRole, Role: "root"}, "unknown_role", "That role doesn't exist."},
+		{RoleChange{Op: OpSetRole, Roles: []string{"root"}}, "unknown_role", "That role doesn't exist."},
 		{RoleChange{Op: OpSetAppAccess, AppRole: "owner"}, "unknown_access", "That level of app access doesn't exist."},
 		{RoleChange{Op: OpSetAppAccess}, "unknown_access", "That level of app access doesn't exist."},
 		{RoleChange{Op: OpSetNetwork, Network: []string{NetworkJoin, "gear-root"}}, "unknown_network", "That network access doesn't exist."},
@@ -209,9 +209,9 @@ func TestTC994_11_RaisesPrivilege(t *testing.T) {
 		ch     RoleChange
 		raises bool
 	}{
-		{"viewer to operator", withRole("viewer"), RoleChange{Op: OpSetRole, Role: "operator"}, true},
-		{"operator to admin", withRole("operator"), RoleChange{Op: OpSetRole, Role: "admin"}, true},
-		{"admin to viewer", withRole("admin"), RoleChange{Op: OpSetRole, Role: "viewer"}, false},
+		{"viewer to operator", withRole("viewer"), RoleChange{Op: OpSetRole, Roles: []string{"operator"}}, true},
+		{"operator to admin", withRole("operator"), RoleChange{Op: OpSetRole, Roles: []string{"admin"}}, true},
+		{"admin to viewer", withRole("admin"), RoleChange{Op: OpSetRole, Roles: []string{"viewer"}}, false},
 		{"no access to user", withApp(""), RoleChange{Op: OpSetAppAccess, AppRole: AppRoleUser}, false},
 		{"user to admin", withApp(AppRoleUser), RoleChange{Op: OpSetAppAccess, AppRole: AppRoleAdmin}, true},
 		{"admin held to admin", withApp(AppRoleAdmin), RoleChange{Op: OpSetAppAccess, AppRole: AppRoleAdmin}, false},
@@ -219,10 +219,22 @@ func TestTC994_11_RaisesPrivilege(t *testing.T) {
 		{"gear-admin held to gear-admin and join", withNet(NetworkGearAdmin), RoleChange{Op: OpSetNetwork, Network: []string{NetworkGearAdmin, NetworkJoin}}, false},
 	}
 	for _, r := range rows {
-		if got := RaisesPrivilege(r.f, r.ch); got != r.raises {
-			t.Errorf("TC-994-11 %s: RaisesPrivilege = %v, want %v", r.name, got, r.raises)
-		}
 		f := newFake(complete("a", "admin"), complete("b", "admin"), r.f)
+		// geekdojo/geekdojo-brain#1287: a console role change's raise is the
+		// guard's Raises over the role table; RaisesPrivilege judges the
+		// app and network levels.
+		got := RaisesPrivilege(r.f, r.ch)
+		if r.ch.Op == OpSetRole {
+			ch := r.ch
+			ch.Target = "t"
+			var err error
+			if got, err = guard(t, f).Raises(t.Context(), ch); err != nil {
+				t.Fatalf("TC-994-11 %s: Raises: %v", r.name, err)
+			}
+		}
+		if got != r.raises {
+			t.Errorf("TC-994-11 %s: raises = %v, want %v", r.name, got, r.raises)
+		}
 		ch := r.ch
 		ch.Target, ch.Fresh = "t", true
 		var rec recorder
@@ -250,7 +262,7 @@ func TestTC994_11_RaiseDesignates(t *testing.T) {
 	for _, ch := range []RoleChange{
 		{Op: OpSetAppAccess, AppRole: AppRoleAdmin},
 		{Op: OpSetNetwork, Network: []string{NetworkGearAdmin}},
-		{Op: OpSetRole, Role: "operator"},
+		{Op: OpSetRole, Roles: []string{"operator"}},
 	} {
 		f := newFake(complete("a", "admin"), AccountFacts{Sub: "t", Username: "maya", Enabled: true, RequiredActionPending: true})
 		ch.Target, ch.Fresh = "t", true

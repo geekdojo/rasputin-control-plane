@@ -178,7 +178,7 @@ func (r *accountsRig) tc1194LastAdmin(t *testing.T) {
 		t.Cleanup(func() { restore(a) })
 	}
 	r.settle(t)
-	own := `{"accountId":"` + r.actor.Sub + `","role":""}`
+	own := rolesSpec(r.actor.Sub)
 	ans, _, err := r.ask(t, r.actor, accounts.KindSetRoles, own, "")
 	if err != nil || ans.Fresh != nil || ans.Job == nil {
 		t.Fatalf("one's own set_roles: %+v, %v, want a job with no fresh sign-in", ans, err)
