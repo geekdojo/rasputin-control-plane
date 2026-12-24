@@ -550,14 +550,15 @@ func (r *Revoker) refreshConsole(ctx context.Context, sc *jobs.StepCtx, spec Spe
 
 // movedRows is step 6 (C15): a moved person's pre-update credentials and
 // sessions rows go. On a role change, and after second steps were removed,
-// only once the person no longer holds admin.
+// only once the person no longer holds the built-in Administrator, read from
+// the composite roles, groups included (authz.HoldsAdministrator).
 func (r *Revoker) movedRows(ctx context.Context, _ *jobs.StepCtx, spec Spec) (map[string]any, error) {
 	if spec.Kind == RoleChange || spec.Kind == SecondStepsRemoved {
 		roles, err := r.d.Users.ConsoleRoles(ctx, spec.AccountID)
 		if err != nil {
 			return nil, failStep(StepMovedRows, sentenceMovedRows, err)
 		}
-		if slices.Contains(roles, string(authz.Admin)) {
+		if authz.HoldsAdministrator(roles) {
 			return map[string]any{"outcome": outcomeNotNeeded}, nil
 		}
 	}

@@ -266,7 +266,7 @@ var ownRefusals = map[Op]*Refusal{
 
 // sentenceLastAdmin is the refusal of a change that would leave no enabled
 // administrator.
-const sentenceLastAdmin = "This would leave no administrator. Give someone else the administrator role first."
+const sentenceLastAdmin = "This would leave nobody with the Administrator role. Give it to someone else first."
 
 // CodeOwnGain is the refusal of a change that gives its actor an operation
 // they don't hold (capabilities.md §4.2, geekdojo/geekdojo-brain#1287).
@@ -521,7 +521,7 @@ func (g *RoleGuard) keepsAdmin(ctx context.Context, effs []effect) error {
 		delete(left, e.sub)
 	}
 	for _, e := range effs {
-		if e.enabledAfter && slices.Contains(e.after, string(Admin)) {
+		if e.enabledAfter && HoldsAdministrator(e.after) {
 			left[e.sub] = true
 		}
 	}
@@ -534,8 +534,7 @@ func (g *RoleGuard) keepsAdmin(ctx context.Context, effs []effect) error {
 // removesAdmin reports whether e takes an enabled administrator out of the
 // administrators: by a role, a group, a disable or a delete.
 func removesAdmin(e effect) bool {
-	admin := string(Admin)
-	return e.enabledBefore && slices.Contains(e.before, admin) && (!e.enabledAfter || !slices.Contains(e.after, admin))
+	return e.enabledBefore && HoldsAdministrator(e.before) && (!e.enabledAfter || !HoldsAdministrator(e.after))
 }
 
 // anyRaise reports whether any effect raises its account's held roles,

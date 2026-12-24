@@ -19,7 +19,7 @@ import (
 	"github.com/geekdojo/rasputin-control-plane/api/internal/jobs"
 )
 
-const sentenceLastAdmin1194 = "This would leave no administrator. Give someone else the administrator role first."
+const sentenceLastAdmin1194 = "This would leave nobody with the Administrator role. Give it to someone else first."
 
 // undo is a t.Cleanup's Admin API call, as rasputin-admin with a fresh
 // token. Go cancels t.Context() before cleanups run (F-1194-16), so the

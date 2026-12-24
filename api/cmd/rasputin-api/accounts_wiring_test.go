@@ -489,8 +489,9 @@ func TestWireAccounts_TC1197_29_GroupsView(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := accounts.GroupsPage{
-		Groups: []accounts.GroupRow{{ID: "g1", Name: "Family", Roles: []string{"operator"}}},
-		Apps:   []accounts.GroupAppRow{{ClientID: flows.ConsoleClient, Name: "Rasputin", Shape: accounts.ShapeRole}},
+		Groups: []accounts.GroupRow{{ID: "g1", Name: "Family", Roles: []string{"operator"},
+			Operations: (*authz.RoleTable)(nil).Gives([]string{"operator"}).Operations()}},
+		Apps: []accounts.GroupAppRow{{ClientID: flows.ConsoleClient, Name: "Rasputin", Shape: accounts.ShapeRole}},
 	}
 	if !reflect.DeepEqual(page, want) {
 		t.Errorf("TC-1197-29: the page %+v, want %+v", page, want)

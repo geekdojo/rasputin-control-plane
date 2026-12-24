@@ -93,7 +93,10 @@ func (r *firstRig) given(t *testing.T) bool {
 // the confirmed email, app access admin, then the given fact last; it reads
 // no credential facts, writes no designation, calls no marker and ends no
 // session; ErrNoEmail still completes it; GiveLocked under a held lock does
-// not take it again; and the setting is never written.
+// not take it again; and the setting is never written. TC-1288-11 (the
+// first account's part): the give reads no role table, and its
+// set-rasputin_email write below is the confirmation over the built-in
+// roles (geekdojo/geekdojo-brain#1288).
 func TestFirstAdmin_TC1167_02_Give(t *testing.T) {
 	r := newFirstRig(t)
 	if err := r.give.Give(t.Context(), "fa"); err != nil {

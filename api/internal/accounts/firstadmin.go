@@ -80,7 +80,9 @@ func (f *FirstAdmin) GiveLocked(ctx context.Context, sub string) error {
 	case !ok || row.Sub != sub || row.Given:
 		return nil
 	}
-	if err := giveRolesLocked(ctx, f.d.Roles, f.d.Users, f.d.Access, sub, firstAdminRoles); err != nil {
+	// The first account's give names only the built-in Administrator, so
+	// the built-in roles (a nil table) answer whether it confirms the email.
+	if err := giveRolesLocked(ctx, nil, f.d.Roles, f.d.Users, f.d.Access, sub, firstAdminRoles); err != nil {
 		return fmt.Errorf("accounts: give the first account: %w", err)
 	}
 	if err := f.d.Facts.MarkFirstAdminGiven(ctx, sub); err != nil {

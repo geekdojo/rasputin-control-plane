@@ -629,11 +629,13 @@ func TestDirectory_TC1195_14_HeldRoles(t *testing.T) {
 	if !strings.Contains(string(b), `"effectiveRoles":[]`) || strings.Contains(string(b), "roleFrom") {
 		t.Errorf("TC-1195-14 no roles: %s", b)
 	}
-	if by["two"].Waiting || !by["odd"].Waiting || !by["none"].Waiting {
+	// A group carrying any role, one the table lacks included, means not
+	// waiting (geekdojo/geekdojo-brain#1288, row A16).
+	if by["two"].Waiting || by["odd"].Waiting || !by["none"].Waiting {
 		t.Errorf("TC-1195-14 waiting: two %v, odd %v, none %v", by["two"].Waiting, by["odd"].Waiting, by["none"].Waiting)
 	}
 	holders, err := h.users.ConsoleRoleHolders(t.Context())
-	if err != nil || !holders["two"] || !holders["own"] || !holders["twice"] || holders["odd"] || holders["none"] || holders["gone"] {
+	if err != nil || !holders["two"] || !holders["own"] || !holders["twice"] || !holders["odd"] || holders["none"] || holders["gone"] {
 		t.Errorf("TC-1195-14 ConsoleRoleHolders: %v, %v", holders, err)
 	}
 	w, err := NewWaiting(h.users, h.designations)

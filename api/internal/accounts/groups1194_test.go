@@ -20,7 +20,7 @@ import (
 // Roles on groups 1 (geekdojo/geekdojo-brain#1194) over #991's harness: the
 // real Users, RoleAccounts and guard over the fake Admin API.
 
-const sentenceLastAdmin = "This would leave no administrator. Give someone else the administrator role first."
+const sentenceLastAdmin = "This would leave nobody with the Administrator role. Give it to someone else first."
 
 // setGroupRole gives the group id the console role in the fake ("" for
 // none).

@@ -60,17 +60,23 @@ type PersonRow struct {
 	// Role is the person's own role, as OwnRole, kept for the page until
 	// geekdojo/geekdojo-brain#1197 reads the fields below.
 	Role string `json:"role"`
-	// OwnRole is the person's own role, one choice, "" for none;
-	// EffectiveRoles every role they hold, own and through groups
-	// (authz.HeldRoles), [] for none; RoleFrom, for each role any of their
-	// groups carries, those groups' names, sorted, absent when none
-	// (geekdojo/geekdojo-brain#1195).
-	OwnRole        string              `json:"ownRole"`
-	EffectiveRoles []string            `json:"effectiveRoles"`
-	RoleFrom       map[string][]string `json:"roleFrom,omitempty"`
-	AppAccess      string              `json:"appAccess"`
-	GroupIDs       []string            `json:"groupIds"`
-	Waiting        bool                `json:"waiting"`
+	// OwnRole is the built-in role among the person's own roles that covers
+	// the others (authz.BuiltinCover), "" for none; OwnRoles every own role
+	// the role table counts, as a RoleSet, [] for none
+	// (geekdojo/geekdojo-brain#1288); EffectiveRoles every role they hold,
+	// own and through groups, read through the table (RoleTable.Held), []
+	// for none; RoleFrom, for each such role any of their groups carries,
+	// those groups' names, sorted, absent when none
+	// (geekdojo/geekdojo-brain#1195); Operations what those roles give,
+	// self operations included, as GET /api/auth/me lists them.
+	OwnRole        string               `json:"ownRole"`
+	OwnRoles       []string             `json:"ownRoles"`
+	EffectiveRoles []string             `json:"effectiveRoles"`
+	RoleFrom       map[string][]string  `json:"roleFrom,omitempty"`
+	Operations     []authz.OperationRef `json:"operations"`
+	AppAccess      string               `json:"appAccess"`
+	GroupIDs       []string             `json:"groupIds"`
+	Waiting        bool                 `json:"waiting"`
 	// Designated is the role or level the account holds once its setup
 	// finishes, nil for none.
 	Designated *DesignatedRole `json:"designated"`
@@ -100,7 +106,7 @@ type Codes struct {
 // DirectoryUsers are the reads Directory makes (*Users).
 type DirectoryUsers interface {
 	Directory(ctx context.Context) ([]Listed, error)
-	RolesByAccount(ctx context.Context) (map[string]string, error)
+	OwnRolesByAccount(ctx context.Context) (map[string][]string, error)
 	RoleGroups(ctx context.Context) ([]Group, error)
 	GroupIDs(ctx context.Context, sub string) ([]string, error)
 	CredentialList(ctx context.Context, sub string) ([]Credential, error)
@@ -112,6 +118,10 @@ type DirectoryUsers interface {
 type DirectoryDeps struct {
 	Users        DirectoryUsers
 	Designations DesignationLister
+	// Roles is the current role table, through which each row's roles and
+	// operations are read (geekdojo/geekdojo-brain#1288). Optional: nil
+	// reads the built-in roles only, as For does over no table.
+	Roles authz.RoleTables
 }
 
 // Directory lists the people (geekdojo/geekdojo-brain#1020).
@@ -154,7 +164,7 @@ func (d *Directory) List(ctx context.Context) ([]PersonRow, error) {
 	if err != nil {
 		return nil, readErr("list", err)
 	}
-	roles, err := d.d.Users.RolesByAccount(ctx)
+	roles, err := d.d.Users.OwnRolesByAccount(ctx)
 	if err != nil {
 		return nil, readErr("roles", err)
 	}
@@ -174,9 +184,10 @@ func (d *Directory) List(ctx context.Context) ([]PersonRow, error) {
 	for _, x := range ds {
 		des[x.Sub] = x
 	}
+	t := tableOf(d.d.Roles)
 	out := make([]PersonRow, 0, len(all))
 	for _, a := range all {
-		row, err := d.row(ctx, a, roles[a.ID], byID, des)
+		row, err := d.row(ctx, t, a, roles[a.ID], byID, des)
 		if err != nil {
 			return nil, err
 		}
@@ -186,13 +197,18 @@ func (d *Directory) List(ctx context.Context) ([]PersonRow, error) {
 	return out, nil
 }
 
-// row is one account's row: its own reads, then the facts.
-func (d *Directory) row(ctx context.Context, a Listed, role string, byID map[string]Group, des map[string]Designation) (PersonRow, error) {
+// row is one account's row: its own reads, then the facts, its roles read
+// through t. It waits when it holds no console role at all, own or through
+// a group, built-in or custom, the same test ConsoleRoleHolders makes
+// (F-1195-02, geekdojo/geekdojo-brain#1288), so a passing fault of the
+// table never fills the waiting list.
+func (d *Directory) row(ctx context.Context, t *authz.RoleTable, a Listed, own []string, byID map[string]Group, des map[string]Designation) (PersonRow, error) {
 	groups, err := d.d.Users.GroupIDs(ctx, a.ID)
 	if err != nil {
 		return PersonRow{}, readErr("groups", err)
 	}
-	held, from := heldThrough(role, groups, byID)
+	held, from, anyRole := heldThrough(t, own, groups, byID)
+	role := authz.BuiltinCover(own)
 	locked, err := d.d.Users.Locked(ctx, a.ID)
 	if err != nil {
 		return PersonRow{}, readErr("locked", err)
@@ -208,9 +224,10 @@ func (d *Directory) row(ctx context.Context, a Listed, role string, byID map[str
 	x, designated := des[a.ID]
 	row := PersonRow{ID: a.ID, Username: a.Username, DisplayName: a.DisplayName, Email: a.Email,
 		EmailConfirmed: a.ConfirmedEmail != "" && strings.EqualFold(a.ConfirmedEmail, a.Email), Enabled: a.Enabled,
-		Role: role, OwnRole: role, EffectiveRoles: held, RoleFrom: from,
-		AppAccess: string(a.AppRole), GroupIDs: groups, Locked: locked, LastSignIn: last,
-		Waiting: isWaiting(a.Enabled, len(held) > 0, a.AppRole, x.Reason, designated)}
+		Role: role, OwnRole: role, OwnRoles: t.Held(own, nil), EffectiveRoles: held, RoleFrom: from,
+		Operations: authz.For(authz.Subject{Sub: a.ID, Roles: held, Table: t}).Operations(),
+		AppAccess:  string(a.AppRole), GroupIDs: groups, Locked: locked, LastSignIn: last,
+		Waiting: isWaiting(a.Enabled, anyRole, a.AppRole, x.Reason, designated)}
 	if row.GroupIDs == nil {
 		row.GroupIDs = []string{}
 	}
@@ -222,15 +239,15 @@ func (d *Directory) row(ctx context.Context, a Listed, role string, byID map[str
 	return row, nil
 }
 
-// heldThrough is the roles a person holds with own role own and the
-// groups ids (authz.HeldRoles), and for each role a group gives them, the
-// names of those groups, sorted; nil when no group gives one. A group the
-// roles read no longer listed gives none.
-func heldThrough(own string, ids []string, byID map[string]Group) ([]string, map[string][]string) {
-	var ownRoles []string
-	if own != "" {
-		ownRoles = []string{own}
-	}
+// heldThrough is the roles a person holds with own roles own and the
+// groups ids, read through t (RoleTable.Held), and for each role a group
+// gives them, the names of those groups, sorted; nil when no group gives
+// one. RoleFrom reads t too (F-1288-02), so it names only roles the held
+// roles hold. anyRole is whether they hold any role at all, own or through
+// a group, whether or not t counts it. A group the roles read no longer
+// listed gives none.
+func heldThrough(t *authz.RoleTable, own []string, ids []string, byID map[string]Group) ([]string, map[string][]string, bool) {
+	anyRole := len(own) > 0
 	var facts []authz.GroupFacts
 	var from map[string][]string
 	for _, id := range ids {
@@ -238,8 +255,9 @@ func heldThrough(own string, ids []string, byID map[string]Group) ([]string, map
 		if !ok {
 			continue
 		}
+		anyRole = anyRole || len(g.Roles) > 0
 		facts = append(facts, authz.GroupFacts{ID: id, Roles: g.Roles})
-		for _, r := range authz.HeldRoles(nil, []authz.GroupFacts{{Roles: g.Roles}}) {
+		for _, r := range t.Held(nil, []authz.GroupFacts{{Roles: g.Roles}}) {
 			if from == nil {
 				from = map[string][]string{}
 			}
@@ -249,7 +267,7 @@ func heldThrough(own string, ids []string, byID map[string]Group) ([]string, map
 	for _, names := range from {
 		slices.Sort(names)
 	}
-	return authz.HeldRoles(ownRoles, facts), from
+	return t.Held(own, facts), from, anyRole
 }
 
 // signInOf is the normalised kinds creds hold, in signInOrder, and the

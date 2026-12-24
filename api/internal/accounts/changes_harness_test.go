@@ -93,6 +93,11 @@ func (f *factsCheck) Facts(ctx context.Context, sub string) (authz.AccountFacts,
 }
 
 type changeHarness struct {
+	// ctable is the role table Changes and the Granter read whose email
+	// they confirm through (geekdojo/geekdojo-brain#1288): built-in only
+	// until a case replaces it, and apart from the guard's, so a case can
+	// degrade one and not the other.
+	ctable *authz.Roles
 	*harness
 	held     *Held
 	fresh    *Fresh
@@ -142,6 +147,9 @@ func newChangeHarness(t *testing.T) *changeHarness {
 		t.Fatal(err)
 	}
 	c.mw = mw
+	if c.ctable, err = authz.NewRoles(authz.NewRoleTable(nil)); err != nil {
+		t.Fatal(err)
+	}
 	if c.groupRoles, err = OpenGroupRoles(t.Context(), h.dbPath); err != nil {
 		t.Fatal(err)
 	}
@@ -170,7 +178,7 @@ func newChangeHarness(t *testing.T) *changeHarness {
 		Markers: recMarkers{inner: mw, log: h.log}, Designations: recDes{inner: h.designations, log: h.log},
 		Facts: h.ra, Revoker: h.rev, Removed: c.removedC, Held: c.held, Fresh: c.fresh, Lock: h.lock, Log: slogger,
 		Console: h.rc, GroupRoles: c.groupRoles, GroupApps: c.groupAppRec, AppSync: c.appSync,
-		StepTimeout: time.Minute}); err != nil {
+		StepTimeout: time.Minute, Roles: c.ctable}); err != nil {
 		t.Fatal(err)
 	}
 	for _, wf := range c.changes.Workflows() {
@@ -189,7 +197,7 @@ func newChangeHarness(t *testing.T) *changeHarness {
 	}
 	c.runner.Register(gw)
 	if c.granter, err = NewGranter(GranterDeps{Designations: h.designations, Facts: h.ra, Roles: h.users, Users: h.users,
-		Access: h.access, Lock: h.lock, Log: slogger, StepTimeout: time.Minute}); err != nil {
+		Access: h.access, Lock: h.lock, Log: slogger, StepTimeout: time.Minute, Table: c.ctable}); err != nil {
 		t.Fatal(err)
 	}
 	c.runner.Register(c.granter.Workflow())

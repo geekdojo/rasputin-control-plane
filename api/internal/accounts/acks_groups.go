@@ -120,12 +120,16 @@ type GroupRolesReader interface {
 // confirmGroupApps decides set_group_apps' acknowledgement
 // (geekdojo/geekdojo-brain#1196; identity-authz.md §3.5.4): none unless the
 // spec adds a client the record doesn't list for the group and the group
-// carries Operator or Administrator, since some apps give administrator
-// rights from group names; otherwise groupAppsSentence and a token over the
-// group, its privileged roles and the added clients, unless token is that
-// token. A group already gone needs none: the step refuses it. A failed
-// read, or no reader, is an error wrapping ErrIdentityUnavailable
-// (ERR-CLOSED).
+// carries a privileged role, one whose operations, read through the role
+// table, hold a privileged operation (geekdojo/geekdojo-brain#1288, row
+// A14), since some apps give administrator rights from group names;
+// otherwise groupAppsSentence and a token over the group, its privileged
+// role IDs and the added clients, unless token is that token. A group
+// already gone needs none: the step refuses it. A failed read, or no
+// reader, is an error wrapping ErrIdentityUnavailable, and so is a role the
+// table doesn't know while the table is missing or degraded, since it can't
+// vouch for that role (ERR-CLOSED). Under a complete table a role it lacks
+// gives nothing, so it counts as not privileged.
 func (a *Acks) confirmGroupApps(ctx context.Context, spec []byte, token string) (*Confirmation, error) {
 	var s struct {
 		GroupID string   `json:"groupId"`
@@ -160,9 +164,13 @@ func (a *Acks) confirmGroupApps(ctx context.Context, spec []byte, token string) 
 	case err != nil:
 		return nil, fmt.Errorf("%w: acknowledgement: %w", ErrIdentityUnavailable, err)
 	}
+	t := a.table()
 	var privileged []string
 	for _, r := range authz.RoleSet(roles) {
-		if authz.Privileged(r) {
+		if !t.Has(r) && (t == nil || t.Degraded()) {
+			return nil, fmt.Errorf("%w: acknowledgement: the role table can't vouch for the group's roles", ErrIdentityUnavailable)
+		}
+		if t.Gives([]string{r}).Privileged() {
 			privileged = append(privileged, r)
 		}
 	}
@@ -173,19 +181,18 @@ func (a *Acks) confirmGroupApps(ctx context.Context, spec []byte, token string) 
 	if token != "" && subtle.ConstantTimeCompare([]byte(token), []byte(want)) == 1 {
 		return nil, nil
 	}
-	return &Confirmation{Sentence: groupAppsSentence(privileged, len(added)), Token: want}, nil
+	return &Confirmation{Sentence: groupAppsSentence(t, privileged, len(added)), Token: want}, nil
 }
 
-// roleTitles are the privileged console roles as a sentence names them.
-var roleTitles = map[string]string{string(authz.Admin): "Administrator", string(authz.Operator): "Operator"}
-
 // groupAppsSentence is the consequence of adding n apps to a group carrying
-// the privileged roles (ERR-MESSAGE: one role or app, or several).
-func groupAppsSentence(roles []string, n int) string {
+// the privileged roles (ERR-MESSAGE: one role or app, or several), each
+// named by its display name in t's order: the built-in roles first, then
+// the custom roles by name (RoleTable.Roles).
+func groupAppsSentence(t *authz.RoleTable, roles []string, n int) string {
 	titles := make([]string, 0, len(roles))
-	for _, r := range authz.RoleNames() { // highest first
-		if slices.Contains(roles, r) {
-			titles = append(titles, roleTitles[r])
+	for _, v := range t.Roles() {
+		if slices.Contains(roles, v.ID) {
+			titles = append(titles, v.Name)
 		}
 	}
 	role := "role"

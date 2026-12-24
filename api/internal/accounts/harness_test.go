@@ -194,6 +194,14 @@ func (k *fakeKC) Admin(_ context.Context, method, path string, in, out any) (idc
 			answer(out, []map[string]string{{"id": consoleUUID}, {"id": appUUID}})
 		}
 		return idclient.Response{Status: 200}, nil
+	case parts[0] == "clients" && len(parts) == 3 && parts[2] == "roles" && method == http.MethodGet:
+		// The console client's roles: the built-in ones and clientRoles.
+		var list []map[string]string
+		for _, r := range append(authz.RoleNames(), k.clientRoles...) {
+			list = append(list, map[string]string{"name": r})
+		}
+		answer(out, list)
+		return idclient.Response{Status: 200}, nil
 	case parts[0] == "clients" && len(parts) == 4 && parts[2] == "roles":
 		if !slices.Contains(authz.RoleNames(), parts[3]) && !slices.Contains(k.clientRoles, parts[3]) {
 			return idclient.Response{}, notFound(rel)

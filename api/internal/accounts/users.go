@@ -402,7 +402,7 @@ func (u *Users) Administrators(ctx context.Context) ([]Account, error) {
 	if err != nil {
 		return nil, err
 	}
-	through, err := u.groupHolders(ctx, func(roles []string) bool { return slices.Contains(roles, string(authz.Admin)) })
+	through, err := u.groupHolders(ctx, authz.HoldsAdministrator)
 	if err != nil {
 		return nil, err
 	}
@@ -542,19 +542,19 @@ func (u *Users) listed(ctx context.Context) ([]map[string]any, error) {
 	return reps, nil
 }
 
-// ConsoleRoleHolders is the ids of every account holding one of the
-// console's roles: directly, or as a member of a group carrying at least
-// one of RoleNames, the same test HeldRoles makes, so the waiting list, its
-// count and the sign-up cap agree (F-1195-02). A full page of any role's
-// holders, or any failed read, is an error.
+// ConsoleRoleHolders is the ids of every account holding any console role:
+// a direct mapping of any of the console client's roles, or membership of a
+// group whose role list is not empty, built-in or custom alike
+// (geekdojo/geekdojo-brain#1288, row A16), so the waiting list, its count
+// and the sign-up cap agree (F-1195-02). It reads no role table: holding
+// any role means not waiting. A full page of any role's holders, or any
+// failed read, is an error.
 func (u *Users) ConsoleRoleHolders(ctx context.Context) (map[string]bool, error) {
-	roles, err := u.RolesByAccount(ctx)
+	roles, err := u.OwnRolesByAccount(ctx)
 	if err != nil {
 		return nil, err
 	}
-	through, err := u.groupHolders(ctx, func(roles []string) bool {
-		return len(authz.HeldRoles(nil, []authz.GroupFacts{{Roles: roles}})) > 0
-	})
+	through, err := u.groupHolders(ctx, func(roles []string) bool { return len(roles) > 0 })
 	if err != nil {
 		return nil, err
 	}
@@ -568,18 +568,23 @@ func (u *Users) ConsoleRoleHolders(ctx context.Context) (map[string]bool, error)
 	return out, nil
 }
 
-// RolesByAccount is every account holding one of the console's roles
-// directly, by id, with the highest role it holds
-// (geekdojo/geekdojo-brain#1020). A full page of any role's holders, or a
-// holder with no id, is an error.
-func (u *Users) RolesByAccount(ctx context.Context) (map[string]string, error) {
+// OwnRolesByAccount is every account holding one of the console client's
+// roles directly, by id, with each role it holds that way as a RoleSet
+// (geekdojo/geekdojo-brain#1288): every role the console client has, the
+// custom ones included, and each role's direct users (T299). A failed read,
+// a full page of any role's holders, or a holder with no id, is an error,
+// never a short list.
+func (u *Users) OwnRolesByAccount(ctx context.Context) (map[string][]string, error) {
+	names, err := u.ConsoleClientRoles(ctx)
+	if err != nil {
+		return nil, err
+	}
 	id, err := u.consoleClientID(ctx)
 	if err != nil {
 		return nil, err
 	}
-	out := map[string]string{}
-	// authz.RoleNames is highest first, so the first role seen is kept.
-	for _, role := range authz.RoleNames() {
+	out := map[string][]string{}
+	for _, role := range names {
 		var users []struct {
 			ID string `json:"id"`
 		}
@@ -595,10 +600,11 @@ func (u *Users) RolesByAccount(ctx context.Context) (map[string]string, error) {
 			if x.ID == "" {
 				return nil, fmt.Errorf("accounts: a %s role holder has no id", role)
 			}
-			if _, ok := out[x.ID]; !ok {
-				out[x.ID] = role
-			}
+			out[x.ID] = append(out[x.ID], role)
 		}
+	}
+	for sub, rs := range out {
+		out[sub] = authz.RoleSet(rs)
 	}
 	return out, nil
 }
