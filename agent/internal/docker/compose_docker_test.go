@@ -4,7 +4,7 @@
 // Excluded from the default `go test` run by the `docker` build tag — invoke
 // with:
 //
-//	GOTOOLCHAIN=go1.26.4 go test -tags=docker -run TestComposeBackendLive \
+//	GOTOOLCHAIN="$(scripts/go-toolchain.sh)" go test -tags=docker -run TestComposeBackendLive \
 //	  -count=1 -v -timeout=5m ./agent/internal/docker/...
 //
 // Requires:

@@ -30,6 +30,12 @@ intree="$root/.auth-register-test-tmp"
 trap 'rm -rf -- "$tmp" "$intree"' EXIT
 mkdir -p "$intree"
 
+# The fixture registers below hold one row, so every real citation in this
+# repository would dangle against them. They read their references from this
+# empty tree instead; the committed register reads the real one.
+norefs="$tmp/norefs"
+git init -q "$norefs"
+
 HEADER=$'fingerprint\tid\tkind\tcell\tmethod\texception\tconstraint\tstatus\trevisit\tanchor\tcite\tline'
 
 # row FP ID KIND CELL METHOD EXCEPTION CONSTRAINT STATUS REVISIT ANCHOR CITE
@@ -60,11 +66,11 @@ refresh() { AUTH_REGISTER="$1" "$GATE" --refresh >/dev/null || true; }
 
 failures=0
 
-# check NAME WANT_STATUS WANT_OUTPUT FILE
+# check NAME WANT_STATUS WANT_OUTPUT FILE [TREE]
 check() {
-	local name="$1" want_status="$2" want_output="$3" file="$4"
+	local name="$1" want_status="$2" want_output="$3" file="$4" tree="${5:-$norefs}"
 	local status=0 output
-	output="$(AUTH_REGISTER="$file" "$GATE" --gate 2>&1)" || status=$?
+	output="$(AUTH_REGISTER="$file" AUTH_REGISTER_TREE="$tree" "$GATE" --gate 2>&1)" || status=$?
 	if [ "$status" != "$want_status" ]; then
 		printf 'FAIL %s: exit %s, want %s\n%s\n' "$name" "$status" "$want_status" "$output"
 		failures=$((failures + 1))
@@ -78,7 +84,7 @@ check() {
 
 # ── the register we actually ship ───────────────────────────────────────────
 
-check "the committed register passes its own gate" 0 "cells" "$root/.github/auth-register.tsv"
+check "the committed register passes its own gate" 0 "cells" "$root/.github/auth-register.tsv" "$root"
 
 # A committed register whose fingerprints were never filled in is the failure
 # mode of committing --refresh output without running it, so prove the gate
@@ -278,6 +284,56 @@ check "a header with a renamed column is refused" 2 "header is" "$tmp/renamedhea
 
 printf '%s\n' "$HEADER" >"$tmp/empty.tsv"
 check "an empty register still prints a posture line" 0 "0 rows" "$tmp/empty.tsv"
+
+# ── references to rows that do not exist ────────────────────────────────────
+
+# The ids are built from variables, so this file cites no missing row itself:
+# the gate reads it too.
+word=register
+refs="$tmp/refs"
+
+# cite NAME WANT_STATUS WANT_OUTPUT TEXT — the gate over a tree whose one file
+# holds TEXT, against the register that holds only row E99.
+cite() {
+	rm -rf "$refs"
+	git init -q "$refs"
+	mkdir "$refs/.github"
+	printf 'id\tvendor\nT300\tx\n' >"$refs/.github/third-party-capabilities.tsv"
+	printf '%b' "$4" >"$refs/subject.go"
+	check "$1" "$2" "$3" "$tmp/good.tsv" "$refs"
+}
+
+cite "a reference to a row that exists passes" 0 "2 reference(s)" \
+	"// see auth-$word.tsv#E99 and $word row E99\n"
+cite "a file#id reference to a missing row is refused" 1 "subject.go:2 cites this row" \
+	"\nL01\tttl\tauth-$word.tsv#E98\tx\n"
+cite "a file-name reference with a space is refused" 1 "E98: subject.go:1" \
+	"// (auth-$word E98)\n"
+cite "a prose reference to a missing row is refused" 1 "C98: subject.go:1" \
+	"// one row per session ($word row C98).\n"
+cite "a missing row late in a list is refused" 1 "C98: subject.go:1" \
+	"// ($word rows E99, E99 and C98)\n"
+cite "a reference wrapped across comment lines is refused" 1 "C98: subject.go:2" \
+	"\t// the bound ($word\n\t// row C98)\n"
+cite "a T id may name a capability row in prose" 0 "1 reference(s)" "// $word row T300\n"
+cite "a T id in neither register is refused" 1 "T301: subject.go:1" "// $word row T301\n"
+cite "a file#id reference never falls back to the capability rows" 1 "T300: subject.go:1" \
+	"// auth-$word.tsv#T300\n"
+cite "a ruling after the row is not a row" 0 "1 reference(s)" "// $word row E99, D22\n"
+cite "another register's row is not read" 0 "0 reference(s)" "// timer-audit row L60, capability row T999\n"
+
+check "a tree git cannot list is refused" 2 "cannot list the files" "$tmp/good.tsv" "$tmp/absent"
+
+row "" N99 exception "a cell" "m" "e" "c" true-now "a fact" \
+	"go:artifactsig/verify.go#VerifyForPurpose" "" | write_register "$tmp/prefix.tsv"
+refresh "$tmp/prefix.tsv"
+check "a row id outside C, E and T is refused" 1 "a row id is C, E or T" "$tmp/prefix.tsv"
+
+# The contract on the register we ship: delete a row that something cites, and
+# the gate names the citation.
+awk -F'\t' '$2 != "E3"' "$root/.github/auth-register.tsv" >"$tmp/deleted.tsv"
+check "deleting a cited row from the committed register is refused" 1 \
+	".github/timer-audit.tsv:" "$tmp/deleted.tsv" "$root"
 
 # ── result ──────────────────────────────────────────────────────────────────
 
