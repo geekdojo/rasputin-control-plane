@@ -51,9 +51,11 @@ This repo follows the [Geekdojo development principles](https://github.com/geekd
 
 ## Go dependencies (Go gotcha)
 
-The Go workspace pins to **`go 1.26`** in every `go.mod` and `go.work`; CI runs
-`go-version: "1.26"`, and `scripts/vuln-scan.sh` pins the exact local toolchain
-(`GOTOOLCHAIN`, kept equal to the one in `.github/workflows/vuln-scan.yml`). When a
+The Go workspace pins to **`go 1.26`** in every `go.mod` and `go.work`. The exact
+version is `go.work`'s `toolchain` line and nowhere else: CI and the release build read
+it through setup-go's `go-version-file`, and the scripts through
+`scripts/go-toolchain.sh`. A Go patch release is a bump of that line plus the version and
+hashes in `scripts/identity-on-mac.Dockerfile`; CI fails until the two agree. When a
 change touches dependencies:
 
 - **Pin new deps to exact versions** (`go get foo@v1.2.3`) rather than fetching `@latest`.
@@ -62,7 +64,7 @@ change touches dependencies:
   errors like `module foo@vX requires go >= 1.27.0`.
 - **`go mod tidy` is a trap on newer local toolchains** — it auto-bumps the `go` directive
   in `go.mod`/`go.work` to whatever the deepest transitive demands. If you must run it,
-  prefix it with the `GOTOOLCHAIN` value from `scripts/vuln-scan.sh`, OR manually roll the
+  prefix it with `GOTOOLCHAIN="$(scripts/go-toolchain.sh)"`, OR manually roll the
   directive back before committing.
 
 This caused five fix-up commits in the 2026-05-30 coverage sweep: one
@@ -296,8 +298,8 @@ in front of the local-stack command when you start it.
 
 ## Next.js version skew (`ui/`)
 
-`ui/` runs **Next.js 16.4.5** — newer than most model training data, with breaking
-changes to APIs, conventions and file structure. Before writing UI code, read the
+`ui/` runs the Next.js 16 release `ui/package.json` pins — newer than most model training
+data, with breaking changes to APIs, conventions and file structure. Before writing UI code, read the
 relevant guide in `ui/node_modules/next/dist/docs/` (`01-app/`, `02-pages/`,
 `03-architecture/`) and heed deprecation notices. Re-read after any Next bump.
 

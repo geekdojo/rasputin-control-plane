@@ -42,7 +42,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-export GOTOOLCHAIN="${GOTOOLCHAIN:-go1.26.4}"
+pin="$(scripts/go-toolchain.sh)"
+export GOTOOLCHAIN="${GOTOOLCHAIN:-$pin}"
 
 if [ "${1:-}" != "--compat" ]; then
 	exec go test -count=1 -race -v -run 'TestFunctional' ./api/internal/bustls/ "$@"

@@ -1,5 +1,10 @@
 go 1.26.0
 
+// The one Go version pin. CI (setup-go go-version-file), the release build and
+// the scripts (scripts/go-toolchain.sh) all read it. A Go patch release is a
+// bump of this line.
+toolchain go1.26.12
+
 use (
 	./agent
 	./api
