@@ -236,3 +236,13 @@ func TestAcks_TC319_15_RemoveCredentialToken(t *testing.T) {
 		t.Errorf("X's token after the facts changed: %+v, %v, want a new confirmation", got, err)
 	}
 }
+
+// The confirmation of remove_second_steps says what the change does: the
+// second steps go and the recovery codes stay (TC-994-02).
+func TestAcks_RemoveSecondStepsSentence(t *testing.T) {
+	const want = "This removes the account's passkeys, security keys and authenticator apps. Its recovery codes are kept."
+	got, err := (&Acks{}).sentence(t.Context(), KindRemoveSecondSteps)
+	if err != nil || got != want {
+		t.Errorf("the sentence = %q, %v; want %q", got, err, want)
+	}
+}

@@ -189,7 +189,7 @@ const (
 	sentenceDelete       = "This deletes the account and ends the person's Rasputin sessions. Their data inside apps stays in those apps."
 	sentenceDecline      = "This declines the sign-up and deletes the account."
 	sentenceSetEmail     = "Apps link accounts by email. Check this person's app accounts first."
-	sentenceRemoveSteps  = "This removes the account's passkeys, security keys, authenticator apps and recovery codes."
+	sentenceRemoveSteps  = "This removes the account's passkeys, security keys and authenticator apps. Its recovery codes are kept."
 	sentenceReset        = "This replaces the person's password, so the old one stops working."
 	sentenceLowerRole    = "This lowers the person's Rasputin role, so they lose what the higher role allowed."
 	sentenceLowerApps    = "This lowers the person's access to apps and devices from administrator to user."
