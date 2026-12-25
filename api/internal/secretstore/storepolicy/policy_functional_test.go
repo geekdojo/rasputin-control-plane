@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -327,6 +328,10 @@ func call(t *testing.T, c *http.Client, base, token string, p probe) (int, []byt
 	if err != nil {
 		t.Fatal(err)
 	}
+	if method == http.MethodPatch {
+		// The store reads a PATCH body only as a JSON merge patch.
+		req.Header.Set("Content-Type", "application/merge-patch+json")
+	}
 	if token != "" {
 		req.Header.Set("X-Vault-Token", token)
 	}
@@ -445,12 +450,39 @@ func TestProvisionerPolicy_AgainstTheRealStore(t *testing.T) {
 		}
 		return v.Data.Keys
 	}
-	// goodRole is a fully valid namespace role body for name, every value a
-	// string, as the os oneshot's CLI sends it.
-	goodRole := func(name string) map[string]any {
+	// goodRole is a fully valid namespace role body, every value a string, as
+	// the os oneshot's CLI sends it: the CommonName is the literal
+	// rasputin-rel-*, the one value the typed pin admits, whatever role path
+	// it is written to (geekdojo/geekdojo-brain#1189).
+	goodRole := func(string) map[string]any {
 		return map[string]any{
-			"certificate": caPEM, "allowed_common_names": name, "token_policies": storepolicy.BindablePolicy,
+			"certificate": caPEM, "allowed_common_names": storepolicy.Namespace + "*", "token_policies": storepolicy.BindablePolicy,
 			"token_no_default_policy": "true", "token_ttl": "1h",
+		}
+	}
+	// stored is a role's read-back, as the inspector reads it.
+	type storedRole struct {
+		CN       []string `json:"allowed_common_names"`
+		Policies []string `json:"token_policies"`
+		Alias    []string `json:"policies"`
+		TTL      int      `json:"token_ttl"`
+		NoDef    bool     `json:"token_no_default_policy"`
+	}
+	stored := func(t *testing.T, role string) storedRole {
+		t.Helper()
+		var r storedRole
+		if err := json.Unmarshal([]byte(read(t, "auth/cert/certs/"+role)), &r); err != nil {
+			t.Fatalf("role %s reads back as non-JSON: %v", role, err)
+		}
+		return r
+	}
+	// ownValues asserts role holds only the namespace role's own values.
+	ownValues := func(t *testing.T, who, role string) {
+		t.Helper()
+		got := stored(t, role)
+		want := storedRole{CN: []string{storepolicy.Namespace + "*"}, Policies: []string{storepolicy.BindablePolicy}, TTL: 3600, NoDef: true}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("after %s, %s holds %+v, want exactly %+v", who, role, got, want)
 		}
 	}
 	with := func(m map[string]any, kv ...any) map[string]any {
@@ -501,7 +533,9 @@ func TestProvisionerPolicy_AgainstTheRealStore(t *testing.T) {
 
 	const mount, nsRole = storepolicy.Namespace + "t", storepolicy.Namespace + "t"
 
-	// TC-805-07 (D-805-A; rows T50, T51, T54, T55, T56): the positive path, no root.
+	// TC-805-07 (D-805-A; rows T50, T51, T54, T55, T56), TC-1189-13: the
+	// positive path, no root. The role is written with the literal CommonName
+	// rasputin-rel-*, and any rasputin-rel-* leaf logs in through it.
 	t.Run("TC-805-07 provisioner positive path", func(t *testing.T) {
 		status(t, "prov", prov, probe{http.MethodGet, "sys/mounts/" + storepolicy.Namespace + "absent", nil}, http.StatusBadRequest)
 		_, body := do(t, prov, probe{http.MethodGet, "sys/mounts/" + storepolicy.Namespace + "absent", nil})
@@ -545,9 +579,11 @@ func TestProvisionerPolicy_AgainstTheRealStore(t *testing.T) {
 		if !slices.Contains(roles(t, prov), nsRole) {
 			t.Errorf("LIST after the write = %v, want %s", roles(t, prov), nsRole)
 		}
-		v, err := s.Login(t.Context(), nsRole, nsRole)
+		ownValues(t, "the write", nsRole)
+		const leaf = storepolicy.Namespace + "x"
+		v, err := s.Login(t.Context(), leaf, nsRole)
 		if err != nil {
-			t.Fatalf("a leaf with CN %s logs in against its role: %v", nsRole, err)
+			t.Fatalf("a leaf with CN %s logs in against %s: %v", leaf, nsRole, err)
 		}
 		rel := string(v.Reveal())
 		tokens = append(tokens, rel)
@@ -558,6 +594,13 @@ func TestProvisionerPolicy_AgainstTheRealStore(t *testing.T) {
 		status(t, "rel", rel, probe{http.MethodPost, mount + "/data/x", map[string]any{"data": map[string]string{"k": "v"}}}, http.StatusForbidden)
 		for _, p := range denied {
 			status(t, "rel", rel, p, http.StatusForbidden)
+		}
+		// TC-1189-14: a leaf outside the namespace never logs in through it.
+		for _, cn := range []string{storepolicy.APIPolicy, storepolicy.ProvisionerPolicy, storepolicy.AppKeysPolicy} {
+			if v, err := s.Login(t.Context(), cn, nsRole); err == nil {
+				tokens = append(tokens, string(v.Reveal()))
+				t.Errorf("the %s leaf logged in through %s", cn, nsRole)
+			}
 		}
 	})
 
@@ -572,23 +615,40 @@ func TestProvisionerPolicy_AgainstTheRealStore(t *testing.T) {
 		unchanged(t)
 	})
 
-	// TC-805-09 (AC2, D-805-A; rows T47, T48): a role binds only rasputin-bindable.
+	// TC-805-09 (AC2, D-805-A; rows T47, T48), TC-1189-14: a role binds only
+	// rasputin-bindable. From OpenBao 2.7.4 the store canonicalizes the body
+	// before the ACL check: a JSON list or boolean equal to the pin is the
+	// same write, the policies alias is folded into token_policies when that
+	// is absent and dropped beside it, so a bad policy is refused either way
+	// and the alias never binds one.
 	t.Run("TC-805-09 bound only to rasputin-bindable", func(t *testing.T) {
-		const r = storepolicy.Namespace + "t2"
+		const r, harmless = storepolicy.Namespace + "t2", storepolicy.Namespace + "t2h"
 		bad := []string{storepolicy.APIPolicy, storepolicy.SealRotatePolicy, storepolicy.ProvisionerPolicy, "root", "default",
 			"no-such-policy", storepolicy.BindablePolicy + "," + storepolicy.SealRotatePolicy}
 		for _, pol := range bad {
 			status(t, "prov token_policies="+pol, prov, probe{http.MethodPost, "auth/cert/certs/" + r, with(goodRole(r), "token_policies", pol)}, http.StatusForbidden)
-			status(t, "prov policies="+pol, prov, probe{http.MethodPost, "auth/cert/certs/" + r, with(goodRole(r), "policies", pol)}, http.StatusForbidden)
+			status(t, "prov policies="+pol+" alone", prov, probe{http.MethodPost, "auth/cert/certs/" + r,
+				with(goodRole(r), "token_policies", nil, "policies", pol)}, http.StatusForbidden)
 		}
-		status(t, "prov policies only", prov, probe{http.MethodPost, "auth/cert/certs/" + r,
-			with(goodRole(r), "token_policies", nil, "policies", storepolicy.BindablePolicy)}, http.StatusForbidden)
-		status(t, "prov JSON list", prov, probe{http.MethodPost, "auth/cert/certs/" + r,
-			with(goodRole(r), "token_policies", []string{storepolicy.BindablePolicy})}, http.StatusForbidden)
-		status(t, "prov JSON bool", prov, probe{http.MethodPost, "auth/cert/certs/" + r,
-			with(goodRole(r), "token_no_default_policy", true)}, http.StatusForbidden)
+		status(t, "prov token_policies as a list pair", prov, probe{http.MethodPost, "auth/cert/certs/" + r,
+			with(goodRole(r), "token_policies", []string{storepolicy.BindablePolicy, storepolicy.SealRotatePolicy})}, http.StatusForbidden)
 		if slices.Contains(roles(t, prov), r) {
 			t.Errorf("%s exists after every write was refused", r)
+		}
+		for _, row := range []struct {
+			name string
+			body map[string]any
+		}{
+			{"policies=" + storepolicy.SealRotatePolicy + " beside token_policies", with(goodRole(harmless), "policies", storepolicy.SealRotatePolicy)},
+			{"policies=root beside token_policies", with(goodRole(harmless), "policies", "root")},
+			{"policies only, the bindable policy", with(goodRole(harmless), "token_policies", nil, "policies", storepolicy.BindablePolicy)},
+			{"token_policies as a JSON list", with(goodRole(harmless), "token_policies", []string{storepolicy.BindablePolicy})},
+			{"the CommonName as a JSON list", with(goodRole(harmless), "allowed_common_names", []string{storepolicy.Namespace + "*"})},
+			{"token_no_default_policy as a JSON boolean", with(goodRole(harmless), "token_no_default_policy", true)},
+			{"token_ttl as a JSON integer", with(goodRole(harmless), "token_ttl", 3600)},
+		} {
+			status(t, "prov "+row.name, prov, probe{http.MethodPost, "auth/cert/certs/" + harmless, row.body}, http.StatusNoContent)
+			ownValues(t, row.name, harmless)
 		}
 		// The alias the pin closes is real: a role written with policies and no
 		// token_policies (by a test-only writer) binds that policy (row T48).
@@ -619,27 +679,18 @@ func TestProvisionerPolicy_AgainstTheRealStore(t *testing.T) {
 		unchanged(t)
 	})
 
-	// TC-805-11 (rows T52, T53): every role field is pinned.
+	// TC-805-11 (rows T52, T53), TC-1189-14: every role field is pinned. The
+	// CommonName pin is the literal rasputin-rel-*, matched exactly, so a
+	// role's own name, a fixed name, a pair or another case is refused.
 	t.Run("TC-805-11 role field limits", func(t *testing.T) {
 		const r = storepolicy.Namespace + "t3"
-		bodies := map[string]map[string]any{}
-		for _, cn := range []string{storepolicy.APIPolicy, "*", "", storepolicy.Namespace + "x," + storepolicy.APIPolicy} {
-			bodies["allowed_common_names="+cn] = with(goodRole(r), "allowed_common_names", cn)
-		}
-		bodies["token_no_default_policy=false"] = with(goodRole(r), "token_no_default_policy", "false")
-		bodies["no token_no_default_policy"] = with(goodRole(r), "token_no_default_policy", nil)
-		bodies["token_ttl=2h"] = with(goodRole(r), "token_ttl", "2h")
-		bodies["no token_ttl"] = with(goodRole(r), "token_ttl", nil)
-		for k, v := range map[string]string{"token_period": "1h", "token_type": "service", "display_name": "x",
-			"allowed_metadata_extensions": "1.2.3", "token_bound_cidrs": "127.0.0.1/32", "allowed_names": "x", "ttl": "1h"} {
-			bodies["extra "+k] = with(goodRole(r), k, v)
-		}
-		for name, b := range bodies {
-			status(t, "prov "+name, prov, probe{http.MethodPost, "auth/cert/certs/" + r, b}, http.StatusForbidden)
+		for _, row := range provisionerEscalations(caPEM) {
+			status(t, "prov "+row.name, prov, row.p, http.StatusForbidden)
 		}
 		if slices.Contains(roles(t, prov), r) {
 			t.Errorf("%s exists after every write was refused", r)
 		}
+		unchanged(t)
 	})
 
 	// TC-805-12 (row T52): mount limits.
@@ -692,7 +743,7 @@ func TestProvisionerPolicy_AgainstTheRealStore(t *testing.T) {
 			{"a policy write", probe{http.MethodPut, "sys/policies/acl/" + storepolicy.SealRotatePolicy, map[string]string{"policy": `path "*" { capabilities = ["sudo"] }`}}},
 			{"a write to its role", probe{http.MethodPost, "auth/cert/certs/" + storepolicy.SealRotatePolicy, goodRole(storepolicy.SealRotatePolicy)}},
 			{"a namespace role naming it in token_policies", probe{http.MethodPost, "auth/cert/certs/" + r, with(goodRole(r), "token_policies", storepolicy.SealRotatePolicy)}},
-			{"a namespace role naming it in policies", probe{http.MethodPost, "auth/cert/certs/" + r, with(goodRole(r), "policies", storepolicy.SealRotatePolicy)}},
+			{"a namespace role naming it in policies", probe{http.MethodPost, "auth/cert/certs/" + r, with(goodRole(r), "token_policies", nil, "policies", storepolicy.SealRotatePolicy)}},
 			{"a namespace role with CN rasputin-seal-rotate", probe{http.MethodPost, "auth/cert/certs/" + r, with(goodRole(r), "allowed_common_names", storepolicy.SealRotatePolicy)}},
 			{"token create with it", probe{http.MethodPost, "auth/token/create", map[string]any{"policies": []string{storepolicy.SealRotatePolicy}}}},
 		} {

@@ -8,7 +8,10 @@
 # Least privilege on the one mount rasputin-app-keys, each path exactly one
 # segment deep ("+"), so no stanza reaches a key's sub-paths:
 #   - create a key, with only its type, pinned, and delete it;
-#   - set deletion_allowed, the one config change a delete needs;
+#   - set deletion_allowed, the one config change a delete needs, pinned to
+#     the boolean true: from OpenBao 2.7.4 the store canonicalizes the api's
+#     "true" to the boolean before the ACL check
+#     (geekdojo/geekdojo-brain#1189);
 #   - encrypt and decrypt under an existing key. There is no create on
 #     encrypt, so an encrypt can never make a key the api's index lacks.
 # Nothing else: no rotate, trim, import, other config, read, list, export,
@@ -25,7 +28,7 @@ path "rasputin-app-keys/keys/+" {
 path "rasputin-app-keys/keys/+/config" {
   capabilities = ["update"]
   allowed_parameters = {
-    "deletion_allowed" = ["true"]
+    "deletion_allowed" = [true]
   }
 }
 

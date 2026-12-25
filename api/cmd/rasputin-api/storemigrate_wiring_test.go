@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -222,6 +223,10 @@ func (migrateStubs) RebaseChecked(context.Context) (string, error) { return "", 
 func (migrateStubs) RestoreSetUp(context.Context, string) error    { return nil }
 func (migrateStubs) Provision() (osoutcome.Record, error)          { return osoutcome.Record{}, nil }
 func (migrateStubs) Migrate() (osoutcome.Record, error)            { return osoutcome.Record{}, nil }
+func (migrateStubs) TransitKeyCount(context.Context) (int, error)  { return 0, nil }
+func (migrateStubs) DeviceSecrets(context.Context) ([]secrets.Ref, error) {
+	return nil, nil
+}
 
 // migrateSettings is an in-memory settings table.
 type migrateSettings map[string]string
@@ -260,6 +265,7 @@ func TestStoreMigrateWiring(t *testing.T) {
 			control: &storeBackupControl{}, lock: gate, marker: migrateStubs{}, settings: migrateSettings{},
 			records: migrateStubs{}, run: (&recordedRun{}).run, bootID: func() (string, error) { return migrateBoot, nil },
 			monitor: r.monitor, runner: run, check: rb.check, log: log,
+			transitKeys: migrateStubs{}, devices: migrateStubs{},
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -323,3 +329,59 @@ type noCaptureLock struct{}
 
 func (noCaptureLock) Acquire(context.Context, string) error { return nil }
 func (noCaptureLock) Release(string)                        {}
+
+// waitCtxKey marks the context waitProvisioned is called with.
+type waitCtxKey struct{}
+
+// TC-1189-35 (the wiring): waitProvisioned runs exactly one blocking
+// systemctl start of the store provisioner, on the caller's context with no
+// deadline of its own, and wraps a failure with systemctl's trimmed output.
+func TestWaitProvisioned(t *testing.T) {
+	var argv [][]string
+	var out []byte
+	var runErr error
+	run := func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		if ctx.Value(waitCtxKey{}) != "caller" {
+			t.Error("the start does not run on the caller's context")
+		}
+		if _, ok := ctx.Deadline(); ok {
+			t.Error("the start carries a deadline of its own")
+		}
+		argv = append(argv, append([]string{name}, args...))
+		return out, runErr
+	}
+	ctx := context.WithValue(context.Background(), waitCtxKey{}, "caller")
+	if err := waitProvisioned(run)(ctx); err != nil {
+		t.Fatalf("a clean start = %v", err)
+	}
+	want := []string{"systemctl", "start", "rasputin-store-provision.service"}
+	if len(argv) != 1 || !slices.Equal(argv[0], want) {
+		t.Fatalf("run calls %v, want exactly %v", argv, want)
+	}
+	out, runErr = []byte("  Job for rasputin-store-provision.service failed.\n"), errors.New("exit status 1")
+	err := waitProvisioned(run)(ctx)
+	if err == nil || !errors.Is(err, runErr) ||
+		err.Error() != "systemctl start rasputin-store-provision.service: exit status 1: Job for rasputin-store-provision.service failed." {
+		t.Errorf("a failed start = %v, want it wrapped with the trimmed output", err)
+	}
+}
+
+// TC-1189-32 (the composition root): main passes the migration the same
+// *apps.Store as its key index that it passes as its inventory.
+func TestStoreMigrateWiring_KeyIndexIsTheInventory(t *testing.T) {
+	src, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := string(src)
+	i := strings.Index(code, "storeMigrateWiring(storeMigrateDeps{")
+	if i < 0 {
+		t.Fatal("main.go does not build storeMigrateDeps")
+	}
+	lit := code[i : i+strings.Index(code[i:], "})")]
+	for _, field := range []string{"inventory: appsStore,", "transitKeys: appsStore,"} {
+		if strings.Count(lit, field) != 1 {
+			t.Errorf("main.go's storeMigrateDeps does not set %q exactly once:\n%s", field, lit)
+		}
+	}
+}

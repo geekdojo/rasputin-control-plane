@@ -32,11 +32,15 @@ var exitCodes = map[string]bool{"exited": true, "killed": true, "dumped": true}
 const (
 	AuthorPresent = "present"
 	AuthorAbsent  = "absent"
+	// AuthorStale is an author whose stored first-boot text predates the
+	// image's policy form, so the store refused one of the image's author
+	// roles; the api rolls such a store forward (geekdojo/geekdojo-brain#1189).
+	AuthorStale   = "stale"
 	AuthorUnknown = "-"
 )
 
-// authorValues are FieldAuthor's three values.
-var authorValues = map[string]bool{AuthorPresent: true, AuthorAbsent: true, AuthorUnknown: true}
+// authorValues are FieldAuthor's four values.
+var authorValues = map[string]bool{AuthorPresent: true, AuthorAbsent: true, AuthorStale: true, AuthorUnknown: true}
 
 // Record is one parsed outcome record. A field the source does not declare
 // is empty.
@@ -123,7 +127,7 @@ func Parse(src Source, b []byte) (Record, error) {
 		return Record{}, errors.New("exit_status is neither a number nor a signal name")
 	}
 	if src.has(FieldAuthor) && !authorValues[rec.Author] {
-		return Record{}, errors.New("author is not present, absent or -")
+		return Record{}, errors.New("author is not present, absent, stale or -")
 	}
 	if src.has(FieldKeyID) && rec.KeyID != "-" {
 		if _, err := sealrotate.ParseKeyID(rec.KeyID); err != nil {

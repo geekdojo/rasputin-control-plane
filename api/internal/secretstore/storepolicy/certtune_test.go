@@ -124,3 +124,45 @@ func TestParse_BooleanItems(t *testing.T) {
 		t.Error("parseFull accepted a boolean capability")
 	}
 }
+
+// TC-1189-06: the parser reads a nested list and a bare integer each apart
+// from the strings of the same text, and refuses an unclosed nested list, a
+// list nested twice and a bare word that is not a number, never returning a
+// partial parse.
+func TestParse_NestedListsAndIntegers(t *testing.T) {
+	st, err := parseFull([]byte("path \"a\" {\n  capabilities = [\"update\"]\n  allowed_parameters = {\n    \"l\" = [[\"x\", \"y\"], [true, 3]]\n    \"n\" = [3600]\n    \"s\" = [\"3600\"]\n    \"e\" = [[]]\n  }\n}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string][]string{
+		"l": {nested("x", "y"), nested(boolItem+"true", intItem+"3")},
+		"n": {intItem + "3600"},
+		"s": {"3600"},
+		"e": {nested()},
+	}
+	if got := st[0].allowed; !reflect.DeepEqual(got, want) {
+		t.Errorf("allowed = %v, want %v", got, want)
+	}
+	if items, ok := unnest(want["l"][0]); !ok || !reflect.DeepEqual(items, []string{"x", "y"}) {
+		t.Errorf("unnest(%q) = %v, %t; want [x y], true", want["l"][0], items, ok)
+	}
+	if _, ok := unnest("x"); ok {
+		t.Error(`unnest("x") reported a list`)
+	}
+	for name, item := range map[string]string{
+		"an unclosed nested list":      `[["x"]`,
+		"an unclosed inner list":       `[["x"`,
+		"a list nested twice":          `[[["x"]]]`,
+		"a non-numeric bare word":      `[abc]`,
+		"a word after digits":          `[36x]`,
+		"a negative number":            `[-1]`,
+		"a bare word in a nested list": `[[abc]]`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := parseFull([]byte("path \"a\" {\n  capabilities = [\"update\"]\n  allowed_parameters = {\n    \"b\" = " + item + "\n  }\n}\n"))
+			if err == nil || got != nil {
+				t.Errorf("parseFull(%s) = %+v, %v; want an error and no stanzas", item, got, err)
+			}
+		})
+	}
+}

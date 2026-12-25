@@ -2,6 +2,7 @@ package storepolicy
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
 	"reflect"
@@ -43,8 +44,8 @@ type token struct {
 
 // lex splits text into tokens: "#" comments to the end of the line are
 // dropped; a quoted string may hold no backslash or newline; a bare word is
-// lowercase letters and underscores; the punctuation is { } [ ] = and ,.
-// Anything else is an error naming it.
+// lowercase letters and underscores; a number is decimal digits; the
+// punctuation is { } [ ] = and ,. Anything else is an error naming it.
 func lex(text []byte) ([]token, error) {
 	var out []token
 	s := string(text)
@@ -67,6 +68,13 @@ func lex(text []byte) ([]token, error) {
 		case strings.IndexByte("{}[]=,", c) >= 0:
 			out = append(out, token{text: string(c)})
 			i++
+		case c >= '0' && c <= '9':
+			j := i
+			for j < len(s) && s[j] >= '0' && s[j] <= '9' {
+				j++
+			}
+			out = append(out, token{text: s[i:j]})
+			i = j
 		case c >= 'a' && c <= 'z' || c == '_':
 			j := i
 			for j < len(s) && (s[j] >= 'a' && s[j] <= 'z' || s[j] == '_') {
@@ -110,9 +118,67 @@ func (p *parser) expect(want string) error {
 // matches a JSON true only against the boolean (geekdojo/geekdojo-brain#1173).
 const boolItem = "bool:"
 
-// list reads [ "a", "b" ] and the bare booleans true and false; an empty list
-// is a non-nil empty slice.
+// intItem prefixes a list item that is a bare HCL integer, so 3600 never
+// compares equal to the string "3600": from OpenBao 2.7.4 the store compares
+// a duration field as the integer it canonicalizes to
+// (geekdojo/geekdojo-brain#1189).
+const intItem = "int:"
+
+// listItem prefixes a list item that is itself a list, [["a"]]: the JSON of
+// its items follows, each item as this parser renders it. From OpenBao 2.7.4
+// the store compares a list field as a list, never one of its strings
+// (geekdojo/geekdojo-brain#1189).
+const listItem = "list:"
+
+// nested renders the list item holding items, as the parser reads [[...]].
+func nested(items ...string) string {
+	if items == nil {
+		items = []string{}
+	}
+	b, err := json.Marshal(items)
+	if err != nil {
+		// A []string always marshals; a panic says the build broke.
+		panic(err)
+	}
+	return listItem + string(b)
+}
+
+// unnest returns the items of a list item, and false for any other item.
+func unnest(item string) ([]string, bool) {
+	rest, ok := strings.CutPrefix(item, listItem)
+	if !ok {
+		return nil, false
+	}
+	var items []string
+	if err := json.Unmarshal([]byte(rest), &items); err != nil {
+		return nil, false
+	}
+	return items, true
+}
+
+// isDigits reports whether text is one or more decimal digits.
+func isDigits(text string) bool {
+	if text == "" {
+		return false
+	}
+	for i := 0; i < len(text); i++ {
+		if text[i] < '0' || text[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// list reads [ "a", "b" ], the bare booleans true and false, bare integers,
+// and one level of nested list, [["a"]]; an empty list is a non-nil empty
+// slice.
 func (p *parser) list() ([]string, error) {
+	return p.listAt(0)
+}
+
+// listAt reads a list at nesting depth depth: a list inside a nested list is
+// an error, as no policy here needs one.
+func (p *parser) listAt(depth int) ([]string, error) {
 	if err := p.expect("["); err != nil {
 		return nil, err
 	}
@@ -131,8 +197,21 @@ func (p *parser) list() ([]string, error) {
 		case t.text == "true" || t.text == "false":
 			// A bare HCL boolean, kept apart from the string "true".
 			out = append(out, boolItem+t.text)
+		case isDigits(t.text):
+			// A bare HCL integer, kept apart from the string of its digits.
+			out = append(out, intItem+t.text)
+		case t.text == "[" && depth == 0:
+			// A nested list: step back so listAt reads its opening bracket.
+			p.pos--
+			inner, err := p.listAt(depth + 1)
+			if err != nil {
+				return nil, fmt.Errorf("a nested list: %w", err)
+			}
+			out = append(out, nested(inner...))
+		case t.text == "[":
+			return nil, fmt.Errorf("a list nested more than one level deep")
 		default:
-			return nil, fmt.Errorf("a list item %q that is neither a quoted string nor a boolean", t.text)
+			return nil, fmt.Errorf("a list item %q that is neither a quoted string, a boolean, an integer nor a list", t.text)
 		}
 		t, ok = p.next()
 		if !ok {
@@ -457,7 +536,11 @@ func TestBindablePolicy_LookupSelfOnly(t *testing.T) {
 }
 
 // provisionerWant is rasputin-provisioner.hcl's whole shape (plan, #805):
-// three stanzas, binding-only, every parameter pinned.
+// three stanzas, binding-only, every parameter pinned in the typed form
+// OpenBao 2.7.4 compares (geekdojo/geekdojo-brain#1189): the CommonName is the
+// one-element list holding the literal string rasputin-rel-*, the policy the
+// one-element list holding rasputin-bindable, the flag the boolean and the ttl
+// the integer of seconds.
 var provisionerWant = []stanza{
 	{
 		path:    "sys/mounts/" + Namespace + "*",
@@ -471,14 +554,40 @@ var provisionerWant = []stanza{
 		required: []string{"certificate", "allowed_common_names", "token_policies", "token_no_default_policy", "token_ttl"},
 		allowed: map[string][]string{
 			"certificate":             {},
-			"allowed_common_names":    {Namespace + "*"},
-			"token_policies":          {BindablePolicy},
-			"policies":                {BindablePolicy},
-			"token_no_default_policy": {"true"},
-			"token_ttl":               {"1h"},
+			"allowed_common_names":    {nested(Namespace + "*")},
+			"token_policies":          {nested(BindablePolicy)},
+			"token_no_default_policy": {boolItem + "true"},
+			"token_ttl":               {intItem + "3600"},
 		},
-		denied: map[string][]string{"allowed_common_names": {"*,*"}},
 	},
+}
+
+// typedPins are the role parameters the store canonicalizes before the ACL
+// check, each with the item form its pin must take: a list field as a
+// nested list, the flag as a boolean, the ttl as an integer.
+var typedPins = map[string]string{
+	"allowed_common_names":    listItem,
+	"token_policies":          listItem,
+	"token_no_default_policy": boolItem,
+	"token_ttl":               intItem,
+}
+
+// checkTyped refuses a role pin that is not in the form the store compares:
+// an untyped string such as "true", "1h" or "rasputin-bindable" never equals
+// the canonicalized value, so the stanza would refuse every write, and a list
+// of more than one value would admit a second CommonName or policy.
+func checkTyped(s stanza) error {
+	for k, form := range typedPins {
+		for _, v := range s.allowed[k] {
+			if !strings.HasPrefix(v, form) {
+				return fmt.Errorf("path %q allowed_parameters %q holds %q, which is not the %s form the store compares", s.path, k, v, strings.TrimSuffix(form, ":"))
+			}
+			if items, ok := unnest(v); ok && len(items) != 1 {
+				return fmt.Errorf("path %q allowed_parameters %q holds a list of %d values, want exactly one", s.path, k, len(items))
+			}
+		}
+	}
+	return nil
 }
 
 // forbiddenCaps are the capabilities the provisioner never holds: it creates
@@ -517,18 +626,28 @@ func checkProvisioner(text []byte) error {
 				return fmt.Errorf("path %q has a \"*\" parameter key, which admits every parameter", s.path)
 			}
 		}
-		for _, k := range []string{"token_policies", "policies"} {
-			if v, ok := s.allowed[k]; ok && !slices.Equal(v, []string{BindablePolicy}) {
-				return fmt.Errorf("path %q allowed_parameters %q = %q, want exactly [%q] (an empty list admits any policy)", s.path, k, v, BindablePolicy)
+		if _, alias := s.allowed["policies"]; alias {
+			return fmt.Errorf("path %q has a policies key: the store folds the alias into token_policies, so only token_policies is pinned", s.path)
+		}
+		if s.denied != nil {
+			return fmt.Errorf("path %q sets denied_parameters, which the typed pins make unneeded", s.path)
+		}
+		if err := checkTyped(s); err != nil {
+			return err
+		}
+		pins := []struct{ key, want string }{
+			{"token_policies", nested(BindablePolicy)},
+			{"allowed_common_names", nested(Namespace + "*")},
+		}
+		for _, pin := range pins {
+			if v, ok := s.allowed[pin.key]; ok && !slices.Equal(v, []string{pin.want}) {
+				return fmt.Errorf("path %q allowed_parameters %q = %q, want exactly [%q] (an empty list admits any value)", s.path, pin.key, v, pin.want)
 			}
 		}
 		for _, r := range w.required {
 			if !slices.Contains(s.required, r) {
 				return fmt.Errorf("path %q required_parameters lacks %q", s.path, r)
 			}
-		}
-		if !reflect.DeepEqual(s.denied, w.denied) {
-			return fmt.Errorf("path %q denied_parameters = %v, want exactly %v", s.path, s.denied, w.denied)
 		}
 		if !reflect.DeepEqual(s, w) {
 			return fmt.Errorf("path %q is %+v, want exactly %+v", s.path, s, w)
@@ -542,10 +661,11 @@ func checkProvisioner(text []byte) error {
 	return nil
 }
 
-// TC-805-02 (D-805-A): the shipped provisioner policy is binding-only with
-// string pins: exactly provisionerWant, no "*" key and no create, delete,
-// patch or sudo; both policy pins are BindablePolicy and never a fixed or
-// built-in policy; and the namespace prefixes no fixed name.
+// TC-805-02 (D-805-A), TC-1189-03: the shipped provisioner policy is
+// binding-only with typed pins: exactly provisionerWant, no "*", policies or
+// denied_parameters key and no create, delete, patch or sudo; the CommonName
+// pin is the literal rasputin-rel-* and the policy pin BindablePolicy, never
+// a fixed or built-in policy; and the namespace prefixes no fixed name.
 func TestProvisionerPolicy_BindingOnly(t *testing.T) {
 	raw := text(t, ProvisionerPolicy)
 	if err := checkProvisioner(raw); err != nil {
@@ -571,10 +691,14 @@ func TestProvisionerPolicy_BindingOnly(t *testing.T) {
 		}
 	}
 	role := stanzas[2].allowed
-	for _, k := range []string{"token_policies", "policies"} {
-		if !slices.Equal(role[k], []string{BindablePolicy}) {
-			t.Errorf("%s pins %v, want exactly [%s]", k, role[k], BindablePolicy)
-		}
+	if !slices.Equal(role["token_policies"], []string{nested(BindablePolicy)}) {
+		t.Errorf("token_policies pins %v, want exactly [[%s]]", role["token_policies"], BindablePolicy)
+	}
+	if !slices.Equal(role["allowed_common_names"], []string{nested(Namespace + "*")}) {
+		t.Errorf("allowed_common_names pins %v, want exactly [[%s*]]", role["allowed_common_names"], Namespace)
+	}
+	if _, alias := role["policies"]; alias || stanzas[2].denied != nil {
+		t.Errorf("the role stanza pins the policies alias or sets denied_parameters: %+v", stanzas[2])
 	}
 	for _, never := range []string{APIPolicy, SealRotatePolicy, ProvisionerPolicy, "root", "default"} {
 		if BindablePolicy == never {
@@ -589,16 +713,32 @@ func TestProvisionerPolicy_BindingOnly(t *testing.T) {
 	}
 }
 
-// TC-805-03: the checker refuses each injected fault, with a message naming it.
+// TC-805-03, TC-1189-03: the checker refuses each injected fault, with a
+// message naming it.
 func TestProvisionerPolicy_CheckerRefusesFaults(t *testing.T) {
 	shipped := string(text(t, ProvisionerPolicy))
 	const roleOpen = `path "auth/cert/certs/rasputin-rel-*" {`
+	const (
+		cnPin  = `"allowed_common_names"    = [["rasputin-rel-*"]]`
+		polPin = `"token_policies"          = [["rasputin-bindable"]]`
+		ndpPin = `"token_no_default_policy" = [true]`
+		ttlPin = `"token_ttl"               = [3600]`
+	)
 	cases := []struct {
 		name, old, new, needle string
 	}{
-		{"a \"*\" key", `"token_ttl"               = ["1h"]`, `"token_ttl"               = ["1h"]` + "\n    \"*\" = []", `has a "*" parameter key`},
-		{"an empty token_policies", `"token_policies"          = ["rasputin-bindable"]`, `"token_policies"          = []`, `"token_policies" = [], want exactly ["rasputin-bindable"]`},
-		{"a second pinned policy", `"policies"                = ["rasputin-bindable"]`, `"policies"                = ["rasputin-bindable", "rasputin-api"]`, `"policies" = ["rasputin-bindable" "rasputin-api"]`},
+		{"a \"*\" key", ttlPin, ttlPin + "\n    \"*\" = []", `has a "*" parameter key`},
+		{"an empty token_policies", polPin, `"token_policies"          = []`, `"token_policies" = [], want exactly ["list:[\"rasputin-bindable\"]"]`},
+		{"a second policy", polPin, `"token_policies"          = [["rasputin-bindable", "rasputin-api"]]`, `"token_policies" holds a list of 2 values, want exactly one`},
+		{"a second pinned list", polPin, `"token_policies"          = [["rasputin-bindable"], ["rasputin-api"]]`, `"token_policies" = ["list:[\"rasputin-bindable\"]" "list:[\"rasputin-api\"]"]`},
+		{"a policies key", polPin, polPin + "\n    \"policies\"                = [[\"rasputin-bindable\"]]", `has a policies key`},
+		{"the CN rasputin-api", cnPin, `"allowed_common_names"    = [["rasputin-api"]]`, `"allowed_common_names" = ["list:[\"rasputin-api\"]"], want exactly ["list:[\"rasputin-rel-*\"]"]`},
+		{"the CN *", cnPin, `"allowed_common_names"    = [["*"]]`, `"allowed_common_names" = ["list:[\"*\"]"], want exactly`},
+		{"an untyped CN", cnPin, `"allowed_common_names"    = ["rasputin-rel-*"]`, `"allowed_common_names" holds "rasputin-rel-*", which is not the list form`},
+		{"an untyped policy", polPin, `"token_policies"          = ["rasputin-bindable"]`, `"token_policies" holds "rasputin-bindable", which is not the list form`},
+		{"an untyped true", ndpPin, `"token_no_default_policy" = ["true"]`, `"token_no_default_policy" holds "true", which is not the bool form`},
+		{"an untyped ttl", ttlPin, `"token_ttl"               = ["1h"]`, `"token_ttl" holds "1h", which is not the int form`},
+		{"a denied_parameters", ttlPin + "\n  }", ttlPin + "\n  }\n  denied_parameters = {\n    \"allowed_common_names\" = [\"*,*\"]\n  }", `sets denied_parameters`},
 		{"sys/policies/acl/x", roleOpen, `path "sys/policies/acl/x" { capabilities = ["update"] }` + "\n" + roleOpen, `path "sys/policies/acl/x" is not on the allow-list`},
 		{"auth/cert/certs/*", roleOpen, `path "auth/cert/certs/*" { capabilities = ["update"] }` + "\n" + roleOpen, `path "auth/cert/certs/*" is not on the allow-list`},
 		{"auth/cert/certs/rasputin-api", roleOpen, `path "auth/cert/certs/rasputin-api" { capabilities = ["update"] }` + "\n" + roleOpen, `path "auth/cert/certs/rasputin-api" is not on the allow-list`},
@@ -606,7 +746,6 @@ func TestProvisionerPolicy_CheckerRefusesFaults(t *testing.T) {
 		{"delete", `capabilities = ["read", "update"]`, `capabilities = ["read", "update", "delete"]`, `"sys/mounts/rasputin-rel-*" grants delete`},
 		{"create", `capabilities = ["update"]`, `capabilities = ["create", "update"]`, `"auth/cert/certs/rasputin-rel-*" grants create`},
 		{"a missing required_parameters entry", `"token_no_default_policy", "token_ttl"]`, `"token_ttl"]`, `required_parameters lacks "token_no_default_policy"`},
-		{"a missing denied_parameters", "  denied_parameters = {\n    \"allowed_common_names\" = [\"*,*\"]\n  }\n", "", `denied_parameters = map[], want exactly map[allowed_common_names:[*,*]]`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

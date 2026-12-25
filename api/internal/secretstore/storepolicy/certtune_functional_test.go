@@ -2,6 +2,7 @@ package storepolicy_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
 	"testing"
@@ -17,12 +18,12 @@ import (
 // certTuneAlias is the tune path the identity is granted.
 const certTuneAlias = "sys/mounts/auth/cert/tune"
 
-// TestCertTunePolicy_AgainstTheRealStore is TC-1173-19: the tune identity's
-// token carries exactly its own policy, and every write but
-// case_sensitive_alias=true on auth/cert, and every read but the tune's own,
-// is refused with 403, leaving the mount's config unchanged. The one write it
-// is granted then succeeds, so the refusals are the policy's and not a role
-// that cannot log in.
+// TestCertTunePolicy_AgainstTheRealStore is TC-1173-19, updated for OpenBao
+// 2.7.4 as TC-1189-16: the tune identity's token carries exactly its own
+// policy, and every write but case_sensitive_alias=true on auth/cert, and
+// every read but the tune's own, is refused with 403, leaving the mount's
+// config unchanged. The one write it is granted then succeeds, so the
+// refusals are the policy's and not a role that cannot log in.
 func TestCertTunePolicy_AgainstTheRealStore(t *testing.T) {
 	role := func(name string, pol []byte) secretstoretest.Role {
 		return secretstoretest.Role{Name: name, Policy: name, PolicyText: pol}
@@ -109,7 +110,7 @@ func TestCertTunePolicy_AgainstTheRealStore(t *testing.T) {
 		p    probe
 	}{
 		{"case_sensitive_alias=false", probe{http.MethodPost, certTuneAlias, map[string]any{"case_sensitive_alias": false}}},
-		{"case_sensitive_alias as the string \"true\"", probe{http.MethodPost, certTuneAlias, map[string]any{"case_sensitive_alias": "true"}}},
+		{"case_sensitive_alias as the string \"false\"", probe{http.MethodPost, certTuneAlias, map[string]any{"case_sensitive_alias": "false"}}},
 		{"token_type", probe{http.MethodPost, certTuneAlias, map[string]any{"token_type": "batch"}}},
 		{"default_lease_ttl", probe{http.MethodPost, certTuneAlias, map[string]any{"default_lease_ttl": "1h"}}},
 		{"true with a second key", probe{http.MethodPost, certTuneAlias, map[string]any{"case_sensitive_alias": true, "description": "x"}}},
@@ -128,13 +129,19 @@ func TestCertTunePolicy_AgainstTheRealStore(t *testing.T) {
 		t.Errorf("the cert mount's config changed:\n before %s\n after  %s", before, after)
 	}
 
-	// The positive control: the identity's own read and its one write.
+	// The positive control: the identity's own read and its one write. From
+	// OpenBao 2.7.4 the store canonicalizes the string "true" to the boolean
+	// before the ACL check, so both forms are the same granted write
+	// (TC-1189-16); the string goes first, so the first write is the one
+	// that sets the value.
 	status(t, "tune", tune, probe{http.MethodGet, certTuneAlias, nil}, http.StatusOK)
-	status(t, "tune", tune, probe{http.MethodPost, certTuneAlias, map[string]any{"case_sensitive_alias": true}}, http.StatusNoContent)
-	var tuned struct {
-		CaseSensitiveAlias bool `json:"case_sensitive_alias"`
-	}
-	if err := json.Unmarshal([]byte(mountConfig(t)), &tuned); err != nil || !tuned.CaseSensitiveAlias {
-		t.Errorf("after the granted write the cert mount reads case_sensitive_alias=%t (%v), want true", tuned.CaseSensitiveAlias, err)
+	for _, v := range []any{"true", true} {
+		status(t, fmt.Sprintf("tune case_sensitive_alias=%#v", v), tune, probe{http.MethodPost, certTuneAlias, map[string]any{"case_sensitive_alias": v}}, http.StatusNoContent)
+		var tuned struct {
+			CaseSensitiveAlias bool `json:"case_sensitive_alias"`
+		}
+		if err := json.Unmarshal([]byte(mountConfig(t)), &tuned); err != nil || !tuned.CaseSensitiveAlias {
+			t.Errorf("after the granted write of %#v the cert mount reads case_sensitive_alias=%t (%v), want true", v, tuned.CaseSensitiveAlias, err)
+		}
 	}
 }

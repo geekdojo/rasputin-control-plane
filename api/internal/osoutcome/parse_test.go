@@ -237,21 +237,24 @@ func TestParse_SizeAndEncoding(t *testing.T) {
 	}
 }
 
-// TC-1132-24 (the parser): a source declaring author accepts present,
-// absent and -, and refuses any other value, an empty one and a missing
-// line. ReadFile reads and parses a record now; an absent file is an error
+// TC-1132-24, TC-1189-29 (the parser): a source declaring author accepts
+// present, absent, stale and -, and refuses any other value (a near-miss
+// such as stale2 or STALE included), an empty one and a missing line. ReadFile reads and parses a record now; an absent file is an error
 // wrapping fs.ErrNotExist, and a malformed one is an error.
 func TestParse_AuthorAndReadFile(t *testing.T) {
 	src := Source{Kind: "os.store_provision", Path: filepath.Join(t.TempDir(), "provision"),
 		Fields: []string{FieldBootID, FieldRunID, FieldReason, FieldAuthor}, KeyField: FieldRunID,
 		Outcomes: map[string]Verdict{"applied": OK}}
 	base := provRec("applied", testBoot, testRun, "Provisioned.")
-	for _, a := range []string{AuthorPresent, AuthorAbsent, AuthorUnknown} {
+	for _, a := range []string{AuthorPresent, AuthorAbsent, AuthorStale, AuthorUnknown} {
 		if rec, err := Parse(src, []byte(base+"author="+a+"\n")); err != nil || rec.Author != a {
 			t.Errorf("author=%s: (%+v, %v)", a, rec, err)
 		}
 	}
-	for _, body := range []string{base, base + "author=yes\n", base + "author=\n"} {
+	if AuthorStale != "stale" {
+		t.Errorf("AuthorStale = %q, want stale, the provisioner's word", AuthorStale)
+	}
+	for _, body := range []string{base, base + "author=yes\n", base + "author=\n", base + "author=stale2\n", base + "author=STALE\n"} {
 		if _, err := Parse(src, []byte(body)); err == nil {
 			t.Errorf("accepted %q", body)
 		}

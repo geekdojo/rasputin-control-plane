@@ -47,6 +47,7 @@ import (
 	"github.com/geekdojo/rasputin-control-plane/api/internal/firewall"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/blankmarker"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/logoutrelay"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/outside"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/ids"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/inventory"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/jobs"
@@ -1428,9 +1429,17 @@ func main() {
 	// The logout relay's register (#1029): the revoker's session ender
 	// records each sign-out's job in it, and its apps step reads it.
 	logoutReg := newLogoutRegister(identityW.mode, doorsOn)
+	// The one outside apps' store, opened once in every identity mode: the
+	// secret store's roll-forward lists its rows whatever the mode
+	// (geekdojo/geekdojo-brain#1189).
+	outsideStore, err := outside.OpenStore(ctx, dbPath)
+	if err != nil {
+		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: outside apps", "err", err.Error())
+		os.Exit(1)
+	}
 	// The outside apps and devices (#1032), under keycloak only: built, and
 	// their three workflows registered, before runner.Recover.
-	outsideW, err := buildOutside(ctx, outsideDeps{mode: identityW.mode, dbPath: dbPath, late: appSSOW.late, vault: appSSOW.vault,
+	outsideW, err := buildOutside(ctx, outsideDeps{mode: identityW.mode, dbPath: dbPath, store: outsideStore, late: appSSOW.late, vault: appSSOW.vault,
 		secrets: secretsSvc, storeState: appStoreState{monitor: readiness.monitor}, runner: runner, now: time.Now, log: logger})
 	if err != nil {
 		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: outside apps", "err", err.Error())
@@ -1678,6 +1687,9 @@ func main() {
 		repo: migrateRepo, control: storeMigrateControl, lock: sealRot.captureLock(), marker: storeMarker,
 		settings: setupStore, records: migrateRecords, run: execrun.CombinedOutput, bootID: fileBootID(procBootIDPath),
 		monitor: readiness.monitor, runner: runner, check: storeReadyCheck, log: logger,
+		// The key guard counts the same index the inventory reads (#1189).
+		transitKeys: appsStore,
+		devices:     deviceSecretInventory{radius: radiusStore, outside: outsideStore, jobs: jobStore},
 	})
 	if err != nil {
 		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: secret store migration", "err", err.Error())

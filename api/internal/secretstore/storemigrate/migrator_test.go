@@ -157,7 +157,8 @@ func TestMigrate_ValidateRefusals(t *testing.T) {
 			err := f.run(context.Background())
 			assertSentence(t, err)
 			for _, c := range f.calls.list()[len(before):] {
-				if c != "acquire" {
+				// validate's own reads: the gate and the provision record.
+				if c != "acquire" && c != "provision_record" {
 					t.Errorf("validate refusal went on to %q", c)
 				}
 			}

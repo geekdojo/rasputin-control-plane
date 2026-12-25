@@ -42,7 +42,7 @@ type TriggerDeps struct {
 // Trigger is the store's one first-ready coordinator (F-1132-05). On the
 // first reading of this process that finds the store ready, it submits the
 // migration when this boot's provision record says the author role is
-// absent and no attempt was made in this boot; then the reference check
+// absent or stale (rollForwardWanted) and no attempt was made in this boot; then the reference check
 // waits for the migration's end (ReferenceCheck from the job's terminal
 // hook). Otherwise it submits the reference check as before. There is no
 // timer: the reading and the record are the facts.
@@ -89,7 +89,7 @@ func (t *Trigger) fire(ctx context.Context) {
 // no migration (ERR-CLOSED), logged.
 func (t *Trigger) wanted(ctx context.Context) bool {
 	rec, ok := t.d.Provision()
-	if !ok || !triggerOutcomes[rec.Outcome] || rec.Author != osoutcome.AuthorAbsent {
+	if !ok || !triggerOutcomes[rec.Outcome] || !rollForwardWanted(rec) {
 		return false
 	}
 	boot, err := t.d.BootID()
