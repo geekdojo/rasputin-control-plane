@@ -24,11 +24,12 @@
 set -euo pipefail
 cd "${GO_TOOLCHAIN_ROOT:-$(dirname "$0")/..}"
 
-# `go work edit -json` is the toolchain's own parser, as in
-# workspace-modules.sh. GOTOOLCHAIN=local: reading the pin must not first
-# download the toolchain it names.
-json="$(GOTOOLCHAIN=local go work edit -json go.work)"
-pin="$(sed -n -E 's/^[[:space:]]*"Toolchain":[[:space:]]*"(go[0-9]+\.[0-9]+\.[0-9]+)",?$/\1/p' <<<"$json")"
+# `go work edit` is the toolchain's own parser, as in workspace-modules.sh, and
+# -print writes the file back in its one canonical form. Not -json: Go 1.26
+# leaves the toolchain out of it (1.27 does not). GOTOOLCHAIN=local: reading the
+# pin must not first download the toolchain it names.
+work="$(GOTOOLCHAIN=local go work edit -print go.work)"
+pin="$(sed -n -E 's/^toolchain (go[0-9]+\.[0-9]+\.[0-9]+)( .*)?$/\1/p' <<<"$work")"
 if [ -z "$pin" ]; then
 	echo "::error::go.work has no 'toolchain goX.Y.Z' line, so there is no Go version to build with." >&2
 	exit 1
