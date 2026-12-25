@@ -95,7 +95,7 @@ func TestIdentitySystemd_BreakGlassRepairs(t *testing.T) {
 	rp.firstRunFalse("after the seed")
 	rp.tc54Reset()
 	rp.tc55OnceAndState()
-	rp.tc56RoleBack()
+	rp.tc56RoleKept()
 	rp.tc24Armed()
 	rp.tc60OtherSessions()
 	mark := rp.tc25Blank()
@@ -264,8 +264,8 @@ func (rp *repairs) consoleClientID() string {
 // administrator to the repair code).
 func (rp *repairs) tc54Reset() {
 	t := rp.t
-	// The fixture holds app admin, so TC-321-55 proves the reset lowers it
-	// to user (F-321-38).
+	// The fixture holds app admin, so TC-321-55 proves the reset keeps it
+	// (TC-1287-06).
 	rp.fixture = rp.adminFixture(repairAdminName, true)
 	a := rp.fixture
 	var creds []struct {
@@ -384,11 +384,11 @@ func (rp *repairs) tc55OnceAndState() {
 	}
 }
 
-// tc56RoleBack is TC-321-56 (with TC-1287-06): the fixture chooses an
+// tc56RoleKept is TC-321-56 (with TC-1287-06): the fixture chooses an
 // authenticator app (the action added here stands in for its choice), signs
 // in with the temporary password, sets a new one, enrols the app and saves
 // codes, and still holds admin with no designation.
-func (rp *repairs) tc56RoleBack() {
+func (rp *repairs) tc56RoleKept() {
 	t := rp.t
 	a := rp.fixture
 	userPath := realmPath("/users/" + a.id)
@@ -406,8 +406,8 @@ func (rp *repairs) tc56RoleBack() {
 		t.Fatal(err)
 	}
 	a.next, a.secret = next, ""
-	// The setup sign-in may end at the console or be refused there; the
-	// grant that follows decides the role.
+	// The setup sign-in may end at the console or be refused there;
+	// either way the account keeps its role.
 	_ = rp.signInAs(a)
 	if a.secret == "" {
 		t.Fatal("TC-321-56: the sign-in showed no authenticator app setup")
@@ -431,13 +431,13 @@ func (rp *repairs) tc56RoleBack() {
 			return false, err.Error(), nil
 		}
 		return held && n == 0, fmt.Sprintf("admin held %v, designation rows %d", held, n), nil
-	}, func(last string) { rp.s.cfg.Logger.Info("repairs: waiting for the role to come back", "last", last) })
+	}, func(last string) { rp.s.cfg.Logger.Info("repairs: waiting for the settled account", "last", last) })
 	if err != nil {
 		t.Fatal(errNamed("TC-321-56: the fixture holds admin and has no designation", err))
 	}
 	rp.s.awaitGrantDrained(rp.ctx, rp.admin, a.id)
 	if err := rp.signInAs(a); err != nil {
-		t.Fatalf("TC-321-56: the fixture's sign-in after the role came back: %v", err)
+		t.Fatalf("TC-321-56: the fixture's sign-in after its setup: %v", err)
 	}
 }
 

@@ -71,8 +71,9 @@ func TestRemoveSecondSteps_TC1167_41(t *testing.T) {
 	}
 }
 
-// TC-1167-42: an administrator whose password another reset (reason reset,
-// console admin set aside, UPDATE_PASSWORD pending, no second step): the
+// TC-1167-42: a designation an older release's reset stored (reason reset,
+// console admin set aside, UPDATE_PASSWORD pending, no second step; since
+// geekdojo/geekdojo-brain#1287 a reset takes no role): the
 // Granter ends waiting while the action is pending, and gives admin back and
 // clears the designation once the password is replaced.
 func TestResetSetAside_TC1167_42(t *testing.T) {

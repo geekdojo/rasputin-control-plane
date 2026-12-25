@@ -17,12 +17,14 @@ import (
 // Reason is why an account holds a designation.
 type Reason string
 
-// The reasons (geekdojo/geekdojo-brain#990). reset is Identity 4.10's;
-// repair is the break-glass repair's (#321); grant is any privileged grant
-// to an account with a required action pending. first_admin (the first-run
-// claim's), moved (Identity 5.1's moved operator) and waiting (C25, a moved
-// operator who finished after another became administrator, which grants
-// nothing until accounts.grant_waiting grants it) are no longer written:
+// The reasons (geekdojo/geekdojo-brain#990). grant is any privileged grant
+// to an account with a required action pending. reset (Identity 4.10's) and
+// repair (the break-glass repair's, #321) are no longer written: a reset
+// takes no role and designates nothing (geekdojo/geekdojo-brain#1287).
+// first_admin (the first-run claim's), moved (Identity 5.1's moved operator)
+// and waiting (C25, a moved operator who finished after another became
+// administrator, which grants nothing until accounts.grant_waiting grants
+// it) are no longer written:
 // the cluster's first account is given its roles when it is created
 // (geekdojo/geekdojo-brain#1167), and a row stored before still reads.
 const (

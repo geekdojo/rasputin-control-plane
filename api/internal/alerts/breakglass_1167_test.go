@@ -5,14 +5,16 @@ import (
 	"testing"
 )
 
-// TC-1167-44 (the break-glass alert): the account's roles come back once it
-// has signed in, chosen a new password and saved new recovery codes, and its
-// require-a-second-step setting is turned off; no passkey, security key or
+// TC-1167-44 (the break-glass alert): the account keeps its roles
+// (geekdojo/geekdojo-brain#1287), its require-a-second-step setting is turned
+// off, and its owner signs in, chooses a new password and saves new recovery
+// codes before using the console; no passkey, security key or
 // authenticator app is named as needed. It is a sentence.
 func TestBreakGlassResetDetail_TC1167_44(t *testing.T) {
-	const want = "A repair session removed this account's second steps, recovery codes and roles and set a temporary password. " +
-		"Its roles come back once it has signed in, chosen a new password and saved new recovery codes, and its require-a-second-step " +
-		"setting is turned off. If nobody here asked for this, treat the control plane as compromised."
+	const want = "A repair session removed this account's second steps and recovery codes and set a temporary password. " +
+		"The account keeps its roles, and its require-a-second-step setting is turned off. " +
+		"Its owner must sign in with that password, choose a new one and save new recovery codes before they can use the console. " +
+		"If nobody here asked for this, treat the control plane as compromised."
 	if breakGlassResetDetail != want {
 		t.Errorf("breakGlassResetDetail = %q", breakGlassResetDetail)
 	}

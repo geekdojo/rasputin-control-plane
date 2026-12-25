@@ -72,8 +72,8 @@ const (
 	sentenceRepairResetOff     = "Resetting a sign-in isn't available on this control plane."
 	// sentenceRepairResetNext follows the account's name in the reset's
 	// confirmation.
-	sentenceRepairResetNext = "They sign in with it, choose a new password and save new recovery codes, then they are an " +
-		"administrator again, and their account no longer requires a second step. This is recorded and raises an alert."
+	sentenceRepairResetNext = "They sign in with it, choose a new password and save new recovery codes before they can use the console. " +
+		"They keep their roles, and their account no longer requires a second step. This is recorded and raises an alert."
 )
 
 // maxRepairActionBody bounds the reset's body.
@@ -364,7 +364,7 @@ func (s *Server) handleRepairReset(w http.ResponseWriter, r *http.Request) {
 	case errors.As(err, &confirm):
 		s.writeRepairConfirm(w, repairConfirm{
 			codedError: codedError{Error: "This resets " + confirm.Target.Name + "'s sign-in: it removes their passkeys, security keys, " +
-				"authenticator apps, recovery codes and roles, and sets the temporary password you type. " + sentenceRepairResetNext},
+				"authenticator apps and recovery codes, and sets the temporary password you type. " + sentenceRepairResetNext},
 			StateToken: confirm.Token, Account: &confirm.Target})
 	case errors.Is(err, breakglass.ErrNoPassword):
 		s.writeCodedError(w, r, http.StatusBadRequest, codeInvalidRequest, sentenceRepairNoPassword, slog.String("cause", "no_password"))

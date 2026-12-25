@@ -838,11 +838,11 @@ or an administrator's temporary password run as a job at a fresh sign-in.
     `features-disabled=admin` leaves no admin theme for the 400's message) becomes the rule's sentence, with
     the credential unchanged (TC-992-32, row T202);
   - both start links are written by converge and each sign-in page's "Forgot your password?"
-    reaches its own door's reset (TC-992-35), and no mail connection is made (TC-992-34).
+    reaches its own door's reset (TC-992-35), and no mail connection is made (TC-992-34);
+  - an administrator's reset changes credentials only: the target keeps its roles (TC-1287-05).
 
-What it does not prove: the passkey path's change step (Identity 4.10 leaves it to #319), the
-re-designation of a privileged target (#992's second PR), and the appliance itself (the bench,
-`rasputin-identity-test`).
+What it does not prove: the passkey path's change step (Identity 4.10 leaves it to #319), and the
+appliance itself (the bench, `rasputin-identity-test`).
 
 ## First run and open sign-up
 
