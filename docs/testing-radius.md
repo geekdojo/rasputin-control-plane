@@ -4,7 +4,7 @@
 ([geekdojo-brain#1041](https://github.com/geekdojo/geekdojo-brain/issues/1041)). The rig has three
 parts:
 
-- **FreeRADIUS 3.2.10**, from the `freeradius` entry of `api/internal/mesh/mesh-images.json`, the
+- **FreeRADIUS 3.2.11**, from the `freeradius` entry of `api/internal/mesh/mesh-images.json`, the
   one pin the product runs and the OS image bakes (`FreeRADIUSImage` in the rig reads it). The image
   is pinned by digest. The stock server runs in its stock state, on a docker network of its own.
 - **`radclient`**, from that same image. It runs in a sibling container on the rig's network, or

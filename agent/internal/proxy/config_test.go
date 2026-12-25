@@ -240,3 +240,24 @@ func TestRenderCaddyConfig_CertDigestTag(t *testing.T) {
 		t.Error("the same routes rendered differently; every push would reload Caddy")
 	}
 }
+
+// Both servers turn off Caddy's default one-minute limits on a stalled
+// response and a stalled request body: a paused download or upload must
+// survive (TestCaddyKeepsStalledTransfers_RealCaddy shows it on real Caddy).
+// The value has to be negative: Caddy reads zero as "use the default".
+func TestRenderCaddyConfig_NoIdleLimitOnTransfers(t *testing.T) {
+	routes := []AppRoute{{AppID: "a1", TailnetFQDN: "photos.home1.internal", LANFQDN: "photos.lan.home1.internal",
+		UpstreamPort: 2283, CertPath: "/c/a1/leaf.pem", KeyPath: "/c/a1/leaf.key"}}
+	srv := servers(t, renderAndParse(t, routes, "100.64.0.2", "192.168.1.2"))
+	for _, name := range []string{"tailnet", "lan"} {
+		server, ok := srv[name].(map[string]any)
+		if !ok {
+			t.Fatalf("no %s server in %v", name, keysOf(srv))
+		}
+		for _, key := range []string{"read_idle_timeout", "write_idle_timeout"} {
+			if v, ok := server[key].(float64); !ok || v >= 0 {
+				t.Errorf("%s server: %s = %v, want a negative number, which disables it", name, key, server[key])
+			}
+		}
+	}
+}

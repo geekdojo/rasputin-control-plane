@@ -27,8 +27,8 @@ import (
 
 const (
 	gateBoot  = "0b9a6c1e-5d1f-4c2a-9e8b-7f3a2d1c0b9a"
-	gateSlot  = "0.29.7"
-	liveDB    = "live-db-bytes-0297-newer"
+	gateSlot  = "0.29.9"
+	liveDB    = "live-db-bytes-newer"
 	liveNoise = "live-noise-key-bytes"
 	copyDB    = "copied-db-bytes-from-before"
 )
@@ -428,7 +428,7 @@ func TestMeshDataGate_TC1037_07_Refused(t *testing.T) {
 			_ = tw.Close()
 			_ = f.Close()
 		}},
-		{"version not the slot", "the copy is from version 0.28.0, not 0.29.7", func(t *testing.T, r *gateRig) {
+		{"version not the slot", "the copy is from version 0.28.0, not 0.29.9", func(t *testing.T, r *gateRig) {
 			writeMeshCopy(t, r.copyPath, copyFiles, "0.28.0")
 		}},
 	} {
@@ -444,7 +444,7 @@ func TestMeshDataGate_TC1037_07_Refused(t *testing.T) {
 			if !strings.Contains(err.Error(), "("+tc.why+")") {
 				t.Errorf("sentence %q does not name %q", err, tc.why)
 			}
-			if !strings.Contains(err.Error(), "(0.30.0) than this release's (0.29.7)") {
+			if !strings.Contains(err.Error(), "(0.30.0) than this release's (0.29.9)") {
 				t.Errorf("sentence %q does not carry both versions", err)
 			}
 			if !mapsEqual(before, treeHash(t, r.data)) {
@@ -627,8 +627,8 @@ func checkSentence(t *testing.T, s string) {
 
 // TC-1037-09: every gate and copier sentence.
 func TestMeshSentences_TC1037_09(t *testing.T) {
-	refused := meshRefusedSentence("0.30.0", "0.29.7", "there is no copy")
-	if !strings.Contains(refused, "(0.30.0)") || !strings.Contains(refused, "(0.29.7)") {
+	refused := meshRefusedSentence("0.30.0", "0.29.9", "there is no copy")
+	if !strings.Contains(refused, "(0.30.0)") || !strings.Contains(refused, "(0.29.9)") {
 		t.Errorf("refused sentence lacks the versions: %q", refused)
 	}
 	all := []string{refused, meshRestoredSentence}

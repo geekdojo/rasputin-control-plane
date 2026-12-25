@@ -19,7 +19,7 @@ import (
 )
 
 // Adding a device by signing in at the home door (geekdojo/geekdojo-brain#1035,
-// Identity 8.1). Headscale 0.29.7 is an OIDC client of the home door: the
+// Identity 8.1). Headscale 0.29.9 is an OIDC client of the home door: the
 // realm's rasputin-mesh client, its secret read from a file, PKCE S256 and
 // prompt=login. The container reaches the door's and the console's names
 // through host-gateway and trusts the controlplane CA through a copy of it.
@@ -37,7 +37,7 @@ type SignInConfig struct {
 	// console's and the home door's.
 	Hosts []string
 	// AllowedGroups are the groups claim values Headscale admits. An empty
-	// list would admit everyone (hscontrol/oidc.go:624 at v0.29.7), so it is
+	// list would admit everyone (hscontrol/oidc.go:624 at v0.29.9), so it is
 	// refused.
 	AllowedGroups []string
 	// RequireIssuerAtStart renders only_start_if_oidc_is_available: true.
@@ -148,7 +148,7 @@ func (s *DockerSupervisor) renderOIDC() (string, error) {
 	line("")
 	line("# Sign-in at the home door (geekdojo/geekdojo-brain#1035). The provider is")
 	line("# built once, when the process starts; only_start_if_oidc_is_available is")
-	line("# written because 0.29.7 defaults it to true.")
+	line("# written because 0.29.9 defaults it to true.")
 	line("oidc:")
 	line("  only_start_if_oidc_is_available: %t", c.RequireIssuerAtStart)
 	line("  issuer: %s", yamlString(c.Issuer))
@@ -211,7 +211,7 @@ func (s *DockerSupervisor) SetSignInSecret(ctx context.Context, v secret.Value) 
 
 // RestartForSignIn restarts the running container once, through
 // restartInPlace, so Headscale builds its sign-in provider again: it builds
-// it only when its process starts (app.go:194-213 at v0.29.7).
+// it only when its process starts (app.go:194-213 at v0.29.9).
 func (s *DockerSupervisor) RestartForSignIn(ctx context.Context) error {
 	s.lifeMu.Lock()
 	defer s.lifeMu.Unlock()

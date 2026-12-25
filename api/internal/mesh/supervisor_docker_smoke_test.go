@@ -9,7 +9,7 @@
 // Requires:
 //   - A working `docker` CLI on PATH (Docker Desktop / Rancher Desktop /
 //     OrbStack / Podman with docker shim all work).
-//   - Network access to pull the pinned headscale/headscale:0.29.7 (only on first run).
+//   - Network access to pull the pinned headscale/headscale:0.29.9 (only on first run).
 //   - Free TCP port at 127.0.0.1:18080 (override via SUPERVISOR_LISTEN_ADDR).
 //
 // State directory (SUPERVISOR_STATE_DIR override):

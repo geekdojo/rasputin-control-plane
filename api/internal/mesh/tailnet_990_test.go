@@ -11,7 +11,7 @@ import (
 
 // TC-990-17: the Headscale config's prefixes render from TailnetPrefixes,
 // byte-identical to the golden render (regenerated for Headscale 0.29.7 by
-// geekdojo/geekdojo-brain#1037)
+// geekdojo/geekdojo-brain#1037; only its comments moved to 0.29.9)
 // (testdata/headscale-config.golden), and the prefixes it names are
 // TailnetPrefixes.
 func TestRenderConfig_TC990_17_PrefixesFromTailnetPrefixes(t *testing.T) {

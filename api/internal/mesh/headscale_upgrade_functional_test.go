@@ -1,9 +1,9 @@
 package mesh_test
 
-// Headscale 0.29.7 on real images (geekdojo/geekdojo-brain#1037): the
+// Headscale 0.29.9 on real images (geekdojo/geekdojo-brain#1037): the
 // upgrade from the newest stable's own state, the put-back of a pre-update
-// copy, the refusal with no copy, whether 0.28.0 opens 0.29.7's data, and
-// 0.29.7 on the stable's configuration; and a changed configuration applied
+// copy, the refusal with no copy, whether 0.28.0 opens 0.29.9's data, and
+// 0.29.9 on the stable's configuration; and a changed configuration applied
 // by one in-place restart (geekdojo/geekdojo-brain#369).
 //
 // They need the docker CLI and daemon, and root: the coordinator's
@@ -29,6 +29,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -36,6 +37,7 @@ import (
 	"time"
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/functest"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/identitytest"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/jobs"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/mesh"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/mesh/meshstable"
@@ -49,12 +51,12 @@ const meshSwitchEnv = "RASPUTIN_MESH_FUNCTIONAL"
 // ref028 is the newest stable's (v2026.12.0) Headscale pin.
 const ref028 = meshstable.Ref028
 
-// pin0297 is this release's Headscale pin, from mesh-images.json.
-func pin0297(t *testing.T) string {
+// pinnedHeadscale is this release's Headscale pin, from mesh-images.json.
+func pinnedHeadscale(t *testing.T) string {
 	t.Helper()
 	ref, ok := mesh.BakedImageRef("headscale")
-	if !ok || mesh.ImageVersion(ref) != "0.29.7" {
-		t.Fatalf("the pin is %q, want 0.29.7", ref)
+	if !ok || mesh.ImageVersion(ref) != "0.29.9" {
+		t.Fatalf("the pin is %q, want 0.29.9", ref)
 	}
 	return ref
 }
@@ -243,6 +245,81 @@ func (e *fnEnv) awaitHealth() {
 	e.t.Fatalf("/health never answered pass (last: %s)", last)
 }
 
+// joinTagged joins the coordinator as a Rasputin node does, a real Tailscale
+// client holding a single-use pre-auth key of user's that carries tag, and
+// returns the address it was given. The client runs until the test ends.
+func (e *fnEnv) joinTagged(hostname, user, tag string) string {
+	e.t.Helper()
+	var key struct {
+		Key string `json:"key"`
+	}
+	if err := json.Unmarshal([]byte(e.hs("preauthkeys", "create", "-u", e.userID(user), "-e", "1h", "--tags", tag, "-o", "json")), &key); err != nil || key.Key == "" {
+		e.t.Fatalf("mint a key tagged %s: %v", tag, err)
+	}
+	keys := filepath.Join(e.root, "client-keys")
+	if err := os.MkdirAll(keys, 0o700); err != nil {
+		e.t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(keys, hostname), []byte(key.Key), 0o600); err != nil {
+		e.t.Fatal(err)
+	}
+	client := e.name + "-" + hostname
+	e.t.Cleanup(func() {
+		if e.t.Failed() {
+			out, _ := exec.Command("docker", "logs", "--tail", "40", client).CombinedOutput()
+			e.t.Logf("client %s log tail:\n%s", client, out)
+		}
+		_ = exec.Command("docker", "rm", "-f", client).Run()
+	})
+	const sock = "--socket=/tmp/tailscaled.sock"
+	e.mustDocker("run", "-d", "--name", client, "--network", "host", "-v", keys+":/keys:ro",
+		"--entrypoint", "tailscaled", identitytest.TailscaleImage,
+		"--tun=userspace-networking", "--statedir=/var/lib/tailscale", sock, "--port=0", "--no-logs-no-support")
+	// The daemon's socket is there once it answers.
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		if _, err := e.docker("exec", client, "tailscale", sock, "status", "--json"); err == nil {
+			break
+		} else if time.Now().After(deadline) {
+			e.t.Fatalf("client %s never answered on its socket: %v", client, err)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	e.mustDocker("exec", client, "tailscale", sock, "up", "--login-server="+e.url,
+		"--auth-key=file:/keys/"+hostname, "--hostname="+hostname, "--timeout=2m")
+	return e.mustDocker("exec", client, "tailscale", sock, "ip", "-4")
+}
+
+// nodeID is the CLI's id for the node that joined as hostname.
+func (e *fnEnv) nodeID(hostname string) string {
+	e.t.Helper()
+	var nodes []map[string]any
+	if err := json.Unmarshal([]byte(e.hs("nodes", "list", "-o", "json")), &nodes); err != nil {
+		e.t.Fatalf("nodes list: %v", err)
+	}
+	for _, n := range nodes {
+		if n["name"] == hostname {
+			return fmt.Sprint(n["id"])
+		}
+	}
+	e.t.Fatalf("no node %q in %v", hostname, nodes)
+	return ""
+}
+
+// nodesByHostname lists the nodes through the api's own client.
+func (e *fnEnv) nodesByHostname(c *mesh.RealClient) map[string]mesh.HSNode {
+	e.t.Helper()
+	nodes, err := c.ListNodes(e.ctx)
+	if err != nil {
+		e.t.Fatalf("list nodes: %v", err)
+	}
+	out := make(map[string]mesh.HSNode, len(nodes))
+	for _, n := range nodes {
+		out[n.Hostname] = n
+	}
+	return out
+}
+
 // userID is the CLI's id for name.
 func (e *fnEnv) userID(name string) string {
 	e.t.Helper()
@@ -382,9 +459,16 @@ func contains(xs []string, x string) bool {
 }
 
 // TC-1037-16: from the stable's own state, an unlabelled 0.28.0 container
-// with no marker holding a user, a pre-auth key and a registered node, this
-// release's supervisor re-creates the container on 0.29.7 with the label and
+// with no marker holding a user, a pre-auth key and two registered nodes, this
+// release's supervisor re-creates the container on 0.29.9 with the label and
 // the same mounts, the data migrates, and it serves.
+//
+// The two nodes are the two kinds a cluster holds. dev1 is a person's device,
+// owned by its user. node1 joined as a Rasputin node does: a real Tailscale
+// client with a single-use key tagged tag:rasputin-node. 0.29 treats a tagged
+// node differently in its migrations (it clears the owner and the expiry), so
+// node1 must come through with its id, name, address and tag, and its own
+// client must come back online by itself.
 func TestMeshUpgrade_TC1037_16_FromTheStablesState(t *testing.T) {
 	e := newFnEnv(t)
 	e.stableConfig()
@@ -395,19 +479,22 @@ func TestMeshUpgrade_TC1037_16_FromTheStablesState(t *testing.T) {
 	const regID = "abcdefghijklmnopqrstuvwx" // 24 characters, a registration id
 	e.hs("debug", "create-node", "--user", "alice", "--name", "dev1", "--key", regID)
 	e.hs("nodes", "register", "--user", "alice", "--key", regID)
+	const nodeTag, nodeName = "tag:rasputin-node", "node1"
+	nodeIP := e.joinTagged(nodeName, "alice", nodeTag)
+	nodeID := e.nodeID(nodeName)
 	if _, err := os.Stat(e.marker); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatal("the stable's state has a marker")
 	}
 
-	sup := e.supervisor(pin0297(t))
+	sup := e.supervisor(pinnedHeadscale(t))
 	if err := sup.Start(e.ctx); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	got := e.mustDocker("inspect", "--type", "container", "--format",
 		`{{.Config.Image}}|{{index .Config.Labels "rasputin.spec"}}|{{range .Mounts}}{{.Source}}:{{.Destination}} {{end}}`, e.name)
 	parts := strings.SplitN(got, "|", 3)
-	if len(parts) != 3 || parts[0] != pin0297(t) || len(parts[1]) != 64 {
-		t.Fatalf("container image|label|mounts = %q, want the 0.29.7 ref and a spec label", got)
+	if len(parts) != 3 || parts[0] != pinnedHeadscale(t) || len(parts[1]) != 64 {
+		t.Fatalf("container image|label|mounts = %q, want the 0.29.9 ref and a spec label", got)
 	}
 	for _, m := range []string{filepath.Join(e.state, "config") + ":/etc/headscale", e.data + ":/var/lib/headscale"} {
 		if !strings.Contains(parts[2], m) {
@@ -426,19 +513,38 @@ func TestMeshUpgrade_TC1037_16_FromTheStablesState(t *testing.T) {
 		t.Error("the user did not survive the migration")
 	}
 	keys, err := c.ListPreAuthKeys(e.ctx, "alice")
-	if err != nil || len(keys) != 1 {
-		t.Errorf("pre-auth keys %v, %v; want one", keys, err)
+	if err != nil || len(keys) != 2 {
+		t.Errorf("pre-auth keys %v, %v; want two", keys, err)
 	}
-	nodes, err := c.ListNodes(e.ctx)
-	if err != nil || len(nodes) != 1 {
-		t.Fatalf("nodes %v, %v; want one", nodes, err)
+	nodes := e.nodesByHostname(c)
+	if len(nodes) != 2 {
+		t.Fatalf("nodes %+v; want dev1 and %s", nodes, nodeName)
 	}
-	if err := c.RenameNode(e.ctx, nodes[0].ID, "dev1-renamed"); err != nil {
+	dev := nodes["dev1"]
+	if dev.User != "alice" || len(dev.Tags) != 0 {
+		t.Errorf("dev1 is owned by %q with tags %v, want alice and none", dev.User, dev.Tags)
+	}
+	checkNode := func(when string, n mesh.HSNode) {
+		t.Helper()
+		if n.ID != nodeID || n.GivenName != nodeName || n.IPv4 != nodeIP || !slices.Equal(n.Tags, []string{nodeTag}) || !n.Expiry.IsZero() {
+			t.Errorf("%s, %s is %+v; want id %s, address %s, tag %s and no expiry", when, nodeName, n, nodeID, nodeIP, nodeTag)
+		}
+	}
+	checkNode("after the migration", nodes[nodeName])
+	if err := c.RenameNode(e.ctx, dev.ID, "dev1-renamed"); err != nil {
 		t.Fatalf("rename: %v", err)
 	}
-	nodes, err = c.ListNodes(e.ctx)
-	if err != nil || len(nodes) != 1 || nodes[0].GivenName != "dev1-renamed" {
-		t.Errorf("after the rename: %+v, %v", nodes, err)
+	// The node's own client, untouched since it joined 0.28.0, reconnects.
+	deadline := time.Now().Add(3 * time.Minute)
+	for nodes = e.nodesByHostname(c); !nodes[nodeName].Online; nodes = e.nodesByHostname(c) {
+		if time.Now().After(deadline) {
+			t.Fatalf("%s never came back online on 0.29.9: %+v", nodeName, nodes[nodeName])
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	checkNode("back online", nodes[nodeName])
+	if len(nodes) != 2 || nodes["dev1"].GivenName != "dev1-renamed" {
+		t.Errorf("after the rename: %+v", nodes)
 	}
 	// A second mint expires the first key by its prefix.
 	if _, err := sup.MintSessionAPIKey(e.ctx); err != nil {
@@ -447,7 +553,7 @@ func TestMeshUpgrade_TC1037_16_FromTheStablesState(t *testing.T) {
 	if s := e.apiStatus(key); s != http.StatusUnauthorized {
 		t.Errorf("the expired session key answers HTTP %d, want 401", s)
 	}
-	e.markerIs("0.29.7")
+	e.markerIs("0.29.9")
 	if e.recordField("outcome") != "current" || !strings.Contains(e.recordField("reason"), "adopted") {
 		t.Errorf("record outcome %q reason %q", e.recordField("outcome"), e.recordField("reason"))
 	}
@@ -460,7 +566,7 @@ func (noLock) AcquireForUpdate(context.Context, string) error { return nil }
 func (noLock) Release(string)                                 {}
 
 // TC-1037-17: a copy the mesh copier took while 0.28.0 ran is put back when
-// a supervisor pinned to 0.28.0 starts on 0.29.7 data: 0.28.0 starts healthy,
+// a supervisor pinned to 0.28.0 starts on 0.29.9 data: 0.28.0 starts healthy,
 // the first user is there and the second is not, the aside is 0600, the copy
 // is byte-identical, and the record says restored.
 func TestMeshUpgrade_TC1037_17_PutBack(t *testing.T) {
@@ -478,10 +584,10 @@ func TestMeshUpgrade_TC1037_17_PutBack(t *testing.T) {
 	if _, err := copier.CopyBeforeUpdate(&jobs.StepCtx{Ctx: e.ctx, JobID: "upd-1037", Log: func(l, m string) { t.Log(l + ": " + m) }}); err != nil {
 		t.Fatalf("copy: %v", err)
 	}
-	if err := e.supervisor(pin0297(t)).Start(e.ctx); err != nil {
-		t.Fatalf("0.29.7 Start: %v", err)
+	if err := e.supervisor(pinnedHeadscale(t)).Start(e.ctx); err != nil {
+		t.Fatalf("0.29.9 Start: %v", err)
 	}
-	e.markerIs("0.29.7")
+	e.markerIs("0.29.9")
 	e.hs("users", "create", "bob")
 	copyBefore := fileSum(t, e.copy)
 
@@ -516,13 +622,13 @@ func TestMeshUpgrade_TC1037_17_PutBack(t *testing.T) {
 	}
 }
 
-// TC-1037-18: on 0.29.7 data with no copy, a supervisor pinned to 0.28.0
+// TC-1037-18: on 0.29.9 data with no copy, a supervisor pinned to 0.28.0
 // refuses: no container starts, the data is byte-identical, the record says
 // refused, and the start fact holds the refusal sentence.
 func TestMeshUpgrade_TC1037_18_RefusedWithNoCopy(t *testing.T) {
 	e := newFnEnv(t)
-	if err := e.supervisor(pin0297(t)).Start(e.ctx); err != nil {
-		t.Fatalf("0.29.7 Start: %v", err)
+	if err := e.supervisor(pinnedHeadscale(t)).Start(e.ctx); err != nil {
+		t.Fatalf("0.29.9 Start: %v", err)
 	}
 	e.hs("users", "create", "alice")
 	e.mustDocker("stop", e.name)
@@ -542,11 +648,11 @@ func TestMeshUpgrade_TC1037_18_RefusedWithNoCopy(t *testing.T) {
 	}
 	cancel()
 	started, refusal, _ := svc.StartState()
-	if started || !strings.HasPrefix(refusal, "The private network's data was last used by a newer coordinator version (0.29.7) than this release's (0.28.0)") {
+	if started || !strings.HasPrefix(refusal, "The private network's data was last used by a newer coordinator version (0.29.9) than this release's (0.28.0)") {
 		t.Errorf("StartState = %v %q", started, refusal)
 	}
-	if running := e.mustDocker("inspect", "--type", "container", "--format", "{{.State.Running}}|{{.Config.Image}}", e.name); running != "false|"+pin0297(t) {
-		t.Errorf("container running|image = %q, want the stopped 0.29.7 container", running)
+	if running := e.mustDocker("inspect", "--type", "container", "--format", "{{.State.Running}}|{{.Config.Image}}", e.name); running != "false|"+pinnedHeadscale(t) {
+		t.Errorf("container running|image = %q, want the stopped 0.29.9 container", running)
 	}
 	if !sameHash(before, e.dataHash()) {
 		t.Error("the data changed")
@@ -559,18 +665,18 @@ func TestMeshUpgrade_TC1037_18_RefusedWithNoCopy(t *testing.T) {
 	}
 }
 
-// TC-1037-19: 0.28.0 run directly, with no gate, on data 0.29.7 migrated
+// TC-1037-19: 0.28.0 run directly, with no gate, on data 0.29.9 migrated
 // from 0.28.0 refuses to start: 0.28.0 validates its database schema on
-// open (hscontrol/db/db.go:782 at v0.28.0) and 0.29.7's adds the
+// open (hscontrol/db/db.go:782 at v0.28.0) and 0.29.9's adds the
 // database_versions table. The capability row records this answer.
-func TestMeshUpgrade_TC1037_19_028On0297Data(t *testing.T) {
+func TestMeshUpgrade_TC1037_19_028OnPinnedData(t *testing.T) {
 	e := newFnEnv(t)
 	if err := e.supervisor(ref028).Start(e.ctx); err != nil {
 		t.Fatalf("0.28.0 Start: %v", err)
 	}
 	e.hs("users", "create", "alice")
-	if err := e.supervisor(pin0297(t)).Start(e.ctx); err != nil {
-		t.Fatalf("0.29.7 Start: %v", err)
+	if err := e.supervisor(pinnedHeadscale(t)).Start(e.ctx); err != nil {
+		t.Fatalf("0.29.9 Start: %v", err)
 	}
 	e.mustDocker("rm", "-f", e.name)
 	e.stableConfig()
@@ -585,23 +691,23 @@ func TestMeshUpgrade_TC1037_19_028On0297Data(t *testing.T) {
 		time.Sleep(time.Second)
 	}
 	logs, _ := e.docker("logs", e.name)
-	t.Logf("0.28.0 on 0.29.7 data: state %s, log:\n%s", state, logs)
+	t.Logf("0.28.0 on 0.29.9 data: state %s, log:\n%s", state, logs)
 	if state == "false|0" || !strings.HasPrefix(state, "false|") {
-		t.Fatalf("0.28.0 on 0.29.7 data: running|exit = %q, want an exit with an error", state)
+		t.Fatalf("0.28.0 on 0.29.9 data: running|exit = %q, want an exit with an error", state)
 	}
 	if !strings.Contains(logs, "validating schema") {
 		t.Errorf("0.28.0's refusal does not name the schema check")
 	}
 }
 
-// TC-1037-20: 0.29.7 started on the configuration v2026.12.0 renders answers
+// TC-1037-20: 0.29.9 started on the configuration v2026.12.0 renders answers
 // /health with pass, logs only the deprecation warning, and serves the API.
-func TestMeshUpgrade_TC1037_20_StableConfigOn0297(t *testing.T) {
+func TestMeshUpgrade_TC1037_20_StableConfigOnPin(t *testing.T) {
 	e := newFnEnv(t)
 	e.stableConfig()
-	e.stableRun(pin0297(t), true)
+	e.stableRun(pinnedHeadscale(t), true)
 	e.awaitHealth()
-	sup := e.supervisor(pin0297(t))
+	sup := e.supervisor(pinnedHeadscale(t))
 	key, err := sup.MintSessionAPIKey(e.ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -613,7 +719,7 @@ func TestMeshUpgrade_TC1037_20_StableConfigOn0297(t *testing.T) {
 	logs = ansi.ReplaceAllString(logs, "")
 	// One entry per timestamped line: the deprecation warning is logged as
 	// "WRN" and a newline, then its text (hscontrol/types/config.go at
-	// v0.29.7, deprecator.Log).
+	// v0.29.9, deprecator.Log).
 	var entries []string
 	for _, l := range strings.Split(logs, "\n") {
 		if logStart.MatchString(l) || len(entries) == 0 {
@@ -654,7 +760,7 @@ func (e *fnEnv) idStarted() (id, started string) {
 }
 
 // windows is the body Headscale serves at /windows, which renders its
-// server_url (hscontrol/platform_config.go:22 at v0.29.7).
+// server_url (hscontrol/platform_config.go:22 at v0.29.9).
 func (e *fnEnv) windows() string {
 	e.t.Helper()
 	resp, err := http.Get(e.url + "/windows")
@@ -669,14 +775,14 @@ func (e *fnEnv) windows() string {
 	return string(b)
 }
 
-// TC-369-21: a changed configuration reaches the real Headscale 0.29.7 by
+// TC-369-21: a changed configuration reaches the real Headscale 0.29.9 by
 // one restart of the same container, with its data intact; an unchanged one
 // restarts nothing.
 func TestMeshUpgrade_ConfigChangeRestartsInPlace(t *testing.T) {
 	e := newFnEnv(t)
 	urlA := e.url
 	urlB := "http://localhost:" + strings.TrimPrefix(e.listen, "127.0.0.1:")
-	if err := e.supervisor(pin0297(t), serverURL(urlA)).Start(e.ctx); err != nil {
+	if err := e.supervisor(pinnedHeadscale(t), serverURL(urlA)).Start(e.ctx); err != nil {
 		t.Fatalf("Start with %s: %v", urlA, err)
 	}
 	e.hs("users", "create", "alice")
@@ -685,7 +791,7 @@ func TestMeshUpgrade_ConfigChangeRestartsInPlace(t *testing.T) {
 	}
 	idA, startedA := e.idStarted()
 
-	b := e.supervisor(pin0297(t), serverURL(urlB))
+	b := e.supervisor(pinnedHeadscale(t), serverURL(urlB))
 	if err := b.Start(e.ctx); err != nil {
 		t.Fatalf("Start with %s: %v", urlB, err)
 	}

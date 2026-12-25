@@ -19,7 +19,7 @@ import (
 	"github.com/geekdojo/rasputin-control-plane/api/internal/tlsca/tlscatest"
 )
 
-// geekdojo/geekdojo-brain#1037: Headscale 0.29.7, the container that
+// geekdojo/geekdojo-brain#1037: Headscale 0.29.9, the container that
 // follows its specification, the data gate before every start, and the
 // /health readiness.
 
@@ -78,27 +78,27 @@ func TestRenderConfig_TC1037_01_ShapedFor029(t *testing.T) {
 	}
 }
 
-// TC-1037-02: the pin names 0.29.7 by index and per-architecture digest, and
-// the slot version read from the ref is 0.29.7.
-func TestPin_TC1037_02_Headscale0297(t *testing.T) {
+// TC-1037-02: the pin names 0.29.9 by index and per-architecture digest, and
+// the slot version read from the ref is 0.29.9.
+func TestPin_TC1037_02_HeadscalePin(t *testing.T) {
 	img := bakedImages["headscale"]
-	if img.Ref != "headscale/headscale:0.29.7@sha256:11f81665e842809db9fe3006a38c56a66e968baa5abd4bac498e86445572b970" {
+	if img.Ref != "headscale/headscale:0.29.9@sha256:283bc78297214ae91da36c90ac0ee71c81a98afc2d47e0f4bd1eecde049ae1c8" {
 		t.Errorf("ref = %q", img.Ref)
 	}
-	if got := img.Platforms["linux/amd64"]; got != "sha256:4f36e125a41713eedc98a7baa5ab6849fd8c4f769281d832997eb2e59d7ace37" {
+	if got := img.Platforms["linux/amd64"]; got != "sha256:1e8873edc03e37f5051ba48a3da16d80113d1cb1b5f0100f120c47f8d2a4aaff" {
 		t.Errorf("linux/amd64 = %q", got)
 	}
-	if got := img.Platforms["linux/arm64"]; got != "sha256:8f64e19972c001efa48be48a9d81a2f86c4f239767ee3ffd50de119b01fe96f1" {
+	if got := img.Platforms["linux/arm64"]; got != "sha256:dddef45778f2d9e99b7a1590fed3c0525bac4d8aa50ba152fd39d8f1cfedd5cc" {
 		t.Errorf("linux/arm64 = %q", got)
 	}
-	if got := ImageVersion(defaultImage); got != "0.29.7" {
-		t.Errorf("ImageVersion(defaultImage) = %q, want 0.29.7", got)
+	if got := ImageVersion(defaultImage); got != "0.29.9" {
+		t.Errorf("ImageVersion(defaultImage) = %q, want 0.29.9", got)
 	}
 	for ref, want := range map[string]string{
 		"headscale/headscale:0.28.0@sha256:51b1":  "0.28.0",
-		"registry:5000/headscale:0.29.7@sha256:1": "0.29.7",
+		"registry:5000/headscale:0.29.9@sha256:1": "0.29.9",
 		"headscale/headscale:latest@sha256:1":     "",
-		"headscale/headscale:v0.29.7@sha256:1":    "",
+		"headscale/headscale:v0.29.9@sha256:1":    "",
 		"headscale/headscale@sha256:1":            "",
 		"registry:5000/headscale@sha256:1":        "",
 	} {
@@ -260,8 +260,8 @@ func TestStart_TC1037_04_ContainerFollowsItsSpecification(t *testing.T) {
 			if end != tc.end {
 				t.Errorf("container ends %s, want %s", end, tc.end)
 			}
-			if slices.Contains(tc.want, "gate") && (g.calls() != 1 || g.slots[0] != "0.29.7") {
-				t.Errorf("gate slots %v, want one call with 0.29.7", g.slots)
+			if slices.Contains(tc.want, "gate") && (g.calls() != 1 || g.slots[0] != "0.29.9") {
+				t.Errorf("gate slots %v, want one call with 0.29.9", g.slots)
 			}
 			for _, c := range fd.snapshot() {
 				if c.Args[0] != "run" {
