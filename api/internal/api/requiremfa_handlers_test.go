@@ -141,12 +141,13 @@ func TestAddSignInMethod_TC1167_52(t *testing.T) {
 }
 
 // TC-1167-44 (the repair reset's confirmation): the person signs in,
-// chooses a new password and saves new recovery codes, and the account no
-// longer requires a second step; no passkey, security key or authenticator
+// chooses a new password and saves new recovery codes before using the
+// console, keeps their roles (geekdojo/geekdojo-brain#1287), and the account
+// no longer requires a second step; no passkey, security key or authenticator
 // app is named as needed. It is a sentence.
 func TestRepairResetNext_TC1167_44(t *testing.T) {
-	const want = "They sign in with it, choose a new password and save new recovery codes, then they are an administrator again, " +
-		"and their account no longer requires a second step. This is recorded and raises an alert."
+	const want = "They sign in with it, choose a new password and save new recovery codes before they can use the console. " +
+		"They keep their roles, and their account no longer requires a second step. This is recorded and raises an alert."
 	if sentenceRepairResetNext != want {
 		t.Errorf("sentenceRepairResetNext = %q", sentenceRepairResetNext)
 	}

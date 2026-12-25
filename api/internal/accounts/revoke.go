@@ -39,8 +39,8 @@ const (
 	Delete RevokeKind = "delete"
 	// NetworkChange follows a network grant removed (geekdojo/geekdojo-brain#994).
 	NetworkChange RevokeKind = "network_change"
-	// SecondStepsRemoved follows removing a person's second steps, which
-	// demoted them (geekdojo/geekdojo-brain#994).
+	// SecondStepsRemoved follows removing a person's second steps;
+	// they keep their roles (geekdojo/geekdojo-brain#1167).
 	SecondStepsRemoved RevokeKind = "second_steps_removed"
 )
 

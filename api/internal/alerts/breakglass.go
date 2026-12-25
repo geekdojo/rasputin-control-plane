@@ -26,7 +26,7 @@ const (
 
 	breakGlassResetAlertName = "BreakGlassSignInReset"
 	breakGlassResetTitle     = "A break-glass repair reset an administrator's sign-in."
-	breakGlassResetDetail    = "A repair session removed this account's second steps, recovery codes and roles and set a temporary password. Its roles come back once it has signed in, chosen a new password and saved new recovery codes, and its require-a-second-step setting is turned off. If nobody here asked for this, treat the control plane as compromised."
+	breakGlassResetDetail    = "A repair session removed this account's second steps and recovery codes and set a temporary password. The account keeps its roles, and its require-a-second-step setting is turned off. Its owner must sign in with that password, choose a new one and save new recovery codes before they can use the console. If nobody here asked for this, treat the control plane as compromised."
 
 	// LostAccountsAlertID is C9's lost-accounts alert's id: the identity
 	// state's blank alert, which List shows once (geekdojo/geekdojo-brain#1010).

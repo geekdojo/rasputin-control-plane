@@ -480,8 +480,8 @@ func TestChanges_TC994_15_LatestChoiceWins(t *testing.T) {
 	if err := h.designations.ChooseRoles(t.Context(), "adm", []string{"operator"}); err != nil {
 		t.Fatal(err)
 	}
-	// A reset's re-designation (removing second steps re-designates nothing
-	// since #1167).
+	// A reset row an older release stored: removing second steps designates
+	// nothing since #1167, and a reset nothing since #1287.
 	if err := h.designations.Designate(t.Context(), Designation{Sub: "adm", ConsoleRole: "admin", Reason: ReasonReset}); err != nil {
 		t.Fatal(err)
 	}
