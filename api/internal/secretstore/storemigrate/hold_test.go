@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"testing"
 
+	"github.com/geekdojo/rasputin-control-plane/api/internal/osoutcome"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/secretstore"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/secretstore/storestate"
 	"github.com/geekdojo/rasputin-control-plane/secret"
@@ -168,5 +169,33 @@ func TestHold(t *testing.T) {
 	}
 	if _, err := NewHold(nil, slog.New(slog.DiscardHandler)); err == nil {
 		t.Error("a nil state directory was accepted")
+	}
+}
+
+// TC-1189-51 (F-1189-54): WhenOff runs its function once: now when the Hold
+// is off, else when it is released, and never while it is on.
+func TestHold_WhenOff_TC1189_51(t *testing.T) {
+	h, err := NewHold(noFiles{}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ran := make(chan bool, 4)
+	fn := func() { on, _ := h.Held(); ran <- on }
+	h.WhenOff(fn)
+	if <-ran {
+		t.Error("ran with the Hold on")
+	}
+	h.On()
+	h.WhenOff(fn)
+	h.Stick(jobID)
+	if len(ran) != 0 {
+		t.Fatal("ran while the Hold was stuck on")
+	}
+	h.Observe(context.Background(), osoutcome.Record{Outcome: outcomeRestored})
+	if <-ran {
+		t.Error("ran before the release")
+	}
+	if len(h.whenOff) != 0 {
+		t.Error("kept for a later release too")
 	}
 }
