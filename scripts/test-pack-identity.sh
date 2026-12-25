@@ -125,7 +125,7 @@ if [ "$rc" = 0 ] && [ "$got" = "$want" ]; then ok "TC-980-03 a fixture pin.go gi
 rm -rf "$tmp/out"
 # A Keycloak bump changes this together with capability rows T71 and T73.
 got="$(jq -r .keycloak.release "$tmp/real/identity/pins.json")"
-if [ "$got" = "26.8.2" ]; then ok "TC-980-03 the real pin.go gives keycloak.release 26.8.2"; else fail "TC-980-03 the real pin.go gives keycloak.release 26.8.2" "got: $got"; fi
+if [ "$got" = "26.8.4" ]; then ok "TC-980-03 the real pin.go gives keycloak.release 26.8.4"; else fail "TC-980-03 the real pin.go gives keycloak.release 26.8.4" "got: $got"; fi
 
 # --- TC-980-04: a missing pin fails closed --------------------------------------
 for c in KCDistSHA256 KeycloakRelease JRERelease JRELinuxX64SHA256; do

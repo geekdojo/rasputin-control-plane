@@ -2,7 +2,7 @@
 
 `api/internal/identitytest` runs the real, pinned identity service for a test package:
 
-- **Keycloak 26.8.2**, from the pinned Maven Central tarball, on the pinned **Temurin JRE
+- **Keycloak 26.8.4**, from the pinned Maven Central tarball, on the pinned **Temurin JRE
   25.0.5.1+2**, built with the production build options (`identity/keycloak-build.conf`) and
   started the way the product's unit starts it (`kc.sh --config-file=… start --optimized
   --import-realm`, with the unit's `JAVA_OPTS_APPEND`, `JAVA_OPTS_KC_HEAP` and
@@ -68,7 +68,7 @@ On the CI runner (linux/amd64), by the self-test `selftest_functional_test.go`:
 - With the switch required, a missing Keycloak, JRE, docker or browser fails the required
   `backend` job (the unit test `TestPackage_MissingDependencyFails` covers each case; the job's
   env lines make it live).
-- Keycloak 26.8.2 on Temurin 25.0.5.1+2 against PostgreSQL 18.7 becomes ready on `/health/ready`
+- Keycloak 26.8.4 on Temurin 25.0.5.1+2 against PostgreSQL 18.7 becomes ready on `/health/ready`
   over mutual TLS with a test CA, and a client with no certificate is refused at TLS
   (`TestIdentity_ReadyOverMutualTLS`). The start record names both versions.
 - A password sign-in with the authorization code flow and PKCE S256 completes through the
@@ -330,8 +330,8 @@ so any change to it downloads afresh. A bump changes a release and its hash toge
 - **Keycloak.** Run geekdojo-brain's
   `projects/rasputin/research/identity-evidence/958/verify-signatures.sh` with
   `KC_V=<release> PARTS=keycloak`, commit its transcript, and copy the sha256 from it only if its
-  verdict is PASS. Keycloak 26.8.2's transcript is
-  `958/raw/signature-verification-keycloak-26.8.2.txt`.
+  verdict is PASS. Keycloak 26.8.4's transcript is
+  `958/raw/signature-verification-keycloak-26.8.4.txt`.
 - **The JRE.** The same script with `JRE_V=<release> PARTS=jre`; the x64 tarball's sha256 comes
   from its transcript.
 - **PostgreSQL.** The image is addressed by digest, so docker verifies the content; take the

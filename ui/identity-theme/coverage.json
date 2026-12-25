@@ -1,6 +1,6 @@
 {
   "comment": "The pin-time coverage record for the Rasputin login theme (geekdojo/geekdojo-brain#988, ui.md §4.3). test/coverage.test.ts holds it against upstream/<keycloak>/: every base English key is in our bundle or listed here with the reason it never renders; every base template is overridden or reviewed; each override and fork names the sha256 (upstreamSha256) of the upstream file it was copied from, so a Keycloak bump that changes one fails until it is re-reviewed (F-988-05). Every kc*Class hook is checked against theme.properties, not listed here.",
-  "keycloak": "26.8.2",
+  "keycloak": "26.8.4",
   "neverRenderedKeys": [
     {
       "reason": "The impersonation feature is disabled (identity/keycloak-build.conf features-disabled).",
@@ -344,7 +344,7 @@
       "template": "login-password.ftl"
     },
     {
-      "upstreamSha256": "a9c195a2b625b6e0a332cd04089b38d2131c1a6bdfbf49273ba0bf066528127d",
+      "upstreamSha256": "8e116d6682c305280f6b842f60edd84540218bfff57ad6807d67efe9b4de18b6",
       "template": "login-recovery-authn-code-config.ftl"
     },
     {
@@ -427,7 +427,6 @@
     "register-commons.ftl": "A macro register.ftl imports; it renders only when the terms required action is on, which it is not.",
     "select-organization.ftl": "Never rendered: the organization feature is disabled.",
     "terms.ftl": "Never rendered: the terms required action is disabled.",
-    "theme-resources.ftl": "Favicon and style macros base's frame used; our frame does not import it.",
     "update-email.ftl": "Never rendered: the update-email feature is disabled, and D11 (no email).",
     "user-profile-commons.ftl": "The profile fields macro register.ftl and login-update-profile.ftl import: mapped classes, field names from our bundle, and only script files by src. Its helper texts come from the realm's user profile, which an administrator writes."
   },
