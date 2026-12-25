@@ -1,7 +1,7 @@
 // The DOM must exist before react-dom loads: keep this import first.
 import { button, click, json, render, type, type Call } from './dom';
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, test } from 'node:test';
 import type { ReactNode } from 'react';
@@ -159,6 +159,31 @@ describe('TC-1290-02 ROLES read failures', () => {
       assert.equal(posts(m.calls).length, 0);
     });
   }
+
+  // TC-1290-02 extension (F-1290-19): the role drawer decides DELETE, the save preview and the
+  // own-gain check from the people, so without them there is no drawer.
+  const PEOPLE_SENT = "You can't read the people.";
+  for (const c of [
+    { name: 'the people read pending', people: () => new Promise<Response>(() => {}) as unknown as Response, want: null },
+    { name: "the people read refused with a 403's sentence", people: () => json(403, { error: PEOPLE_SENT, code: 'not_permitted' }), want: PEOPLE_SENT },
+  ]) {
+    test(`${c.name}: the roles listed, no ADD ROLE, no role drawer, nothing sent`, async () => {
+      const m = await mountRoles(apiState({ roles: TABLE, refuse: (call) => (call.url.endsWith('/api/accounts') ? c.people() : undefined) }));
+      if (c.want) assert.ok(m.text().includes(c.want), m.text());
+      assert.equal(m.container.querySelectorAll('tr[data-role]').length, TABLE.length, 'the roles still list');
+      assert.equal(hasButton(m.container, 'ADD ROLE'), false);
+      const table = m.container.querySelector('table') ?? m.container;
+      for (const r of TABLE) assert.equal(hasButton(table, r.name), false, `${r.name} opens no drawer`);
+      assert.equal(document.querySelectorAll('[role="dialog"]').length, 0);
+      assert.equal(posts(m.calls).length, 0);
+    });
+  }
+
+  test('positive control: once the people read lands, ADD ROLE and the role drawer open', async () => {
+    const m = await mountRoles(apiState({ roles: TABLE }));
+    assert.equal(hasButton(m.container, 'ADD ROLE'), true);
+    assert.ok(await openRole(m, 'Helpers'));
+  });
 
   test('the roles read but not the operations: the sentence and no checklist', async () => {
     const sentence = "Rasputin can't read the operations right now.";
@@ -690,10 +715,11 @@ interface Source {
 function sources(): Source[] {
   const out: Source[] = [];
   const walk = (dir: string) => {
-    for (const e of readdirSync(dir)) {
-      const p = path.join(dir, e);
-      if (statSync(p).isDirectory()) walk(p);
-      else if (/\.tsx?$/.test(e)) out.push({ file: path.relative(UI_ROOT, p).split(path.sep).join('/'), text: readFileSync(p, 'utf8') });
+    // One directory read gives each entry's kind: no separate stat before the read.
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      const p = path.join(dir, e.name);
+      if (e.isDirectory()) walk(p);
+      else if (e.isFile() && /\.tsx?$/.test(e.name)) out.push({ file: path.relative(UI_ROOT, p).split(path.sep).join('/'), text: readFileSync(p, 'utf8') });
     }
   };
   for (const d of ['app', 'components', 'lib']) walk(path.join(UI_ROOT, d));

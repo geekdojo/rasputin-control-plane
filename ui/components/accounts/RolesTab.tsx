@@ -5,7 +5,9 @@
 // description, how many people hold it (directly or through a group), and
 // its operations in words under their tasks. ADD ROLE and each role's row
 // open the role drawer. A refused read, a degraded table among them, shows
-// the api's sentence, no rows and no ADD ROLE.
+// the api's sentence, no rows and no ADD ROLE. Until the people read lands,
+// and while it fails, there is no ADD ROLE and no role drawer: the drawer
+// decides DELETE, the save preview and the own-gain check from the people.
 
 import { useMemo, useState } from 'react';
 import { Btn, DIM, FG, Hint, PageBody, SectionLabel, tdStyle, thStyle } from '../kit';
@@ -70,6 +72,7 @@ export function RolesTab({ deps = DEFAULT_DEPS }: { deps?: RolesTabDeps }) {
   const error = roles.error ?? peopleError ?? groupsRead.error;
   const holderCount = (id: string) => (people ?? []).filter((p) => (p.effectiveRoles ?? []).includes(id)).length;
   const drawn = open && table ? (open.id === null ? null : (table.find((r) => r.id === open.id) ?? undefined)) : undefined;
+  const peopleRead = people !== null;
 
   return (
     <PageBody>
@@ -80,9 +83,11 @@ export function RolesTab({ deps = DEFAULT_DEPS }: { deps?: RolesTabDeps }) {
         <>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <SectionLabel>ROLES ({table.length})</SectionLabel>
-            <Btn small style={{ marginLeft: 'auto' }} onClick={() => setOpen({ id: null })}>
-              ADD ROLE
-            </Btn>
+            {peopleRead && (
+              <Btn small style={{ marginLeft: 'auto' }} onClick={() => setOpen({ id: null })}>
+                ADD ROLE
+              </Btn>
+            )}
           </div>
           <table style={{ borderCollapse: 'collapse', width: '100%', marginTop: 8 }}>
             <thead>
@@ -96,9 +101,13 @@ export function RolesTab({ deps = DEFAULT_DEPS }: { deps?: RolesTabDeps }) {
               {table.map((r) => (
                 <tr key={r.id} data-role={r.id}>
                   <td style={tdStyle}>
-                    <Btn small variant="ghost" onClick={() => setOpen({ id: r.id })}>
-                      {r.name}
-                    </Btn>
+                    {peopleRead ? (
+                      <Btn small variant="ghost" onClick={() => setOpen({ id: r.id })}>
+                        {r.name}
+                      </Btn>
+                    ) : (
+                      <span style={{ color: FG }}>{r.name}</span>
+                    )}
                     {r.builtIn && (
                       <span style={{ color: DIM, fontSize: 9, marginLeft: 6 }} data-built-in>
                         {BUILT_IN_TAG}
@@ -118,13 +127,13 @@ export function RolesTab({ deps = DEFAULT_DEPS }: { deps?: RolesTabDeps }) {
           </table>
         </>
       )}
-      {table && ops && drawn !== undefined && (
+      {table && ops && people && drawn !== undefined && (
         <RoleDrawer
           key={drawn?.id ?? 'new'}
           role={drawn}
           table={table}
           ops={ops}
-          people={people ?? []}
+          people={people}
           groups={groups}
           me={me}
           deps={changeDeps}
