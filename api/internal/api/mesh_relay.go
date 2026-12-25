@@ -195,7 +195,7 @@ func (m *MeshRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		m.answer(w, r, http.StatusBadRequest, codeNotAnUpgrade, sentenceNotAnUpgrade, rt.Pattern)
 		return
 	}
-	m.proxy.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), meshStateKey{}, rt)))
+	serveRelay(m.proxy, w, r.WithContext(context.WithValue(r.Context(), meshStateKey{}, rt)))
 }
 
 // answer is the relay's own refusal: the coded body, the relay's headers and
