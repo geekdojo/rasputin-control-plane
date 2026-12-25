@@ -103,5 +103,5 @@ func (s *Server) handleObservabilityProxy(w http.ResponseWriter, r *http.Request
 		log.Printf("api/obs proxy: upstream error: %v", err)
 		writeError(w, http.StatusBadGateway, "observability upstream: "+err.Error())
 	}
-	proxy.ServeHTTP(w, r)
+	serveRelay(proxy, w, r)
 }
