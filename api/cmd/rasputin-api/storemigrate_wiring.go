@@ -125,6 +125,8 @@ type storeMigrateDeps struct {
 	runner   rollbackRunner
 	// check submits the reference check (storeRollback.check).
 	check func(context.Context)
+	// rerun runs the passes the Hold refused again (storePasses.rerun).
+	rerun func()
 	log   *slog.Logger
 }
 
@@ -146,7 +148,7 @@ func storeMigrateWiring(d storeMigrateDeps) (storeMigrate, error) {
 	switch {
 	case d.control == nil || d.lock == nil:
 		return off, errors.New("store migration: the store control or the capture gate is nil under openbao")
-	case d.provision == nil || d.runner == nil || d.check == nil || d.run == nil:
+	case d.provision == nil || d.runner == nil || d.check == nil || d.run == nil || d.rerun == nil:
 		return off, errors.New("store migration: a collaborator is nil")
 	}
 	trigger, err := storemigrate.NewTrigger(storemigrate.TriggerDeps{
@@ -159,8 +161,12 @@ func storeMigrateWiring(d storeMigrateDeps) (storeMigrate, error) {
 	m, err := storemigrate.New(storemigrate.Deps{
 		Inventory: d.inventory, Devices: d.devices, Repo: d.repo, Control: d.control, Lock: d.lock, Marker: d.marker,
 		Settings: d.settings, Records: d.records, StoreUnit: storeUnitProps(d.run), Files: d.files,
-		BootID: d.bootID, Hold: d.hold, AfterTerminal: trigger.ReferenceCheck, Log: d.log,
+		BootID: d.bootID, Hold: d.hold, Log: d.log,
 		TransitKeys: d.transitKeys, WaitProvisioned: waitProvisioned(d.run),
+		AfterTerminal: func(ctx context.Context) {
+			trigger.ReferenceCheck(ctx)
+			d.hold.WhenOff(d.rerun)
+		},
 	})
 	if err != nil {
 		return off, fmt.Errorf("store migration: %w", err)

@@ -264,7 +264,7 @@ func TestStoreMigrateWiring(t *testing.T) {
 			mode: mode, hold: hold, files: files, provision: provision, inventory: migrateStubs{}, repo: migrateStubs{},
 			control: &storeBackupControl{}, lock: gate, marker: migrateStubs{}, settings: migrateSettings{},
 			records: migrateStubs{}, run: (&recordedRun{}).run, bootID: func() (string, error) { return migrateBoot, nil },
-			monitor: r.monitor, runner: run, check: rb.check, log: log,
+			monitor: r.monitor, runner: run, check: rb.check, rerun: func() {}, log: log,
 			transitKeys: migrateStubs{}, devices: migrateStubs{},
 		})
 		if err != nil {

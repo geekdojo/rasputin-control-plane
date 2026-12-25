@@ -47,7 +47,7 @@ type Hold struct {
 	log   *slog.Logger
 
 	rw sync.RWMutex
-	// mu serialises On, Off and Stick, and guards on and stuck.
+	// mu serialises On, Off and Stick, and guards on, stuck and whenOff.
 	mu sync.Mutex
 	on bool
 	// stuck is set when an abort could not establish that the old tree is
@@ -55,6 +55,8 @@ type Hold struct {
 	// that job, for the release's record.
 	stuck    bool
 	stuckJob string
+	// whenOff runs at the next release (WhenOff).
+	whenOff []func()
 }
 
 // NewHold returns a Hold that is off. files is the state directory Observe
@@ -99,6 +101,23 @@ func (h *Hold) off() {
 	}
 	h.on, h.stuck, h.stuckJob = false, false, ""
 	h.rw.Unlock()
+	for _, fn := range h.whenOff {
+		go fn()
+	}
+	h.whenOff = nil
+}
+
+// WhenOff runs fn once, in a goroutine of its own, when the Hold is off: now
+// when it is off already, else at its release, so work the Hold refused runs
+// again on that fact. A stuck Hold's release is Observe's.
+func (h *Hold) WhenOff(fn func()) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.on {
+		h.whenOff = append(h.whenOff, fn)
+		return
+	}
+	go fn()
 }
 
 // Stick leaves an on Hold on until Observe releases it: jobID's abort could

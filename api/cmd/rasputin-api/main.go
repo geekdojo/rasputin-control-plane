@@ -1575,10 +1575,14 @@ func main() {
 		runner.Register(*meshSignInW.workflow)
 	}
 	// Every recorded app client's vault entry, on the store's first ready
-	// reading, or once now with no store (F-1027-03).
+	// reading, or once now with no store (F-1027-03). storeFirst also keeps
+	// each pass registered through it, and the store's roll-forward runs them
+	// again when it ends (#1189).
 	var storeFirst firstReader
+	var rerunPasses func()
 	if readiness.monitor != nil {
-		storeFirst = readiness.monitor
+		passes := newStorePasses(readiness.monitor, logger)
+		storeFirst, rerunPasses = passes, passes.rerun
 	}
 	appSSOW.materializeOnStoreReady(ctx, storeFirst)
 	// identity.move (#1004), under keycloak only: a System job its trigger
@@ -1686,7 +1690,7 @@ func main() {
 		mode: storeW.mode, hold: migrateHold, files: migrateFiles, provision: provisionSeen, inventory: appsStore,
 		repo: migrateRepo, control: storeMigrateControl, lock: sealRot.captureLock(), marker: storeMarker,
 		settings: setupStore, records: migrateRecords, run: execrun.CombinedOutput, bootID: fileBootID(procBootIDPath),
-		monitor: readiness.monitor, runner: runner, check: storeReadyCheck, log: logger,
+		monitor: readiness.monitor, runner: runner, check: storeReadyCheck, rerun: rerunPasses, log: logger,
 		// The key guard counts the same index the inventory reads (#1189).
 		transitKeys: appsStore,
 		devices:     deviceSecretInventory{radius: radiusStore, outside: outsideStore, jobs: jobStore},

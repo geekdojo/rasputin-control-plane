@@ -161,7 +161,8 @@ type Deps struct {
 	// run's record.
 	WaitProvisioned func(ctx context.Context) error
 	// AfterTerminal runs once the job ends, however it ends: the reference
-	// check, which then runs on the store that is live (F-1132-05).
+	// check, which then runs on the store that is live (F-1132-05), and the
+	// work the Hold refused. The Hold is still on when it is stuck (WhenOff).
 	AfterTerminal func(ctx context.Context)
 	Log           *slog.Logger
 }
