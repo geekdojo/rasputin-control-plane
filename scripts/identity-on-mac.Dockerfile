@@ -1,7 +1,7 @@
 # identity-on-mac.Dockerfile — the container scripts/identity-on-mac.sh runs
 # the console stack test in (geekdojo/geekdojo-brain#989): Ubuntu with
 # systemd as PID 1, Ubuntu's docker CLI (it drives the host's docker through
-# the mounted socket), the Go toolchain scripts/vuln-scan.sh pins and Node 22.
+# the mounted socket), the Go toolchain go.work pins and Node 22.
 # It is built for the Mac's own architecture; Keycloak's x64 JRE runs in a
 # linux/amd64 container beside it (RASPUTIN_CONSOLE_KC_PLATFORM).
 #
@@ -18,10 +18,10 @@ RUN apt-get update \
       systemd systemd-sysv dbus docker.io ca-certificates curl jq unzip xz-utils util-linux procps rsync \
  && rm -rf /var/lib/apt/lists/*
 
-# The Go toolchain equal to scripts/vuln-scan.sh's GOTOOLCHAIN.
-ARG GO_VERSION=1.26.6
-ARG GO_SHA256_ARM64=d0507e9e9d7fe012aae570108cbd76c15de879e17130ab8cb90d4d7445cb1f2e
-ARG GO_SHA256_AMD64=708effb774be8237570d0add163225abbdfaf4fca28b2611df167beba4feef89
+# go.work's toolchain; scripts/go-toolchain.sh --verify holds the two equal.
+ARG GO_VERSION=1.26.12
+ARG GO_SHA256_ARM64=f9d17b1a3568a74cf5ff519f43de64dd6b90460fb0fc875324b3df8aba991428
+ARG GO_SHA256_AMD64=625e6b3f7170876645a980a9c5813c1bba8b3182ba2d06f002b8dcbb599b9f1f
 RUN case "$TARGETARCH" in arm64) sum="$GO_SHA256_ARM64";; amd64) sum="$GO_SHA256_AMD64";; *) echo "unsupported $TARGETARCH" >&2; exit 1;; esac \
  && curl -fsSL -o /tmp/go.tgz "https://go.dev/dl/go${GO_VERSION}.linux-${TARGETARCH}.tar.gz" \
  && echo "${sum}  /tmp/go.tgz" | sha256sum -c - \

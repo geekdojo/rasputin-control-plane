@@ -106,7 +106,22 @@
 #   * `status: decision` or `anchor: none:` with no `cite` — a decision nobody
 #     can look up cannot be revisited on its own terms;
 #   * a canonical row that carries an exception, or an exception row that does
-#     not.
+#     not;
+#   * a reference, anywhere in the tree, to a register row that does not exist.
+#
+# References
+# ----------
+# Other registers and code comments cite these rows by id, and a row that is
+# renamed or deleted must not leave them pointing at nothing. Two forms count:
+#
+#   the file name, with or without .tsv, then '#' or a space, then an id
+#   "register row" or "register rows", then one id or a list of them
+#
+# A list joins ids with commas, "and", "or" or "to". A row id is C, E or T and
+# digits, and the gate refuses a row with any other. The first form must name a row here. So must the second, except
+# that T ids are shared with .github/third-party-capabilities.tsv and may name
+# a row in either file. "capability row", "timer-audit row" and a bare "row" cite other
+# registers and are not read. A citation may wrap across comment lines.
 #
 # It does NOT fail merely because exceptions exist. Exceptions are the point of
 # a register; the contract is that every one of them is recorded, justified,
@@ -122,13 +137,17 @@
 #   scripts/auth-register.sh --refresh   # recompute fingerprints + line numbers
 #   scripts/auth-register.sh --report    # posture summary, lists what is owed
 #
-# Requires: python3 only (ships with macOS and ubuntu-latest). No Go, no
-# network — this gate reads the tree and nothing else.
+# Requires: python3 (ships with macOS and ubuntu-latest) and git, to list the
+# tree's files. No Go, no network — this gate reads the tree and nothing else.
+#
+# AUTH_REGISTER names another register file and AUTH_REGISTER_TREE another git
+# tree to read references from; only the tests set them.
 
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 REGISTER="${AUTH_REGISTER:-.github/auth-register.tsv}"
+TREE="${AUTH_REGISTER_TREE:-.}"
 MODE="${1:---report}"
 
 case "$MODE" in
@@ -141,11 +160,11 @@ command -v python3 >/dev/null 2>&1 || {
   exit 1
 }
 
-MODE="$MODE" REGISTER="$REGISTER" python3 - <<'PY'
-import hashlib, os, re, sys
+MODE="$MODE" REGISTER="$REGISTER" TREE="$TREE" python3 - <<'PY'
+import hashlib, os, re, subprocess, sys
 from collections import Counter
 
-mode, reg_path = os.environ["MODE"], os.environ["REGISTER"]
+mode, reg_path, tree = os.environ["MODE"], os.environ["REGISTER"], os.environ["TREE"]
 
 COLS = ["fingerprint", "id", "kind", "cell", "method", "exception",
         "constraint", "status", "revisit", "anchor", "cite", "line"]
@@ -307,6 +326,55 @@ def fingerprint(row_id, fp_path, text):
     return hashlib.sha256("\x00".join((row_id, fp_path, text)).encode()).hexdigest()[:16]
 
 
+# ── references ──────────────────────────────────────────────────────────────
+# After the file name any letter counts. After "register row" only this
+# register's own prefixes do, so "register row C72, D22" reads as row C72 and
+# ruling D22.
+ID = r"[CET]\d+\b"
+REF_NAMED = re.compile(r"\bauth-register(?:\.tsv)?[# ]([A-Z]\d+)\b")
+REF_ROW = re.compile(r"\bregister\s+rows?\s+(" + ID + r"(?:(?:\s*,\s*(?:and\s+|or\s+)?|"
+                     r"\s+(?:and|or|to)\s+)" + ID + r")*)")
+# What a wrapped comment puts between two words: a newline, indentation and the
+# comment marker. Replaced by as many spaces, so offsets still give line numbers.
+WRAP = re.compile(r"\n[ \t]*(?://+|#+|--|\*)?[ \t]*")
+
+
+def references(root):
+    """Yield (path, line, id, named) for each citation of a register row."""
+    out = subprocess.run(["git", "-C", root, "ls-files", "-z", "--cached", "--others",
+                          "--exclude-standard"], capture_output=True)
+    if out.returncode != 0:
+        print(f"::error::cannot list the files of {root}: "
+              f"{out.stderr.decode(errors='replace').strip()}", file=sys.stderr)
+        sys.exit(2)
+    for path in sorted(set(out.stdout.decode().split("\0")) - {""}):
+        full = os.path.join(root, path)
+        if os.path.islink(full) or not os.path.isfile(full):
+            continue            # a submodule, a link, or deleted but not yet staged
+        with open(full, "rb") as fh:
+            data = fh.read()
+        if b"register" not in data:
+            continue
+        src = data.decode("utf-8", errors="replace")
+        flat = WRAP.sub(lambda m: " " * len(m.group()), src)
+        for m in REF_NAMED.finditer(flat):
+            yield path, src.count("\n", 0, m.start(1)) + 1, m.group(1), True
+        for m in REF_ROW.finditer(flat):
+            for i in re.finditer(ID, m.group(1)):
+                at = m.start(1) + i.start()
+                yield path, src.count("\n", 0, at) + 1, i.group(), False
+
+
+def capability_ids(root):
+    """The row ids of third-party-capabilities.tsv, which shares the T prefix."""
+    try:
+        with open(os.path.join(root, ".github/third-party-capabilities.tsv"),
+                  encoding="utf-8") as fh:
+            return {ln.split("\t")[0] for ln in fh if re.match(r"T\d+\t", ln)}
+    except FileNotFoundError:
+        return set()            # then a T id must be a row here
+
+
 # ── read ────────────────────────────────────────────────────────────────────
 if not os.path.exists(reg_path):
     print(f"::error::{reg_path} does not exist", file=sys.stderr)
@@ -355,6 +423,9 @@ for r in rows:
     if rid in seen_ids:
         problems.append((rid, f"{at}: duplicate id (also at line {seen_ids[rid]})"))
     seen_ids[rid] = r["_lineno"]
+    if not re.fullmatch(ID, rid):
+        problems.append((rid, f"{at}: a row id is C, E or T and digits, so that a "
+                              f"reference to the row can be checked"))
 
     for f in REQUIRED_ALWAYS:
         if not r[f].strip():
@@ -414,6 +485,14 @@ for r in rows:
         continue
     r["_line"], r["_fp"] = line, fingerprint(rid, fp_path, text)
 
+refs, caps = 0, capability_ids(tree)
+for path, line, rid, named in references(tree):
+    refs += 1
+    if rid in seen_ids or (not named and rid in caps):
+        continue
+    problems.append((rid, f"{path}:{line} cites this row, and {reg_path} has no such row. "
+                          f"Correct the reference, or restore the row it names."))
+
 drifted = [r for r in rows if r.get("_fp") and r["_fp"] != r["fingerprint"]]
 
 # ── refresh ─────────────────────────────────────────────────────────────────
@@ -457,6 +536,7 @@ cells = {r["cell"] for r in rows}
 print(f"{len(rows)} rows · {len(cells)} cells · "
       f"canonical {kinds['canonical']} · exception {kinds['exception']} · "
       + " · ".join(f"{s} {statuses[s]}" for s in sorted(statuses)))
+print(f"{refs} reference(s) to register rows checked across the tree")
 if unchecked:
     print(f"{unchecked} row(s) anchored `none:` — held by a recorded decision, another "
           f"repo or an upstream project, so this gate cannot check them; their evidence "

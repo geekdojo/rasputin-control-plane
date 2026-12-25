@@ -4,7 +4,7 @@
 // `docker compose`. Excluded from the default run by the `docker` build tag;
 // invoke with:
 //
-//	GOTOOLCHAIN=go1.26.4 go test -tags=docker -run TestQuiesceLive \
+//	GOTOOLCHAIN="$(scripts/go-toolchain.sh)" go test -tags=docker -run TestQuiesceLive \
 //	  -count=1 -v -timeout=10m ./agent/internal/docker/...
 //
 // Requires a working docker CLI + compose v2 and network access to pull

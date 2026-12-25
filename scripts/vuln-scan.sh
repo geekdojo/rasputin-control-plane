@@ -17,17 +17,9 @@
 #   + nats-server 2.11 bump cleared them. Remove entries as they get
 #   fixed; the script prints stale entries so the file shrinks over time.
 #
-# GOTOOLCHAIN is forced to go1.26.6 (matching the CI toolchain) so local
-# runs on newer dev toolchains produce the same stdlib findings as CI.
-# Override with GOTOOLCHAIN env if needed.
-#
-# Keep this EXACTLY equal to the GOTOOLCHAIN in .github/workflows/vuln-scan.yml.
-# It had drifted to go1.26.5 while the workflow moved to go1.26.6, and the two
-# are not cosmetically different: 1.26.6 fixes GO-2026-5972 (encoding/asn1
-# recursion depth), which artifactsig reaches through pkcs7.Parse when it parses
-# a downloaded .sig. Once artifactsig came into scope, a local run therefore
-# reported a reachable advisory that CI could not see — the exact inversion of
-# the promise this line exists to make.
+# GOTOOLCHAIN is forced to go.work's toolchain, the one CI and the release
+# build use (scripts/go-toolchain.sh), so a local run on a newer Go reports the
+# same standard library findings as CI. Override with GOTOOLCHAIN if needed.
 #
 # Usage:
 #   scripts/vuln-scan.sh            # gate against the baseline
@@ -40,7 +32,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-export GOTOOLCHAIN="${GOTOOLCHAIN:-go1.26.6}"
+pin="$(scripts/go-toolchain.sh)"
+export GOTOOLCHAIN="${GOTOOLCHAIN:-$pin}"
 
 # The module list is DERIVED from go.work, not written out here.
 #

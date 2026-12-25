@@ -75,7 +75,7 @@ name: ci
 #              stale imports) that tsc alone misses, and executes the §4.6
 #              archive-key crypto rather than only compiling it.
 #
-# Conventions match release.yml: Go 1.26, actions/setup-go@v5 with cache
+# Conventions match release.yml: Go from go.work, actions/setup-go with cache
 # keyed on the workspace's go.sum files.
 
 on:
@@ -95,19 +95,6 @@ permissions:
 # the GitHub-forced migration on 2026-06-16. Removes the deprecation
 # annotation that the first run flagged.
 env:
-  # GOTOOLCHAIN: the go command fetches this toolchain itself, from the module
-  # proxy, instead of using whatever actions/setup-go could resolve. That matters
-  # because setup-go resolves against GitHub's actions/go-versions manifest, which
-  # LAGS go.dev — on 2026-08-13 go1.26.6 was published and fixed five reachable
-  # net/http + encoding/asn1 advisories, but the manifest still topped out at
-  # 1.26.5, so neither `go-version: "1.26"` nor check-latest could obtain the fix
-  # and vuln-scan was red on code that had passed hours earlier.
-  #
-  # Bumping this one line is the whole remediation for a stdlib advisory, and it
-  # WORKS the day the fix ships rather than whenever GitHub catches up. Kept as an
-  # exact version deliberately: `latest` would also jump minor releases and break
-  # the build on Go's schedule rather than ours.
-  GOTOOLCHAIN: go1.26.6
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
 
 jobs:
@@ -128,8 +115,8 @@ jobs:
       # api/cmd/rasputin-catalog-verify.
       - uses: actions/setup-go@v7
         with:
-          go-version: "1.26"
-          check-latest: true
+          # go.work's toolchain line is the one Go version pin; see AGENTS.md.
+          go-version-file: go.work
           cache-dependency-path: "*/go.sum"
       - name: verify the embedded catalog floor
         env:
@@ -231,8 +218,8 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@v7
         with:
-          go-version: "1.26"
-          check-latest: true
+          # go.work's toolchain line is the one Go version pin; see AGENTS.md.
+          go-version-file: go.work
           cache-dependency-path: "*/go.sum"
       - name: lint
         run: go run ./api/cmd/failopenlint
@@ -260,14 +247,8 @@ jobs:
 
       - uses: actions/setup-go@v7
         with:
-          # check-latest: fetch the newest 1.26.x rather than reusing whatever
-          # patch the runner image happens to have cached. On 2026-08-13 the
-          # runner served a cached go1.26.5 while go1.26.6 — which fixes five
-          # reachable net/http + encoding/asn1 advisories — was already
-          # published, so vuln-scan went red on a commit whose identical code
-          # had passed an hour earlier and no re-run could clear it.
-          go-version: "1.26"
-          check-latest: true
+          # go.work's toolchain line is the one Go version pin; see AGENTS.md.
+          go-version-file: go.work
           # Glob, not a literal list: every go.work module's go.sum keys the
           # cache, so adding a module cannot silently leave it out.
           cache-dependency-path: "*/go.sum"
@@ -279,6 +260,14 @@ jobs:
       # without it, a sixth module would silently get no dependency updates.
       - name: dependabot covers every go.work module
         run: ./scripts/workspace-modules.sh --verify-dependabot
+
+      # go.work's toolchain line is the only Go version pin. This fails on a
+      # second one, and on the Dockerfile, which cannot read go.work, falling
+      # behind it.
+      - name: one Go version pin
+        run: |
+          ./scripts/go-toolchain.sh --verify
+          ./scripts/test-go-toolchain.sh
 
       # Every step below iterates the modules DERIVED from go.work
       # (scripts/workspace-modules.sh) instead of naming them.
@@ -643,8 +632,8 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           # The same setup as the backend job's; see the comments there.
-          go-version: "1.26"
-          check-latest: true
+          # go.work's toolchain line is the one Go version pin; see AGENTS.md.
+          go-version-file: go.work
           cache-dependency-path: "*/go.sum"
 
       # The same pinned downloads as the backend job's, from the same cache.
@@ -784,8 +773,8 @@ jobs:
 
       - uses: actions/setup-go@v7
         with:
-          go-version: "1.26"
-          check-latest: true
+          # go.work's toolchain line is the one Go version pin; see AGENTS.md.
+          go-version-file: go.work
           cache-dependency-path: "*/go.sum"
 
       # The tarball comes from the Actions cache when it holds one, for the
@@ -879,8 +868,8 @@ jobs:
 
       - uses: actions/setup-go@v7
         with:
-          go-version: "1.26"
-          check-latest: true
+          # go.work's toolchain line is the one Go version pin; see AGENTS.md.
+          go-version-file: go.work
           cache-dependency-path: "*/go.sum"
 
       - name: pre-pull the images the test drives

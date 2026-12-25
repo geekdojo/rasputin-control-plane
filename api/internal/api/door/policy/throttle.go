@@ -14,7 +14,7 @@ import (
 )
 
 // The per-source guessing bounds, ratified by Bryce on 2026-11-02 (D22;
-// register row N9): a source's first guessFreeFailures failed sign-ins set no
+// register row E41): a source's first guessFreeFailures failed sign-ins set no
 // wait; each one after that makes the source wait
 // sourceWaitMinLifetime·2^(n−4), at most sourceWaitMaxLifetime, from the
 // failure's time; and the count restarts only when a failure arrives more

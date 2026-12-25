@@ -54,8 +54,8 @@ process. It runs on a laptop in a few minutes and can be run by an agent.
 - **`curl`**, **`lsof`** and **`rsync`**. All ship with macOS.
 - **`gosec` and `staticcheck`**, for check 4's SAST gate. `scripts/sast-register.sh --install`
   installs the pinned versions into `$(go env GOPATH)/bin`; put that directory on your `PATH`.
-  If your local Go is newer than the CI toolchain, run check 4 with the CI's `GOTOOLCHAIN`
-  (the value in `.github/workflows/sast.yml`), or staticcheck cannot read the standard library.
+  If your local Go is newer than the CI toolchain, run check 4 with
+  `GOTOOLCHAIN="$(scripts/go-toolchain.sh)"`, or staticcheck cannot read the standard library.
 
 Run everything below **in bash, from the repo root**, in one shell session: later blocks use
 the functions and variables that earlier blocks define. macOS's default shell is zsh, so type

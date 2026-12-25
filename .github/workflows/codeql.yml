@@ -57,7 +57,7 @@ name: codeql
 # The JS extractor confirms the split: it reported lines-of-user-code exactly
 # equal to lines-of-code, i.e. zero dependency code analysed.
 #
-# Conventions match ci.yml and sast.yml: Go 1.26, actions/setup-go@v5 cached on
+# Conventions match ci.yml and sast.yml: Go from go.work, actions/setup-go cached on
 # the workspace go.sum files.
 
 on:
@@ -82,9 +82,6 @@ permissions:
   security-events: write
 
 env:
-  # See sast.yml for why this is pinned exactly rather than left to setup-go's
-  # manifest, which lags go.dev.
-  GOTOOLCHAIN: go1.26.6
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
   # Full analysis on pull_request events too (see the header). There is no
   # action input for this: diff-informed analysis is the action's feature
@@ -128,8 +125,8 @@ jobs:
       - uses: actions/setup-go@v7
         if: matrix.language == 'go'
         with:
-          go-version: "1.26"
-          check-latest: true
+          # go.work's toolchain line is the one Go version pin; see AGENTS.md.
+          go-version-file: go.work
           # Glob, not a literal list: every go.work module's go.sum keys the
           # cache, so adding a module cannot silently leave it out.
           cache-dependency-path: "*/go.sum"

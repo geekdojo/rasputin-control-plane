@@ -38,5 +38,6 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-export GOTOOLCHAIN="${GOTOOLCHAIN:-go1.26.4}"
+pin="$(scripts/go-toolchain.sh)"
+export GOTOOLCHAIN="${GOTOOLCHAIN:-$pin}"
 exec go test -count=1 -race -v -run 'TestRestoreRoundTrip' ./api/internal/storage/ "$@"

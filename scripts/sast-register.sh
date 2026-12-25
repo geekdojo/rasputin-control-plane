@@ -123,6 +123,11 @@ if [ "${1:-}" = "--install" ]; then
   exit 0
 fi
 
+# Scan what CI scans, whatever machine this runs on: gosec and staticcheck read
+# only the files the build constraints select, so on a Mac every *_linux.go
+# finding read as "no longer detected" and --refresh dropped its reviewed row.
+export GOOS=linux GOARCH=amd64 CGO_ENABLED=0
+
 modules_list="$(scripts/workspace-modules.sh)"
 # shellcheck disable=SC2206  # deliberate word splitting; module dirs have no spaces
 MODULES=($modules_list)
