@@ -33,6 +33,9 @@ var errStoreNotReady = errors.New("the secret store is not ready")
 type outsideDeps struct {
 	mode   string
 	dbPath string
+	// store is the one outside apps' store, which main opens once and the
+	// secret store's roll-forward shares; nil opens it here.
+	store *outside.Store
 	// late is the identity side of the clients and the groups (appSSO's
 	// late); vault the file vault appSSO built.
 	late    *ssoIdentityLate
@@ -65,9 +68,9 @@ type outsideWiring struct {
 	bindings outsideBindings
 }
 
-// buildOutside opens the outside apps' store and builds their service, and
-// registers their three workflows, under keycloak only. main calls it
-// before wireAccounts and so before runner.Recover, so a client job cut
+// buildOutside opens the outside apps' store unless main passed it, builds
+// their service and registers their three workflows, under keycloak only.
+// main calls it before wireAccounts and so before runner.Recover, so a client job cut
 // off by a restart is recovered with its workflow. In any other mode it
 // returns the zero wiring and registers nothing.
 func buildOutside(ctx context.Context, d outsideDeps) (outsideWiring, error) {
@@ -77,9 +80,12 @@ func buildOutside(ctx context.Context, d outsideDeps) (outsideWiring, error) {
 	if d.late == nil || d.vault == nil || d.secrets == nil || d.storeState == nil || d.runner == nil || d.now == nil || d.log == nil {
 		return outsideWiring{}, errors.New("outside apps: a collaborator is nil under keycloak")
 	}
-	store, err := outside.OpenStore(ctx, d.dbPath)
-	if err != nil {
-		return outsideWiring{}, fmt.Errorf("outside apps: %w", err)
+	store := d.store
+	if store == nil {
+		var err error
+		if store, err = outside.OpenStore(ctx, d.dbPath); err != nil {
+			return outsideWiring{}, fmt.Errorf("outside apps: %w", err)
+		}
 	}
 	svc, err := outside.New(outside.Deps{Store: store, Clients: d.late, Secrets: d.secrets, Vault: d.vault, GroupApps: d.late,
 		Held: accounts.NewHeld(), Runner: d.runner, StoreReady: storeReadyFor(d.storeState), Now: d.now, Log: d.log})

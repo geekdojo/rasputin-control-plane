@@ -108,6 +108,7 @@ type storeMigrateDeps struct {
 	files     storemigrate.Files
 	provision *storemigrate.LastRecord
 	inventory storemigrate.Inventory
+	devices   storemigrate.DeviceInventory
 	// transitKeys is the key index the guard counts (*apps.Store, the same
 	// store as inventory).
 	transitKeys storemigrate.TransitKeys
@@ -156,7 +157,7 @@ func storeMigrateWiring(d storeMigrateDeps) (storeMigrate, error) {
 		return off, fmt.Errorf("store migration: %w", err)
 	}
 	m, err := storemigrate.New(storemigrate.Deps{
-		Inventory: d.inventory, Repo: d.repo, Control: d.control, Lock: d.lock, Marker: d.marker,
+		Inventory: d.inventory, Devices: d.devices, Repo: d.repo, Control: d.control, Lock: d.lock, Marker: d.marker,
 		Settings: d.settings, Records: d.records, StoreUnit: storeUnitProps(d.run), Files: d.files,
 		BootID: d.bootID, Hold: d.hold, AfterTerminal: trigger.ReferenceCheck, Log: d.log,
 		TransitKeys: d.transitKeys, WaitProvisioned: waitProvisioned(d.run),

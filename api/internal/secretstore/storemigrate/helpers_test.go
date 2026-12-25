@@ -65,6 +65,22 @@ func (f *fakeInventory) SecretInventory(context.Context) ([]apps.AppSecretInvent
 	return f.apps, f.err
 }
 
+// fakeDevices serves the device references, or err. onList runs at the call.
+type fakeDevices struct {
+	refs   []secrets.Ref
+	err    error
+	calls  *calls
+	onList func()
+}
+
+func (f *fakeDevices) DeviceSecrets(context.Context) ([]secrets.Ref, error) {
+	f.calls.add("devices")
+	if f.onList != nil {
+		f.onList()
+	}
+	return f.refs, f.err
+}
+
 // fakeRepo is one tree of entries: the live one. The swap replaces it with
 // an empty tree and the put-back restores the old one, as the store's root
 // step does with its data directory.
@@ -367,6 +383,7 @@ type fx struct {
 	dir      string
 	files    *hookFiles
 	inv      *fakeInventory
+	devices  *fakeDevices
 	repo     *fakeRepo
 	ctl      *fakeControl
 	lock     *fakeLock
@@ -419,6 +436,7 @@ func newFx(t *testing.T) *fx {
 			{AppID: appA, Names: []string{"db-pass", "gone"}, RuntimeNames: []string{"session"}},
 			{AppID: appB, Names: []string{"smtp-pass"}},
 		}},
+		devices:  &fakeDevices{calls: c},
 		repo:     &fakeRepo{tree: oldTree(), calls: c},
 		ctl:      &fakeControl{calls: c},
 		lock:     &fakeLock{calls: c},
@@ -437,7 +455,7 @@ func newFx(t *testing.T) *fx {
 		t.Fatal(err)
 	}
 	f.m, err = New(Deps{
-		Inventory: f.inv, Repo: f.repo, Control: f.ctl, Lock: f.lock, Marker: f.marker, Settings: f.settings,
+		Inventory: f.inv, Devices: f.devices, Repo: f.repo, Control: f.ctl, Lock: f.lock, Marker: f.marker, Settings: f.settings,
 		Records: f.records, StoreUnit: func(context.Context) (sysunit.Unit, error) { return f.unit, f.unitErr },
 		Files: f.files, BootID: func() (string, error) { return thisBoot, nil }, Hold: f.hold,
 		AfterTerminal: func(context.Context) { f.terminal++ }, Log: log,

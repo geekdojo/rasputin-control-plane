@@ -277,7 +277,7 @@ func firstReady(t *testing.T, provision *storemigrate.LastRecord, failKind strin
 		control: &storeBackupControl{}, lock: gate, marker: migrateStubs{}, settings: migrateSettings{},
 		records: migrateStubs{}, run: (&recordedRun{}).run, bootID: func() (string, error) { return migrateBoot, nil },
 		monitor: r.monitor, runner: run, check: check, log: log,
-		transitKeys: migrateStubs{},
+		transitKeys: migrateStubs{}, devices: migrateStubs{},
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -224,6 +224,9 @@ func (migrateStubs) RestoreSetUp(context.Context, string) error    { return nil 
 func (migrateStubs) Provision() (osoutcome.Record, error)          { return osoutcome.Record{}, nil }
 func (migrateStubs) Migrate() (osoutcome.Record, error)            { return osoutcome.Record{}, nil }
 func (migrateStubs) TransitKeyCount(context.Context) (int, error)  { return 0, nil }
+func (migrateStubs) DeviceSecrets(context.Context) ([]secrets.Ref, error) {
+	return nil, nil
+}
 
 // migrateSettings is an in-memory settings table.
 type migrateSettings map[string]string
@@ -262,7 +265,7 @@ func TestStoreMigrateWiring(t *testing.T) {
 			control: &storeBackupControl{}, lock: gate, marker: migrateStubs{}, settings: migrateSettings{},
 			records: migrateStubs{}, run: (&recordedRun{}).run, bootID: func() (string, error) { return migrateBoot, nil },
 			monitor: r.monitor, runner: run, check: rb.check, log: log,
-			transitKeys: migrateStubs{},
+			transitKeys: migrateStubs{}, devices: migrateStubs{},
 		})
 		if err != nil {
 			t.Fatal(err)
