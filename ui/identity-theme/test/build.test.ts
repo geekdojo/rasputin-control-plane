@@ -72,7 +72,7 @@ test('TC-988-09: the build writes the tree, the tokens, the fonts and the allowl
   for (const m of tokens.matchAll(/url\('\.\/fonts\/([^']+)'\)/g)) {
     assert.ok(existsSync(path.join(res, 'css/fonts', m[1])), m[1]);
   }
-  assert.equal(allow.keycloak, '26.8.2');
+  assert.equal(allow.keycloak, '26.8.4');
   assert.deepEqual(allow.common, ['vendor/rfc4648/rfc4648.js']);
   for (const f of ['css/signin.css', 'css/tokens.css', 'js/rasputin-page.js', 'js/webauthnRegister.js', 'img/key.svg', 'js/passkeysConditionalAuth.js']) {
     assert.ok(allow.login.includes(`${allow.assets}/${f}`), f);

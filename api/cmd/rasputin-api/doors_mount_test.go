@@ -99,7 +99,7 @@ func newMountFixture(t *testing.T) *mountFixture {
 	}
 	theme := filepath.Join(dir, "theme")
 	for name, body := range map[string]string{
-		"resource-allowlist.json":                                   `{"keycloak":"26.8.2","assets":"` + mountAssetsDir + `","login":["` + mountAssetsDir + `/css/signin.css"],"common":[]}`,
+		"resource-allowlist.json":                                   `{"keycloak":"26.8.4","assets":"` + mountAssetsDir + `","login":["` + mountAssetsDir + `/css/signin.css"],"common":[]}`,
 		"login/resources/" + mountAssetsDir + "/css/tokens.css":     ":root{}",
 		"login/resources/" + mountAssetsDir + "/css/components.css": ".rasp-btn{}",
 		"login/resources/" + mountAssetsDir + "/css/signin.css":     mountSigninCSS,
@@ -245,14 +245,14 @@ func TestMountDoors_BuildsBothOrNone(t *testing.T) {
 		// TC-988-64 (a): an allowlist with no assets directory.
 		"an allowlist with no assets directory": func(t *testing.T, f *mountFixture) {
 			if err := os.WriteFile(filepath.Join(f.deps.themeDir, "resource-allowlist.json"),
-				[]byte(`{"keycloak":"26.8.2","login":["`+mountAssetsDir+`/css/signin.css"],"common":[]}`), 0o600); err != nil {
+				[]byte(`{"keycloak":"26.8.4","login":["`+mountAssetsDir+`/css/signin.css"],"common":[]}`), 0o600); err != nil {
 				t.Fatal(err)
 			}
 		},
 		// TC-988-64 (b): a well-formed assets directory that is not there.
 		"an assets directory that does not exist": func(t *testing.T, f *mountFixture) {
 			if err := os.WriteFile(filepath.Join(f.deps.themeDir, "resource-allowlist.json"),
-				[]byte(`{"keycloak":"26.8.2","assets":"fedcba9876543210","login":["fedcba9876543210/css/signin.css"],"common":[]}`), 0o600); err != nil {
+				[]byte(`{"keycloak":"26.8.4","assets":"fedcba9876543210","login":["fedcba9876543210/css/signin.css"],"common":[]}`), 0o600); err != nil {
 				t.Fatal(err)
 			}
 		},

@@ -72,11 +72,11 @@ func TestParseAllowlist_Refuses(t *testing.T) {
 		"empty":       ``,
 		"malformed":   `{"keycloak":`,
 		"wrong pin":   `{"keycloak":"26.9.0","assets":"0123456789abcdef","login":["css/signin.css"]}`,
-		"no login":    `{"keycloak":"26.8.2","assets":"0123456789abcdef","login":[]}`,
-		"climbs":      `{"keycloak":"26.8.2","assets":"0123456789abcdef","login":["../admin/x.js"]}`,
-		"absolute":    `{"keycloak":"26.8.2","assets":"0123456789abcdef","login":["/etc/passwd"]}`,
-		"empty entry": `{"keycloak":"26.8.2","assets":"0123456789abcdef","login":[""]}`,
-		"escaped":     `{"keycloak":"26.8.2","assets":"0123456789abcdef","login":["css%2Fx"]}`,
+		"no login":    `{"keycloak":"26.8.4","assets":"0123456789abcdef","login":[]}`,
+		"climbs":      `{"keycloak":"26.8.4","assets":"0123456789abcdef","login":["../admin/x.js"]}`,
+		"absolute":    `{"keycloak":"26.8.4","assets":"0123456789abcdef","login":["/etc/passwd"]}`,
+		"empty entry": `{"keycloak":"26.8.4","assets":"0123456789abcdef","login":[""]}`,
+		"escaped":     `{"keycloak":"26.8.4","assets":"0123456789abcdef","login":["css%2Fx"]}`,
 	} {
 		if _, err := ParseAllowlist([]byte(b)); err == nil {
 			t.Errorf("%s: accepted", name)
@@ -93,7 +93,7 @@ func TestParseAllowlist_Refuses(t *testing.T) {
 // returns a valid one from Assets.
 func TestParseAllowlist_AssetsDir(t *testing.T) {
 	doc := func(assets string) string {
-		return `{"keycloak":"26.8.2",` + assets + `"login":["x/css/signin.css"],"common":[]}`
+		return `{"keycloak":"26.8.4",` + assets + `"login":["x/css/signin.css"],"common":[]}`
 	}
 	for name, field := range map[string]string{
 		"absent":      ``,

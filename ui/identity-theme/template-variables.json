@@ -1,6 +1,6 @@
 {
   "comment": "The FreeMarker data-model roots, and the fields of each, that the Rasputin login templates read (geekdojo/geekdojo-brain#988). The templates test (TC-988-01) fails on a root or field read that is not listed; capability row T99 pins these to the Keycloak release in identitytest/pin.go, so a bump fails until they are re-checked. properties is theme.properties, whose kc*Class keys the coverage test holds.",
-  "keycloak": "26.8.2",
+  "keycloak": "26.8.4",
   "roots": {
     "actionUri": [],
     "attestationConveyancePreference": [],

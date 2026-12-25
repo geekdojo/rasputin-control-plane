@@ -55,7 +55,7 @@ export interface Coverage {
   forkedScripts: Record<string, string>;
 }
 
-/** The Keycloak release pin.go pins, "26.8.2". */
+/** The Keycloak release pin.go pins, "26.8.4". */
 export function pinnedKeycloak(): string {
   const pin = read(path.join(UI, '..', 'api', 'internal', 'identitytest', 'pin.go'));
   const m = /^\s*KeycloakRelease\s*=\s*"keycloak\/keycloak:([^"]+)"\s*$/m.exec(pin);

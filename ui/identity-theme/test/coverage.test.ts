@@ -64,7 +64,7 @@ test('TC-988-02: a listed entry no longer in base fails, naming it', () => {
 test('TC-988-02: a snapshot version other than pin.go fails', () => {
   const c = input();
   c.pinVersion = '26.9.0';
-  assert.deepEqual(coverageProblems(c), ['the snapshot is 26.8.2 and coverage.json reviews 26.8.2, but pin.go pins 26.9.0']);
+  assert.deepEqual(coverageProblems(c), ['the snapshot is 26.8.4 and coverage.json reviews 26.8.4, but pin.go pins 26.9.0']);
 });
 
 // F-988-05: a bump whose upstream changed a file we override or fork fails

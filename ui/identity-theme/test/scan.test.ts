@@ -9,7 +9,7 @@ import { themeScanProblems } from './checks';
 import { FIXTURES, properties, read, SRC, templates, THEME } from './theme-files';
 
 function merged(): Map<string, string> {
-  const base = properties(read(path.join(THEME, 'upstream', '26.8.2', 'login', 'messages', 'messages_en.properties')));
+  const base = properties(read(path.join(THEME, 'upstream', '26.8.4', 'login', 'messages', 'messages_en.properties')));
   for (const [k, v] of properties(read(path.join(SRC, 'messages', 'messages_en.properties')))) base.set(k, v);
   return base;
 }

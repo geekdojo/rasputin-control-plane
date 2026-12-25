@@ -93,7 +93,7 @@ if [ -z "$hs_image" ]; then
   exit 1
 fi
 
-kc_version="${kc_release##*:}"                # 26.8.2
+kc_version="${kc_release##*:}"                # 26.8.4
 jre_version="${jre_release##*:}"              # 25.0.5.1+2
 jre_repo="${jre_release%:*}"                  # adoptium/temurin25-binaries
 cft_version="${cft_release##*:}"              # 157.0.8103.78

@@ -16,7 +16,7 @@ import (
 // KeycloakPin is the identity service release the theme's allowlist must be
 // built for (identitytest's KeycloakRelease; a unit test holds the two
 // equal).
-const KeycloakPin = "26.8.2"
+const KeycloakPin = "26.8.4"
 
 // The resource version's shape: Keycloak 26.8.2's resource tag, five
 // characters of [0-9a-z] (MigrationModelAdapter's RESOURCE_TAG_LENGTH and

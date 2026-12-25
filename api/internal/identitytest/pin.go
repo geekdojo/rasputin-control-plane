@@ -13,13 +13,12 @@ package identitytest
 // Provenance of each hash, which is the point of it:
 //
 //   - KCDistSHA256 is the sha256 of Maven Central's
-//     keycloak-quarkus-dist-26.8.2.tar.gz, copied only after its .asc
+//     keycloak-quarkus-dist-26.8.4.tar.gz, copied only after its .asc
 //     signature verified under the key keycloak.org/keys lists for Maven
 //     artifacts: geekdojo-brain
-//     projects/rasputin/research/identity-evidence/958/raw/signature-verification-keycloak-26.8.2.txt
-//     (958's verify-signatures.sh run with KC_V=26.8.2 for
-//     geekdojo/geekdojo-brain#966). It equals the hash
-//     geekdojo/geekdojo-brain#959's probe ran.
+//     projects/rasputin/research/identity-evidence/958/raw/signature-verification-keycloak-26.8.4.txt
+//     (958's verify-signatures.sh run with KC_V=26.8.4 for the bump recorded
+//     in identity-evidence/26.8.4).
 //   - JRELinuxX64SHA256 is the sha256 of Adoptium's
 //     OpenJDK25U-jre_x64_linux_hotspot_25.0.5.1_2.tar.gz, signature-verified in
 //     the same evidence directory: raw/signature-verification-jre-25.0.5.1+2.txt
@@ -68,8 +67,8 @@ package identitytest
 // A bump changes a release and its hash together and re-runs the same
 // verification for the new release (docs/testing-identity.md).
 const (
-	KeycloakRelease = "keycloak/keycloak:26.8.2"
-	KCDistSHA256    = "dd124787283918bc597628887168333465ee2a811a389e0003569e52be7e487f"
+	KeycloakRelease = "keycloak/keycloak:26.8.4"
+	KCDistSHA256    = "2668ac3b86df262d3ee1356ab90610606d2648ef7f0cce7b718d62be52e9f9cd"
 
 	JRERelease        = "adoptium/temurin25-binaries:25.0.5.1+2"
 	JRELinuxX64SHA256 = "2edef9e4f81ec5ee426d023336d4cfbd7b4644e99884e7a73a6a867b70b17acf"

@@ -166,7 +166,7 @@ const (
 	testThemeFile = testAssetsDir + "/css/signin.css"
 )
 
-const testAllowlist = `{"keycloak":"26.8.2","assets":"` + testAssetsDir + `","login":["` + testThemeFile + `","` + testAssetsDir + `/js/rasputin-page.js","` + testAssetsDir + `/img/brand.svg"],"common":["vendor/rfc4648/rfc4648.js"]}`
+const testAllowlist = `{"keycloak":"26.8.4","assets":"` + testAssetsDir + `","login":["` + testThemeFile + `","` + testAssetsDir + `/js/rasputin-page.js","` + testAssetsDir + `/img/brand.svg"],"common":["vendor/rfc4648/rfc4648.js"]}`
 
 const consoleOrigin = "https://ci.local"
 
