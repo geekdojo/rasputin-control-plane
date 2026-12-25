@@ -29,6 +29,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -36,6 +37,7 @@ import (
 	"time"
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/functest"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/identitytest"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/jobs"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/mesh"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/mesh/meshstable"
@@ -243,6 +245,81 @@ func (e *fnEnv) awaitHealth() {
 	e.t.Fatalf("/health never answered pass (last: %s)", last)
 }
 
+// joinTagged joins the coordinator as a Rasputin node does, a real Tailscale
+// client holding a single-use pre-auth key of user's that carries tag, and
+// returns the address it was given. The client runs until the test ends.
+func (e *fnEnv) joinTagged(hostname, user, tag string) string {
+	e.t.Helper()
+	var key struct {
+		Key string `json:"key"`
+	}
+	if err := json.Unmarshal([]byte(e.hs("preauthkeys", "create", "-u", e.userID(user), "-e", "1h", "--tags", tag, "-o", "json")), &key); err != nil || key.Key == "" {
+		e.t.Fatalf("mint a key tagged %s: %v", tag, err)
+	}
+	keys := filepath.Join(e.root, "client-keys")
+	if err := os.MkdirAll(keys, 0o700); err != nil {
+		e.t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(keys, hostname), []byte(key.Key), 0o600); err != nil {
+		e.t.Fatal(err)
+	}
+	client := e.name + "-" + hostname
+	e.t.Cleanup(func() {
+		if e.t.Failed() {
+			out, _ := exec.Command("docker", "logs", "--tail", "40", client).CombinedOutput()
+			e.t.Logf("client %s log tail:\n%s", client, out)
+		}
+		_ = exec.Command("docker", "rm", "-f", client).Run()
+	})
+	const sock = "--socket=/tmp/tailscaled.sock"
+	e.mustDocker("run", "-d", "--name", client, "--network", "host", "-v", keys+":/keys:ro",
+		"--entrypoint", "tailscaled", identitytest.TailscaleImage,
+		"--tun=userspace-networking", "--statedir=/var/lib/tailscale", sock, "--port=0", "--no-logs-no-support")
+	// The daemon's socket is there once it answers.
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		if _, err := e.docker("exec", client, "tailscale", sock, "status", "--json"); err == nil {
+			break
+		} else if time.Now().After(deadline) {
+			e.t.Fatalf("client %s never answered on its socket: %v", client, err)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	e.mustDocker("exec", client, "tailscale", sock, "up", "--login-server="+e.url,
+		"--auth-key=file:/keys/"+hostname, "--hostname="+hostname, "--timeout=2m")
+	return e.mustDocker("exec", client, "tailscale", sock, "ip", "-4")
+}
+
+// nodeID is the CLI's id for the node that joined as hostname.
+func (e *fnEnv) nodeID(hostname string) string {
+	e.t.Helper()
+	var nodes []map[string]any
+	if err := json.Unmarshal([]byte(e.hs("nodes", "list", "-o", "json")), &nodes); err != nil {
+		e.t.Fatalf("nodes list: %v", err)
+	}
+	for _, n := range nodes {
+		if n["name"] == hostname {
+			return fmt.Sprint(n["id"])
+		}
+	}
+	e.t.Fatalf("no node %q in %v", hostname, nodes)
+	return ""
+}
+
+// nodesByHostname lists the nodes through the api's own client.
+func (e *fnEnv) nodesByHostname(c *mesh.RealClient) map[string]mesh.HSNode {
+	e.t.Helper()
+	nodes, err := c.ListNodes(e.ctx)
+	if err != nil {
+		e.t.Fatalf("list nodes: %v", err)
+	}
+	out := make(map[string]mesh.HSNode, len(nodes))
+	for _, n := range nodes {
+		out[n.Hostname] = n
+	}
+	return out
+}
+
 // userID is the CLI's id for name.
 func (e *fnEnv) userID(name string) string {
 	e.t.Helper()
@@ -382,9 +459,16 @@ func contains(xs []string, x string) bool {
 }
 
 // TC-1037-16: from the stable's own state, an unlabelled 0.28.0 container
-// with no marker holding a user, a pre-auth key and a registered node, this
+// with no marker holding a user, a pre-auth key and two registered nodes, this
 // release's supervisor re-creates the container on 0.29.9 with the label and
 // the same mounts, the data migrates, and it serves.
+//
+// The two nodes are the two kinds a cluster holds. dev1 is a person's device,
+// owned by its user. node1 joined as a Rasputin node does: a real Tailscale
+// client with a single-use key tagged tag:rasputin-node. 0.29 treats a tagged
+// node differently in its migrations (it clears the owner and the expiry), so
+// node1 must come through with its id, name, address and tag, and its own
+// client must come back online by itself.
 func TestMeshUpgrade_TC1037_16_FromTheStablesState(t *testing.T) {
 	e := newFnEnv(t)
 	e.stableConfig()
@@ -395,6 +479,9 @@ func TestMeshUpgrade_TC1037_16_FromTheStablesState(t *testing.T) {
 	const regID = "abcdefghijklmnopqrstuvwx" // 24 characters, a registration id
 	e.hs("debug", "create-node", "--user", "alice", "--name", "dev1", "--key", regID)
 	e.hs("nodes", "register", "--user", "alice", "--key", regID)
+	const nodeTag, nodeName = "tag:rasputin-node", "node1"
+	nodeIP := e.joinTagged(nodeName, "alice", nodeTag)
+	nodeID := e.nodeID(nodeName)
 	if _, err := os.Stat(e.marker); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatal("the stable's state has a marker")
 	}
@@ -426,19 +513,38 @@ func TestMeshUpgrade_TC1037_16_FromTheStablesState(t *testing.T) {
 		t.Error("the user did not survive the migration")
 	}
 	keys, err := c.ListPreAuthKeys(e.ctx, "alice")
-	if err != nil || len(keys) != 1 {
-		t.Errorf("pre-auth keys %v, %v; want one", keys, err)
+	if err != nil || len(keys) != 2 {
+		t.Errorf("pre-auth keys %v, %v; want two", keys, err)
 	}
-	nodes, err := c.ListNodes(e.ctx)
-	if err != nil || len(nodes) != 1 {
-		t.Fatalf("nodes %v, %v; want one", nodes, err)
+	nodes := e.nodesByHostname(c)
+	if len(nodes) != 2 {
+		t.Fatalf("nodes %+v; want dev1 and %s", nodes, nodeName)
 	}
-	if err := c.RenameNode(e.ctx, nodes[0].ID, "dev1-renamed"); err != nil {
+	dev := nodes["dev1"]
+	if dev.User != "alice" || len(dev.Tags) != 0 {
+		t.Errorf("dev1 is owned by %q with tags %v, want alice and none", dev.User, dev.Tags)
+	}
+	checkNode := func(when string, n mesh.HSNode) {
+		t.Helper()
+		if n.ID != nodeID || n.GivenName != nodeName || n.IPv4 != nodeIP || !slices.Equal(n.Tags, []string{nodeTag}) || !n.Expiry.IsZero() {
+			t.Errorf("%s, %s is %+v; want id %s, address %s, tag %s and no expiry", when, nodeName, n, nodeID, nodeIP, nodeTag)
+		}
+	}
+	checkNode("after the migration", nodes[nodeName])
+	if err := c.RenameNode(e.ctx, dev.ID, "dev1-renamed"); err != nil {
 		t.Fatalf("rename: %v", err)
 	}
-	nodes, err = c.ListNodes(e.ctx)
-	if err != nil || len(nodes) != 1 || nodes[0].GivenName != "dev1-renamed" {
-		t.Errorf("after the rename: %+v, %v", nodes, err)
+	// The node's own client, untouched since it joined 0.28.0, reconnects.
+	deadline := time.Now().Add(3 * time.Minute)
+	for nodes = e.nodesByHostname(c); !nodes[nodeName].Online; nodes = e.nodesByHostname(c) {
+		if time.Now().After(deadline) {
+			t.Fatalf("%s never came back online on 0.29.9: %+v", nodeName, nodes[nodeName])
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	checkNode("back online", nodes[nodeName])
+	if len(nodes) != 2 || nodes["dev1"].GivenName != "dev1-renamed" {
+		t.Errorf("after the rename: %+v", nodes)
 	}
 	// A second mint expires the first key by its prefix.
 	if _, err := sup.MintSessionAPIKey(e.ctx); err != nil {

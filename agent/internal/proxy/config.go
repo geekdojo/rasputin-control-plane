@@ -142,6 +142,17 @@ func httpServer(listen string, routes []any) map[string]any {
 		// An empty connection policy makes Caddy select from the loaded
 		// certificates by SNI; the leaves' SANs are the app FQDNs.
 		"tls_connection_policies": []any{map[string]any{}},
+		// Caddy 2.11.6 and later cut a response whose client reads nothing for
+		// a minute, and a request whose client sends nothing for a minute. A
+		// paused download, a full video buffer and an upload from a phone that
+		// slept all do that, and many of them cannot resume. An app's own
+		// timeouts are the ones that know what it serves, so Caddy imposes
+		// neither; its header and keep-alive timeouts stay at their defaults.
+		// A negative value turns each off. Caddy before 2.11.6 rejects a
+		// config holding either key, so the OS image carries the agent and
+		// Caddy together.
+		"read_idle_timeout":  -1,
+		"write_idle_timeout": -1,
 	}
 }
 
