@@ -14,9 +14,9 @@ import (
 // The embedded relay's map, rendered into a file Headscale reads through
 // derp.paths (geekdojo/geekdojo-brain#1039, H-DERPFILE). Headscale decodes
 // the file with yaml.v3 into tailcfg.DERPMap (hscontrol/derp/derp.go at
-// v0.29.7), whose fields carry no yaml tags, so each key is the Go field name
+// v0.29.9), whose fields carry no yaml tags, so each key is the Go field name
 // lowercased. The fields are the ones Headscale's own GenerateRegion sets for
-// the embedded region (derp_server.go at v0.29.7), so the region clients see
+// the embedded region (derp_server.go at v0.29.9), so the region clients see
 // is the one they saw before, except that its port is Headscale's listener
 // port rather than server_url's.
 

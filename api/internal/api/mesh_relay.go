@@ -61,7 +61,7 @@ func signinCookies(name string) bool {
 }
 
 // confirmCookie is the one cookie Headscale's confirm page reads and sets
-// (hscontrol/oidc.go at v0.29.7).
+// (hscontrol/oidc.go at v0.29.9).
 func confirmCookie(name string) bool { return name == "headscale_register_confirm" }
 
 func callbackCookies(name string) bool { return signinCookies(name) || confirmCookie(name) }
@@ -75,7 +75,7 @@ type meshRoute struct {
 }
 
 // meshRoutes are the six paths, seven patterns. Set-Cookie per route follows
-// Headscale v0.29.7's oidc.go: the registration page starts the sign-in and
+// Headscale v0.29.9's oidc.go: the registration page starts the sign-in and
 // sets state_ and nonce_; the callback clears them and sets the confirm
 // cookie; the confirm post clears that.
 var meshRoutes = []meshRoute{

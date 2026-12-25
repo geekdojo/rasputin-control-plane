@@ -151,11 +151,11 @@ func TestIdentitySystemd_MeshPortlessJoin(t *testing.T) {
 	}
 	p.ctx = ctx
 	pin, ok := mesh.BakedImageRef("headscale")
-	if !ok || mesh.ImageVersion(pin) != "0.29.7" {
-		t.Fatalf("the Headscale pin is %q, want 0.29.7", pin)
+	if !ok || mesh.ImageVersion(pin) != "0.29.9" {
+		t.Fatalf("the Headscale pin is %q, want 0.29.9", pin)
 	}
 	cfgPath := filepath.Join(s.dataDir, "mesh", "headscale", "config", "config.yaml")
-	p.await(ctx, s, "the api re-created Headscale on the 0.29.7 pin with the port-less address and the relay file", func() (bool, string) {
+	p.await(ctx, s, "the api re-created Headscale on the 0.29.9 pin with the port-less address and the relay file", func() (bool, string) {
 		img, err := p.docker("inspect", "--type", "container", "--format", "{{.Config.Image}}|{{.State.Running}}", p.hs)
 		if err != nil || img != pin+"|true" {
 			return false, "container " + img

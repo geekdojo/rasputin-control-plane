@@ -538,10 +538,10 @@ jobs:
             RASPUTIN_SIGNINNAME_FUNCTIONAL=required \
             "$RUNNER_TEMP/signinname.test" -test.v -test.count=1 -test.timeout=10m -test.run '^TestSO19_'
 
-      # The private network coordinator's upgrade to Headscale 0.29.7 on real
+      # The private network coordinator's upgrade to Headscale 0.29.9 on real
       # images (geekdojo/geekdojo-brain#1037): the stable's state migrated, a
-      # pre-update copy put back, a refusal with no copy, 0.28.0 on 0.29.7's
-      # data, and 0.29.7 on the stable's config. The coordinator writes its
+      # pre-update copy put back, a refusal with no copy, 0.28.0 on 0.29.9's
+      # data, and 0.29.9 on the stable's config. The coordinator writes its
       # keys as root, 0600, and the copier reads them as the api does, so the
       # binary is built as the runner user and only RUN under sudo; the api
       # test step runs the same tests unprivileged, where they skip.
@@ -775,8 +775,8 @@ jobs:
       # Keep in step with rasputin-os package/caddy (caddy.mk + caddy.hash): the
       # point is to test the Caddy the appliance runs. sha512 from the release's
       # caddy_<version>_checksums.txt.
-      CADDY_VERSION: "2.11.4"
-      CADDY_SHA512: 8220d1f013b6f27510247b2360c9e0ca9f018feebd82515f07635318b34ff9777ccc8fd0b6e6f2486ce3a33fe389fbb7db12d05baa474f4587509fb4f5ebf1c9
+      CADDY_VERSION: "2.11.9"
+      CADDY_SHA512: 0e85544340290a16ce4bfb76fe7d65e9de1bf3a6e67f5ccfff30b30d27ea4c73e078077b7bf3e58ae60b6b12e44327705287059c775bca5782e8ee85ea7edd75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

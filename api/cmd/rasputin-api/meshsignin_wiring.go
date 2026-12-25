@@ -31,7 +31,7 @@ import (
 const meshClient = "rasputin-mesh"
 
 // meshCallbackPath is the path of Headscale's one redirect URI, under its
-// server_url (hscontrol/oidc.go:100 at v0.29.7).
+// server_url (hscontrol/oidc.go:100 at v0.29.9).
 const meshCallbackPath = "/oidc/callback"
 
 // meshSignInStepTimeout bounds mesh.signin_converge's one step: two Admin

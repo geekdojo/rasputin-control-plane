@@ -61,7 +61,7 @@ package identitytest
 //     these three constants the same way and builds eapol_test from it.
 //   - TailscaleImage is addressed by digest, so docker itself verifies the
 //     content it pulls; the digest is Docker Hub's multi-arch index for tag
-//     v1.102.4 (2026-12-21). The private network's port-less join test
+//     v1.104.7 (2026-12-24). The private network's port-less join test
 //     (TestIdentitySystemd_MeshPortlessJoin, geekdojo/geekdojo-brain#1039)
 //     runs its clients from it, and capability row T-PORT80 pins it.
 //
@@ -96,7 +96,7 @@ const (
 	DenylistOriginRelease       = "ignis-sec/Pwdb-Public:9b53917431ed5cd57cd6cbec8c3a19cf9a5cd8dd"
 	DenylistOriginLicenceSHA256 = "4088d581cba171b1aa6f880ad3fb5327e2d6de415621cf8b80685ac506c0cae1"
 
-	TailscaleImage = "tailscale/tailscale:v1.102.4@sha256:2667499ed87ae29218f292556ba062918402dd5e92e93637af14867e4df12dd3"
+	TailscaleImage = "tailscale/tailscale:v1.104.7@sha256:72c1e19e0aedca96b8533bbb0b4368564410ff20b17e53b804eb6c1f04a31be4"
 
 	WPASupplicantRelease = "w1.fi/wpa_supplicant:2.12.2"
 	WPASupplicantSHA256  = "69355cba5418b1beefbb0ab1dee8516ad863b19abab942b22535b6cd113012c5"

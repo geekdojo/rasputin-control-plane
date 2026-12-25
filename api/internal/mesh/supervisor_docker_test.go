@@ -1833,7 +1833,7 @@ func TestCapabilityRow_TC369_22_T360(t *testing.T) {
 				t.Errorf("T360's capability does not say %q", want)
 			}
 		}
-		for _, want := range []string{"v0.29.7", "TestMeshUpgrade_ConfigChangeRestartsInPlace", "TC-369-21"} {
+		for _, want := range []string{"v0.29.9", "TestMeshUpgrade_ConfigChangeRestartsInPlace", "TC-369-21"} {
 			if !strings.Contains(f[4], want) {
 				t.Errorf("T360's verified does not cite %q", want)
 			}

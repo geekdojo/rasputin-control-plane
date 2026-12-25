@@ -3,17 +3,17 @@
   "note": "Single source for the container images the OS image bakes for an offline first boot. The control-plane release publishes this file verbatim as mesh-images.json; the OS build reads it instead of carrying its own copy of the refs.",
   "images": {
     "headscale": {
-      "ref": "headscale/headscale:0.29.7@sha256:11f81665e842809db9fe3006a38c56a66e968baa5abd4bac498e86445572b970",
+      "ref": "headscale/headscale:0.29.9@sha256:283bc78297214ae91da36c90ac0ee71c81a98afc2d47e0f4bd1eecde049ae1c8",
       "platforms": {
-        "linux/amd64": "sha256:4f36e125a41713eedc98a7baa5ab6849fd8c4f769281d832997eb2e59d7ace37",
-        "linux/arm64": "sha256:8f64e19972c001efa48be48a9d81a2f86c4f239767ee3ffd50de119b01fe96f1"
+        "linux/amd64": "sha256:1e8873edc03e37f5051ba48a3da16d80113d1cb1b5f0100f120c47f8d2a4aaff",
+        "linux/arm64": "sha256:dddef45778f2d9e99b7a1590fed3c0525bac4d8aa50ba152fd39d8f1cfedd5cc"
       }
     },
     "freeradius": {
-      "ref": "freeradius/freeradius-server:3.2.10-alpine@sha256:01b03eb6a699683727b0bd8ae34e6b9a7bf5a9716dccd4893535a678e27dfbe2",
+      "ref": "freeradius/freeradius-server:3.2.11-alpine@sha256:3573f5701d8e47d88016f2e306444f4e0b2860a09720a4f17f4cc068fe85c316",
       "platforms": {
-        "linux/amd64": "sha256:a91800b6dfebb704a1f223d7f4dc20fbe0bfea1abd88675d47c2c2152b1210bd",
-        "linux/arm64": "sha256:e1261533fb0c3f128c787ec98b1ecf50a1d56d864300fa4a6a40f66abca58dd2"
+        "linux/amd64": "sha256:0de028f73b233b64870d2aeaa0da04727778919c75ec430a560df340b724e3ad",
+        "linux/arm64": "sha256:36bede0ebc0c45c3be839f5fcc95b505c5fa0c3c2a399ec9dfe97a248a399b4c"
       }
     }
   }

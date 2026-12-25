@@ -28,7 +28,7 @@ type AppRoute struct {
 //
 // Caddy reads load_files certificates only when it loads a config, and its
 // /load compares the new config's bytes with the running one and does nothing
-// when they match (caddy.changeConfig, Caddy 2.11.4). The config names each
+// when they match (caddy.changeConfig, Caddy 2.11.9). The config names each
 // leaf by FILE PATH, and a renewal rewrites the same path, so before this tag a
 // renewed leaf produced a byte-identical config: /load no-oped, and Caddy went
 // on serving the old certificate until something restarted it. Carrying the
@@ -39,7 +39,7 @@ type AppRoute struct {
 // for an identical config: every Caddy reload closes every proxied WebSocket
 // on the node (reverse_proxy stream_close_delay defaults to 0), and the leaf
 // sweep re-delivers every app's leaf daily, so forcing would cut every app's
-// streams once per app per day. Caddy 2.11.4 has no admin endpoint that
+// streams once per app per day. Caddy 2.11.9 has no admin endpoint that
 // reloads certificates alone.
 //
 // A tag, because tags are the one free-form field on a load_files entry
