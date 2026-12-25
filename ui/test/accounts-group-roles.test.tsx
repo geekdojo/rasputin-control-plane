@@ -1,5 +1,5 @@
 // The DOM must exist before react-dom loads: keep this import first.
-import { button, click, json, render, settle, stubFetch, type Call, type Route } from './dom';
+import { button, click, json, settle, stubFetch, type Call, type Route } from './dom';
 import assert from 'node:assert/strict';
 import { afterEach, describe, test } from 'node:test';
 import { AccountsScreen } from '../components/accounts/AccountsScreen';
@@ -14,12 +14,14 @@ import {
   heldRoles,
   LAST_ADMIN,
   leavesNoAdmin,
-  ownRoleAfter,
+  ownRolesAfter,
+  REMOVED_ROLE,
   roleChanges,
   rolesWords,
-  roleTitle,
 } from '../components/accounts/roleSets';
 import { READ_FAILED } from '../components/accounts/useAccounts';
+import { namerOf } from '../components/accounts/useRoles';
+import { BUILT_IN_ROLES } from './roles-fixtures';
 import { ApiError } from '../lib/api';
 import { readGroups, type Group, type GroupApp, type GroupsRead, type PersonRow } from '../lib/accounts';
 import { accountsRoute, apiState, frames, ME, mountWith, person, reopen, socket, type ApiState } from './accounts-harness';
@@ -77,6 +79,8 @@ const confirmNeeded = (sentence: string, token = 'tok-1') => json(409, { error: 
 // The pure functions (TC-1197-01 to 06).
 
 const P = (over: Partial<PersonRow> & { id: string; username: string }) => person(over);
+/** The built-in table's names and order (geekdojo/geekdojo-brain#1290). */
+const N = namerOf(BUILT_IN_ROLES);
 
 describe('TC-1197-01 heldRoles', () => {
   test('the union of the own role and the groups, each once; an unknown group adds nothing', () => {
@@ -84,21 +88,20 @@ describe('TC-1197-01 heldRoles', () => {
       ['g1', ['operator', 'viewer']],
       ['g2', ['admin']],
     ]);
-    assert.deepEqual(heldRoles('operator', ['g1', 'g2', 'g3'], rolesByGroup), ['admin', 'operator', 'viewer']);
-    assert.deepEqual(heldRoles('', [], rolesByGroup), []);
-    assert.deepEqual(heldRoles('', null, rolesByGroup), []);
-    assert.deepEqual(heldRoles('viewer', ['g3'], rolesByGroup), ['viewer']);
+    assert.deepEqual(heldRoles(['operator'], ['g1', 'g2', 'g3'], rolesByGroup), ['admin', 'operator', 'viewer']);
+    assert.deepEqual(heldRoles([], [], rolesByGroup), []);
+    assert.deepEqual(heldRoles([], null, rolesByGroup), []);
+    assert.deepEqual(heldRoles(['viewer'], ['g3'], rolesByGroup), ['viewer']);
+    assert.deepEqual(heldRoles(['viewer', 'r-help'], [], rolesByGroup), ['r-help', 'viewer']);
   });
 });
 
-describe('TC-1197-02 rolesWords and roleTitle', () => {
-  test('No role, ROLE_CHOICES order and labels, an unknown name as itself after the presets', () => {
-    assert.equal(rolesWords([]), 'No role');
-    assert.equal(rolesWords(['admin', 'viewer']), 'Viewer and Admin');
-    assert.equal(rolesWords(['auditor', 'viewer']), 'Viewer and auditor');
-    assert.equal(rolesWords(['zeta', 'auditor', 'operator']), 'Operator, auditor and zeta');
-    assert.equal(roleTitle('operator'), 'Operator');
-    assert.equal(roleTitle('auditor'), 'auditor');
+describe('TC-1197-02 rolesWords', () => {
+  test("No role, the role table's order and names, a role a whole table lacks as Removed role, an unread table's ids as themselves", () => {
+    assert.equal(rolesWords([], N), 'No role');
+    assert.equal(rolesWords(['viewer', 'admin'], N), 'Administrator and Viewer');
+    assert.equal(rolesWords(['r-gone', 'viewer'], N), `Viewer and ${REMOVED_ROLE}`);
+    assert.equal(rolesWords(['viewer', 'operator'], namerOf(null)), 'operator and viewer');
   });
 });
 
@@ -119,7 +122,7 @@ describe('TC-1197-03 roleChanges', () => {
   });
 
   test('removing a member: that member, from the group roles to none', () => {
-    const m = { ...maya, ownRole: '' };
+    const m = { ...maya, ownRole: '', ownRoles: [] };
     const got = roleChanges([m, kim], new Map([['g1', ['operator']]]), { kind: 'remove', groupId: 'g1', personId: 'm' });
     assert.deepEqual(
       got.map((c) => ({ id: c.person.id, before: c.before, after: c.after })),
@@ -128,7 +131,7 @@ describe('TC-1197-03 roleChanges', () => {
   });
 
   test('deleting the group: each member whose set shrinks', () => {
-    const m = { ...maya, ownRole: '' };
+    const m = { ...maya, ownRole: '', ownRoles: [] };
     const got = roleChanges([m, anaya, kim], new Map([['g1', ['operator']]]), { kind: 'delete', groupId: 'g1' });
     assert.deepEqual(
       got.map((c) => ({ id: c.person.id, before: c.before, after: c.after })),
@@ -146,45 +149,48 @@ describe('TC-1197-04 changeSentences', () => {
     const maya = P({ id: 'm', username: 'maya', displayName: 'Maya Ross' });
     const kim = P({ id: 'k', username: 'kim' });
     assert.deepEqual(
-      changeSentences([
-        { person: maya, before: ['operator'], after: [] },
-        { person: kim, before: ['viewer'], after: ['operator', 'viewer'] },
-      ]),
-      ['Maya Ross: Operator → No role.', 'kim: Viewer → Viewer and Operator.'],
+      changeSentences(
+        [
+          { person: maya, before: ['operator'], after: [] },
+          { person: kim, before: ['viewer'], after: ['operator', 'viewer'] },
+        ],
+        N,
+      ),
+      ['Maya Ross: Operator → No role.', 'kim: Viewer → Operator and Viewer.'],
     );
   });
 });
 
 describe('TC-1197-05 groupsGiveLine', () => {
-  test('names each role and its groups, in ROLE_CHOICES order; none for no roleFrom', () => {
-    assert.equal(groupsGiveLine({ operator: ['Household admins'] }), 'Their groups give them Operator (from Household admins).');
+  test("names each role and its groups, in the role table's order; none for no roleFrom", () => {
+    assert.equal(groupsGiveLine({ operator: ['Household admins'] }, N), 'Their groups give them Operator (from Household admins).');
     assert.equal(
-      groupsGiveLine({ admin: ['Household admins'], viewer: ['Kids', 'Staff'] }),
-      'Their groups give them Viewer (from Kids and Staff) and Admin (from Household admins).',
+      groupsGiveLine({ viewer: ['Kids', 'Staff'], admin: ['Household admins'] }, N),
+      'Their groups give them Administrator (from Household admins) and Viewer (from Kids and Staff).',
     );
-    assert.equal(groupsGiveLine({}), null);
-    assert.equal(groupsGiveLine(undefined), null);
+    assert.equal(groupsGiveLine({}, N), null);
+    assert.equal(groupsGiveLine(undefined, N), null);
   });
 });
 
-describe('TC-1197-06 leavesNoAdmin and ownRoleAfter', () => {
+describe('TC-1197-06 leavesNoAdmin and ownRolesAfter', () => {
   const A = P({ id: 'A', username: 'a', ownRole: 'admin', effectiveRoles: ['admin'] });
   const B = P({ id: 'B', username: 'b', ownRole: '', effectiveRoles: ['admin'], roleFrom: { admin: ['G'] } });
 
-  test('the only administrator taking another own role leaves none; keeping admin does not', () => {
-    assert.equal(leavesNoAdmin([A], new Map([['A', ownRoleAfter(A, 'operator')]])), true);
-    assert.equal(leavesNoAdmin([A], new Map([['A', ownRoleAfter(A, 'admin')]])), false);
+  test('the only administrator taking another own role set leaves none; keeping admin does not', () => {
+    assert.equal(leavesNoAdmin([A], new Map([['A', ownRolesAfter(A, ['operator'])]])), true);
+    assert.equal(leavesNoAdmin([A], new Map([['A', ownRolesAfter(A, ['admin'])]])), false);
   });
 
   test('admin from a group stays with any own role', () => {
     const A2 = { ...A, roleFrom: { admin: ['G'] } };
-    assert.deepEqual(ownRoleAfter(A2, 'operator'), ['admin', 'operator']);
-    assert.equal(leavesNoAdmin([A2], new Map([['A', ownRoleAfter(A2, 'operator')]])), false);
+    assert.deepEqual(ownRolesAfter(A2, ['operator']), ['admin', 'operator']);
+    assert.equal(leavesNoAdmin([A2], new Map([['A', ownRolesAfter(A2, ['operator'])]])), false);
   });
 
   test('another enabled administrator, through a group, keeps one; disabled, does not', () => {
-    assert.equal(leavesNoAdmin([A, B], new Map([['A', ownRoleAfter(A, 'operator')]])), false);
-    assert.equal(leavesNoAdmin([A, { ...B, enabled: false }], new Map([['A', ownRoleAfter(A, 'operator')]])), true);
+    assert.equal(leavesNoAdmin([A, B], new Map([['A', ownRolesAfter(A, ['operator'])]])), false);
+    assert.equal(leavesNoAdmin([A, { ...B, enabled: false }], new Map([['A', ownRolesAfter(A, ['operator'])]])), true);
   });
 
   test('a person in the map is read from it; one not in it from effectiveRoles', () => {
@@ -240,7 +246,7 @@ describe('TC-1197-07 the GROUPS table and line', () => {
     assert.deepEqual(heads, ['GROUP', 'ROLES', 'APPS', 'MEMBERS']);
     const cells = (id: string) =>
       ['[data-roles]', '[data-apps]', '[data-members]'].map((q) => (m.container.querySelector(`tr[data-group="${id}"] ${q}`)?.textContent ?? '').trim());
-    assert.deepEqual(cells('g1'), ['Viewer and Operator', 'Mealie', '2']);
+    assert.deepEqual(cells('g1'), ['Operator and Viewer', 'Mealie', '2']);
     assert.deepEqual(cells('g2'), ['—', 'None', '0']);
     assert.equal(underHeader(m.container)?.textContent, GROUPS_LINE);
     assert.equal(
@@ -276,26 +282,26 @@ describe('TC-1197-08 readGroups and a failed groups read', () => {
 });
 
 describe('TC-1197-09 the group drawer ROLES', () => {
-  test('a box per preset role with its summary, no None; SAVE ROLES sends the whole set, sorted, and [] to clear', async () => {
+  test("a box per role in the table with its description, no None; SAVE ROLES sends the whole set, sorted, and [] to clear", async () => {
     const m = await mountGroups(apiState({ people: [ME] }), [{ id: 'g1', name: 'Staff', roles: ['operator'] }], []);
     const d = dialog('Staff');
     assert.equal(hasBox(d, 'Role None'), false);
     const notes: Record<string, string> = {
       Viewer: 'Sees the cluster, changes nothing',
       Operator: 'Deploys and updates catalog apps, sets their secrets and runs system updates; sees the rest.',
-      Admin: 'Changes anything, including accounts.',
+      Administrator: 'Changes anything, including accounts.',
     };
     for (const [label, note] of Object.entries(notes)) {
       assert.ok((box(d, `Role ${label}`).closest('label')?.textContent ?? '').includes(note), label);
     }
     assert.deepEqual(
-      ['Viewer', 'Operator', 'Admin'].map((r) => box(d, `Role ${r}`).checked),
+      ['Viewer', 'Operator', 'Administrator'].map((r) => box(d, `Role ${r}`).checked),
       [false, true, false],
     );
-    await click(box(d, 'Role Admin'));
+    await click(box(d, 'Role Administrator'));
     await click(button(d, 'SAVE ROLES'));
     assert.deepEqual(posts(m.calls).map(bodyOf), [{ kind: 'accounts.set_group_role', spec: { groupId: 'g1', roles: ['admin', 'operator'] } }]);
-    await click(box(dialog('Staff'), 'Role Admin'));
+    await click(box(dialog('Staff'), 'Role Administrator'));
     await click(box(dialog('Staff'), 'Role Operator'));
     await click(button(dialog('Staff'), 'SAVE ROLES'));
     assert.deepEqual(bodyOf(posts(m.calls)[1]), { kind: 'accounts.set_group_role', spec: { groupId: 'g1', roles: [] } });
@@ -314,7 +320,7 @@ describe('TC-1197-10 the ROLES confirmation', () => {
     await click(box(dialog('Staff'), 'Role Operator'));
     await click(button(dialog('Staff'), 'SAVE ROLES'));
     assert.equal(confirms(), 1);
-    assert.equal(confirmText().includes('Anaya Bell: Viewer → Viewer and Operator.'), true, confirmText());
+    assert.equal(confirmText().includes('Anaya Bell: Viewer → Operator and Viewer.'), true, confirmText());
     assert.equal(confirmText().includes('Maya Ross'), false, confirmText());
     assert.equal(posts(m.calls).length, 0);
     await click(button(dialog('CONFIRM'), 'CANCEL'));
@@ -450,13 +456,13 @@ describe('TC-1197-26 the group drawer refuses leaving no administrator', () => {
   const post: ApiState['post'] = (_c, b) => (b.kind === 'accounts.delete_group' && !b.stateToken ? confirmNeeded(sentence) : undefined);
   const refusedShown = () => (dialog('Staff').textContent ?? '').includes(LAST_ADMIN);
 
-  test('clearing Admin, REMOVE A and DELETE GROUP each show the sentence, open no dialog and post nothing', async () => {
+  test('clearing Administrator, REMOVE A and DELETE GROUP each show the sentence, open no dialog and post nothing', async () => {
     assert.equal(LAST_ADMIN, 'This would leave nobody with the Administrator role. Give it to someone else first.');
     const steps: Array<[string, () => Promise<void>]> = [
       [
         '(a)',
         async () => {
-          await click(box(dialog('Staff'), 'Role Admin'));
+          await click(box(dialog('Staff'), 'Role Administrator'));
           await click(button(dialog('Staff'), 'SAVE ROLES'));
         },
       ],
@@ -477,17 +483,17 @@ describe('TC-1197-26 the group drawer refuses leaving no administrator', () => {
 
   test('with a second enabled administrator, each confirms as usual', async () => {
     const m = await mountGroups(apiState({ people: [A, B, C], post }), [G1], []);
-    await click(box(dialog('Staff'), 'Role Admin'));
+    await click(box(dialog('Staff'), 'Role Administrator'));
     await click(button(dialog('Staff'), 'SAVE ROLES'));
-    assert.equal(confirmText().includes('A: Admin → No role.'), true, `(a) ${confirmText()}`);
+    assert.equal(confirmText().includes('A: Administrator → No role.'), true, `(a) ${confirmText()}`);
     await click(button(dialog('CONFIRM'), 'CANCEL'));
     await click(button(dialog('Staff'), 'REMOVE avery'));
-    assert.equal(confirmText().includes('A: Admin → No role.'), true, `(b) ${confirmText()}`);
+    assert.equal(confirmText().includes('A: Administrator → No role.'), true, `(b) ${confirmText()}`);
     await click(button(dialog('CONFIRM'), 'CANCEL'));
     assert.equal(posts(m.calls).length, 0);
     await click(button(dialog('Staff'), 'DELETE GROUP'));
     assert.deepEqual(posts(m.calls).map(bodyOf), [{ kind: 'accounts.delete_group', spec: { groupId: 'g1' } }]);
-    assert.equal(confirmText(), `${sentence} A: Admin → No role.`);
+    assert.equal(confirmText(), `${sentence} A: Administrator → No role.`);
     assert.equal(refusedShown(), false);
   });
 });
@@ -544,7 +550,7 @@ describe('TC-1197-15 the person drawer GROUPS', () => {
 });
 
 describe('TC-1197-16 the "Their groups give them…" line', () => {
-  test('under the role row, still there after None is chosen; two roles in ROLE_CHOICES order; none without roleFrom', async () => {
+  test("under the role row, still there after the own role is cleared; two roles in the table's order; none without roleFrom", async () => {
     const p1 = P({ id: 'p1', username: 'vera', ownRole: 'viewer', roleFrom: { operator: ['Household admins'] }, effectiveRoles: ['operator', 'viewer'] });
     const p2 = P({ id: 'p2', username: 'wes', roleFrom: { admin: ['Household admins'], viewer: ['Kids'] }, effectiveRoles: ['admin', 'viewer'] });
     const fresh = async (username: string) => {
@@ -553,12 +559,12 @@ describe('TC-1197-16 the "Their groups give them…" line', () => {
     };
     let d = await fresh('vera');
     assert.equal(fromLine(d), 'Their groups give them Operator (from Household admins).');
-    const roleRow = radio(d, 'RASPUTIN ROLE: None').closest('fieldset');
+    const roleRow = box(d, 'Role Viewer').closest('fieldset');
     assert.equal(roleRow?.nextElementSibling?.hasAttribute('data-role-from'), true, 'the line is not directly under the role row');
-    await click(radio(d, 'RASPUTIN ROLE: None'));
+    await click(box(d, 'Role Viewer'));
     assert.equal(fromLine(dialog('vera')), 'Their groups give them Operator (from Household admins).');
     d = await fresh('wes');
-    assert.equal(fromLine(d), 'Their groups give them Viewer (from Kids) and Admin (from Household admins).');
+    assert.equal(fromLine(d), 'Their groups give them Administrator (from Household admins) and Viewer (from Kids).');
     d = await fresh(ME.username);
     assert.equal(fromLine(d), null);
     assert.ok(!(d.textContent ?? '').includes('Their groups give them'));
@@ -567,31 +573,32 @@ describe('TC-1197-16 the "Their groups give them…" line', () => {
 
 const OTHER_ADMIN = P({ id: 'p-oa', username: 'otto', ownRole: 'admin' });
 
-describe('TC-1197-17 your own role is open (supersedes TC-1020-02 own-role half and TC-1020-38)', () => {
-  test('the radios are enabled with Admin checked; with another administrator, Viewer is sent', async () => {
+// TC-1290-14 supersedes TC-1197-17's open radios: one's own roles can be cleared, not ticked.
+describe('TC-1197-17 your own role can be cleared (superseded in part by TC-1290-14)', () => {
+  test('Administrator is ticked and can be cleared; with another administrator, the remaining set [] is sent', async () => {
     const m = await mountScreen(apiState({ people: [ME, OTHER_ADMIN] }));
     const d = await openDrawer(m, ME.username);
-    for (const r of ['None', 'Viewer', 'Operator', 'Admin']) assert.equal(radio(d, `RASPUTIN ROLE: ${r}`).disabled, false, r);
-    assert.equal(radio(d, 'RASPUTIN ROLE: Admin').checked, true);
+    assert.equal(box(d, 'Role Administrator').checked, true);
+    assert.equal(box(d, 'Role Administrator').disabled, false);
     assert.ok(!(d.textContent ?? '').includes("You can't change your own role."));
-    await click(radio(d, 'RASPUTIN ROLE: Viewer'));
+    await click(box(d, 'Role Administrator'));
     await click(button(dialog(ME.username), 'SAVE ACCESS'));
-    assert.deepEqual(bodyOf(posts(m.calls)[0]), { changes: [{ kind: 'accounts.set_roles', spec: { accountId: ME.id, roles: ['viewer'] } }] });
+    assert.deepEqual(bodyOf(posts(m.calls)[0]), { changes: [{ kind: 'accounts.set_roles', spec: { accountId: ME.id, roles: [] } }] });
   });
 });
 
 describe('TC-1197-18 the person drawer refuses leaving no administrator', () => {
   const shown = (d: HTMLElement) => (d.textContent ?? '').includes(LAST_ADMIN);
 
-  test('the only administrator choosing Operator: the sentence, SAVE ACCESS off, nothing sent; Admin again clears it', async () => {
+  test('the only administrator clearing Administrator: the sentence, SAVE ACCESS off, nothing sent; ticking it again clears it', async () => {
     const m = await mountScreen(apiState({ people: [ME, P({ id: 'p-k', username: 'kay' })] }));
     const d = await openDrawer(m, ME.username);
-    await click(radio(d, 'RASPUTIN ROLE: Operator'));
+    await click(box(d, 'Role Administrator'));
     assert.equal(shown(dialog(ME.username)), true);
     assert.equal(button(dialog(ME.username), 'SAVE ACCESS').disabled, true);
     await click(button(dialog(ME.username), 'SAVE ACCESS'));
     assert.equal(posts(m.calls).length, 0);
-    await click(radio(dialog(ME.username), 'RASPUTIN ROLE: Admin'));
+    await click(box(dialog(ME.username), 'Role Administrator'));
     assert.equal(shown(dialog(ME.username)), false);
   });
 
@@ -604,7 +611,7 @@ describe('TC-1197-18 the person drawer refuses leaving no administrator', () => 
     test(`${c.name}: the sentence ${c.show ? 'shows' : 'is absent'}`, async () => {
       const m = await mountScreen(apiState({ people: c.people }));
       const d = await openDrawer(m, ME.username);
-      await click(radio(d, 'RASPUTIN ROLE: Operator'));
+      await click(box(d, 'Role Administrator'));
       assert.equal(shown(dialog(ME.username)), c.show);
       assert.equal(button(dialog(ME.username), 'SAVE ACCESS').disabled, c.show);
     });
@@ -616,19 +623,19 @@ describe('TC-1197-19 the ROLES line', () => {
     const want =
       "A person can do what any of their roles allows: their own role and the roles of every group they're in. Apps and devices access is separate from these roles, and household members hold no Rasputin role.";
     assert.equal(ROLES_LINE, want);
-    const r = await render(<RolesTab deps={{ getRoles: async () => ({ roles: [], capabilities: [] }) }} />);
-    cleanups.push(r.unmount);
-    assert.ok((r.container.textContent ?? '').includes(want));
+    const m = await mountWith('/settings/accounts/roles', accountsRoute(apiState()), <RolesTab />);
+    cleanups.push(m.unmount);
+    assert.ok(m.text().includes(want));
   });
 });
 
-describe('TC-1197-20 the drawer reads ownRole', () => {
-  test('Operator is checked from ownRole; changing only apps sends no set_roles', async () => {
+describe('TC-1197-20 the drawer reads ownRoles', () => {
+  test('Operator is checked from ownRoles; changing only apps sends no set_roles', async () => {
     const p = P({ id: 'p-o', username: 'olive', ownRole: 'operator', effectiveRoles: ['admin', 'operator'], roleFrom: { admin: ['Household admins'] } });
     const m = await mountScreen(apiState({ people: [ME, p] }));
     const d = await openDrawer(m, 'olive');
-    assert.equal(radio(d, 'RASPUTIN ROLE: Operator').checked, true);
-    assert.equal(radio(d, 'RASPUTIN ROLE: Admin').checked, false);
+    assert.equal(box(d, 'Role Operator').checked, true);
+    assert.equal(box(d, 'Role Administrator').checked, false);
     await click(radio(d, 'APPS & DEVICES: Administrator'));
     await click(button(dialog('olive'), 'SAVE ACCESS'));
     const kinds = ((bodyOf(posts(m.calls)[0]).changes as Array<{ kind: string }>) ?? []).map((x) => x.kind);
@@ -670,7 +677,7 @@ describe('TC-1197-27 the PEOPLE ROLE cell', () => {
     ];
     const m = await mountScreen(apiState({ people }));
     const cell = (id: string) => (m.container.querySelector(`tr[data-person="${id}"] [data-role]`)?.textContent ?? '').trim();
-    assert.deepEqual(['p1', 'p2', 'p3', 'p4'].map(cell), ['Operator and Admin', 'Admin', 'Viewer', 'No role']);
+    assert.deepEqual(['p1', 'p2', 'p3', 'p4'].map(cell), ['Administrator and Operator', 'Administrator', 'Viewer', 'No role']);
   });
 });
 
@@ -698,8 +705,8 @@ describe('TC-1197-28 GIVE ACCESS shows each group with its roles', () => {
   test('roles beside each group that has them; ticking one sends set_groups with its id', async () => {
     const { m, d } = await openGive(apiState({ people: [ME, WAITING], groups: READ }));
     const label = (name: string) => box(d, `Group ${name}`).closest('label');
-    assert.equal(label('Household admins')?.querySelector('span')?.textContent, 'Admin');
-    assert.equal(label('Kids')?.querySelector('span')?.textContent, 'Viewer and Operator');
+    assert.equal(label('Household admins')?.querySelector('span')?.textContent, 'Administrator');
+    assert.equal(label('Kids')?.querySelector('span')?.textContent, 'Operator and Viewer');
     assert.equal(label('Family')?.querySelector('span') === null, true, 'Family shows role words');
     assert.equal((label('Family')?.textContent ?? '').trim(), 'Family');
     await click(box(d, 'Group Household admins'));
@@ -734,20 +741,23 @@ describe('TC-1197-28 GIVE ACCESS shows each group with its roles', () => {
 describe('TC-1287-41 set_roles carries roles, never role', () => {
   const setRoles = (cs: { kind: string; spec: object }[]) => cs.filter((c) => c.kind === 'accounts.set_roles').map((c) => c.spec);
 
-  test('GIVE ACCESS sends roles:[role] when a role is chosen, and no set_roles for None', () => {
+  test('GIVE ACCESS sends roles when a role is chosen, and no set_roles for none or without a table', () => {
     const base = { apps: '', groupIds: [], emailTheirs: false };
-    assert.deepEqual(setRoles(giveAccessChanges('p1', { ...base, role: 'operator' })), [{ accountId: 'p1', roles: ['operator'] }]);
-    assert.deepEqual(setRoles(giveAccessChanges('p1', { ...base, role: '' })), []);
+    assert.deepEqual(setRoles(giveAccessChanges('p1', { ...base, roles: ['operator'] })), [{ accountId: 'p1', roles: ['operator'] }]);
+    assert.deepEqual(setRoles(giveAccessChanges('p1', { ...base, roles: [] })), []);
+    assert.deepEqual(setRoles(giveAccessChanges('p1', { ...base, roles: null })), []);
   });
 
-  test('SAVE ACCESS sends roles:[role], roles:[] for None, and no set_roles when only apps change', () => {
+  test('SAVE ACCESS sends the whole set, [] for none, and no set_roles when only apps change or without a table', () => {
     const p = P({ id: 'p1', username: 'vera', ownRole: 'viewer', appAccess: 'user' });
-    assert.deepEqual(setRoles(accessChanges(p, 'user', 'operator')), [{ accountId: 'p1', roles: ['operator'] }]);
-    assert.deepEqual(setRoles(accessChanges(p, 'user', '')), [{ accountId: 'p1', roles: [] }]);
-    const appsOnly = accessChanges(p, 'admin', 'viewer');
+    const before = ['viewer'];
+    assert.deepEqual(setRoles(accessChanges(p, 'user', ['operator'], before)), [{ accountId: 'p1', roles: ['operator'] }]);
+    assert.deepEqual(setRoles(accessChanges(p, 'user', [], before)), [{ accountId: 'p1', roles: [] }]);
+    const appsOnly = accessChanges(p, 'admin', ['viewer'], before);
     assert.deepEqual(setRoles(appsOnly), []);
     assert.deepEqual(appsOnly.map((c) => c.kind), ['accounts.grant_access']);
-    for (const c of [...accessChanges(p, 'user', 'admin'), ...giveAccessChanges('p1', { apps: '', role: 'admin', groupIds: [], emailTheirs: false })]) {
+    assert.deepEqual(setRoles(accessChanges(p, 'user', null, before)), []);
+    for (const c of [...accessChanges(p, 'user', ['admin'], before), ...giveAccessChanges('p1', { apps: '', roles: ['admin'], groupIds: [], emailTheirs: false })]) {
       assert.equal('role' in c.spec, false);
     }
   });

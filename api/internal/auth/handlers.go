@@ -107,12 +107,14 @@ type meView struct {
 	// Session is the session's kind: console, or account at the app door
 	// (geekdojo/geekdojo-brain#319).
 	Session SessionKind `json:"session"`
-	// Role is the most privileged console role the session holds
-	// (authz.TopRole), null when it holds none: the console's role badge
-	// (geekdojo/geekdojo-brain#1022). For an account session, which holds
-	// no role, it is the account's role read now, for display only
-	// (F-319-03). The key is always present.
-	Role *string `json:"role"`
+	// RoleNames is each role the session holds, by ID and name
+	// (authz.RoleTable.Named over the table the request was resolved
+	// under; a role the table lacks is left out), never null: the
+	// console's role badge and Profile's role line, display only
+	// (geekdojo/geekdojo-brain#1290). For an account session, which holds
+	// no role, it is the account's roles read now, for display only
+	// (F-319-03).
+	RoleNames []authz.RoleName `json:"roleNames"`
 	// PreUpdate is set only for a pre-update session
 	// (geekdojo/geekdojo-brain#1005): the console then prompts for the
 	// first password while NeedsPassword holds.
@@ -133,11 +135,7 @@ func viewOf(p Principal) meView {
 	if p.Session.Kind.Account() {
 		kind = SessionAccount
 	}
-	v := meView{Sub: p.Sub, Name: p.Name, Roles: nonNil(p.Roles), Operations: p.Capabilities().Operations(), Session: kind}
-	if r, ok := authz.TopRole(p.Roles); ok {
-		role := string(r)
-		v.Role = &role
-	}
+	v := meView{Sub: p.Sub, Name: p.Name, Roles: nonNil(p.Roles), Operations: p.Capabilities().Operations(), Session: kind, RoleNames: p.table.Named(p.Roles)}
 	if p.Session.PreUpdate {
 		v.PreUpdate = &preUpdateView{NeedsPassword: p.Session.NeedsPassword}
 	}
@@ -145,12 +143,12 @@ func viewOf(p Principal) meView {
 }
 
 // meOf is p's me view with what is read now: its app access, and for an
-// account session its display role.
+// account session its display roles.
 func (s *Service) meOf(ctx context.Context, p Principal) meView {
 	v := viewOf(p)
 	v.AppAccess = s.appAccess(ctx, p)
 	if p.Session.Kind.Account() {
-		v.Role = s.displayRole(ctx, p)
+		v.RoleNames = s.displayRoles(ctx, p)
 	}
 	return v
 }

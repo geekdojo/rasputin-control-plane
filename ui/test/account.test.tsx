@@ -85,8 +85,16 @@ describe('TC-319-49 the "Your account" page', () => {
     assert.ok(!text().includes('To manage Rasputin'), text());
   });
 
+  // TC-1290-26 / TC-1290-33: any role name, custom or Administrator, shows the line; the self operations keep the account shell.
+  for (const roleNames of [[{ id: 'r-help', name: 'Helpers' }], [{ id: 'admin', name: 'Administrator' }]]) {
+    test(`with the role name ${roleNames[0].name}, the account screen points to the console`, async () => {
+      const { r } = await mountAccount(accountRoute(() => ({ ...ME_ACCOUNT, roles: [], roleNames, appAccess: 'none' })));
+      assert.equal(r.container.querySelector('[data-admin-line]')?.textContent, 'To manage Rasputin, open https://ci.local on your home network.');
+    });
+  }
+
   test("with a role, the admin line names the cluster's own .local address", async () => {
-    const { r } = await mountAccount(accountRoute(() => ({ ...ME_ACCOUNT, roles: ['admin'], role: 'admin', appAccess: 'admin' })));
+    const { r } = await mountAccount(accountRoute(() => ({ ...ME_ACCOUNT, roles: ['admin'], roleNames: [{ id: 'admin', name: 'Administrator' }], appAccess: 'admin' })));
     assert.equal(
       r.container.querySelector('[data-admin-line]')?.textContent,
       'To manage Rasputin, open https://ci.local on your home network.',

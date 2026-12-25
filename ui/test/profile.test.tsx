@@ -203,14 +203,15 @@ describe('TC-319-28 YOUR ACCOUNT', () => {
     const s = section(r.container, 'your-account');
     const text = s.textContent ?? '';
     for (const want of [ACCOUNT.name, ACCOUNT.displayName, ACCOUNT.email, EMAIL_NOTE]) assert.ok(text.includes(want), `${want}: ${text}`);
-    assert.ok(text.includes('RASPUTIN ROLEVIEWER'), `the role: ${text}`);
+    // geekdojo/geekdojo-brain#1290: the role line is me.roleNames' names.
+    assert.ok(text.includes('RASPUTIN ROLEViewer'), `the role: ${text}`);
     assert.ok(text.includes('APPS & DEVICESUSER'), `the app access: ${text}`);
     assert.deepEqual(buttonNames(s), ['EDIT NAME'], 'the only control is EDIT NAME: the email has none');
     assert.equal(s.querySelectorAll('input').length, 0, 'an input before EDIT NAME');
   });
 
   test('without a role or read app access, both say so rather than guess', async () => {
-    const { r } = await mountProfile(profileRoute(), { ...ME_PROFILE, role: null, appAccess: undefined });
+    const { r } = await mountProfile(profileRoute(), { ...ME_PROFILE, roleNames: [], appAccess: undefined });
     const text = section(r.container, 'your-account').textContent ?? '';
     assert.ok(text.includes('RASPUTIN ROLENONE'), text);
     assert.ok(text.includes('APPS & DEVICES-'), text);

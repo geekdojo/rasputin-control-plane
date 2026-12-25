@@ -10,9 +10,10 @@ import (
 )
 
 // The Accounts definitions' reads (geekdojo/geekdojo-brain#1021, Identity
-// 6.3; ui.md §2.3-2.4): GET /api/accounts/roles (the ROLES matrix), GET
-// /api/accounts/policy (SIGN-IN POLICY) and GET /api/accounts/claims
-// (CLAIMS and each person's values). Each is AccountsRead, control under
+// 6.3; ui.md §2.3-2.4): GET /api/accounts/policy (SIGN-IN POLICY) and GET
+// /api/accounts/claims (CLAIMS and each person's values). The ROLES matrix
+// GET /api/accounts/roles served went in geekdojo/geekdojo-brain#1290: the
+// ROLES tab reads GET /api/roles. Each is AccountsRead, control under
 // iam, and each answers 503 identity_not_ready until it is wired, under
 // keycloak only.
 
@@ -45,15 +46,6 @@ func (s *Server) unwiredDefs(w http.ResponseWriter, r *http.Request) bool {
 	}
 	s.writeCodedError(w, r, http.StatusServiceUnavailable, codeIdentityNotReady, msgAccountsReadNotReady, slog.String("cause", "unwired"))
 	return true
-}
-
-// GET /api/accounts/roles — accounts.RoleTable, derived from the
-// authorization rules; it never fails.
-func (s *Server) handleAccountsRoles(w http.ResponseWriter, r *http.Request) {
-	if s.unwiredDefs(w, r) {
-		return
-	}
-	writeJSON(w, http.StatusOK, accounts.RoleMatrix())
 }
 
 // GET /api/accounts/policy — accounts.SignInPolicy.

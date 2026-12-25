@@ -53,7 +53,7 @@ afterEach(async () => {
   while (cleanups.length) await cleanups.pop()?.();
 });
 
-const ME: CurrentUser = { sub: 's', name: 'b-1', roles: ['admin'], operations: ADMIN_OPS, role: 'admin' };
+const ME: CurrentUser = { sub: 's', name: 'b-1', roles: ['admin'], operations: ADMIN_OPS, roleNames: [{ id: 'admin', name: 'Administrator' }] };
 
 function setupState(over: Record<string, unknown> = {}) {
   return {

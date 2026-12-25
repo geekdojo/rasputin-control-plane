@@ -67,6 +67,12 @@ function dialog(label: string): HTMLElement {
   return d as HTMLElement;
 }
 
+function box(root: ParentNode, label: string): HTMLInputElement {
+  const b = root.querySelector(`input[type="checkbox"][aria-label="${label}"]`);
+  assert.ok(b, `no checkbox ${label}`);
+  return b as HTMLInputElement;
+}
+
 function radio(root: ParentNode, label: string): HTMLInputElement {
   const r = root.querySelector(`input[type="radio"][aria-label="${label}"]`);
   assert.ok(r, `no radio ${label}`);
@@ -121,15 +127,15 @@ describe('TC-1020-31 each STATE is a word', () => {
 });
 
 describe('TC-1020-32 access defaults', () => {
-  test('GIVE ACCESS opens with apps and devices User and role None; Viewer reads its sentence', async () => {
+  test('GIVE ACCESS opens with apps and devices User and no role; Viewer reads its description', async () => {
     const m = await mount();
     const d = await openGiveAccess(m, MAYA);
     assert.equal(radio(d, 'APPS & DEVICES: User').checked, true);
     assert.equal(radio(d, 'APPS & DEVICES: None').checked, false);
     assert.equal(radio(d, 'APPS & DEVICES: Administrator').checked, false);
-    assert.equal(radio(d, 'RASPUTIN ROLE: None').checked, true);
-    for (const r of ['Viewer', 'Operator', 'Admin']) assert.equal(radio(d, `RASPUTIN ROLE: ${r}`).checked, false);
-    const viewer = radio(d, 'RASPUTIN ROLE: Viewer').closest('label');
+    // geekdojo/geekdojo-brain#1290: the roles are a set of checkboxes over the role table; none is no box ticked.
+    for (const r of ['Administrator', 'Operator', 'Viewer']) assert.equal(box(d, `Role ${r}`).checked, false);
+    const viewer = box(d, 'Role Viewer').closest('label');
     assert.ok((viewer?.textContent ?? '').includes('Sees the cluster, changes nothing'));
   });
 });
@@ -168,9 +174,11 @@ describe('TC-1020-28 designation copy', () => {
     const sentence = 'This role starts after Desmond Hume finishes setting up their account at the next sign-in.';
     const d = await openDrawer(m, DES.username);
     assert.ok(!(d.textContent ?? '').includes(sentence), 'no privileged choice is made yet');
-    await click(radio(d, 'RASPUTIN ROLE: Admin'));
+    // DES's own roles are none; ticking Administrator, a role with a privileged operation, names when it starts.
+    await click(box(d, 'Role Administrator'));
     assert.ok((d.textContent ?? '').includes(sentence));
-    await click(radio(d, 'RASPUTIN ROLE: Viewer'));
+    await click(box(d, 'Role Administrator'));
+    await click(box(d, 'Role Viewer'));
     assert.ok(!(d.textContent ?? '').includes(sentence), 'Viewer is not privileged');
     await click(radio(d, 'APPS & DEVICES: Administrator'));
     assert.ok((d.textContent ?? '').includes(sentence), 'app administrator is privileged');
@@ -179,18 +187,18 @@ describe('TC-1020-28 designation copy', () => {
   test('GIVE ACCESS to a waiting person whose setup is pending names it; one whose setup is done does not', async () => {
     const m = await mount();
     let d = await openGiveAccess(m, NEWBIE);
-    await click(radio(d, 'RASPUTIN ROLE: Operator'));
+    await click(box(d, 'Role Operator'));
     assert.ok((d.textContent ?? '').includes('This role starts after Newbie Stone finishes setting up their account at the next sign-in.'));
     await click(button(d, 'CANCEL'));
     d = await openGiveAccess(m, MAYA);
-    await click(radio(d, 'RASPUTIN ROLE: Admin'));
+    await click(box(d, 'Role Administrator'));
     assert.ok(!(d.textContent ?? '').includes('This role starts after'));
   });
 
   test('no choice reads "Signs in with two steps." and no text reads ROLE WAITING FOR A SECOND STEP', async () => {
     const m = await mount();
     const d = await openGiveAccess(m, NEWBIE);
-    await click(radio(d, 'RASPUTIN ROLE: Admin'));
+    await click(box(d, 'Role Administrator'));
     await click(radio(d, 'APPS & DEVICES: Administrator'));
     for (const t of [m.text(), d.textContent ?? '']) {
       assert.ok(!t.includes('Signs in with two steps.'));
@@ -221,7 +229,7 @@ describe('TC-1020-02 own account (DOM half, rewritten for TC-1197-17)', () => {
   test("another person's role control is enabled", async () => {
     const m = await mount();
     const d = await openDrawer(m, KIM.username);
-    const admin = radio(d, 'RASPUTIN ROLE: Admin');
+    const admin = box(d, 'Role Administrator');
     assert.equal(admin.disabled, false);
     assert.ok(!admin.closest('fieldset')?.hasAttribute('disabled'));
   });

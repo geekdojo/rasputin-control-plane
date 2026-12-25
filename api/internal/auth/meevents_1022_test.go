@@ -2,37 +2,42 @@ package auth
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"sync"
 	"sync/atomic"
 	"testing"
 )
 
-// TC-1022-19: /api/auth/me and /api/auth/status's user carry role, the most
-// privileged known console role or null, always as a key; operations are
-// unchanged.
+// TC-1022-19: /api/auth/me and /api/auth/status's user carry roleNames,
+// each held role the table names by ID and name, built-in first, never
+// null and always as a key, and no role key (geekdojo/geekdojo-brain#1290,
+// TC-1290-24); operations are unchanged.
 func TestTC1022_19_MeCarriesRole(t *testing.T) {
 	r := newSigninRig(t)
 	for _, c := range []struct {
-		name     string
-		roles    []string
-		wantRole any
-		wantCaps []any
+		name      string
+		roles     []string
+		wantNames string
+		wantCaps  []any
 	}{
-		{"adminviewer", []string{"admin", "viewer"}, "admin", adminCaps},
-		{"none", []string{}, nil, selfCaps},
-		{"root", []string{"root"}, nil, selfCaps},
+		{"adminviewer", []string{"viewer", "admin"}, `[{"id":"admin","name":"Administrator"},{"id":"viewer","name":"Viewer"}]`, adminCaps},
+		{"none", []string{}, `[]`, selfCaps},
+		{"root", []string{"root"}, `[]`, selfCaps},
 	} {
 		cookie := consoleCookie(t, r.f, Principal{Sub: "sub-" + c.name, Name: c.name, Roles: c.roles})
 		me := meBody(t, r.h, cookie)
 		user, _ := status(t, r.h, cookie)["user"].(map[string]any)
 		for route, body := range map[string]map[string]any{"me": me, "status user": user} {
-			role, present := body["role"]
+			names, present := body["roleNames"]
 			if !present {
-				t.Errorf("TC-1022-19 %s: %s has no role key: %v", c.name, route, body)
+				t.Errorf("TC-1022-19 %s: %s has no roleNames key: %v", c.name, route, body)
 			}
-			if role != c.wantRole {
-				t.Errorf("TC-1022-19 %s: %s role = %#v, want %#v", c.name, route, role, c.wantRole)
+			if got, _ := json.Marshal(names); string(got) != c.wantNames {
+				t.Errorf("TC-1022-19 %s: %s roleNames = %s, want %s", c.name, route, got, c.wantNames)
+			}
+			if _, ok := body["role"]; ok {
+				t.Errorf("TC-1022-19 %s: %s still has a role key", c.name, route)
 			}
 			if !sameOps(body["operations"], c.wantCaps) {
 				t.Errorf("TC-1022-19 %s: %s operations = %#v, want %v", c.name, route, body["operations"], c.wantCaps)

@@ -11,13 +11,13 @@ import { ADMIN_OPS, NONE_OPS, OPERATOR_OPS, VIEWER_OPS, opsNamed } from './me-fi
 // The console's access rules on operations (geekdojo/geekdojo-brain#1285).
 
 function me(operations: unknown): CurrentUser {
-  return { sub: 's', name: 'n', roles: [], role: null, operations } as CurrentUser;
+  return { sub: 's', name: 'n', roles: [], roleNames: [], operations } as CurrentUser;
 }
 
 describe('TC-1285-21 operationsOf and holds fail closed', () => {
   const nodesRead = OPERATIONS['nodes.read'].no;
   const malformed: Array<[string, Me]> = [
-    ['operations missing', { sub: 's', name: 'n', roles: [], role: null } as unknown as CurrentUser],
+    ['operations missing', { sub: 's', name: 'n', roles: [], roleNames: [] } as unknown as CurrentUser],
     ['operations null', me(null)],
     ['operations a string', me('nodes.read')],
     ['operations an object', me({ no: nodesRead, name: 'nodes.read' })],
@@ -26,7 +26,7 @@ describe('TC-1285-21 operationsOf and holds fail closed', () => {
     ['a non-string name', me([{ no: nodesRead, name: 2 }])],
     ['an unknown name', me([{ no: nodesRead, name: 'nodes.view' }])],
     ['a known name with the wrong number', me([{ no: nodesRead + 1, name: 'nodes.read' }])],
-    ['the old capabilities', { sub: 's', name: 'n', roles: [], role: null, capabilities: ['system', 'view'] } as unknown as CurrentUser],
+    ['the old capabilities', { sub: 's', name: 'n', roles: [], roleNames: [], capabilities: ['system', 'view'] } as unknown as CurrentUser],
   ];
   for (const [name, m] of malformed) {
     test(name, () => {

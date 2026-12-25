@@ -92,6 +92,11 @@ export const ROUTE_NEEDS: ReadonlyArray<readonly [string, OperationName]> = [
   ['/settings/node-access', 'settings.read'],
   ['/setup', 'settings.read'],
   [ACCOUNTS_PATH, 'accounts.read'],
+  // Each Accounts sub-tab that reads more than the people gates on its own
+  // read (geekdojo/geekdojo-brain#1290).
+  [`${ACCOUNTS_PATH}/roles`, 'accounts.read_roles'],
+  [`${ACCOUNTS_PATH}/activity`, 'audit.read'],
+  [`${ACCOUNTS_PATH}/apps`, 'identity.clients.read'],
   ['/storage', 'backup.read'],
   ['/tasks', 'jobs.read'],
   ['/updates', 'updates.read'],
@@ -160,9 +165,28 @@ export async function landingFor(me: Me, setupCompleted: () => Promise<boolean>)
 }
 
 /**
- * True when a and b render the same: the same known operations, role,
- * name and app access. A re-read me that changed none of them replaces
- * nothing; a change of app access swaps Profile's banner.
+ * The role names a me value carries, in its order: each roleNames entry
+ * with a string id and a non-empty string name. A missing or malformed
+ * list is none. Display only (geekdojo/geekdojo-brain#1290): no rule here
+ * reads it.
+ */
+export function roleNamesOf(roleNames: unknown): { id: string; name: string }[] | null {
+  if (!Array.isArray(roleNames)) return null;
+  const out: { id: string; name: string }[] = [];
+  for (const e of roleNames as unknown[]) {
+    if (typeof e !== 'object' || e === null) return null;
+    const { id, name } = e as { id?: unknown; name?: unknown };
+    if (typeof id !== 'string' || typeof name !== 'string' || !name) return null;
+    out.push({ id, name });
+  }
+  return out;
+}
+
+/**
+ * True when a and b render the same: the same known operations, role
+ * names, name and app access. A re-read me that changed none of them
+ * replaces nothing; a renamed role changes the badge, and a change of app
+ * access swaps Profile's banner.
  */
 export function sameAccess(a: Me, b: Me): boolean {
   if (!a || !b) return !a && !b;
@@ -170,23 +194,20 @@ export function sameAccess(a: Me, b: Me): boolean {
   const cb = operationsOf(b);
   return (
     a.name === b.name &&
-    (a.role ?? null) === (b.role ?? null) &&
+    JSON.stringify(roleNamesOf(a.roleNames)) === JSON.stringify(roleNamesOf(b.roleNames)) &&
     (a.appAccess ?? null) === (b.appAccess ?? null) &&
     ca.size === cb.size &&
     [...ca].every((c) => cb.has(c))
   );
 }
 
-/** The top bar's role badge: ADMIN, OPERATOR or VIEWER; null for no role or an unknown one. */
-export function roleBadge(role: unknown): string | null {
-  switch (role) {
-    case 'admin':
-      return 'ADMIN';
-    case 'operator':
-      return 'OPERATOR';
-    case 'viewer':
-      return 'VIEWER';
-    default:
-      return null;
-  }
+/**
+ * The top bar's role badge: the first role's name, then " +N" for the
+ * others the list names; null for none or a malformed list.
+ */
+export function roleBadge(roleNames: unknown): string | null {
+  const names = roleNamesOf(roleNames);
+  if (!names || names.length === 0) return null;
+  const first = names[0].name.toUpperCase();
+  return names.length > 1 ? `${first} +${names.length - 1}` : first;
 }

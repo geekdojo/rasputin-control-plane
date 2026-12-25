@@ -28,7 +28,6 @@ export function personName(p: PersonRow): string {
   return p.displayName || p.username;
 }
 
-export const ROLE_WORD: Record<string, string> = { admin: 'ADMIN', operator: 'OPERATOR', viewer: 'VIEWER' };
 export const APPS_WORD: Record<string, string> = { admin: 'ADMINISTRATOR', user: 'USER' };
 const SIGN_IN_WORD: Record<string, string> = {
   password: 'PASSWORD',
@@ -36,10 +35,6 @@ const SIGN_IN_WORD: Record<string, string> = {
   otp: 'AUTHENTICATOR APP',
   recovery_codes: 'RECOVERY CODES',
 };
-
-export function roleWord(role: string): string {
-  return ROLE_WORD[role] ?? '-';
-}
 
 export function appsWord(level: string): string {
   return APPS_WORD[level] ?? 'NONE';
@@ -60,11 +55,6 @@ export const NO_RECENT_SIGN_IN = 'NONE IN 30 DAYS';
 export function lastSignInWords(ms: number, now: number = Date.now()): string {
   if (!ms) return NO_RECENT_SIGN_IN;
   return timeAgo(new Date(ms).toISOString(), now);
-}
-
-/** Whether a choice gives a privileged role: operator, admin, or app administrator. */
-export function isPrivileged(role: string, apps: string): boolean {
-  return role === 'admin' || role === 'operator' || apps === 'admin';
 }
 
 /**

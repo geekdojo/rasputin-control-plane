@@ -19,7 +19,7 @@ func meKeysOK(me map[string]any) bool {
 		}
 	}
 	sort.Strings(keys)
-	return slices.Equal(keys, []string{"name", "operations", "role", "roles", "session", "sub"})
+	return slices.Equal(keys, []string{"name", "operations", "roleNames", "roles", "session", "sub"})
 }
 
 // sortedByNo reports whether ops is an array of {no, name} sorted by no.

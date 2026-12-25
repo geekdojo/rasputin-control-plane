@@ -9,6 +9,8 @@ import { PolicyTab } from '../components/accounts/PolicyTab';
 import { ACCOUNTS_TABS } from '../components/accounts/routes';
 import type { PersonNetworkView } from '../lib/radius';
 import { accountsRoute, apiState, KIM, MAYA, ME, mountWith, radiusDeps, RADIUS_OFF, RADIUS_ON, withRadius, type ApiState, type Mounted } from './accounts-harness';
+import { MeContext } from '../lib/me-context';
+import { ME_ADMIN } from './me-fixtures';
 
 // geekdojo/geekdojo-brain#1047 (Identity 9.6): the network choices in GIVE
 // ACCESS and the person drawer's NETWORK, while RADIUS is on and off.
@@ -195,19 +197,21 @@ describe('TC-1047-43 (DOM) after the upgrade, RADIUS reads off everywhere', () =
     const m = await mountWith(
       '/settings/accounts/policy',
       accountsRoute(s),
-      <AccountsLayout>
-        <PolicyTab
-          deps={{
-            getPolicy: async () => ({
-              secondStep: { requiredForAll: false, personCanRequire: true },
-              password: { min: 15, max: 128, notUsername: true, notEmail: true, denyList: true },
-              failedSignIns: { freeFailures: 3, minWaitSeconds: 60, maxWaitSeconds: 900, accountHoldAfter: 100 },
-              newAccounts: { homeNetworkOnly: true, maxWaiting: 20 },
-              sessionSeconds: 7 * 86400,
-            }),
-          }}
-        />
-      </AccountsLayout>,
+      <MeContext.Provider value={ME_ADMIN}>
+        <AccountsLayout>
+          <PolicyTab
+            deps={{
+              getPolicy: async () => ({
+                secondStep: { requiredForAll: false, personCanRequire: true },
+                password: { min: 15, max: 128, notUsername: true, notEmail: true, denyList: true },
+                failedSignIns: { freeFailures: 3, minWaitSeconds: 60, maxWaitSeconds: 900, accountHoldAfter: 100 },
+                newAccounts: { homeNetworkOnly: true, maxWaiting: 20 },
+                sessionSeconds: 7 * 86400,
+              }),
+            }}
+          />
+        </AccountsLayout>
+      </MeContext.Provider>,
     );
     cleanups.push(m.unmount);
     assert.match(m.container.querySelector('button[aria-label="Enable RADIUS"]')?.textContent ?? '', /OFF/);

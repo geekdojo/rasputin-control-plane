@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -46,17 +45,17 @@ var testPolicy = accounts.SignInPolicy{
 func TestAccountsDefs_TC1021_06_Reads(t *testing.T) {
 	f := newAPIFixture(t)
 	admin := f.authenticateAs(t, "sub-alice", "alice", "admin")
-	paths := []string{"/api/accounts/roles", "/api/accounts/policy", "/api/accounts/claims"}
+	paths := []string{"/api/accounts/policy", "/api/accounts/claims"}
 	for _, p := range paths {
 		if w := f.do(t, http.MethodGet, p, "", admin); w.Code != http.StatusServiceUnavailable || coded(t, w).Code != "identity_not_ready" {
 			t.Errorf("unwired %s: %d %s", p, w.Code, w.Body.String())
 		}
 	}
-	if n := len(f.logs.withAttr("cause", "unwired")); n != 3 {
-		t.Errorf("%d unwired records, want 3", n)
+	if n := len(f.logs.withAttr("cause", "unwired")); n != 2 {
+		t.Errorf("%d unwired records, want 2", n)
 	}
 	f.srv.SetAccountsDefinitions(AccountsDefsDeps{})
-	if w := f.do(t, http.MethodGet, "/api/accounts/roles", "", admin); w.Code != http.StatusServiceUnavailable {
+	if w := f.do(t, http.MethodGet, "/api/accounts/policy", "", admin); w.Code != http.StatusServiceUnavailable {
 		t.Errorf("a nil claims read wired the routes: %d", w.Code)
 	}
 	claims := accounts.Claims{Claims: []accounts.ClaimRow{{Name: "team", Kind: "list", Values: []string{}, Clients: []string{"app-b"}}},
@@ -64,13 +63,7 @@ func TestAccountsDefs_TC1021_06_Reads(t *testing.T) {
 		Held: map[string]map[string][]string{"p1": {"team": {"blue"}}}}
 	f.srv.SetAccountsDefinitions(AccountsDefsDeps{Claims: fakeClaims{c: claims}, Policy: testPolicy})
 
-	var roles accounts.RoleTable
-	w := f.do(t, http.MethodGet, "/api/accounts/roles", "", admin)
-	if err := json.Unmarshal(w.Body.Bytes(), &roles); err != nil || w.Code != http.StatusOK || len(roles.Roles) != 4 ||
-		len(roles.Capabilities) != 13 || roles.Roles[0].Name != "admin" {
-		t.Errorf("roles: %d %s", w.Code, w.Body.String())
-	}
-	w = f.do(t, http.MethodGet, "/api/accounts/policy", "", admin)
+	w := f.do(t, http.MethodGet, "/api/accounts/policy", "", admin)
 	for _, want := range []string{`"secondStep":{"requiredForAll":false,"personCanRequire":true}`, `"min":15`, `"max":128`,
 		`"freeFailures":3`, `"minWaitSeconds":60`, `"maxWaitSeconds":900`, `"accountHoldAfter":100`, `"maxWaiting":20`, `"sessionSeconds":604800`} {
 		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), want) {

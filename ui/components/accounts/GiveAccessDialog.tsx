@@ -2,7 +2,8 @@
 
 // GIVE ACCESS (ui.md §2.2, D14, C12): the person's sign-in name and email,
 // "This email address is theirs.", apps and devices (default User), the
-// Rasputin role (default None) and groups, each with the roles it gives
+// Rasputin roles, a set (default none; geekdojo/geekdojo-brain#1290) and
+// groups, each with the roles it gives
 // (geekdojo/geekdojo-brain#1197). Every grant is its own Job, sent as
 // one batch so one fresh sign-in covers every privileged grant (plan,
 // "Separate requests for each grant" rejected). While RADIUS is enabled a
@@ -22,17 +23,22 @@ import { useRadiusOn } from './radiusState';
 import { rolesWords } from './roleSets';
 import { emailAppsSentence } from './state';
 import { useAccountChange, type ChangeDeps } from './useAccountChange';
+import type { Roles } from './useRoles';
 
 const GROUPS_FAILED = "Rasputin couldn't read the groups. Access can still be given without them.";
 
-/** The changes a GIVE ACCESS sends, in order. */
+/**
+ * The changes a GIVE ACCESS sends, in order. set_roles carries the chosen
+ * set, sorted, and goes only with a role chosen from a readable table
+ * (roles is then non-null).
+ */
 export function giveAccessChanges(
   id: string,
-  choice: { apps: string; role: string; groupIds: string[]; emailTheirs: boolean; network?: string[] },
+  choice: { apps: string; roles: readonly string[] | null; groupIds: string[]; emailTheirs: boolean; network?: string[] },
 ): Change[] {
   const out: Change[] = [];
   if (choice.apps) out.push({ kind: 'accounts.grant_access', spec: { accountId: id, level: choice.apps } });
-  if (choice.role) out.push({ kind: 'accounts.set_roles', spec: { accountId: id, roles: [choice.role] } });
+  if (choice.roles?.length) out.push({ kind: 'accounts.set_roles', spec: { accountId: id, roles: [...new Set(choice.roles)].sort() } });
   if (choice.groupIds.length) out.push({ kind: 'accounts.set_groups', spec: { accountId: id, groupIds: choice.groupIds } });
   if (choice.emailTheirs) out.push({ kind: 'accounts.confirm_email', spec: { accountId: id } });
   if (choice.network?.length) out.push({ kind: 'accounts.set_network', spec: { accountId: id, grants: choice.network } });
@@ -43,15 +49,18 @@ export function GiveAccessDialog({
   person,
   emailApps,
   onClose,
+  roles: read,
   deps,
 }: {
   person: PersonRow;
   emailApps: string[];
   onClose: () => void;
+  /** The role table and operations, read once for the screen. */
+  roles: Roles;
   deps: ChangeDeps;
 }) {
   const [apps, setApps] = useState('user');
-  const [role, setRole] = useState('');
+  const [roles, setRoles] = useState<string[]>([]);
   const [emailTheirs, setEmailTheirs] = useState(false);
   const [groups, setGroups] = useState<Group[]>([]);
   const [groupsErr, setGroupsErr] = useState<string | null>(null);
@@ -73,7 +82,7 @@ export function GiveAccessDialog({
 
   const changes = giveAccessChanges(person.id, {
     apps,
-    role,
+    roles: read.table ? roles : null,
     groupIds: chosen,
     emailTheirs,
     network: radiusOn ? grantsOf(network) : undefined,
@@ -98,7 +107,7 @@ export function GiveAccessDialog({
             {appsNote && <Hint>{appsNote}</Hint>}
           </div>
         )}
-        <AccessChoices person={person} apps={apps} role={role} onApps={setApps} onRole={setRole} />
+        <AccessChoices person={person} apps={apps} onApps={setApps} roles={roles} onRoles={setRoles} read={read} />
         {(groups.length > 0 || groupsErr) && (
           <fieldset style={{ border: 'none', padding: 0, margin: '0 0 12px' }}>
             <legend style={rowLabel}>GROUPS</legend>
@@ -112,7 +121,7 @@ export function GiveAccessDialog({
                   onChange={(e) => setChosen((c) => (e.target.checked ? [...c, g.id] : c.filter((x) => x !== g.id)))}
                 />
                 {g.name}
-                {(g.roles ?? []).length > 0 && <span style={{ color: DIM }}>{rolesWords(g.roles ?? [])}</span>}
+                {(g.roles ?? []).length > 0 && <span style={{ color: DIM }}>{rolesWords(g.roles ?? [], read)}</span>}
               </label>
             ))}
           </fieldset>

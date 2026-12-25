@@ -2,7 +2,9 @@ package authz
 
 import (
 	"maps"
+	"regexp"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -623,5 +625,50 @@ func TestRoleNamesMatchBuiltinRoles(t *testing.T) {
 	names := slices.Sorted(slices.Values(RoleNames()))
 	if !slices.Equal(keys, names) {
 		t.Errorf("builtinRoles = %v, RoleNames = %v", keys, names)
+	}
+}
+
+// TC-1290-30: every assignable operation's sentence reads as customer words:
+// no backtick, no route, no section mark and no parenthesised new-marker
+// (geekdojo/geekdojo-brain#1290, F-1290-03).
+func TestOperations_TC1290_30_CustomerSentences(t *testing.T) {
+	newMarker := regexp.MustCompile(`\((?:[^)]*[ ,;])?new\b`)
+	for _, o := range OperationList() {
+		if !o.Assignable {
+			continue
+		}
+		if strings.ContainsAny(o.Sentence, "`§") || strings.Contains(o.Sentence, "/api/") || newMarker.MatchString(o.Sentence) {
+			t.Errorf("TC-1290-30 %d %s: %q", o.No, o.Name, o.Sentence)
+		}
+	}
+}
+
+// TC-1290-37: the 11 rewritten sentences are exactly the plan's, and the
+// numbering is unchanged (pinnedOperations pins every other field).
+func TestOperations_TC1290_37_RewrittenSentences(t *testing.T) {
+	want := map[Operation]string{
+		25:  "give or take away an app's .lan name",
+		29:  "act on apps that trust the host, a custom compose or a host-trusting tile, with their privilege consent; needed beside the app action itself",
+		30:  "create an app from a custom compose file",
+		41:  "remove a node",
+		54:  "choose the network mode in setup",
+		87:  "add a role, or duplicate one",
+		88:  "change a role's name, description or operations",
+		89:  "delete a role nobody holds",
+		108: "reset someone's password",
+		116: "restart the identity service",
+		139: "read the roles, what each carries, and the list of operations they are made from",
+	}
+	seen := 0
+	for _, o := range OperationList() {
+		if s, ok := want[o.No]; ok {
+			seen++
+			if o.Sentence != s {
+				t.Errorf("TC-1290-37 %d: %q, want %q", o.No, o.Sentence, s)
+			}
+		}
+	}
+	if seen != len(want) || lastOperation != 141 {
+		t.Errorf("TC-1290-37 saw %d of %d, lastOperation %d", seen, len(want), lastOperation)
 	}
 }

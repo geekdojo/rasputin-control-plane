@@ -1,12 +1,10 @@
 package api
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"log/slog"
 	"net/http"
-	"os"
 	"slices"
 	"testing"
 
@@ -168,22 +166,6 @@ func TestRouteOps_TC1285_14_RolelessAndNeed(t *testing.T) {
 		if !needs[want] {
 			t.Errorf("no refusal record with need=%s: %v", want, needs)
 		}
-	}
-}
-
-// TC-1285-18: GET /api/accounts/roles is byte-identical to its body at
-// 496f2170, captured before any code changed.
-func TestAccountsRoles_TC1285_18_Golden(t *testing.T) {
-	want, err := os.ReadFile("testdata/accounts_roles_1285.golden.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	f := newAPIFixture(t)
-	admin := f.authenticateAs(t, "sub-alice", "alice", "admin")
-	f.srv.SetAccountsDefinitions(AccountsDefsDeps{Claims: fakeClaims{}, Policy: testPolicy})
-	w := f.do(t, http.MethodGet, "/api/accounts/roles", "", admin)
-	if w.Code != http.StatusOK || !bytes.Equal(w.Body.Bytes(), want) {
-		t.Errorf("GET /api/accounts/roles = %d\n%s\nwant\n%s", w.Code, w.Body.String(), want)
 	}
 }
 

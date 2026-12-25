@@ -11,15 +11,16 @@ import { AccountsScreen } from '../components/accounts/AccountsScreen';
 import { ClaimsTab, NO_APPS } from '../components/accounts/ClaimsTab';
 import { GROUPS_LINE, GroupsTab } from '../components/accounts/GroupsTab';
 import { POLICY_INFO_ONLY, POLICY_OWN_SECOND_STEP, POLICY_PROFILE_LINK, PolicyTab } from '../components/accounts/PolicyTab';
-import { ROLES_LINE, RolesTab } from '../components/accounts/RolesTab';
 import { ACCOUNTS_TABS } from '../components/accounts/routes';
 import { READ_FAILED } from '../components/accounts/useAccounts';
 import { ApiError } from '../lib/api';
-import type { Claims, RoleTable, SignInPolicy } from '../lib/accounts-defs';
+import type { Claims, SignInPolicy } from '../lib/accounts-defs';
 import { accountsRoute, apiState, KIM, ME, mountWith, person, socket, frames, radiusDeps, RADIUS_OFF, RADIUS_ON, withRadius, type ApiState } from './accounts-harness';
 import { RADIUS_DOCS_HREF } from '../components/accounts/RadiusToggle';
 import { UI_ROOT } from './forbidden-list';
 import { assertAbsent } from './dom-assert';
+import { MeContext } from '../lib/me-context';
+import { ME_ADMIN } from './me-fixtures';
 
 // geekdojo/geekdojo-brain#1021 (Identity 6.3, the Accounts definitions): the
 // DOM halves of the test plan. Every render and click goes through
@@ -60,7 +61,6 @@ async function choose(select: HTMLSelectElement, value: string): Promise<void> {
 interface Defs {
   groups?: Array<{ id: string; name: string }>;
   claims?: Claims | (() => Response);
-  roles?: RoleTable;
   policy?: SignInPolicy;
 }
 
@@ -70,25 +70,11 @@ function defsRoute(s: ApiState, d: Defs): Route {
     if (c.method === 'GET') {
       if (c.url.endsWith('/api/accounts/groups') && d.groups) return json(200, { groups: d.groups });
       if (c.url.endsWith('/api/accounts/claims') && d.claims) return typeof d.claims === 'function' ? d.claims() : json(200, d.claims);
-      if (c.url.endsWith('/api/accounts/roles') && d.roles) return json(200, d.roles);
       if (c.url.endsWith('/api/accounts/policy') && d.policy) return json(200, d.policy);
     }
     return base(c);
   };
 }
-
-const ROLES: RoleTable = {
-  capabilities: [
-    { name: 'view', label: 'View the cluster' },
-    { name: 'ledger', label: 'Ledger books' },
-  ],
-  roles: [
-    { name: 'admin', label: 'Admin', capabilities: ['view', 'ledger'] },
-    { name: 'auditor', label: 'Auditor', capabilities: ['ledger'] },
-    { name: 'viewer', label: 'Viewer', capabilities: ['view'] },
-    { name: '', label: 'No role', capabilities: [] },
-  ],
-};
 
 const POLICY: SignInPolicy = {
   secondStep: { requiredForAll: false, personCanRequire: true },
@@ -116,37 +102,6 @@ const TWO_APPS: Claims = {
   fixed: [...BUILT_IN, { name: 'tier', app: 'Ledger' }],
   held: {},
 };
-
-describe('ROLES', () => {
-  test('TC-1021-04: the matrix renders an invented role and capability from the api, with no UI edit', async () => {
-    const r = await render(<RolesTab deps={{ getRoles: async () => ROLES }} />);
-    cleanups.push(r.unmount);
-    const auditor = r.container.querySelector('tr[data-role="auditor"]');
-    assert.ok(auditor, 'no auditor row');
-    assert.ok((auditor.textContent ?? '').includes('Auditor'), "the api's label stands in for a role the UI has no choice for");
-    const ledger = r.container.querySelector('th[data-capability="ledger"]');
-    assert.equal(ledger?.textContent, 'Ledger books');
-    for (const role of ROLES.roles) {
-      for (const cap of ROLES.capabilities) {
-        const cell = r.container.querySelector(`[data-cell="${role.name}:${cap.name}"]`);
-        assert.equal(cell?.getAttribute('data-has'), String(role.capabilities.includes(cap.name)), `${role.name}:${cap.name}`);
-      }
-    }
-    assert.ok(r.container.textContent?.includes(ROLES_LINE));
-    assert.match(ROLES_LINE, /apps and devices access is separate/i);
-    assert.match(ROLES_LINE, /household members hold no Rasputin role/);
-  });
-
-  test("TC-1021-05 (the summary's half, F-1021-01): known roles read GIVE ACCESS's choices; Viewer sees the cluster and changes nothing", async () => {
-    const r = await render(<RolesTab deps={{ getRoles: async () => ROLES }} />);
-    cleanups.push(r.unmount);
-    const viewer = r.container.querySelector('tr[data-role="viewer"]')?.textContent ?? '';
-    assert.ok(viewer.includes('Sees the cluster, changes nothing'), viewer);
-    const none = r.container.querySelector('tr[data-role=""]')?.textContent ?? '';
-    assert.ok(none.includes('None') && none.includes('No access to Rasputin itself'), none);
-    assert.ok(!/two steps/i.test(r.container.textContent ?? ''));
-  });
-});
 
 describe('SIGN-IN POLICY', () => {
   // TC-1047-07 updates TC-1021-13 for the Enable RADIUS block below the rows.
@@ -450,9 +405,11 @@ describe('routes', () => {
     const m = await mountWith(
       '/settings/accounts',
       defsRoute(apiState(), {}),
-      <AccountsLayout>
-        <SettingsAccountsPage />
-      </AccountsLayout>,
+      <MeContext.Provider value={ME_ADMIN}>
+        <AccountsLayout>
+          <SettingsAccountsPage />
+        </AccountsLayout>
+      </MeContext.Provider>,
     );
     cleanups.push(m.unmount);
     const nav = m.container.querySelector('nav[aria-label="Accounts"]') as HTMLElement | null;
@@ -469,11 +426,8 @@ describe('read failures', () => {
 
   for (const sentence of [SENT, undefined]) {
     const want = sentence ?? READ_FAILED;
-    test(`TC-1021-20: ROLES and SIGN-IN POLICY show ${sentence ? "the api's sentence" : 'the read-failed sentence'} and no rows`, async () => {
-      const r = await render(<RolesTab deps={{ getRoles: refusal(sentence) }} />);
-      cleanups.push(r.unmount);
-      assert.ok(r.container.textContent?.includes(want));
-      assert.equal(r.container.querySelectorAll('tr').length, 0);
+    // ROLES' half moved to TC-1290-02 (roles-screens.test.tsx) with the matrix (geekdojo/geekdojo-brain#1290).
+    test(`TC-1021-20: SIGN-IN POLICY shows ${sentence ? "the api's sentence" : 'the read-failed sentence'} and no rows`, async () => {
       const p = await render(<PolicyTab deps={{ getPolicy: refusal(sentence) }} />);
       cleanups.push(p.unmount);
       assert.ok(p.container.textContent?.includes(want));

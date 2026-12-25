@@ -273,9 +273,10 @@ describe('placement', () => {
     assert.equal(ACCOUNTS_TABS[i].href, '/settings/accounts/activity');
     assert.equal(ACCOUNTS_TABS[i - 1].label, 'SIGN-IN POLICY');
     assert.ok(existsSync(path.join(UI_ROOT, 'app', '(authed)', 'settings', 'accounts', 'activity', 'page.tsx')));
-    assert.equal(routeNeed('/settings/accounts/activity'), 'accounts.read');
+    // TC-1290-22 moves the page's gate from accounts.read to its own read, audit.read.
+    assert.equal(routeNeed('/settings/accounts/activity'), 'audit.read');
     const viewer = { ...ME_PROFILE, operations: VIEWER_OPS, session: 'console' } as unknown as CurrentUser;
-    const admin = { ...ME_PROFILE, operations: [...VIEWER_OPS, ...opsNamed('accounts.read')], session: 'console' } as unknown as CurrentUser;
+    const admin = { ...ME_PROFILE, operations: [...VIEWER_OPS, ...opsNamed('accounts.read', 'audit.read')], session: 'console' } as unknown as CurrentUser;
     assert.equal(routeAllowed(viewer, '/settings/accounts/activity'), false);
     assert.equal(routeAllowed(admin, '/settings/accounts/activity'), true);
 

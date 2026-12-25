@@ -28,11 +28,16 @@ type RoleDef struct {
 var customRoleID = regexp.MustCompile(`^r-[0-9a-f]{12}$`)
 
 // builtinRoleViews are the built-in roles in the order Roles lists them, with
-// their display names: the one place a role's name appears beside its ID.
+// their display names and descriptions: the one place a role's name appears
+// beside its ID.
 var builtinRoleViews = []struct {
-	role Role
-	name string
-}{{Admin, "Administrator"}, {Operator, "Operator"}, {Viewer, "Viewer"}}
+	role              Role
+	name, description string
+}{
+	{Admin, "Administrator", "Changes anything, including accounts."},
+	{Operator, "Operator", "Deploys and updates catalog apps, sets their secrets and runs system updates; sees the rest."},
+	{Viewer, "Viewer", "Sees the cluster, changes nothing."},
+}
 
 // RoleTable is every role a principal can hold: the built-in roles and the
 // custom roles read from the store. The zero value is not used; build one
@@ -117,13 +122,44 @@ type RoleView struct {
 func (t *RoleTable) Roles() []RoleView {
 	out := make([]RoleView, 0, len(builtinRoleViews))
 	for _, b := range builtinRoleViews {
-		out = append(out, RoleView{ID: string(b.role), Name: b.name, BuiltIn: true, Operations: roleSets[b.role].Operations()})
+		out = append(out, RoleView{ID: string(b.role), Name: b.name, Description: b.description, BuiltIn: true, Operations: roleSets[b.role].Operations()})
 	}
 	if t == nil {
 		return out
 	}
 	for _, d := range t.defs {
 		out = append(out, RoleView{ID: d.ID, Name: d.Name, Description: d.Description, Operations: t.custom[d.ID].Operations()})
+	}
+	return out
+}
+
+// RoleName is a role's stable ID beside its display name: what a page shows
+// for a role, never what decides access (geekdojo/geekdojo-brain#1290).
+type RoleName struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// Named is each role of ids that t holds, by ID and name, in Roles order:
+// the built-in roles first, then the custom roles by name. A role t lacks is
+// left out, and a nil table names the built-in roles only. It is never nil.
+func (t *RoleTable) Named(ids []string) []RoleName {
+	out := []RoleName{}
+	if len(ids) == 0 {
+		return out
+	}
+	for _, b := range builtinRoleViews {
+		if slices.Contains(ids, string(b.role)) {
+			out = append(out, RoleName{ID: string(b.role), Name: b.name})
+		}
+	}
+	if t == nil {
+		return out
+	}
+	for _, d := range t.defs {
+		if slices.Contains(ids, d.ID) {
+			out = append(out, RoleName{ID: d.ID, Name: d.Name})
+		}
 	}
 	return out
 }

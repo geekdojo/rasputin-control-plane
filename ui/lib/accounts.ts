@@ -19,8 +19,16 @@ export interface Codes {
 /** What a designation gives once the person's setup finishes. */
 export interface DesignatedRole {
   role?: string;
+  /** Every designated console role, built-in and custom; absent when none (geekdojo/geekdojo-brain#1290). */
+  roles?: string[];
   appAccess?: string;
   network?: string;
+}
+
+/** An operation by its permanent number and name. */
+export interface OperationRef {
+  no: number;
+  name: string;
 }
 
 /** One account, as GET /api/accounts returns it (accounts.PersonRow). */
@@ -31,12 +39,16 @@ export interface PersonRow {
   email: string;
   emailConfirmed: boolean;
   enabled: boolean;
-  /** The person's own console role, one choice, or "". */
+  /** The built-in role among the person's own roles that covers the rest, or "". */
   ownRole: string;
+  /** Every own role, built-in and custom, sorted; [] for none (geekdojo/geekdojo-brain#1290). */
+  ownRoles: string[];
   /** Every role they hold, own and through their groups (D30 union), [] for none. */
   effectiveRoles: string[];
   /** For each role any of their groups carries, those groups' names; absent when none. */
   roleFrom?: Record<string, string[]>;
+  /** What every role they hold gives, the self operations included. */
+  operations?: OperationRef[];
   /** "user", "admin" or "". */
   appAccess: string;
   groupIds: string[] | null;
@@ -78,6 +90,8 @@ export interface Group {
   name: string;
   roles?: string[];
   clients?: string[];
+  /** What its roles give (geekdojo/geekdojo-brain#1288). */
+  operations?: OperationRef[];
 }
 
 /** An app a group can be asked to list: groups-shaped takes group names, role-shaped a role. */

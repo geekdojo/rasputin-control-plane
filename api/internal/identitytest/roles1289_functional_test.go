@@ -21,7 +21,8 @@ import (
 // roles' Jobs, guards and audit events.
 //
 // This rig's console resolves a session's operations through the built-in
-// roles only, and it serves no /api/roles. So a session's operations are
+// roles only (TC-1290-31 alone points it at the rig's table), and it serves
+// no /api/roles. So a session's operations are
 // read as the api reads them: the roles its real token carried, which
 // /api/auth/me answers, through the role table the Jobs swap; and the
 // roles as /api/roles serves them, the table's Roles().
@@ -293,6 +294,52 @@ func (r *accountsRig) tc1289(t *testing.T) {
 	}
 	if defs < 5 || effs < 2 {
 		t.Errorf("TC-1289-38: %d role-definition and %d role-effective records", defs, effs)
+	}
+
+	t.Run("TC-1290-31 custom role names reach me", r.tc1290Names)
+}
+
+// tc1290Names is TC-1290-31 (geekdojo/geekdojo-brain#1290): with the
+// console reading the rig's role table, a person given a custom role
+// directly, signed in through the real token, sees its name on
+// /api/auth/me's roleNames and no role key; after edit_role renames it, a
+// new me read shows the new name under the same id.
+func (r *accountsRig) tc1290Names(t *testing.T) {
+	r.meRoles.p.Store(r.roleTable)
+	t.Cleanup(func() { r.meRoles.p.Store(nil) })
+	names := func(c *http.Client) (map[string]string, map[string]any) {
+		t.Helper()
+		status, m := me(t, c)
+		if status != http.StatusOK {
+			t.Fatalf("TC-1290-31: /api/auth/me = %d", status)
+		}
+		out := map[string]string{}
+		list, ok := m["roleNames"].([]any)
+		if !ok {
+			t.Fatalf("TC-1290-31: roleNames is %T: %v", m["roleNames"], m)
+		}
+		for _, x := range list {
+			e, _ := x.(map[string]any)
+			id, _ := e["id"].(string)
+			name, _ := e["name"].(string)
+			out[id] = name
+		}
+		return out, m
+	}
+	id, _ := r.defineRole1289(t, map[string]any{"name": "Helpers", "operations": []any{opNo("jobs.read")}})
+	h, hpw := r.member1195(t, "tc1290-h")
+	r.mapRole(t, h, id)
+	hc, _ := r.consoleSignIn(t, "tc1290-h", hpw, "")
+	got, m := names(hc.c)
+	if got[id] != "Helpers" {
+		t.Errorf("TC-1290-31: roleNames %v, want %s named Helpers", got, id)
+	}
+	if _, ok := m["role"]; ok {
+		t.Errorf("TC-1290-31: me still has a role key: %v", m)
+	}
+	succeeded(t, "TC-1290-31 edit_role rename", r.submitted(t, r.actor, accounts.KindEditRole, rolesSpec1289(id, "Helpers 2", "jobs.read"), ""))
+	if got, _ := names(hc.c); got[id] != "Helpers 2" {
+		t.Errorf("TC-1290-31: after the rename roleNames %v, want %s named Helpers 2", got, id)
 	}
 }
 

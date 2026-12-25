@@ -645,17 +645,21 @@ func TestWatchedSessions_TC319_46_BothStores(t *testing.T) {
 }
 
 // TC-319-47: me at each door: session console or account; at the app door
-// an administrator's role is admin as read, operations stay the self task's and
-// roles empty; while the identity is not ready role and appAccess are
-// absent and the reader is not called.
+// the account's roles are named as read, display only
+// (geekdojo/geekdojo-brain#1290, TC-1290-33: an administrator's roleNames
+// are Administrator, operations stay the self task's and roles empty, and
+// there is no role key); an account holding no role has roleNames [];
+// while the identity is not ready roleNames is [] and appAccess absent,
+// and the reader is not called.
 func TestMe_TC319_47_AccountRole(t *testing.T) {
 	a := newAccountRig(t)
 	reader, ready := &countingAccess{level: AppAccessAdmin, roles: []string{"admin"}}, &switchReady{}
 	if err := a.f.svc.SetAccess(reader, reader, ready, a.si.d.Log); err != nil {
 		t.Fatal(err)
 	}
+	names := func(me map[string]any) string { b, _ := json.Marshal(me["roleNames"]); return string(b) }
 	cc := consoleCookie(t, a.f, Principal{Sub: rigSub, Name: "alice", Roles: []string{"operator"}})
-	if _, me := meOn(t, a.h, rigConsole, cc); me["session"] != "console" || me["role"] != "operator" {
+	if _, me := meOn(t, a.h, rigConsole, cc); me["session"] != "console" || names(me) != `[{"id":"operator","name":"Operator"}]` {
 		t.Errorf("console me %v", me)
 	}
 	if reader.roleCalls.Load() != 0 {
@@ -663,15 +667,20 @@ func TestMe_TC319_47_AccountRole(t *testing.T) {
 	}
 	ac := accountCookie(t, a.f, Principal{Sub: rigSub, Name: "alice"})
 	_, me := meOn(t, a.ah, rigApp, ac)
-	roles, _ := me["roles"].([]any)
-	if me["session"] != "account" || me["role"] != "admin" || !sameOps(me["operations"], selfCaps) || len(roles) != 0 ||
-		me["appAccess"] != AppAccessAdmin {
-		t.Errorf("account me %v", me)
+	roles, isList := me["roles"].([]any)
+	_, hasRole := me["role"]
+	if me["session"] != "account" || names(me) != `[{"id":"admin","name":"Administrator"}]` || !sameOps(me["operations"], selfCaps) ||
+		!isList || len(roles) != 0 || hasRole || me["appAccess"] != AppAccessAdmin {
+		t.Errorf("TC-1290-33 account me %v", me)
+	}
+	reader.roles = []string{}
+	if _, me := meOn(t, a.ah, rigApp, ac); names(me) != `[]` {
+		t.Errorf("TC-1290-33 account holding no role: roleNames %s", names(me))
 	}
 	ready.down.Store(true)
 	before, beforeRoles := reader.calls.Load(), reader.roleCalls.Load()
 	_, me = meOn(t, a.ah, rigApp, ac)
-	if me["role"] != nil || me["appAccess"] != nil {
+	if names(me) != `[]` || me["appAccess"] != nil {
 		t.Errorf("while not ready: %v", me)
 	}
 	if reader.calls.Load() != before || reader.roleCalls.Load() != beforeRoles {
