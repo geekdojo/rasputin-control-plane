@@ -62,7 +62,7 @@ import (
 //     is recorded (appliedPath).
 //  4. Poll Headscale's /health until it answers pass (or HealthTimeout).
 //
-// Headscale 0.29.7 reads config.yaml and derp.yaml only when its process
+// Headscale 0.29.9 reads config.yaml and derp.yaml only when its process
 // starts, so a changed render costs one in-place restart of the same
 // container (ReconcileConfig, restartInPlace); a re-render never re-creates
 // the container, because the config is not in its specification.
@@ -677,7 +677,7 @@ func (s *DockerSupervisor) mintAPIKey(ctx context.Context) (string, error) {
 }
 
 // expireAPIKeyPrefix runs `headscale apikeys expire --prefix <p>` inside the
-// container (flag syntax checked against the pinned headscale 0.29.7) and
+// container (flag syntax checked against the pinned headscale 0.29.9) and
 // reports whether Headscale had the key. A key Headscale does not have is
 // already as unusable as it can be, so Headscale's "record not found" is
 // done (known=false); every other failure (docker, the CLI, the daemon)
@@ -736,7 +736,7 @@ func appendUnique(xs []string, x string) []string {
 	return append(xs, x)
 }
 
-// Headscale API key formats (headscale 0.28.0 and 0.29.7 hscontrol/db/api_key.go):
+// Headscale API key formats (headscale 0.28.0 and 0.29.9 hscontrol/db/api_key.go):
 // current keys are "hskey-api-" + a 12-character URL-safe prefix + "-" +
 // secret; legacy keys are a 7-character prefix + "." + secret.
 const (
@@ -1080,13 +1080,13 @@ func (s *DockerSupervisor) appliedPath() string {
 	return filepath.Join(s.cfg.StateDir, appliedFileName)
 }
 
-// startInputs are the host paths of every file Headscale 0.29.7 reads only
+// startInputs are the host paths of every file Headscale 0.29.9 reads only
 // when its process starts (T360), in a fixed order. extra_records.json is not
 // one: Headscale watches it, so ReconcileAppRecords never restarts anything.
 func (s *DockerSupervisor) startInputs() []string {
 	in := []string{s.configPath(), s.relayFilePath()}
 	if s.cfg.SignIn != nil {
-		// Read once at start too (config.go:1230-1243 at v0.29.7, and Go's
+		// Read once at start too (config.go:1230-1243 at v0.29.9, and Go's
 		// trust pool): the client secret and the controlplane CA's copy
 		// (geekdojo/geekdojo-brain#1035).
 		in = append(in, s.signInSecretPath(), s.signInTrustPath())
@@ -1391,7 +1391,7 @@ func baseDomainFor(clusterID string) string { return proto.BaseDomain(clusterID)
 // renders, which announces the relay on Headscale's own listener port.
 var configTmpl = template.Must(template.New("headscale-config").Parse(`server_url: {{.ServerURL}}
 listen_addr: {{.ListenAddr}}
-# Empty disables Headscale's metrics and debug listener (headscale 0.29.7
+# Empty disables Headscale's metrics and debug listener (headscale 0.29.9
 # serves nothing on it when the address is empty). Nothing scrapes it.
 metrics_listen_addr: ""
 grpc_listen_addr: 127.0.0.1:50443
@@ -1425,10 +1425,10 @@ derp:
 disable_check_updates: true
 
 # 0.29's node block (geekdojo/geekdojo-brain#1037): expiry 0 is no node expiry,
-# the default 0.29.7 sets itself, written so it is not left to one; the
-# ephemeral timeout replaces ephemeral_node_inactivity_timeout, which 0.29.7
+# the default 0.29.9 sets itself, written so it is not left to one; the
+# ephemeral timeout replaces ephemeral_node_inactivity_timeout, which 0.29.9
 # still reads with a deprecation warning. No oidc block and no
-# randomize_client_port, which 0.29.7 refuses to start on (oidc.expiry and
+# randomize_client_port, which 0.29.9 refuses to start on (oidc.expiry and
 # randomize_client_port are fatal there).
 node:
   expiry: 0

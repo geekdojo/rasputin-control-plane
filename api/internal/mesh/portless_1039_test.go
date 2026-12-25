@@ -59,7 +59,7 @@ func TestRenderConfig_TC1039_15_PortlessServerURL(t *testing.T) {
 	}
 }
 
-// derpMap mirrors tailcfg.DERPMap's fields at v1.102.4 with no yaml tags, as
+// derpMap mirrors tailcfg.DERPMap's fields at v1.104.7 with no yaml tags, as
 // Headscale's loader decodes the file (yaml.v3, so each key is the field name
 // lowercased).
 type derpMap struct {

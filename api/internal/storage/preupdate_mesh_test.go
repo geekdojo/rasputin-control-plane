@@ -67,7 +67,7 @@ func newMeshCopyRig(t *testing.T) *meshCopyRig {
 	writeFile(t, filepath.Join(r.data, "db.sqlite"), liveDB)
 	writeFile(t, filepath.Join(r.data, "noise_private.key"), liveNoise)
 	writeFile(t, filepath.Join(r.data, "cache", "c"), "cached")
-	writeFile(t, r.marker, "0.29.7\n")
+	writeFile(t, r.marker, "0.29.9\n")
 	if err := os.WriteFile(r.copyPath, r.previous, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +96,7 @@ func TestMeshPreUpdateCopier_TC1037_10_Layout(t *testing.T) {
 		t.Fatal(err)
 	}
 	var res preUpdateCopyResult
-	if err := json.Unmarshal(got, &res); err != nil || !res.Copied || res.Version != "0.29.7" || res.Files != 3 {
+	if err := json.Unmarshal(got, &res); err != nil || !res.Copied || res.Version != "0.29.9" || res.Files != 3 {
 		t.Fatalf("result %s (%v)", got, err)
 	}
 	info, err := os.Stat(r.copyPath)
@@ -121,7 +121,7 @@ func TestMeshPreUpdateCopier_TC1037_10_Layout(t *testing.T) {
 	if !slices.Equal(names, want) {
 		t.Errorf("members %v, want %v", names, want)
 	}
-	if m := meshTarMembers(t, r.copyPath); m["mesh/headscale-version"] != "0.29.7" {
+	if m := meshTarMembers(t, r.copyPath); m["mesh/headscale-version"] != "0.29.9" {
 		t.Errorf("trailer %q", m["mesh/headscale-version"])
 	}
 	if want := []string{"readiness", "stop", "start", "wait-ready"}; !slices.Equal(r.src.calls, want) {
@@ -131,13 +131,13 @@ func TestMeshPreUpdateCopier_TC1037_10_Layout(t *testing.T) {
 	if len(recs) != 1 {
 		t.Fatalf("%d INFO records: %s", len(recs), r.rec.Text())
 	}
-	for k, w := range map[string]string{"component": "mesh", "event": "mesh.preupdate_copy", "outcome": "copied", "version": "0.29.7"} {
+	for k, w := range map[string]string{"component": "mesh", "event": "mesh.preupdate_copy", "outcome": "copied", "version": "0.29.9"} {
 		if v, _ := logkittest.Attr(recs[0], k); v != w {
 			t.Errorf("%s = %q, want %q", k, v, w)
 		}
 	}
 	// The copy a put-back reads is the one this writes.
-	if v, files, err := checkMeshCopy(r.copyPath); err != nil || v != "0.29.7" || files != 3 {
+	if v, files, err := checkMeshCopy(r.copyPath); err != nil || v != "0.29.9" || files != 3 {
 		t.Errorf("checkMeshCopy = %q, %d, %v", v, files, err)
 	}
 }

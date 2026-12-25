@@ -1,6 +1,6 @@
 server_url: http://192.0.2.1:8080
 listen_addr: 0.0.0.0:8080
-# Empty disables Headscale's metrics and debug listener (headscale 0.29.7
+# Empty disables Headscale's metrics and debug listener (headscale 0.29.9
 # serves nothing on it when the address is empty). Nothing scrapes it.
 metrics_listen_addr: ""
 grpc_listen_addr: 127.0.0.1:50443
@@ -34,10 +34,10 @@ derp:
 disable_check_updates: true
 
 # 0.29's node block (geekdojo/geekdojo-brain#1037): expiry 0 is no node expiry,
-# the default 0.29.7 sets itself, written so it is not left to one; the
-# ephemeral timeout replaces ephemeral_node_inactivity_timeout, which 0.29.7
+# the default 0.29.9 sets itself, written so it is not left to one; the
+# ephemeral timeout replaces ephemeral_node_inactivity_timeout, which 0.29.9
 # still reads with a deprecation warning. No oidc block and no
-# randomize_client_port, which 0.29.7 refuses to start on (oidc.expiry and
+# randomize_client_port, which 0.29.9 refuses to start on (oidc.expiry and
 # randomize_client_port are fatal there).
 node:
   expiry: 0

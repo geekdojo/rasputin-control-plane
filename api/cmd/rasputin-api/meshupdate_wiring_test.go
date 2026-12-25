@@ -186,7 +186,7 @@ func TestFunctional_TC1037_08_MeshVersionOutcome(t *testing.T) {
 	if err := os.WriteFile(marker, []byte("0.30.0\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	err = g.BeforeStart(t.Context(), "0.29.7")
+	err = g.BeforeStart(t.Context(), "0.29.9")
 	if _, ok := err.(*mesh.StartRefused); !ok {
 		t.Fatalf("BeforeStart = %v, want a *mesh.StartRefused", err)
 	}
@@ -210,10 +210,10 @@ func TestFunctional_TC1037_08_MeshVersionOutcome(t *testing.T) {
 	if !found {
 		t.Errorf("no crit %s alert carrying the sentence: %v", meshVersionKind, jobAlertIDs(t, svc))
 	}
-	if err := os.WriteFile(marker, []byte("0.29.7\n"), 0o600); err != nil {
+	if err := os.WriteFile(marker, []byte("0.29.9\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := g.BeforeStart(t.Context(), "0.29.7"); err != nil {
+	if err := g.BeforeStart(t.Context(), "0.29.9"); err != nil {
 		t.Fatal(err)
 	}
 	if n := e.count(t, meshVersionKind); n != 2 {

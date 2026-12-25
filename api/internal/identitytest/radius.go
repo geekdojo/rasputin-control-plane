@@ -327,8 +327,8 @@ func (r *RadiusRig) Logs(ctx context.Context) ([]byte, error) {
 // nothing is quoted by hand. The pipeline's status is radclient's.
 //
 // It holds the attributes, and so the request, until the clock has just
-// ticked to a new second, because of a bug in radclient 3.2.10 (the image's;
-// 3.2.11 has the same code). radclient.c:1007 stamps the send in whole
+// ticked to a new second, because of a bug in radclient 3.2.11 (the image's;
+// 3.2.10 had the same code). radclient.c:1007 stamps the send in whole
 // seconds, :1861 sets the deadline to timestamp + timeout * (retries -
 // tries), which with -r 1 is the timestamp itself, and :1923 stops waiting
 // once that is before now. So a send just before a tick is given up at the

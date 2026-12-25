@@ -28,7 +28,7 @@ type AppRoute struct {
 //
 // Caddy reads load_files certificates only when it loads a config, and its
 // /load compares the new config's bytes with the running one and does nothing
-// when they match (caddy.changeConfig, Caddy 2.11.4). The config names each
+// when they match (caddy.changeConfig, Caddy 2.11.9). The config names each
 // leaf by FILE PATH, and a renewal rewrites the same path, so before this tag a
 // renewed leaf produced a byte-identical config: /load no-oped, and Caddy went
 // on serving the old certificate until something restarted it. Carrying the
@@ -39,7 +39,7 @@ type AppRoute struct {
 // for an identical config: every Caddy reload closes every proxied WebSocket
 // on the node (reverse_proxy stream_close_delay defaults to 0), and the leaf
 // sweep re-delivers every app's leaf daily, so forcing would cut every app's
-// streams once per app per day. Caddy 2.11.4 has no admin endpoint that
+// streams once per app per day. Caddy 2.11.9 has no admin endpoint that
 // reloads certificates alone.
 //
 // A tag, because tags are the one free-form field on a load_files entry
@@ -142,6 +142,17 @@ func httpServer(listen string, routes []any) map[string]any {
 		// An empty connection policy makes Caddy select from the loaded
 		// certificates by SNI; the leaves' SANs are the app FQDNs.
 		"tls_connection_policies": []any{map[string]any{}},
+		// Caddy 2.11.6 and later cut a response whose client reads nothing for
+		// a minute, and a request whose client sends nothing for a minute. A
+		// paused download, a full video buffer and an upload from a phone that
+		// slept all do that, and many of them cannot resume. An app's own
+		// timeouts are the ones that know what it serves, so Caddy imposes
+		// neither; its header and keep-alive timeouts stay at their defaults.
+		// A negative value turns each off. Caddy before 2.11.6 rejects a
+		// config holding either key, so the OS image carries the agent and
+		// Caddy together.
+		"read_idle_timeout":  -1,
+		"write_idle_timeout": -1,
 	}
 }
 
