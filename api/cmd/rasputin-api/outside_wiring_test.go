@@ -167,7 +167,7 @@ func (s *recordingOutsideServer) SetModeReader(apipkg.ModeReader) { s.calls = ap
 
 func testKeeper(t *testing.T) *signingkey.Keeper {
 	t.Helper()
-	k, err := signingkey.New(signingkey.Deps{Admin: groupsAdmin{}, Settings: openSetupStore(t), Realm: identityRealm, Lock: &sync.Mutex{},
+	k, err := signingkey.New(signingkey.Deps{Admin: groupsAdmin{}, Settings: openSetupStore(t), Restores: noIdentityRestores{}, Realm: identityRealm, Lock: &sync.Mutex{},
 		Rand: strings.NewReader(""), Now: time.Now, Log: slog.New(slog.DiscardHandler)})
 	if err != nil {
 		t.Fatal(err)

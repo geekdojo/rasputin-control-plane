@@ -43,10 +43,21 @@ type Settings interface {
 	Set(ctx context.Context, key, value string) error
 }
 
+// Restores is the newest identity restore the job ledger holds
+// (identitystate.Restores).
+type Restores interface {
+	// LatestRestore is the id of the newest os.identity_rollback job with
+	// outcome restored, "" when there is none.
+	LatestRestore(ctx context.Context) (string, error)
+}
+
 // Deps is everything a Keeper needs. New refuses an incomplete one.
 type Deps struct {
 	Admin    Admin
 	Settings Settings
+	// Restores tells a record written before the identity data was put back
+	// from its pre-update copy from one written after (F-1033-30).
+	Restores Restores
 	// Realm is the realm kept: rasputin.
 	Realm string
 	// Lock is the realm lock migrations and converge share. Check runs
@@ -72,7 +83,7 @@ type Keeper struct {
 
 // New checks d and returns a Keeper. It does no I/O.
 func New(d Deps) (*Keeper, error) {
-	if d.Admin == nil || d.Settings == nil || d.Lock == nil || d.Rand == nil || d.Now == nil || d.Log == nil {
+	if d.Admin == nil || d.Settings == nil || d.Restores == nil || d.Lock == nil || d.Rand == nil || d.Now == nil || d.Log == nil {
 		return nil, errors.New("signingkey: a collaborator is nil")
 	}
 	if d.Realm == "" {
@@ -254,9 +265,16 @@ func certHash(b64 string) string {
 // key the api minted is recorded. A read that fails returns its error and
 // leaves the alert as it was. A passing check cuts the record's devices to
 // the SAML clients that still exist; the alert holds while any remain and
-// clears when none do.
+// clears when none do. On a record that reads, every check also records the
+// newest identity restore, and whether this check saw a mismatch, writing
+// only when either changes: a mismatch never changes the record's kid, hash
+// or devices.
 func (k *Keeper) Check(ctx context.Context, jobID string) error {
 	rec, st, err := k.readRecord(ctx)
+	if err != nil {
+		return err
+	}
+	restore, err := k.latestRestore(ctx)
 	if err != nil {
 		return err
 	}
@@ -273,9 +291,8 @@ func (k *Keeper) Check(ctx context.Context, jobID string) error {
 	}
 	hash := certHash(key.Certificate)
 	if st == recordAbsent {
-		c, _ := rs.component(key.ProviderID)
-		if single && hash != "" && c.Name == ComponentName && c.ProviderID == ProviderID && strings.HasPrefix(key.Kid, KidPrefix) {
-			if err := k.d.Settings.Set(ctx, RecordKey, record{Kid: key.Kid, CertSHA256: hash}.encode()); err != nil {
+		if key, hash, ok := adoptable(rs); ok {
+			if err := k.d.Settings.Set(ctx, RecordKey, record{Kid: key.Kid, CertSHA256: hash, Restore: restore}.encode()); err != nil {
 				return fmt.Errorf("signingkey: write the record: %w", err)
 			}
 			k.log.LogAttrs(ctx, slog.LevelInfo, "The sign-in signing key was recorded.",
@@ -291,7 +308,14 @@ func (k *Keeper) Check(ctx context.Context, jobID string) error {
 			slog.String("event", "identity.signing_key.changed"), slog.String("job_id", jobID),
 			slog.String("record", st.String()), slog.String("expected_kid", rec.Kid), slog.String("active_kid", activeKid(enabled)),
 			slog.Int("enabled_rs256", len(enabled)), slog.Bool("cert_matches", certMatches), slog.Any("fallback_providers", fallbacks))
-		return nil
+		if st != recordOK {
+			return nil
+		}
+		// The record's key, hash and devices stay; only the newest restore
+		// and the mark that a mismatch was seen change (F-1033-33, F-1033-37).
+		upd := rec
+		upd.Restore, upd.Mismatch = restore, true
+		return k.update(ctx, rec, upd)
 	}
 	// The key is the recorded one: the devices still to update decide.
 	present := rs.deviceIDs()
@@ -301,16 +325,57 @@ func (k *Keeper) Check(ctx context.Context, jobID string) error {
 			kept = append(kept, id)
 		}
 	}
+	upd := rec
 	if len(kept) < len(rec.Reimport) {
-		if err := k.d.Settings.Set(ctx, RecordKey, record{Kid: rec.Kid, CertSHA256: rec.CertSHA256, Reimport: kept}.encode()); err != nil {
-			return fmt.Errorf("signingkey: write the record: %w", err)
-		}
+		upd.Reimport = kept
+	}
+	upd.Restore, upd.Mismatch = restore, false
+	if err := k.update(ctx, rec, upd); err != nil {
+		return err
 	}
 	if len(kept) > 0 {
 		k.raise()
 		return nil
 	}
 	k.clear(ctx, jobID, len(rec.Reimport) > 0)
+	return nil
+}
+
+// adoptable is the realm's one key the api could have minted: the single
+// enabled RS256 key, ACTIVE, beside no fallback-* provider, held by a
+// rasputin-signing component of the rsa provider, with a rasputin- kid and a
+// certificate that decodes. It answers the key and its certificate's hash.
+func adoptable(rs realmState) (keyRep, string, bool) {
+	enabled := rs.enabledRS256()
+	if len(enabled) != 1 || enabled[0].Status != "ACTIVE" || len(rs.fallbacks()) != 0 {
+		return keyRep{}, "", false
+	}
+	key := enabled[0]
+	hash := certHash(key.Certificate)
+	c, _ := rs.component(key.ProviderID)
+	if hash == "" || c.Name != ComponentName || c.ProviderID != ProviderID || !strings.HasPrefix(key.Kid, KidPrefix) {
+		return keyRep{}, "", false
+	}
+	return key, hash, true
+}
+
+// latestRestore is the newest restore job's id, "" for none.
+func (k *Keeper) latestRestore(ctx context.Context) (string, error) {
+	id, err := k.d.Restores.LatestRestore(ctx)
+	if err != nil {
+		return "", fmt.Errorf("signingkey: read the newest identity restore: %w", err)
+	}
+	return id, nil
+}
+
+// update writes upd when it differs from rec, the record as read.
+func (k *Keeper) update(ctx context.Context, rec, upd record) error {
+	if upd.encode() == rec.encode() {
+		return nil
+	}
+	if err := k.d.Settings.Set(ctx, RecordKey, upd.encode()); err != nil {
+		return fmt.Errorf("signingkey: write the record: %w", err)
+	}
 	return nil
 }
 
@@ -369,6 +434,98 @@ func (k *Keeper) AdminEvent(ctx context.Context, e events.AdminEvent) {
 		return
 	}
 	k.gen.Add(1)
+}
+
+// ----- the key m0001 mints after a restore -----------------------------------
+
+// Posted is one key provider component a create made: its id, the base of
+// the create's Location, and the kid and certificate hash of the key its body
+// carried. It holds nothing secret.
+type Posted struct {
+	ID         string
+	Kid        string
+	CertSHA256 string
+}
+
+// PostedKey is the kid and certificate hash a component-create body carries
+// when Material.Component made it. It reads only those two public fields,
+// never the private key.
+func PostedKey(body any) (kid, certSHA256 string, ok bool) {
+	c, ok := body.(componentBody)
+	if !ok {
+		return "", "", false
+	}
+	return c.m.Kid, c.m.CertSHA256, true
+}
+
+// Reinstalled wraps migration m0001 (migrations.Around): it runs apply, which
+// is m0001 itself, and then records the key m0001 minted in place of the
+// stale record a fallback left behind. When a failed update trial falls
+// back, the OS puts the identity data back from its pre-update copy, which
+// never had the trial's key, while rasputin.db keeps the record of it; the
+// retry's m0001 then mints another (F-1033-30). It runs inside the runner's
+// hold of the realm lock and never takes it itself.
+//
+// It re-records only when all of these hold: the record reads and carries no
+// mismatch mark; a restore newer than the one the record names is in the
+// ledger; apply's own POST made exactly one component; the realm's one
+// adoptable key is held by that component, with the kid and certificate hash
+// that POST carried (F-1033-36, F-1033-39); and that key is not the recorded
+// one. Otherwise it writes nothing, and the next Check raises the alert as
+// before.
+//
+// apply's error is returned unchanged. Reinstalled's own failures are logged
+// and leave the record as it was: it returns nil, so the later migrations
+// still run, and Check raises the alert until a compromise rotation.
+func (k *Keeper) Reinstalled(ctx context.Context, jobID string, apply func(context.Context) ([]Posted, error)) error {
+	created, err := apply(ctx)
+	if err != nil {
+		return err
+	}
+	rec, st, err := k.readRecord(ctx)
+	if err != nil {
+		k.rerecordFailed(ctx, jobID, "record", err)
+		return nil
+	}
+	restore, err := k.latestRestore(ctx)
+	if err != nil {
+		k.rerecordFailed(ctx, jobID, "restore", err)
+		return nil
+	}
+	rs, err := k.readRealm(ctx)
+	if err != nil {
+		k.rerecordFailed(ctx, jobID, "realm", err)
+		return nil
+	}
+	if st != recordOK || rec.Mismatch || restore == "" || restore == rec.Restore || len(created) != 1 {
+		return nil
+	}
+	key, hash, ok := adoptable(rs)
+	if !ok || (key.Kid == rec.Kid && hash == rec.CertSHA256) {
+		return nil
+	}
+	if p := created[0]; key.ProviderID != p.ID || key.Kid != p.Kid || hash != p.CertSHA256 {
+		return nil
+	}
+	upd := rec
+	upd.Kid, upd.CertSHA256, upd.Restore, upd.Mismatch = key.Kid, hash, restore, false
+	if err := k.d.Settings.Set(ctx, RecordKey, upd.encode()); err != nil {
+		k.rerecordFailed(ctx, jobID, "write", err)
+		return nil
+	}
+	k.log.LogAttrs(ctx, slog.LevelWarn,
+		"The sign-in data was put back from its copy taken before an update, so the signing key Rasputin made again was recorded in place of the one that copy never had.",
+		slog.String("event", "identity.signing_key.rerecorded"), slog.String("job_id", jobID),
+		slog.String("old_kid", rec.Kid), slog.String("new_kid", key.Kid), slog.String("restore_job", restore))
+	return nil
+}
+
+// rerecordFailed writes Reinstalled's one ERROR; read names what failed.
+func (k *Keeper) rerecordFailed(ctx context.Context, jobID, read string, err error) {
+	k.log.LogAttrs(ctx, slog.LevelError,
+		"The signing key Rasputin made after a restore could not be checked against its record, so the record was left as it was.",
+		slog.String("event", "identity.signing_key.rerecord_failed"), slog.String("job_id", jobID),
+		slog.String("read", read), slog.String("err", err.Error()))
 }
 
 // ----- the confirmation -----------------------------------------------------
@@ -465,6 +622,11 @@ func (k *Keeper) RotateJob(ctx context.Context, jobID, tok string) (Result, erro
 		k.rotateFailed(ctx, jobID, "read", err)
 		return Result{}, errRead
 	}
+	restore, err := k.latestRestore(ctx)
+	if err != nil {
+		k.rotateFailed(ctx, jobID, "read", err)
+		return Result{}, errRead
+	}
 	if token(rs, rec) != tok {
 		return Result{}, errStale
 	}
@@ -508,7 +670,9 @@ func (k *Keeper) RotateJob(ctx context.Context, jobID, tok string) (Result, erro
 	if devices == nil {
 		devices = []Device{}
 	}
-	if err := k.d.Settings.Set(ctx, RecordKey, record{Kid: m.Kid, CertSHA256: m.CertSHA256, Reimport: rs.deviceIDs()}.encode()); err != nil {
+	upd := rec
+	upd.Kid, upd.CertSHA256, upd.Reimport, upd.Restore, upd.Mismatch = m.Kid, m.CertSHA256, rs.deviceIDs(), restore, false
+	if err := k.d.Settings.Set(ctx, RecordKey, upd.encode()); err != nil {
 		return fail(errRecorded, "record", err)
 	}
 	k.raise()

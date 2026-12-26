@@ -70,13 +70,18 @@ type alwaysReady struct{}
 
 func (alwaysReady) Ready(context.Context) error { return nil }
 
+// noRestores is a ledger that holds no identity restore.
+type noRestores struct{}
+
+func (noRestores) LatestRestore(context.Context) (string, error) { return "", nil }
+
 // rotationFixture is the api with the rotation's workflow registered over a
 // real Keeper on writesAdmin.
 func rotationFixture(t *testing.T) (*apiFixture, *writesAdmin) {
 	t.Helper()
 	f := newAPIFixture(t)
 	admin := &writesAdmin{}
-	k, err := signingkey.New(signingkey.Deps{Admin: admin, Settings: &memKV{m: map[string]string{}}, Realm: "rasputin",
+	k, err := signingkey.New(signingkey.Deps{Admin: admin, Settings: &memKV{m: map[string]string{}}, Restores: noRestores{}, Realm: "rasputin",
 		Lock: &sync.Mutex{}, Rand: strings.NewReader(""), Now: time.Now, Log: slog.New(slog.DiscardHandler)})
 	if err != nil {
 		t.Fatal(err)

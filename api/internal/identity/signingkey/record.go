@@ -13,11 +13,17 @@ const RecordKey = "identity.signing_key"
 
 // record is RecordKey's value. Reimport is the SAML clients, by client id,
 // that must import the certificate again after a rotation; the alert holds
-// while it is not empty.
+// while it is not empty. Restore is the newest os.identity_rollback job with
+// outcome restored that the api knew of when it last wrote the record, and
+// Mismatch is set once a Check has seen the realm differ from the record
+// (geekdojo/geekdojo-brain#1033, F-1033-30, F-1033-37). Both are left out of
+// the encoding while empty, so such a record encodes as the legacy form.
 type record struct {
 	Kid        string   `json:"kid"`
 	CertSHA256 string   `json:"certSha256"`
 	Reimport   []string `json:"reimport"`
+	Restore    string   `json:"restore,omitempty"`
+	Mismatch   bool     `json:"mismatch,omitempty"`
 }
 
 // recordState is how a stored record reads.

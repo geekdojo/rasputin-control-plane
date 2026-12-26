@@ -8,6 +8,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -62,6 +63,15 @@ type fakeKC struct {
 	lock     *sync.Mutex
 	unlocked int
 	n        int
+	// attrs is the realm's attributes, which the migrations runner reads
+	// and writes.
+	attrs map[string]json.RawMessage
+	// ids, while not empty, name the next components a POST creates.
+	ids []string
+	// noLocation answers a component POST with no Location.
+	noLocation bool
+	// hook, when set, runs at the start of each call, under f.mu.
+	hook func(f *fakeKC, method, path string)
 }
 
 func (f *fakeKC) Admin(_ context.Context, method, path string, in, out any) (idclient.Response, error) {
@@ -75,6 +85,9 @@ func (f *fakeKC) Admin(_ context.Context, method, path string, in, out any) (idc
 	defer f.mu.Unlock()
 	key := method + " " + path
 	f.calls = append(f.calls, call{method, path, in})
+	if f.hook != nil {
+		f.hook(f, method, path)
+	}
 	if err := f.fail[key]; err != nil {
 		return idclient.Response{}, err
 	}
@@ -87,7 +100,27 @@ func (f *fakeKC) Admin(_ context.Context, method, path string, in, out any) (idc
 	}
 	switch {
 	case method == http.MethodGet && path == base:
-		return idclient.Response{Status: 200}, rt(map[string]any{"id": "realm-uuid-1", "realm": testRealm})
+		return idclient.Response{Status: 200}, rt(map[string]any{"id": "realm-uuid-1", "realm": testRealm, "attributes": f.attrs})
+	case method == http.MethodPut && path == base:
+		var body struct {
+			Attributes map[string]json.RawMessage `json:"attributes"`
+		}
+		b, _ := json.Marshal(in)
+		if err := json.Unmarshal(b, &body); err != nil {
+			return idclient.Response{}, err
+		}
+		f.attrs = body.Attributes
+		return idclient.Response{Status: 204}, nil
+	// m0002 and m0003, which the runner applies after m0001: an email scope
+	// with no mapper, and no flow to retire.
+	case method == http.MethodGet && path == base+"/client-scopes":
+		return idclient.Response{Status: 200}, rt([]map[string]string{{"id": "s-email", "name": "email"}})
+	case method == http.MethodGet && strings.HasPrefix(path, base+"/client-scopes/"):
+		return idclient.Response{Status: 200}, rt([]any{})
+	case method == http.MethodPost && strings.HasPrefix(path, base+"/client-scopes"):
+		return idclient.Response{Status: 201}, nil
+	case method == http.MethodGet && path == base+"/authentication/flows":
+		return idclient.Response{Status: 200}, rt([]any{})
 	case method == http.MethodGet && path == base+"/keys":
 		return idclient.Response{Status: 200}, rt(f.keys())
 	case method == http.MethodGet && path == compsPath:
@@ -127,8 +160,14 @@ func (f *fakeKC) Admin(_ context.Context, method, path string, in, out any) (idc
 		}
 		f.n++
 		id := fmt.Sprintf("new-%d", f.n)
+		if len(f.ids) > 0 {
+			id, f.ids = f.ids[0], f.ids[1:]
+		}
 		f.comps = append(f.comps, &fcomp{id: id, name: rep.Name, providerID: rep.ProviderID, cfg: rep.Config})
-		return idclient.Response{Status: 201, Location: base + "/components/" + id}, nil
+		if f.noLocation {
+			return idclient.Response{Status: 201}, nil
+		}
+		return idclient.Response{Status: 201, Location: "https://ci.local:8443" + base + "/components/" + id}, nil
 	case method == http.MethodPut && strings.HasPrefix(path, base+"/components/"):
 		id := strings.TrimPrefix(path, base+"/components/")
 		b, _ := json.Marshal(in)
@@ -248,11 +287,14 @@ type memSettings struct {
 	getErr error
 	setErr error
 	sets   int
+	gets   int
+	vals   []string // each successful Set's value, in order
 }
 
 func (s *memSettings) Get(_ context.Context, k string) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.gets++
 	return s.m[k], s.getErr
 }
 
@@ -263,6 +305,7 @@ func (s *memSettings) Set(_ context.Context, k, v string) error {
 		return s.setErr
 	}
 	s.sets++
+	s.vals = append(s.vals, v)
 	s.m[k] = v
 	return nil
 }
@@ -284,12 +327,35 @@ func signingComp(id, name, providerID string, m Material) *fcomp {
 	}}
 }
 
+// fakeRestores is the ledger's newest identity restore.
+type fakeRestores struct {
+	mu    sync.Mutex
+	id    string
+	err   error
+	calls int
+}
+
+func (f *fakeRestores) LatestRestore(context.Context) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls++
+	return f.id, f.err
+}
+
+func (f *fakeRestores) set(id string, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.id, f.err = id, err
+}
+
 // rig is a Keeper over a fakeKC holding our installed, recorded key.
 type rig struct {
 	kc       *fakeKC
 	settings *memSettings
+	restores *fakeRestores
 	k        *Keeper
 	rec      *logkittest.Recorder
+	log      *slog.Logger
 	lock     *sync.Mutex
 	ours     Material
 }
@@ -307,7 +373,7 @@ func mint(t *testing.T) Material {
 // only RS256 key, recorded.
 func newRig(t *testing.T) *rig {
 	t.Helper()
-	r := &rig{ours: mint(t), lock: &sync.Mutex{}}
+	r := &rig{ours: mint(t), lock: &sync.Mutex{}, restores: &fakeRestores{}}
 	r.kc = &fakeKC{comps: append(otherProviders(), signingComp("k-ours", ComponentName, ProviderID, r.ours)), fail: map[string]error{}}
 	r.settings = &memSettings{m: map[string]string{RecordKey: record{Kid: r.ours.Kid, CertSHA256: r.ours.CertSHA256}.encode()}}
 	r.k = r.keeper(t)
@@ -318,8 +384,8 @@ func newRig(t *testing.T) *rig {
 func (r *rig) keeper(t *testing.T) *Keeper {
 	t.Helper()
 	log, rec := logkittest.New()
-	r.rec = rec
-	k, err := New(Deps{Admin: r.kc, Settings: r.settings, Realm: testRealm, Lock: r.lock, Rand: rand.Reader,
+	r.rec, r.log = rec, log
+	k, err := New(Deps{Admin: r.kc, Settings: r.settings, Restores: r.restores, Realm: testRealm, Lock: r.lock, Rand: rand.Reader,
 		Now: func() time.Time { return testNow }, Log: log})
 	if err != nil {
 		t.Fatal(err)

@@ -41,7 +41,11 @@ import (
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/converge"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/migrations"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/signingkey"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/identitystate"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/jobs"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/osoutcome"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/tlsca"
+	"github.com/geekdojo/rasputin-control-plane/logkit/logkittest"
 	"github.com/geekdojo/rasputin-control-plane/proto"
 )
 
@@ -50,8 +54,8 @@ import (
 // log assertions see converge's records alone.
 func signingKeeper(t *testing.T, admin signingkey.Admin, settings signingkey.Settings, realm string, lock *sync.Mutex) *signingkey.Keeper {
 	t.Helper()
-	k, err := signingkey.New(signingkey.Deps{Admin: admin, Settings: settings, Realm: realm, Lock: lock,
-		Rand: strings.NewReader(""), Now: time.Now, Log: slog.New(slog.DiscardHandler)})
+	k, err := signingkey.New(signingkey.Deps{Admin: admin, Settings: settings, Restores: identitystate.Restores{Ledger: openJobs(t)},
+		Realm: realm, Lock: lock, Rand: strings.NewReader(""), Now: time.Now, Log: slog.New(slog.DiscardHandler)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -252,37 +256,60 @@ func componentNames(t *testing.T, admin signingkey.Admin, realm string) map[stri
 }
 
 // signingRig is one realm's migrations runner, converger and Keeper over
-// the api's own session as rasputin-admin, as main wires them.
+// the api's own session as rasputin-admin, as main wires them: the Keeper
+// reads restores from ledger, and the runner's m0001 runs inside the
+// Keeper's Reinstalled. posted is what m0001's wrapped apply last reported.
 type signingRig struct {
 	realm    string
 	admin    *recordingAdmin
 	settings *memSettings
+	ledger   *jobs.Store
 	keeper   *signingkey.Keeper
 	conv     *converge.Converger
 	runner   *migrations.Runner
+	posted   []signingkey.Posted
 }
 
 func newSigningRig(t *testing.T, env *Env, client *idclient.Client, realm string, settings *memSettings) *signingRig {
+	t.Helper()
+	return newSigningRigOn(t, env, client, realm, settings, openJobs(t), env.log)
+}
+
+// newSigningRigOn is newSigningRig over ledger, logging to log.
+func newSigningRigOn(t *testing.T, env *Env, client *idclient.Client, realm string, settings *memSettings, ledger *jobs.Store, log *slog.Logger) *signingRig {
 	t.Helper()
 	sess, err := idclient.NewSession(idclient.SessionConfig{Login: client, Admin: client, Realm: realm, ClientID: baselineAdminClient, Log: env.log})
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := &signingRig{realm: realm, admin: &recordingAdmin{inner: sess}, settings: settings}
+	r := &signingRig{realm: realm, admin: &recordingAdmin{inner: sess}, settings: settings, ledger: ledger}
 	lock := &sync.Mutex{}
-	if r.keeper, err = signingkey.New(signingkey.Deps{Admin: r.admin, Settings: settings, Realm: realm, Lock: lock,
-		Rand: env.h.cfg.Rand, Now: time.Now, Log: env.log}); err != nil {
+	if r.keeper, err = signingkey.New(signingkey.Deps{Admin: r.admin, Settings: settings, Restores: identitystate.Restores{Ledger: ledger},
+		Realm: realm, Lock: lock, Rand: env.h.cfg.Rand, Now: time.Now, Log: log}); err != nil {
 		t.Fatal(err)
 	}
-	if r.runner, err = migrations.New(migrations.Deps{Admin: r.admin, Realm: realm, Lock: lock, All: migrations.All,
-		Rand: env.h.cfg.Rand, Now: time.Now, Log: env.log}); err != nil {
+	// keeper.Reinstalled, with what m0001's apply reported kept for the
+	// test to compare with the realm.
+	reinstalled := func(ctx context.Context, jobID string, apply func(context.Context) ([]signingkey.Posted, error)) error {
+		return r.keeper.Reinstalled(ctx, jobID, func(ctx context.Context) ([]signingkey.Posted, error) {
+			p, err := apply(ctx)
+			r.posted = p
+			return p, err
+		})
+	}
+	all, err := migrations.Around(migrations.All, migrations.SigningKeyID, reinstalled)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.runner, err = migrations.New(migrations.Deps{Admin: r.admin, Realm: realm, Lock: lock, All: all,
+		Rand: env.h.cfg.Rand, Now: time.Now, Log: log}); err != nil {
 		t.Fatal(err)
 	}
 	if r.conv, err = converge.New(converge.Deps{Admin: r.admin, Settings: settings, Realm: realm, Lock: lock,
 		Inputs: func(context.Context) (converge.Inputs, error) {
 			return converge.Inputs{InstallName: convergeInstallName, RedirectURIs: map[string][]string{}}, nil
 		},
-		Now: time.Now, Ready: func(context.Context) error { return nil }, SigningKey: r.keeper, Log: env.log}); err != nil {
+		Now: time.Now, Ready: func(context.Context) error { return nil }, SigningKey: r.keeper, Log: log}); err != nil {
 		t.Fatal(err)
 	}
 	return r
@@ -461,5 +488,350 @@ func TestSigningKey_AgainstPinnedKeycloak(t *testing.T) {
 		if _, ok := componentNames(t, rig.admin, baselineRealm)[signingkey.ComponentName]; ok {
 			t.Error("the deleted key came back")
 		}
+	})
+
+	fallbackSubtests(t, &fallbackWorld{env: env, client: client, leafHTTP: leafHTTP, live: rig})
+}
+
+// ----- TC-1033-59 to -62: a fallback, then the retry ------------------------
+
+// fallbackWorld is the realm the fallback subtests replace: live is the rig
+// whose Session reaches it now, and baseFile the pre-update copy, the
+// baseline exported before any migration ran.
+type fallbackWorld struct {
+	env      *Env
+	client   *idclient.Client
+	leafHTTP *http.Client
+	live     *signingRig
+	baseFile string
+}
+
+// fallbackRun is one trial's record and ledger, which outlive the realm as
+// rasputin.db does, and the kid the trial recorded.
+type fallbackRun struct {
+	settings *memSettings
+	ledger   *jobs.Store
+	k1       string
+	rec      *logkittest.Recorder
+}
+
+// replaceRealm deletes the realm through the Admin API, which evicts it from
+// the server's cache, and imports file in its place, as TC-1033-29 does.
+func (w *fallbackWorld) replaceRealm(t *testing.T, file string) {
+	t.Helper()
+	if _, err := w.live.admin.Admin(t.Context(), http.MethodDelete, "/admin/realms/"+baselineRealm, nil, nil); err != nil {
+		t.Fatalf("delete the realm: %v", err)
+	}
+	kcCommand(t, w.env, "import of "+filepath.Base(filepath.Dir(file)), "import", "--optimized", "--file", file)
+}
+
+// export writes the realm to a directory of its own and returns the file.
+func (w *fallbackWorld) export(t *testing.T, name string) string {
+	t.Helper()
+	dir := filepath.Join(w.env.root, name)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	kcCommand(t, w.env, "export of the realm ("+name+")", "export", "--optimized", "--dir", dir, "--realm", baselineRealm, "--users", "realm_file")
+	file := filepath.Join(dir, baselineRealm+"-realm.json")
+	if _, err := os.Stat(file); err != nil {
+		t.Fatal(err)
+	}
+	return file
+}
+
+// rig is a rig over run's record and ledger on a fresh Session, logging to
+// a new recorder.
+func (w *fallbackWorld) rig(t *testing.T, run *fallbackRun) *signingRig {
+	t.Helper()
+	log, rec := logkittest.New()
+	run.rec = rec
+	w.live = newSigningRigOn(t, w.env, w.client, baselineRealm, run.settings, run.ledger, log)
+	return w.live
+}
+
+// migrateAndConverge runs the migrations as jobID, wanting all three
+// applied, and then converge.
+func migrateAndConverge(t *testing.T, r *signingRig, jobID string) {
+	t.Helper()
+	ids, err := r.runner.RunJob(t.Context(), jobID)
+	if err != nil || !slices.Equal(ids, []int{1, 2, 3}) {
+		t.Fatalf("migrations = %v, %v; want m0001, m0002 and m0003 applied", ids, err)
+	}
+	if _, err := r.conv.Run(t.Context()); err != nil {
+		t.Fatalf("converge: %v", err)
+	}
+}
+
+// trial is steps 1 to 3: a fresh realm from the pre-update copy, a trial
+// that installs and records K1, and the fallback that puts the copy back.
+func (w *fallbackWorld) trial(t *testing.T) *fallbackRun {
+	t.Helper()
+	w.replaceRealm(t, w.baseFile)
+	run := &fallbackRun{settings: &memSettings{m: map[string]string{}}, ledger: openJobs(t)}
+	r := w.rig(t, run)
+	migrateAndConverge(t, r, "job-trial")
+	run.k1, _, _ = r.record(t)
+	if _, mismatch := recordMarks(t, run.settings); mismatch || run.k1 == "" {
+		t.Fatalf("the trial's record %s", run.settings.m[signingkey.RecordKey])
+	}
+	w.replaceRealm(t, w.baseFile)
+	return run
+}
+
+// recordRestore is step 4: the restored outcome the Monitor records.
+func recordRestore(t *testing.T, run *fallbackRun, id string) string {
+	t.Helper()
+	spec, err := json.Marshal(osoutcome.Spec{Source: identitystate.RollbackKind, Outcome: "restored"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	if _, err := run.ledger.RecordFinishedJob(t.Context(), &jobs.Job{ID: id, Kind: identitystate.RollbackKind, Spec: spec,
+		Status: jobs.StatusSucceeded, CreatedBy: "system", CreatedAt: now, StartedAt: &now, FinishedAt: &now}); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+// recordMarks is the record's restore and mismatch mark.
+func recordMarks(t *testing.T, settings *memSettings) (string, bool) {
+	t.Helper()
+	var rec struct {
+		Restore  string `json:"restore"`
+		Mismatch bool   `json:"mismatch"`
+	}
+	if err := json.Unmarshal([]byte(settings.m[signingkey.RecordKey]), &rec); err != nil {
+		t.Fatalf("the record %q: %v", settings.m[signingkey.RecordKey], err)
+	}
+	return rec.Restore, rec.Mismatch
+}
+
+// withEvent is the records whose event is ev.
+func withEvent(rec *logkittest.Recorder, ev string) []slog.Record {
+	var out []slog.Record
+	for _, r := range rec.Records() {
+		if e, _ := logkittest.Attr(r, "event"); e == ev {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// wantSigningAlert wants exactly the critical signing-key alert and, when
+// expected or active is set, the last identity.signing_key.changed to name it.
+func wantSigningAlert(t *testing.T, r *signingRig, rec *logkittest.Recorder, expected, active string) {
+	t.Helper()
+	a := r.keeper.Alerts(t.Context(), time.Now())
+	const text = "The sign-in signing key changed. Network devices that use Rasputin sign-in will refuse it until their settings are updated."
+	if len(a) != 1 || a[0].ID != signingkey.AlertID || a[0].Severity != proto.AlertCrit || a[0].Title != text || a[0].Detail != text {
+		t.Fatalf("alerts %+v, want the critical signing-key alert", a)
+	}
+	changed := withEvent(rec, "identity.signing_key.changed")
+	if len(changed) == 0 {
+		t.Fatalf("no identity.signing_key.changed line:\n%s", rec.Text())
+	}
+	last := changed[len(changed)-1]
+	for f, want := range map[string]string{"expected_kid": expected, "active_kid": active} {
+		if got, _ := logkittest.Attr(last, f); want != "" && got != want {
+			t.Errorf("%s = %q, want %q", f, got, want)
+		}
+	}
+}
+
+// activeKey is the realm's ACTIVE RS256 signing key.
+func activeKey(t *testing.T, admin signingkey.Admin) realmKey {
+	t.Helper()
+	var keys struct {
+		Keys []realmKey `json:"keys"`
+	}
+	if _, err := admin.Admin(t.Context(), http.MethodGet, "/admin/realms/"+baselineRealm+"/keys", nil, &keys); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range rs256(keys.Keys) {
+		if k.Status == "ACTIVE" {
+			return k
+		}
+	}
+	t.Fatal("no ACTIVE RS256 key")
+	return realmKey{}
+}
+
+// deleteSigning deletes rasputin-signing.
+func deleteSigning(t *testing.T, admin signingkey.Admin) {
+	t.Helper()
+	var list []struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}
+	if _, err := admin.Admin(t.Context(), http.MethodGet, "/admin/realms/"+baselineRealm+"/components?type="+
+		url.QueryEscape(signingkey.KeyProviderType), nil, &list); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range list {
+		if c.Name == signingkey.ComponentName {
+			if _, err := admin.Admin(t.Context(), http.MethodDelete, "/admin/realms/"+baselineRealm+"/components/"+url.PathEscape(c.ID), nil, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
+// setMigrations writes rasputin.migrations=v into the realm's attributes.
+func setMigrations(t *testing.T, admin signingkey.Admin, v string) {
+	t.Helper()
+	var realm struct {
+		Attributes map[string]json.RawMessage `json:"attributes"`
+	}
+	if _, err := admin.Admin(t.Context(), http.MethodGet, "/admin/realms/"+baselineRealm, nil, &realm); err != nil {
+		t.Fatal(err)
+	}
+	if realm.Attributes == nil {
+		realm.Attributes = map[string]json.RawMessage{}
+	}
+	b, _ := json.Marshal(v)
+	realm.Attributes[migrations.RecordAttr] = b
+	if _, err := admin.Admin(t.Context(), http.MethodPut, "/admin/realms/"+baselineRealm, map[string]any{"attributes": realm.Attributes}, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func fallbackSubtests(t *testing.T, w *fallbackWorld) {
+	// The pre-update copy: the baseline before any migration, exported as
+	// the OS's copy holds it.
+	if _, err := w.live.admin.Admin(t.Context(), http.MethodDelete, "/admin/realms/"+baselineRealm, nil, nil); err != nil {
+		t.Fatalf("delete the realm: %v", err)
+	}
+	importBaseline(t, w.env)
+	w.live = newSigningRig(t, w.env, w.client, baselineRealm, &memSettings{m: map[string]string{}})
+	w.baseFile = w.export(t, "tc1033-fallback-copy")
+
+	var (
+		run59 *fallbackRun
+		k2    string
+	)
+	t.Run("TC-1033-59 a fallback and a retry record the minted key", func(t *testing.T) {
+		run := w.trial(t)
+		restore := recordRestore(t, run, "os.identity_rollback-tc1033-59")
+		r := w.rig(t, run)
+		migrateAndConverge(t, r, "job-retry")
+		kid, hash, _ := r.record(t)
+		if kid == run.k1 {
+			t.Fatalf("the retry's record still names the trial's %s:\n%s", kid, run.rec.Text())
+		}
+		active := activeKey(t, r.admin)
+		if active.Kid != kid {
+			t.Fatalf("the active key %s is not the recorded %s", active.Kid, kid)
+		}
+		// The real POST's Location names the component GET /keys reports.
+		if len(r.posted) != 1 || r.posted[0].ID != active.ProviderID || r.posted[0].Kid != kid || r.posted[0].CertSHA256 != hash {
+			t.Errorf("apply reported %+v; the realm's key is %s on component %s", r.posted, kid, active.ProviderID)
+		}
+		if got, mismatch := recordMarks(t, run.settings); got != restore || mismatch {
+			t.Errorf("record restore %q mismatch %v, want %q and no mark", got, mismatch, restore)
+		}
+		if n := len(withEvent(run.rec, "identity.signing_key.rerecorded")); n != 1 {
+			t.Errorf("%d rerecorded lines, want 1:\n%s", n, run.rec.Text())
+		}
+		if a := r.keeper.Alerts(t.Context(), time.Now()); len(a) != 0 {
+			t.Errorf("alerts %+v after the retry", a)
+		}
+		view := viewSigning(t, r.admin, w.leafHTTP, w.env.KeycloakURL(), baselineRealm)
+		var sig []string
+		for _, k := range view.jwks {
+			if k.Use == "sig" {
+				sig = append(sig, k.Kid)
+			}
+		}
+		if !slices.Equal(sig, []string{kid}) {
+			t.Errorf("the JWKS signing keys are %v, want only %s", sig, kid)
+		}
+		if len(view.desc) != 1 {
+			t.Fatalf("the SAML descriptor has %d signing certificates, want 1", len(view.desc))
+		}
+		if sum := sha256.Sum256(view.desc[0]); hex.EncodeToString(sum[:]) != hash {
+			t.Error("the SAML descriptor's certificate is not the recorded one")
+		}
+		run59, k2 = run, kid
+	})
+
+	t.Run("TC-1033-60 a deletion, and a reset plus a deletion, still alert", func(t *testing.T) {
+		if run59 == nil {
+			t.Skip("TC-1033-59 did not re-record")
+		}
+		file := w.export(t, "tc1033-after-59")
+		// 1. A deletion, with no new restore.
+		deleteSigning(t, w.live.admin)
+		_, runErr := w.live.conv.Run(t.Context())
+		t.Logf("TC-1033-60: converge with the key deleted: %v", runErr)
+		wantSigningAlert(t, w.live, run59.rec, k2, "")
+		// 2. The realm as TC-1033-59 left it, its migration level reset to 0
+		// and its key deleted.
+		w.replaceRealm(t, file)
+		r := w.rig(t, run59)
+		setMigrations(t, r.admin, "0")
+		deleteSigning(t, r.admin)
+		migrateAndConverge(t, r, "job-reset")
+		if k3 := activeKey(t, r.admin).Kid; k3 == k2 || !strings.HasPrefix(k3, signingkey.KidPrefix) {
+			t.Errorf("m0001 did not mint a new key: active %s", k3)
+		}
+		if kid, _, _ := r.record(t); kid != k2 {
+			t.Errorf("the record names %s, want %s", kid, k2)
+		}
+		if n := len(withEvent(run59.rec, "identity.signing_key.rerecorded")); n != 0 {
+			t.Errorf("%d rerecorded lines, want none", n)
+		}
+		wantSigningAlert(t, r, run59.rec, k2, "")
+	})
+
+	t.Run("TC-1033-61 no restore job means no re-record", func(t *testing.T) {
+		run := w.trial(t)
+		r := w.rig(t, run)
+		migrateAndConverge(t, r, "job-retry")
+		if kid, _, _ := r.record(t); kid != run.k1 {
+			t.Errorf("the record names %s, want the trial's %s", kid, run.k1)
+		}
+		wantSigningAlert(t, r, run.rec, run.k1, "")
+	})
+
+	t.Run("TC-1033-62 a key planted before the retry is not adopted", func(t *testing.T) {
+		run := w.trial(t)
+		recordRestore(t, run, "os.identity_rollback-tc1033-62")
+		r := w.rig(t, run)
+		var realm struct {
+			ID string `json:"id"`
+		}
+		if _, err := r.admin.Admin(t.Context(), http.MethodGet, "/admin/realms/"+baselineRealm, nil, &realm); err != nil {
+			t.Fatal(err)
+		}
+		planted, err := signingkey.Mint(w.env.h.cfg.Rand, time.Now(), baselineRealm)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = r.admin.Admin(t.Context(), http.MethodPost, "/admin/realms/"+baselineRealm+"/components", planted.Component(realm.ID), nil)
+		planted.Destroy()
+		if err != nil {
+			t.Fatalf("plant a key: %v", err)
+		}
+		r.admin.reset()
+		ids, err := r.runner.RunJob(t.Context(), "job-retry")
+		if err != nil || !slices.Equal(ids, []int{1, 2, 3}) {
+			t.Fatalf("migrations = %v, %v", ids, err)
+		}
+		for _, c := range r.admin.reset() {
+			if c == http.MethodPost+" /admin/realms/"+baselineRealm+"/components" {
+				t.Errorf("m0001 POSTed a component: %s", c)
+			}
+		}
+		if _, err := r.conv.Run(t.Context()); err != nil {
+			t.Fatalf("converge: %v", err)
+		}
+		if kid, _, _ := r.record(t); kid != run.k1 {
+			t.Errorf("the record names %s, want the trial's %s", kid, run.k1)
+		}
+		if n := len(withEvent(run.rec, "identity.signing_key.rerecorded")); n != 0 {
+			t.Errorf("%d rerecorded lines, want none", n)
+		}
+		wantSigningAlert(t, r, run.rec, run.k1, planted.Kid)
 	})
 }
