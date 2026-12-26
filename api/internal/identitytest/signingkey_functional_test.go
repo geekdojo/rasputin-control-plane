@@ -348,6 +348,8 @@ func TestSigningKey_AgainstPinnedKeycloak(t *testing.T) {
 	leafHTTP := &http.Client{Transport: &http.Transport{TLSClientConfig: apiLeafTLS(t, env)}}
 	t.Cleanup(leafHTTP.CloseIdleConnections)
 	rig := newSigningRig(t, env, client, baselineRealm, &memSettings{m: map[string]string{}})
+	// TC-1033-29's rig outlives its subtest, so its ledger is opened here.
+	ledger29 := openJobs(t)
 	var installed signingView
 
 	t.Run("TC-1033-27 install on the armed realm", func(t *testing.T) {
@@ -434,7 +436,9 @@ func TestSigningKey_AgainstPinnedKeycloak(t *testing.T) {
 		// The imported realm, with the record restored beside it, on a fresh
 		// Session: the old one's sign-in died with the deleted realm.
 		restored := &memSettings{m: map[string]string{signingkey.RecordKey: rig.settings.m[signingkey.RecordKey]}}
-		cp := newSigningRig(t, env, client, baselineRealm, restored)
+		// The later subtests use this rig, so its ledger is the parent's,
+		// which outlives this subtest (F-1033-44).
+		cp := newSigningRigOn(t, env, client, baselineRealm, restored, ledger29, env.log)
 		// The later subtests run on the imported realm, through this rig.
 		rig = cp
 		if _, err := cp.conv.Run(t.Context()); err != nil {
@@ -563,12 +567,14 @@ func migrateAndConverge(t *testing.T, r *signingRig, jobID string) {
 	}
 }
 
-// trial is steps 1 to 3: a fresh realm from the pre-update copy, a trial
-// that installs and records K1, and the fallback that puts the copy back.
-func (w *fallbackWorld) trial(t *testing.T) *fallbackRun {
+// trial is steps 1 to 3 over a fresh ledger: a fresh realm from the
+// pre-update copy, a trial that installs and records K1, and the fallback
+// that puts the copy back. The caller opens ledger at the scope of the test
+// that holds the run, since later subtests may reuse it (F-1033-44).
+func (w *fallbackWorld) trial(t *testing.T, ledger *jobs.Store) *fallbackRun {
 	t.Helper()
 	w.replaceRealm(t, w.baseFile)
-	run := &fallbackRun{settings: &memSettings{m: map[string]string{}}, ledger: openJobs(t)}
+	run := &fallbackRun{settings: &memSettings{m: map[string]string{}}, ledger: ledger}
 	r := w.rig(t, run)
 	migrateAndConverge(t, r, "job-trial")
 	run.k1, _, _ = r.record(t)
@@ -710,8 +716,11 @@ func fallbackSubtests(t *testing.T, w *fallbackWorld) {
 		run59 *fallbackRun
 		k2    string
 	)
+	// Each trial's ledger is opened here, at the parent's scope: TC-1033-60
+	// reuses TC-1033-59's run, and every subtest leaves w.live to the next.
+	ledger59, ledger61, ledger62 := openJobs(t), openJobs(t), openJobs(t)
 	t.Run("TC-1033-59 a fallback and a retry record the minted key", func(t *testing.T) {
-		run := w.trial(t)
+		run := w.trial(t, ledger59)
 		restore := recordRestore(t, run, "os.identity_rollback-tc1033-59")
 		r := w.rig(t, run)
 		migrateAndConverge(t, r, "job-retry")
@@ -785,7 +794,7 @@ func fallbackSubtests(t *testing.T, w *fallbackWorld) {
 	})
 
 	t.Run("TC-1033-61 no restore job means no re-record", func(t *testing.T) {
-		run := w.trial(t)
+		run := w.trial(t, ledger61)
 		r := w.rig(t, run)
 		migrateAndConverge(t, r, "job-retry")
 		if kid, _, _ := r.record(t); kid != run.k1 {
@@ -795,7 +804,7 @@ func fallbackSubtests(t *testing.T, w *fallbackWorld) {
 	})
 
 	t.Run("TC-1033-62 a key planted before the retry is not adopted", func(t *testing.T) {
-		run := w.trial(t)
+		run := w.trial(t, ledger62)
 		recordRestore(t, run, "os.identity_rollback-tc1033-62")
 		r := w.rig(t, run)
 		var realm struct {

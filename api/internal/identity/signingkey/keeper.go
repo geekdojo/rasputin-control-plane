@@ -268,16 +268,15 @@ func certHash(b64 string) string {
 // clears when none do. On a record that reads, every check also records the
 // newest identity restore, and whether this check saw a mismatch, writing
 // only when either changes: a mismatch never changes the record's kid, hash
-// or devices.
+// or devices. When the newest restore cannot be read, the check still
+// compares (F-1033-45): a mismatch raises the alert, a match leaves it as it
+// was, nothing is adopted or written, and the read's error is returned.
 func (k *Keeper) Check(ctx context.Context, jobID string) error {
 	rec, st, err := k.readRecord(ctx)
 	if err != nil {
 		return err
 	}
-	restore, err := k.latestRestore(ctx)
-	if err != nil {
-		return err
-	}
+	restore, restoreErr := k.latestRestore(ctx)
 	rs, err := k.readRealm(ctx)
 	if err != nil {
 		return err
@@ -292,6 +291,9 @@ func (k *Keeper) Check(ctx context.Context, jobID string) error {
 	hash := certHash(key.Certificate)
 	if st == recordAbsent {
 		if key, hash, ok := adoptable(rs); ok {
+			if restoreErr != nil {
+				return restoreErr
+			}
 			if err := k.d.Settings.Set(ctx, RecordKey, record{Kid: key.Kid, CertSHA256: hash, Restore: restore}.encode()); err != nil {
 				return fmt.Errorf("signingkey: write the record: %w", err)
 			}
@@ -308,14 +310,17 @@ func (k *Keeper) Check(ctx context.Context, jobID string) error {
 			slog.String("event", "identity.signing_key.changed"), slog.String("job_id", jobID),
 			slog.String("record", st.String()), slog.String("expected_kid", rec.Kid), slog.String("active_kid", activeKid(enabled)),
 			slog.Int("enabled_rs256", len(enabled)), slog.Bool("cert_matches", certMatches), slog.Any("fallback_providers", fallbacks))
-		if st != recordOK {
-			return nil
+		if st != recordOK || restoreErr != nil {
+			return restoreErr
 		}
 		// The record's key, hash and devices stay; only the newest restore
 		// and the mark that a mismatch was seen change (F-1033-33, F-1033-37).
 		upd := rec
 		upd.Restore, upd.Mismatch = restore, true
 		return k.update(ctx, rec, upd)
+	}
+	if restoreErr != nil {
+		return restoreErr
 	}
 	// The key is the recorded one: the devices still to update decide.
 	present := rs.deviceIDs()

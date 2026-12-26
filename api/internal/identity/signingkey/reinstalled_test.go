@@ -470,22 +470,63 @@ func TestCheck_TC1033_51_RestoreAndMark(t *testing.T) {
 			t.Errorf("adopted record %+v", got)
 		}
 	})
-	t.Run("LatestRestore fails", func(t *testing.T) {
+	// The restore ledger cannot be read: Check still compares (F-1033-45).
+	locked := errors.New("ledger locked")
+	failingCheck := func(t *testing.T, r *rig) {
+		t.Helper()
+		sets := r.settings.sets
+		r.restores.set("", locked)
+		if err := r.k.Check(t.Context(), "j"); !errors.Is(err, locked) {
+			t.Fatalf("Check = %v, want the ledger's error", err)
+		}
+		if r.settings.sets != sets {
+			t.Errorf("%d Sets, want none", r.settings.sets-sets)
+		}
+	}
+	t.Run("LatestRestore fails, realm matches the record", func(t *testing.T) {
 		for _, raised := range []bool{false, true} {
 			r := newRig(t)
+			r.settings.m[RecordKey] = r.ourRecord(restoreR0).encode()
 			r.restores.set(restoreR1, nil)
 			if raised {
+				// The alert stands from a mismatch, then the key is put back.
+				ours := r.kc.comp(ComponentName)
+				kid := ours.cfg["kid"]
 				differ(t, r)
 				r.check(t)
+				ours.cfg["kid"] = kid
 			}
-			sets := r.settings.sets
-			r.restores.set("", errors.New("ledger locked"))
-			if err := r.k.Check(t.Context(), "j"); err == nil {
-				t.Fatal("Check returned nil")
+			failingCheck(t, r)
+			if r.alerted() != raised {
+				t.Errorf("raised before %v: alerted %v, want the alert as it was", raised, r.alerted())
 			}
-			if r.settings.sets != sets || r.alerted() != raised {
-				t.Errorf("raised before %v: %d Sets, alerted %v", raised, r.settings.sets-sets, r.alerted())
-			}
+		}
+	})
+	t.Run("LatestRestore fails, realm differs from the record", func(t *testing.T) {
+		for name, edit := range map[string]func(*testing.T, *rig){
+			"a swapped key": differ,
+			"a deleted key": func(t *testing.T, r *rig) {
+				r.kc.comps = slices.DeleteFunc(r.kc.comps, func(c *fcomp) bool { return c.name == ComponentName })
+			},
+		} {
+			t.Run(name, func(t *testing.T) {
+				r := newRig(t)
+				r.settings.m[RecordKey] = r.ourRecord(restoreR0).encode()
+				edit(t, r)
+				failingCheck(t, r)
+				wantChanged(t, r, r.ours.Kid, "")
+				if got := r.record(t); got.Restore != restoreR0 || got.Mismatch {
+					t.Errorf("record %+v, want it as it was", got)
+				}
+			})
+		}
+	})
+	t.Run("LatestRestore fails, absent record, adoptable realm", func(t *testing.T) {
+		r := newRig(t)
+		r.settings.m[RecordKey] = ""
+		failingCheck(t, r)
+		if r.settings.m[RecordKey] != "" || r.alerted() {
+			t.Errorf("record %q, alerted %v; want nothing adopted and no alert", r.settings.m[RecordKey], r.alerted())
 		}
 	})
 }
@@ -613,8 +654,10 @@ func TestReinstalled_TC1033_64_SwapNotAdopted(t *testing.T) {
 	for _, c := range []struct {
 		name  string
 		setup func(t *testing.T, r *rig)
+		// noPost is case (a): m0001 sees the planted key and makes no POST.
+		noPost bool
 	}{
-		{"(a) a component created during m0001's list", func(t *testing.T, r *rig) {
+		{name: "(a) a component created during m0001's list", noPost: true, setup: func(t *testing.T, r *rig) {
 			done := false
 			r.kc.hook = func(f *fakeKC, method, path string) {
 				if method == http.MethodGet && path == compsPath && !done {
@@ -623,14 +666,14 @@ func TestReinstalled_TC1033_64_SwapNotAdopted(t *testing.T) {
 				}
 			}
 		}},
-		{"(b) c2 replaced by a new id", func(t *testing.T, r *rig) {
+		{name: "(b) c2 replaced by a new id", setup: func(t *testing.T, r *rig) {
 			kp := mint(t)
 			onKeys(r, func(f *fakeKC) {
 				f.comps = slices.DeleteFunc(f.comps, func(c *fcomp) bool { return c.id == "c2" })
 				f.comps = append(f.comps, signingComp("cp", ComponentName, ProviderID, kp))
 			})
 		}},
-		{"(b) c2's own key moved to a new id", func(t *testing.T, r *rig) {
+		{name: "(b′) c2's own key moved to a new id", setup: func(t *testing.T, r *rig) {
 			// The kid and hash still match the POST, so only the id rule refuses it.
 			onKeys(r, func(f *fakeKC) {
 				for _, c := range f.comps {
@@ -640,8 +683,8 @@ func TestReinstalled_TC1033_64_SwapNotAdopted(t *testing.T) {
 				}
 			})
 		}},
-		{"(c) the POST answers with no Location", func(t *testing.T, r *rig) { r.kc.noLocation = true }},
-		{"(d) c2 keeps its id but carries another key", func(t *testing.T, r *rig) {
+		{name: "(c) the POST answers with no Location", setup: func(t *testing.T, r *rig) { r.kc.noLocation = true }},
+		{name: "(d) c2 keeps its id but carries another key", setup: func(t *testing.T, r *rig) {
 			kp := mint(t)
 			onKeys(r, func(f *fakeKC) {
 				for _, c := range f.comps {
@@ -658,6 +701,9 @@ func TestReinstalled_TC1033_64_SwapNotAdopted(t *testing.T) {
 			r.mustRun(t, "J")
 			if r.settings.sets != 0 || len(r.rerecorded()) != 0 {
 				t.Fatalf("Reinstalled made %d Sets:\n%s", r.settings.sets, r.rec.Text())
+			}
+			if c.noPost && r.posts() != 0 {
+				t.Fatalf("m0001 made %d POSTs beside the planted key, want none", r.posts())
 			}
 			r.kc.hook = nil
 			r.check(t)
