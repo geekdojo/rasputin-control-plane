@@ -68,8 +68,10 @@ func startTestConfig(dir, caddyBin string, logger *slog.Logger, subs *subscribeR
 		CaddyBin:    caddyBin,
 		TailnetIP:   func() string { return "" },
 		LANIP:       func() string { return "127.0.0.1" },
-		Subscribe:   subs.subscribe,
-		Logger:      logger,
+		// Wired as the agent's main wires one; it never signals.
+		AddressWatcher: quietWatcher{},
+		Subscribe:      subs.subscribe,
+		Logger:         logger,
 	}
 }
 

@@ -5,21 +5,22 @@ package lanaddr
 import (
 	"context"
 	"encoding/binary"
-	"errors"
 	"fmt"
 	"log"
 	"math"
 	"net"
-	"os"
 	"strings"
 	"syscall"
+
+	"github.com/geekdojo/rasputin-control-plane/netlinkwatch"
 )
 
 // Netlink constants the syscall package does not export.
 const (
 	// rtmgrpIPv4IfAddr is the legacy multicast group bit for IPv4 address
-	// changes: 1 << (RTNLGRP_IPV4_IFADDR-1), RTNLGRP_IPV4_IFADDR = 5.
-	rtmgrpIPv4IfAddr = 0x10
+	// changes: 1 << (RTNLGRP_IPV4_IFADDR-1), RTNLGRP_IPV4_IFADDR = 5. It is the
+	// only group this source joins.
+	rtmgrpIPv4IfAddr = netlinkwatch.GroupIPv4IfAddr
 	// ifaFlags is IFA_FLAGS, the 32-bit flags attribute. The kernel sends it
 	// alongside the 8-bit ifa_flags header field when flags do not fit in 8 bits.
 	ifaFlags = 8
@@ -33,105 +34,36 @@ func SystemSource() Source { return netlinkSource{} }
 type netlinkSource struct{}
 
 // Subscribe joins RTMGRP_IPV4_IFADDR and signals on every RTM_NEWADDR or
-// RTM_DELADDR. The socket is non-blocking and handed to the runtime poller via
-// os.NewFile, so closing it when ctx ends unblocks the reader: no read timeout
-// and no polling loop.
+// RTM_DELADDR, through the shared subscription in netlinkwatch: a non-blocking
+// socket on the runtime poller, closed when ctx ends, so there is no read
+// timeout and no polling loop. A receive error that ends the subscription is
+// logged here.
 func (netlinkSource) Subscribe(ctx context.Context) (<-chan struct{}, error) {
-	fd, err := syscall.Socket(syscall.AF_NETLINK, syscall.SOCK_RAW|syscall.SOCK_CLOEXEC|syscall.SOCK_NONBLOCK, syscall.NETLINK_ROUTE)
+	ch, err := netlinkwatch.Subscribe(ctx, netlinkwatch.Config{
+		Groups: rtmgrpIPv4IfAddr,
+		OnStop: func(err error) { log.Printf("lanaddr: netlink receive: %v", err) },
+	})
 	if err != nil {
-		return nil, fmt.Errorf("lanaddr: netlink socket: %w", err)
+		return nil, fmt.Errorf("lanaddr: %w", err)
 	}
-	if err := syscall.Bind(fd, &syscall.SockaddrNetlink{Family: syscall.AF_NETLINK, Groups: rtmgrpIPv4IfAddr}); err != nil {
-		_ = syscall.Close(fd)
-		return nil, fmt.Errorf("lanaddr: netlink bind: %w", err)
-	}
-	f := os.NewFile(uintptr(fd), "netlink-route-ipv4-ifaddr")
-	rc, err := f.SyscallConn()
-	if err != nil {
-		_ = f.Close()
-		return nil, fmt.Errorf("lanaddr: netlink conn: %w", err)
-	}
-
-	ch := make(chan struct{}, 1)
-	notify := func() {
-		select {
-		case ch <- struct{}{}:
-		default: // one is already pending; the receiver re-lists everything
-		}
-	}
-	stop := context.AfterFunc(ctx, func() { _ = f.Close() })
-
-	go func() {
-		defer close(ch)
-		defer stop()
-		defer f.Close()
-		buf := make([]byte, 1<<16)
-		for {
-			var n int
-			var rerr error
-			err := rc.Read(func(s uintptr) bool {
-				n, _, rerr = syscall.Recvfrom(int(s), buf, 0)
-				return !errors.Is(rerr, syscall.EAGAIN)
-			})
-			if err != nil {
-				return // the file was closed: ctx ended
-			}
-			var datagram []byte
-			if rerr == nil && n > 0 {
-				datagram = buf[:n]
-			}
-			switch classifyDatagram(datagram, rerr) {
-			case datagramNotify:
-				notify()
-			case datagramStop:
-				log.Printf("lanaddr: netlink receive: %v", rerr)
-				return
-			}
-		}
-	}()
 	return ch, nil
 }
 
 // datagramAction is what the subscription loop does with one receive.
-type datagramAction int
+type datagramAction = netlinkwatch.Action
 
 const (
-	datagramIgnore datagramAction = iota // nothing address-related: keep reading
-	datagramNotify                       // the address set may have changed: signal once
-	datagramStop                         // the socket is unusable: end the subscription
+	datagramIgnore = netlinkwatch.Ignore // nothing address-related: keep reading
+	datagramNotify = netlinkwatch.Notify // the address set may have changed: signal once
+	datagramStop   = netlinkwatch.Stop   // the socket is unusable: end the subscription
 )
 
-// classifyDatagram decides what one recvfrom result means. It is the whole
-// policy of the receive loop, split out so it is testable with hand-built
-// netlink bytes; the loop around it only reads and acts.
-//
-//   - ENOBUFS: the socket buffer overflowed and events were dropped. That is
-//     exactly why the receiver re-lists instead of applying deltas, so one
-//     notification recovers the true set.
-//   - Any other receive error: stop. Nothing is retried on a timer; the Watcher
-//     logs that changes are no longer followed.
-//   - A datagram that does not parse: notify. The socket is only subscribed to
-//     the IPv4 address group, so whatever it was, a re-list is the safe answer.
-//   - RTM_NEWADDR or RTM_DELADDR anywhere in the datagram: notify, once, however
-//     many messages it carries.
-//   - Anything else: ignore.
+// classifyDatagram is the receive loop's policy for this source's one group,
+// netlinkwatch.Classify under rtmgrpIPv4IfAddr: ENOBUFS and an unparseable
+// datagram notify, any other receive error stops, RTM_NEWADDR or RTM_DELADDR
+// notifies, anything else is ignored.
 func classifyDatagram(datagram []byte, rerr error) datagramAction {
-	if errors.Is(rerr, syscall.ENOBUFS) {
-		return datagramNotify
-	}
-	if rerr != nil {
-		return datagramStop
-	}
-	msgs, err := syscall.ParseNetlinkMessage(datagram)
-	if err != nil {
-		return datagramNotify
-	}
-	for _, m := range msgs {
-		if m.Header.Type == syscall.RTM_NEWADDR || m.Header.Type == syscall.RTM_DELADDR {
-			return datagramNotify
-		}
-	}
-	return datagramIgnore
+	return netlinkwatch.Classify(datagram, rerr, rtmgrpIPv4IfAddr)
 }
 
 // List dumps every IPv4 address (RTM_GETADDR) and joins each to its interface.
