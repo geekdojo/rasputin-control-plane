@@ -191,6 +191,13 @@ func TestPushConfig_ErrorsOnReject(t *testing.T) {
 func serveAdminSocket(t *testing.T, h http.Handler) string {
 	t.Helper()
 	sock := filepath.Join(shortTempDir(t), "admin.sock")
+	serveAdminSocketAt(t, sock, h)
+	return sock
+}
+
+// serveAdminSocketAt serves h on the unix socket sock until the test ends.
+func serveAdminSocketAt(t *testing.T, sock string, h http.Handler) {
+	t.Helper()
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatalf("listen %s: %v", sock, err)
@@ -198,7 +205,6 @@ func serveAdminSocket(t *testing.T, h http.Handler) string {
 	srv := &http.Server{Handler: h, ReadHeaderTimeout: 5 * time.Second}
 	go func() { _ = srv.Serve(ln) }()
 	t.Cleanup(func() { _ = srv.Close() })
-	return sock
 }
 
 // shortTempDir is a temp dir with a short path: a unix socket path is capped at

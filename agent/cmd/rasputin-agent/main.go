@@ -591,15 +591,16 @@ func main() {
 		// (geekdojo/geekdojo-brain#831). Best-effort: a proxy failure never
 		// blocks the agent.
 		proxy.StartNodeProxy(ctx, role, proxy.NodeProxyConfig{
-			NodeID:      nodeID,
-			StateDir:    stateDir,
-			AdminSocket: proxy.DefaultAdminSocket,
-			CaddyBin:    caddyBinary(),
-			TailnetIP:   nodeTailnetIP,
-			LANIP:       host.PrimaryLANIP,
-			Subscribe:   subscribe,
-			Logger:      logger,
-			Probe:       proxy.ProbeUpstreamTLS,
+			NodeID:         nodeID,
+			StateDir:       stateDir,
+			AdminSocket:    proxy.DefaultAdminSocket,
+			CaddyBin:       caddyBinary(),
+			TailnetIP:      proxy.InterfaceIPv4(tailnetInterface),
+			LANIP:          host.PrimaryLANIP,
+			AddressWatcher: proxy.NewNetlinkAddressWatcher(logger),
+			Subscribe:      subscribe,
+			Logger:         logger,
+			Probe:          proxy.ProbeUpstreamTLS,
 		})
 	}
 
@@ -1571,16 +1572,10 @@ func caddyBinary() string {
 	return ""
 }
 
-// nodeTailnetIP returns the node's tailnet IPv4 (best-effort, `tailscale ip -4`),
-// or "" if the node isn't on the tailnet yet — resolved per reconcile so it
-// appears once enrollment completes.
-func nodeTailnetIP() string {
-	out, err := exec.Command("tailscale", "ip", "-4").Output()
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(strings.SplitN(string(out), "\n", 2)[0])
-}
+// tailnetInterface is tailscaled's interface. Its IPv4 address is the node's
+// tailnet address, read from the kernel on every reconcile, so the proxy's
+// tailnet server appears once enrollment completes and follows the address.
+const tailnetInterface = "tailscale0"
 
 // newRebooter builds the agent's one Rebooter. It simulates only when the
 // update backend choice is exactly "mock" — a value autodetectUpdaterBackend

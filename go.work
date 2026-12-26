@@ -11,6 +11,7 @@ use (
 	./artifactsig
 	./backupxfer
 	./logkit
+	./netlinkwatch
 	./proto
 	./secret
 	./tileschema

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"sync"
 	"time"
 )
 
@@ -24,9 +25,14 @@ const certPort = 443
 const defaultLegacyStopWait = 15 * time.Second
 
 // Reconciler rebuilds the node-local Caddy config from the delivered leaves and
-// pushes it to Caddy's admin API. It is called on every leaf change (delivery /
-// teardown) and once at startup, so Caddy's live config always matches the set
-// of apps whose leaves the node holds.
+// the node's listen addresses, and pushes it to Caddy's admin API. It is called
+// on every leaf change (delivery / teardown), after every Caddy start, and on
+// every address signal (addressFollower), so Caddy's live config always matches
+// the set of apps whose leaves the node holds and the addresses the node has.
+//
+// Every push runs under one lock, so a push whose addresses were resolved
+// earlier can never land last, and the pair Caddy last accepted is recorded
+// beside it: an address signal that finds the pair unchanged pushes nothing.
 type Reconciler struct {
 	store *LeafStore
 	// adminSocket is the unix socket Caddy's admin API listens on — the only
@@ -44,6 +50,15 @@ type Reconciler struct {
 	lanIP        func() string
 	client       *http.Client
 	legacyClient *http.Client
+
+	// mu serialises every resolve-and-push and guards the recorded pair.
+	mu sync.Mutex
+	// recorded says recTailnet / recLAN are the addresses of the config the
+	// running Caddy last accepted. It is false until a push succeeds, and
+	// cleared on every Caddy start, because a started Caddy holds no config.
+	recorded   bool
+	recTailnet string
+	recLAN     string
 }
 
 // NewReconciler builds a reconciler pushing to the admin API on adminSocket
@@ -69,15 +84,64 @@ func NewReconciler(store *LeafStore, adminSocket string, tailnetIP, lanIP func()
 // change on renewal and Caddy would otherwise keep the old certificate
 // (geekdojo-brain#611).
 func (r *Reconciler) Reconcile() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.reconcileLocked(r.tailnetIP(), r.lanIP())
+}
+
+// reconcileLocked renders the config for the given addresses and pushes it,
+// recording the pair when Caddy accepts it. r.mu must be held.
+func (r *Reconciler) reconcileLocked(tailnet, lan string) error {
 	routes, err := r.store.Routes()
 	if err != nil {
 		return fmt.Errorf("proxy: assemble routes: %w", err)
 	}
-	cfg, err := RenderCaddyConfig(routes, r.tailnetIP(), r.lanIP(), certPort, r.adminSocket)
+	cfg, err := RenderCaddyConfig(routes, tailnet, lan, certPort, r.adminSocket)
 	if err != nil {
 		return fmt.Errorf("proxy: render config: %w", err)
 	}
-	return pushConfig(r.client, r.adminSocket, cfg)
+	if err := pushConfig(r.client, r.adminSocket, cfg); err != nil {
+		return err
+	}
+	r.recorded, r.recTailnet, r.recLAN = true, tailnet, lan
+	return nil
+}
+
+// addressChange is what one reconcileIfAddressesChanged saw and did.
+type addressChange struct {
+	// pushed is false when the pair equals the one Caddy last accepted, and
+	// nothing was sent; also false when the push failed.
+	pushed bool
+	// fromTailnet / fromLAN are the recorded pair before the check ("" when
+	// nothing was recorded); tailnet / lan are the addresses resolved now.
+	fromTailnet, fromLAN string
+	tailnet, lan         string
+}
+
+// reconcileIfAddressesChanged resolves the addresses and pushes the config
+// unless Caddy is recorded as already holding exactly that pair. With nothing
+// recorded (no push has succeeded since the last Caddy start) it always
+// pushes, so a failed push is retried on the next signal.
+func (r *Reconciler) reconcileIfAddressesChanged() (addressChange, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	c := addressChange{fromTailnet: r.recTailnet, fromLAN: r.recLAN, tailnet: r.tailnetIP(), lan: r.lanIP()}
+	if r.recorded && c.tailnet == r.recTailnet && c.lan == r.recLAN {
+		return c, nil
+	}
+	if err := r.reconcileLocked(c.tailnet, c.lan); err != nil {
+		return c, err
+	}
+	c.pushed = true
+	return c, nil
+}
+
+// forgetRecorded clears the recorded pair: a Caddy just started holds no
+// config, whatever the previous one accepted.
+func (r *Reconciler) forgetRecorded() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.recorded, r.recTailnet, r.recLAN = false, "", ""
 }
 
 // RunCaddy supervises the stock `caddy` binary until ctx is cancelled,
@@ -136,6 +200,7 @@ func (r *Reconciler) RunCaddy(ctx context.Context, caddyBin string) {
 			continue
 		}
 		backoff = time.Second
+		r.forgetRecorded()
 		go r.reconcileWhenReady(ctx)
 		_ = cmd.Wait()
 		if ctx.Err() != nil {
