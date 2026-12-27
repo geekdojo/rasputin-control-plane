@@ -135,8 +135,15 @@ type MeshStatusAck struct {
 	Hostname  string   `json:"hostname,omitempty"`
 	Routes    []string `json:"routes,omitempty"`
 	PeerCount int      `json:"peerCount,omitempty"`
-	Backend   string   `json:"backend"`
-	Detail    string   `json:"detail,omitempty"`
+	// BackendState is tailscaled's own state as `tailscale status --json`
+	// reports it ("Running", "NeedsLogin", "Starting", "Stopped", ...).
+	// "NeedsLogin" means the node holds no usable login, which is what the
+	// api's converge re-enrols on (geekdojo/geekdojo-brain#1035). An agent
+	// that predates the field sends none, and the api reads that as "leave
+	// it alone", never as "needs login".
+	BackendState string `json:"backendState,omitempty"`
+	Backend      string `json:"backend"`
+	Detail       string `json:"detail,omitempty"`
 }
 
 // MeshChangeType enumerates the change events the api publishes on

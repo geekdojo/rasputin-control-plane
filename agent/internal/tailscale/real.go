@@ -273,11 +273,12 @@ func (b *RealBackend) Status(ctx context.Context) (Status, error) {
 		ip = s.Self.TailscaleIPs[0]
 	}
 	return Status{
-		Enrolled:  enrolled,
-		TailnetID: s.Self.ID,
-		TailnetIP: ip,
-		Hostname:  s.Self.HostName,
-		Routes:    s.Self.PrimaryRoutes,
-		PeerCount: len(s.Peer),
+		Enrolled:     enrolled,
+		TailnetID:    s.Self.ID,
+		TailnetIP:    ip,
+		Hostname:     s.Self.HostName,
+		Routes:       s.Self.PrimaryRoutes,
+		PeerCount:    len(s.Peer),
+		BackendState: s.BackendState,
 	}, nil
 }

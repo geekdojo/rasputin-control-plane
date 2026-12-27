@@ -13,6 +13,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/busauth"
@@ -431,12 +432,23 @@ func reconcileCompare(svc *Service, nc *nats.Conn) jobs.DoFn {
 // mesh.enroll_node for any inventory node in AutoEnrollRoles that:
 //
 //   - has no rasputin device row in mesh_devices (fetch_observed just synced
-//     that table from Headscale, so it reflects live mesh membership),
+//     that table from Headscale, so it reflects live mesh membership), or has
+//     rows none of which is online in Headscale and its own tailscaled
+//     reports NeedsLogin (see below),
 //   - is currently online (an enroll RPC to an offline agent just burns the
 //     dispatch timeout; the node converges when it comes back),
 //   - has no enroll job already queued or running, and
 //   - isn't inside enrollRetryBackoff of its last failed attempt (30s after
 //     the first failure, doubling to a 30m cap; a success resets the streak).
+//
+// A row is not proof of a login (geekdojo/geekdojo-brain#1035). A restore
+// puts back Headscale's database, so a reflashed control plane's old
+// registration is listed while the new disk's tailscaled holds no login; a
+// compute or firewall reflashed under a surviving row is the same. So a node
+// whose rows are all offline in Headscale is asked, once per tick, what its
+// tailscaled reports, and only NeedsLogin re-enrols it. Every other answer,
+// including no answer and an agent too old to send the state, leaves it
+// alone.
 func reconcileConvergeEnrollment(svc *Service, inv *inventory.Store, jstore *jobs.Store, runner *jobs.Runner) jobs.DoFn {
 	return func(sc *jobs.StepCtx) (json.RawMessage, error) {
 		// The node set comes from the api's one in-memory node registry, not
@@ -449,11 +461,16 @@ func reconcileConvergeEnrollment(svc *Service, inv *inventory.Store, jstore *job
 			return nil, fmt.Errorf("list devices: %w", err)
 		}
 		enrolled := make(map[string]bool, len(devices))
+		onlineInMesh := make(map[string]bool, len(devices))
 		for _, d := range devices {
 			if d.Kind == "rasputin" && d.RasputinNodeID != "" {
 				enrolled[d.RasputinNodeID] = true
+				if d.Online {
+					onlineInMesh[d.RasputinNodeID] = true
+				}
 			}
 		}
+		bound, _ := BoundDevices(devices)
 
 		// One pass over recent enroll jobs (newest first) gives both guards:
 		// nodes with an in-flight enroll and each node's newest terminal job
@@ -463,11 +480,17 @@ func reconcileConvergeEnrollment(svc *Service, inv *inventory.Store, jstore *job
 			return nil, err
 		}
 
-		var submitted []string
-		var records []EnrolRecord // read lazily: only a node about to be enrolled needs them
+		// candidates are the nodes to enrol, in registry order; a listed node
+		// joins them only on its probe's NeedsLogin.
+		type candidate struct {
+			id     string
+			listed bool
+			needs  bool
+		}
+		var candidates []*candidate
 		skipped := map[string]int{}
 		for _, n := range nodes {
-			if !slices.Contains(AutoEnrollRoles, n.Role) || enrolled[n.ID] {
+			if !slices.Contains(AutoEnrollRoles, n.Role) || onlineInMesh[n.ID] {
 				continue
 			}
 			if inventory.ComputeStatus(n.LastSeen) != proto.StatusOnline {
@@ -482,36 +505,120 @@ func reconcileConvergeEnrollment(svc *Service, inv *inventory.Store, jstore *job
 				skipped["backoff"]++
 				continue
 			}
-			// No device is bound to this node, so the routes come from its
-			// last enrol or its subnet_route intents (ReenrolRoutes): an
-			// automatic enrol must not reset away a route the node advertises.
+			candidates = append(candidates, &candidate{id: n.ID, listed: enrolled[n.ID]})
+		}
+
+		// Ask every listed candidate at once: two silent agents must not
+		// spend the step's budget between them, or reconcile_app_dns never
+		// runs. Each answer is written only by its own goroutine.
+		type probe struct {
+			reason string
+			err    error
+		}
+		probes := make([]probe, len(candidates))
+		var wg sync.WaitGroup
+		for i, c := range candidates {
+			if !c.listed {
+				continue
+			}
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				c.needs, probes[i].reason, probes[i].err = probeNeedsLogin(sc.Ctx, sc.NATS, c.id)
+			}()
+		}
+		wg.Wait()
+
+		var submitted []string
+		var records []EnrolRecord // read lazily: only a node about to be enrolled needs them
+		for i, c := range candidates {
+			var dev *Device
+			if c.listed {
+				if !c.needs {
+					if probes[i].err != nil {
+						sc.Log("warn", fmt.Sprintf("converge: %s is listed on the private network but offline, and its login state could not be read: %v", c.id, probes[i].err))
+					}
+					skipped[probes[i].reason]++
+					continue
+				}
+				sc.Log("warn", fmt.Sprintf("converge: %s is listed on the private network but its tailscaled reports %s — re-enrolling", c.id, backendStateNeedsLogin))
+				dev = bound[c.id]
+			}
+			// The routes come from the bound device when the node has one,
+			// else from its last enrol or its subnet_route intents
+			// (ReenrolRoutes): an automatic enrol must not reset away a route
+			// the node advertises.
 			if records == nil {
 				if records, err = (JobsLedger{Store: jstore}).Records(sc.Ctx); err != nil {
 					sc.Log("warn", fmt.Sprintf("converge: read enrol records for routes: %v", err))
 					records = []EnrolRecord{}
 				}
 			}
-			routes, source := ReenrolRoutes(sc.Ctx, svc, n.ID, nil, records)
+			routes, source := ReenrolRoutes(sc.Ctx, svc, c.id, dev, records)
 			if len(routes) > 0 {
-				sc.Log("info", fmt.Sprintf("converge: %s re-enrols advertising %s (from %s)", n.ID, strings.Join(routes, ", "), source))
+				sc.Log("info", fmt.Sprintf("converge: %s re-enrols advertising %s (from %s)", c.id, strings.Join(routes, ", "), source))
 			}
-			spec := EnrollSpec{NodeID: n.ID, AdvertiseRoutes: routes}
+			spec := EnrollSpec{NodeID: c.id, AdvertiseRoutes: routes}
 			if _, err := runner.Submit(sc.Ctx, "mesh.enroll_node", spec, "auto-enroll"); err != nil {
 				// A single bad submit shouldn't fail the whole reconcile.
-				sc.Log("warn", fmt.Sprintf("converge: submit enroll for %s: %v", n.ID, err))
+				sc.Log("warn", fmt.Sprintf("converge: submit enroll for %s: %v", c.id, err))
 				skipped["submit_error"]++
 				continue
 			}
-			submitted = append(submitted, n.ID)
+			submitted = append(submitted, c.id)
 		}
 
 		if len(submitted) > 0 {
-			sc.Log("info", fmt.Sprintf("converge: enrolling %d unenrolled node(s): %s",
+			sc.Log("info", fmt.Sprintf("converge: enrolling %d node(s): %s",
 				len(submitted), strings.Join(submitted, ", ")))
 		} else if len(skipped) > 0 {
 			sc.Log("info", fmt.Sprintf("converge: no enrolls submitted (skipped: %v)", skipped))
 		}
 		return json.Marshal(map[string]any{"submitted": submitted, "skipped": skipped})
+	}
+}
+
+// backendStateNeedsLogin is the tailscaled state that means the node holds no
+// usable login: after `tailscale logout`, or with an empty state directory,
+// `tailscale status --json` exits 0 and reports it, while a logged-in client
+// that is restarting or has lost its control connection reports another
+// state (T442 in .github/third-party-capabilities.tsv).
+const backendStateNeedsLogin = "NeedsLogin"
+
+// loginProbeTimeout bounds one mesh.status probe. It is longer than the
+// agent's own 5 s status budget (agent/internal/tailscale handleStatus), so
+// the api loses that race on purpose and reads the agent's verdict, and
+// shorter than converge_enrollment's 10 s step, so a silent agent cannot fail
+// the reconcile.
+const loginProbeTimeout = 6 * time.Second
+
+// probeNeedsLogin asks nodeID's agent for its tailscaled state, once. needs
+// is true only for an answered ok:true with BackendState NeedsLogin. reason
+// is the converge step's skipped key for every other outcome: logged_in for
+// any other state, state_unreported for an agent that sends none (it
+// predates the field: the api runs ahead of its agents during an update),
+// and probe_failed, with err, for no answer, an unreadable one or ok:false.
+func probeNeedsLogin(ctx context.Context, req nodetrust.Requester, nodeID string) (needs bool, reason string, err error) {
+	ctx, cancel := context.WithTimeout(ctx, loginProbeTimeout)
+	defer cancel()
+	body, _ := json.Marshal(proto.MeshStatusCmd{})
+	msg, err := req.RequestWithContext(ctx, proto.MeshStatusSubject(nodeID), body)
+	if err != nil {
+		return false, "probe_failed", fmt.Errorf("mesh.status: %w", err)
+	}
+	var ack proto.MeshStatusAck
+	if err := json.Unmarshal(msg.Data, &ack); err != nil {
+		return false, "probe_failed", fmt.Errorf("mesh.status: decode ack: %w", err)
+	}
+	switch {
+	case !ack.OK:
+		return false, "probe_failed", fmt.Errorf("mesh.status: %s", ack.Detail)
+	case ack.BackendState == "":
+		return false, "state_unreported", nil
+	case ack.BackendState == backendStateNeedsLogin: // relied on as T442
+		return true, "", nil
+	default:
+		return false, "logged_in", nil
 	}
 }
 

@@ -122,10 +122,17 @@ func (b *MockBackend) Leave(_ context.Context) error {
 func (b *MockBackend) Status(_ context.Context) (Status, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	// The state a real tailscaled reports for the same facts: logged in is
+	// Running, never logged in or logged out is NeedsLogin.
+	state := "NeedsLogin"
+	if b.state.Enrolled {
+		state = "Running"
+	}
 	return Status{
-		Enrolled:  b.state.Enrolled,
-		Hostname:  b.state.Hostname,
-		TailnetIP: b.state.TailnetIP,
-		Routes:    b.state.Routes,
+		Enrolled:     b.state.Enrolled,
+		Hostname:     b.state.Hostname,
+		TailnetIP:    b.state.TailnetIP,
+		Routes:       b.state.Routes,
+		BackendState: state,
 	}, nil
 }
