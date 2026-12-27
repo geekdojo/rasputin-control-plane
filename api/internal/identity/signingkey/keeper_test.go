@@ -19,7 +19,8 @@ func TestNew_RefusesIncompleteDeps(t *testing.T) {
 	full := r.k.d
 	for name, edit := range map[string]func(*Deps){
 		"Admin": func(d *Deps) { d.Admin = nil }, "Settings": func(d *Deps) { d.Settings = nil },
-		"Lock": func(d *Deps) { d.Lock = nil }, "Rand": func(d *Deps) { d.Rand = nil },
+		"Restores": func(d *Deps) { d.Restores = nil }, // TC-1033-57
+		"Lock":     func(d *Deps) { d.Lock = nil }, "Rand": func(d *Deps) { d.Rand = nil },
 		"Now": func(d *Deps) { d.Now = nil }, "Log": func(d *Deps) { d.Log = nil }, "Realm": func(d *Deps) { d.Realm = "" },
 	} {
 		d := full
@@ -57,7 +58,7 @@ func TestCheck_TC1033_12_Matching(t *testing.T) {
 }
 
 // TC-1033-13: each kind of change raises the exact alert, logs one ERROR
-// with its fields, and leaves the record as it was.
+// with its fields, and leaves the record's kid, hash and devices as they were.
 func TestCheck_TC1033_13_EachChangeAlerts(t *testing.T) {
 	for _, c := range []struct {
 		name string
@@ -94,8 +95,12 @@ func TestCheck_TC1033_13_EachChangeAlerts(t *testing.T) {
 			if ev, _ := logkittest.Attr(recs[0], "event"); ev != "identity.signing_key.changed" {
 				t.Errorf("event %q", ev)
 			}
-			if r.settings.m[RecordKey] != before || r.settings.sets != 0 {
-				t.Error("the record changed")
+			// F-1033-33, F-1033-37: on a mismatch only the newest restore and
+			// the mismatch mark may change; kid, hash and devices stay.
+			was, _ := parseRecord(before)
+			now := r.record(t)
+			if now.Kid != was.Kid || now.CertSHA256 != was.CertSHA256 || !slices.Equal(now.Reimport, was.Reimport) {
+				t.Errorf("the record changed from %s to %s", before, r.settings.m[RecordKey])
 			}
 		})
 	}

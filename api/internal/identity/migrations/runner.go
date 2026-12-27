@@ -143,7 +143,7 @@ func (r *Runner) RunJob(ctx context.Context, jobID string) ([]int, error) {
 		return nil, errRecord
 	}
 	var done []int
-	env := Env{Admin: r.d.Admin, Realm: r.d.Realm, Rand: r.d.Rand, Now: r.d.Now}
+	env := Env{Admin: r.d.Admin, Realm: r.d.Realm, Rand: r.d.Rand, Now: r.d.Now, JobID: jobID}
 	for _, m := range r.d.All[from:] {
 		if err := m.Apply(ctx, env); err != nil {
 			r.logErr(ctx, jobID, "A realm migration failed.", err, slog.Int("migration_id", m.ID), slog.String("migration", m.Name))

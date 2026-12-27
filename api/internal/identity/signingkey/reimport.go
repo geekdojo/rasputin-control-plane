@@ -85,7 +85,9 @@ func (k *Keeper) AcknowledgeJob(ctx context.Context, jobID, clientID string) err
 		return nil
 	}
 	kept := slices.DeleteFunc(slices.Clone(rec.Reimport), func(id string) bool { return id == clientID })
-	if err := k.d.Settings.Set(ctx, RecordKey, record{Kid: rec.Kid, CertSHA256: rec.CertSHA256, Reimport: kept}.encode()); err != nil {
+	upd := rec
+	upd.Reimport = kept
+	if err := k.d.Settings.Set(ctx, RecordKey, upd.encode()); err != nil {
 		k.log.LogAttrs(ctx, slog.LevelError, "The signing key's record could not be written for a re-import.",
 			slog.String("event", "identity.signing_key.reimport_failed"), slog.String("job_id", jobID),
 			slog.String("client_id", clientID), slog.String("err", err.Error()))

@@ -13,7 +13,9 @@ import (
 	apipkg "github.com/geekdojo/rasputin-control-plane/api/internal/api"
 	idclient "github.com/geekdojo/rasputin-control-plane/api/internal/identity/client"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/events"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/migrations"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/identity/signingkey"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/identitystate"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/jobs"
 )
 
@@ -28,6 +30,11 @@ func (s *rotationServer) SetSigningKeyRotation(k apipkg.SigningKeyRotation) { s.
 type sentinelReader struct{ tag int }
 
 func (*sentinelReader) Read(p []byte) (int, error) { return cryptorand.Read(p) }
+
+// noIdentityRestores is a ledger that holds no identity restore.
+type noIdentityRestores struct{}
+
+func (noIdentityRestores) LatestRestore(context.Context) (string, error) { return "", nil }
 
 // emptyAdmin answers every Admin API call with nothing.
 type emptyAdmin struct{}
@@ -96,7 +103,7 @@ func TestIdentityConvergeWiring_TC1033_26_SigningKey(t *testing.T) {
 
 	// The alerts composition carries the Keeper's alert: a Keeper whose
 	// Check found no signing key at all raises it.
-	raised, err := signingkey.New(signingkey.Deps{Admin: emptyAdmin{}, Settings: openSetupStore(t), Realm: identityRealm,
+	raised, err := signingkey.New(signingkey.Deps{Admin: emptyAdmin{}, Settings: openSetupStore(t), Restores: noIdentityRestores{}, Realm: identityRealm,
 		Lock: &sync.Mutex{}, Rand: cryptorand.Reader, Now: time.Now, Log: slog.New(slog.DiscardHandler)})
 	if err != nil {
 		t.Fatal(err)
@@ -119,6 +126,40 @@ func TestIdentityConvergeWiring_TC1033_26_SigningKey(t *testing.T) {
 		off.installSigningKey(srv)
 		if err != nil || off.keeper != nil || srv.calls != 0 {
 			t.Errorf("%s: keeper %v, %d install calls; want none", mode, off.keeper, srv.calls)
+		}
+	}
+}
+
+// TC-1033-57: under keycloak the Keeper reads restores from the wiring's
+// job ledger, and the runner's m0001 is wrapped (by keeper.Reinstalled, which
+// TC-1033-59 proves end to end) while m0002 and m0003 are the originals.
+// Outside keycloak nothing is built (TC-1033-26 above). signingkey.New's
+// refusal of a nil Restores is TestNew_RefusesIncompleteDeps.
+func TestIdentityConvergeWiring_TC1033_57_Restores(t *testing.T) {
+	st, err := identityStateWiring(identityDeps(t, identityModeKeycloak, &identityCounts{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := convergeDeps(t, identityModeKeycloak, &st)
+	w, err := identityConvergeWiring(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restores := field(w.keeper, "d", "Restores").Elem()
+	if restores.Type() != reflect.TypeFor[identitystate.Restores]() {
+		t.Fatalf("the Keeper's Restores is %v, want identitystate.Restores", restores.Type())
+	}
+	if l := restores.FieldByName("Ledger").Elem(); l.Type() != reflect.TypeFor[*jobs.Store]() || l.Pointer() != reflect.ValueOf(d.ledger).Pointer() {
+		t.Error("the Keeper's Restores does not read the wiring's job ledger")
+	}
+	all := field(w.migrations, "d", "All")
+	if all.Len() != len(migrations.All) || all.Len() != 3 {
+		t.Fatalf("the runner has %d migrations, want 3", all.Len())
+	}
+	for i, orig := range migrations.All {
+		got := all.Index(i).FieldByName("Apply").Pointer()
+		if wrapped := i == migrations.SigningKeyID-1; (got == reflect.ValueOf(orig.Apply).Pointer()) == wrapped {
+			t.Errorf("migration %d: wrapped %v", orig.ID, !wrapped)
 		}
 	}
 }
