@@ -1724,6 +1724,10 @@ func (s *DockerComposeSupervisor) renderAlloyConfig() ([]byte, error) {
 		JournalMatches: outcomeJournalMatches(outcomeJournalIdentifiers),
 		JournalMaxAge:  lokiRejectOldSamplesMaxAge,
 		NodeID:         s.cfg.ControlPlaneNodeID,
+		MeshContainer:  meshContainerName,
+		MeshLineShape:  meshLineShape,
+		MeshLineFields: meshLineFields,
+		MeshWithheld:   meshFieldsWithheld,
 	}
 	if s.storeAuditSourceEnabled() {
 		data.EnableStoreAudit = true
@@ -1752,6 +1756,12 @@ type alloyConfigData struct {
 	// external_labels{node_id} so its containers filter uniformly with the
 	// per-node collectors (§3.10 piece 5).
 	NodeID string
+	// The Headscale container's lines ship without their fields; see
+	// meshlog.go.
+	MeshContainer  string
+	MeshLineShape  string
+	MeshLineFields string
+	MeshWithheld   string
 }
 
 // alloyConfigTmpl is the Slice 1.2 Alloy config in River syntax. It does
@@ -1853,7 +1863,31 @@ discovery.relabel "containers" {
 loki.source.docker "containers" {
   host       = "unix:///var/run/docker.sock"
   targets    = discovery.relabel.containers.output
+  forward_to = [loki.process.containers.receiver]
+}
+
+// Headscale's lines name people and their devices in their key=value fields,
+// and personal data never goes in the log store (LOG-SECRETS,
+// geekdojo/geekdojo-brain#1052). So a Headscale line ships without its
+// fields, and one that is not in the expected shape is dropped. Every other
+// container's lines pass through unchanged.
+loki.process "containers" {
   forward_to = [loki.write.local.receiver]
+
+  stage.match {
+    selector            = "{container=\"{{.MeshContainer}}\"} !~ \"{{.MeshLineShape}}\""
+    action              = "drop"
+    drop_counter_reason = "mesh_line_unshaped"
+  }
+
+  stage.match {
+    selector = "{container=\"{{.MeshContainer}}\"}"
+
+    stage.replace {
+      expression = "{{.MeshLineFields}}"
+      replace    = "{{.MeshWithheld}}"
+    }
+  }
 }
 {{- if .EnableIDSPipe }}
 
