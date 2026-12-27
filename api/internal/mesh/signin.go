@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"sync"
 	"time"
 
@@ -16,8 +17,8 @@ import (
 
 // SignInKind is the sign-in's converge job: a system job its trigger submits
 // on facts (geekdojo/geekdojo-brain#1035). It writes the client secret
-// Headscale reads and, when Headscale started before the identity service
-// and so built no sign-in provider, restarts it once.
+// Headscale reads and, when Headscale started before the home door answered
+// and so built no sign-in provider, restarts it once the door answers.
 const SignInKind = "mesh.signin_converge"
 
 // SignInPausedAlertID is the warning raised while sign-in is set up but
@@ -65,12 +66,21 @@ type signInSecrets interface {
 	MeshClientSecret(ctx context.Context) (secret.Value, error)
 }
 
+// signInDoor is whether the issuer's discovery document answers at the home
+// door, as Headscale reads it (*IssuerProbe, behind the composition root's
+// readiness gate): nil when it answers.
+type signInDoor interface {
+	Answers(ctx context.Context) error
+}
+
 // SignInWatchDeps are a SignInWatch's collaborators, all required.
 type SignInWatchDeps struct {
 	Coordinator signInCoordinator
 	Secrets     signInSecrets
-	Now         func() time.Time
-	Log         *slog.Logger
+	// Door is asked only while the kept reading is paused.
+	Door signInDoor
+	Now  func() time.Time
+	Log  *slog.Logger
 }
 
 // SignInWatch keeps the coordinator's sign-in reading, arms its converge job
@@ -95,6 +105,12 @@ type SignInWatch struct {
 	// paused and since are the warning's state.
 	paused bool
 	since  time.Time
+	// doorUp is the last door reading taken while paused, doorErr its error
+	// when it did not answer, and doorGen the count of moves from not
+	// answering to answering, which re-arms the trigger.
+	doorUp  bool
+	doorGen uint64
+	doorErr error
 }
 
 // NewSignInWatch checks d and returns a watch. It does no I/O.
@@ -104,6 +120,8 @@ func NewSignInWatch(d SignInWatchDeps) (*SignInWatch, error) {
 		return nil, errors.New("mesh: sign-in watch: Coordinator is nil")
 	case d.Secrets == nil:
 		return nil, errors.New("mesh: sign-in watch: Secrets is nil")
+	case d.Door == nil:
+		return nil, errors.New("mesh: sign-in watch: Door is nil")
 	case d.Now == nil:
 		return nil, errors.New("mesh: sign-in watch: Now is nil")
 	case d.Log == nil:
@@ -115,6 +133,7 @@ func NewSignInWatch(d SignInWatchDeps) (*SignInWatch, error) {
 // Observe takes one reading. docker inspect runs every time; /health and
 // /oidc/callback run only while the reading for the current StartedAt is not
 // settled. An unknown reading is not kept, so the next check asks again.
+// While the kept reading is paused, the home door is asked once.
 func (w *SignInWatch) Observe(ctx context.Context) {
 	running, startedAt, err := w.d.Coordinator.ContainerStarted(ctx)
 	if err != nil {
@@ -131,6 +150,7 @@ func (w *SignInWatch) Observe(ctx context.Context) {
 		w.fact.Rendered = rendered
 		w.alertLocked()
 		w.mu.Unlock()
+		w.askDoor(ctx)
 		return
 	}
 	w.mu.Unlock()
@@ -142,6 +162,38 @@ func (w *SignInWatch) Observe(ctx context.Context) {
 		}
 	}
 	w.set(f)
+	w.askDoor(ctx)
+}
+
+// pausedLocked is whether the kept reading is running, rendered, healthy and
+// without its provider. The caller holds mu.
+func (w *SignInWatch) pausedLocked() bool {
+	f := w.fact
+	return w.have && w.err == nil && f.Running && f.Rendered && f.Healthy && f.Provider == ProviderNotBuilt
+}
+
+// askDoor asks the home door once while the kept reading is paused. A door
+// that does not answer writes no record; the first answer after none counts
+// a new door generation and writes one INFO record.
+func (w *SignInWatch) askDoor(ctx context.Context) {
+	w.mu.Lock()
+	paused, startedAt := w.pausedLocked(), w.fact.StartedAt
+	w.mu.Unlock()
+	if !paused {
+		return
+	}
+	err := w.d.Door.Answers(ctx)
+	w.mu.Lock()
+	moved := err == nil && !w.doorUp
+	w.doorUp, w.doorErr = err == nil, err
+	if moved {
+		w.doorGen++
+	}
+	w.mu.Unlock()
+	if moved {
+		w.log.LogAttrs(ctx, slog.LevelInfo, "The home door answers the sign-in issuer's discovery document.",
+			slog.String("event", "mesh.signin_door_answers"), slog.String("started_at", startedAt))
+	}
 }
 
 // unknown records a check that could not be read.
@@ -179,7 +231,7 @@ func (w *SignInWatch) alertLocked() {
 
 // Cond is the trigger's condition (converge.Cond's shape): due while the
 // reading is running and healthy, re-armed by each container start this watch
-// did not cause. An unknown reading is the error.
+// did not cause and by each door generation. An unknown reading is the error.
 func (w *SignInWatch) Cond(context.Context) (bool, string, string, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -192,7 +244,11 @@ func (w *SignInWatch) Cond(context.Context) (bool, string, string, error) {
 	if w.fact.StartedAt != w.own {
 		w.key = w.fact.StartedAt
 	}
-	return true, "the private network's coordinator is running and its sign-in is to be checked", w.key, nil
+	key := w.key
+	if w.doorGen > 0 {
+		key += "|door:" + strconv.FormatUint(w.doorGen, 10)
+	}
+	return true, "the private network's coordinator is running and its sign-in is to be checked", key, nil
 }
 
 // Alerts is the paused warning, read from the kept reading.
@@ -207,7 +263,7 @@ func (w *SignInWatch) Alerts(context.Context, time.Time) []proto.Alert {
 		Severity: proto.AlertWarn,
 		Source:   proto.AlertSourceNode,
 		Title:    SignInPausedSentence,
-		Detail:   "The private network's coordinator started before the identity service, so it cannot sign anyone in yet. The newest " + SignInKind + " task says what was done about it.",
+		Detail:   "The private network's coordinator started before the home door answered, so it cannot sign anyone in yet. The newest " + SignInKind + " task says what was done about it.",
 		Since:    w.since,
 	}}
 }
@@ -218,7 +274,13 @@ type signInOutput struct {
 	Restarted bool   `json:"restarted"`
 	Live      bool   `json:"live"`
 	StartedAt string `json:"started_at"`
+	// Waiting names what the restart waits on, when it was not made.
+	Waiting string `json:"waiting,omitempty"`
 }
+
+// waitingForDoor is the output's waiting value when the restart waits on the
+// home door.
+const waitingForDoor = "the home door"
 
 // Workflow is SignInKind's one step, bounded by stepTimeout.
 func (w *SignInWatch) Workflow(stepTimeout time.Duration) jobs.Workflow {
@@ -228,7 +290,9 @@ func (w *SignInWatch) Workflow(stepTimeout time.Duration) jobs.Workflow {
 }
 
 // converge writes the secret, restarts the coordinator once when it runs
-// with the secret and without its provider, and reports what it found.
+// with the secret and without its provider and the last Observe saw the home
+// door answering, and reports what it found. It does not ask the door itself:
+// one door generation pays for at most one restart.
 func (w *SignInWatch) converge(sc *jobs.StepCtx) (json.RawMessage, error) {
 	ctx := jobs.ContextWithJobID(sc.Ctx, sc.JobID)
 	v, err := w.d.Secrets.MeshClientSecret(ctx)
@@ -253,13 +317,24 @@ func (w *SignInWatch) converge(sc *jobs.StepCtx) (json.RawMessage, error) {
 	if err != nil {
 		return nil, err
 	}
+	waiting := ""
 	if f.Running && f.Rendered && f.Healthy && f.Provider == ProviderNotBuilt && !restarted {
-		if err := w.d.Coordinator.RestartForSignIn(ctx); err != nil {
-			return nil, err
-		}
-		restarted = true
-		if f, err = w.d.Coordinator.SignInFact(ctx); err != nil {
-			return nil, err
+		w.mu.Lock()
+		doorUp, doorErr := w.doorUp, w.doorErr
+		w.mu.Unlock()
+		if !doorUp {
+			waiting = waitingForDoor
+			w.log.LogAttrs(ctx, slog.LevelInfo, "The private network's coordinator is not restarted for sign-in until the home door answers.",
+				slog.String("event", "mesh.signin_waiting_for_door"), slog.String("job_id", sc.JobID),
+				slog.String("started_at", f.StartedAt), slog.String("err", doorErrText(doorErr)))
+		} else {
+			if err := w.d.Coordinator.RestartForSignIn(ctx); err != nil {
+				return nil, err
+			}
+			restarted = true
+			if f, err = w.d.Coordinator.SignInFact(ctx); err != nil {
+				return nil, err
+			}
 		}
 	}
 	w.mu.Lock()
@@ -274,11 +349,19 @@ func (w *SignInWatch) converge(sc *jobs.StepCtx) (json.RawMessage, error) {
 			slog.String("event", "mesh.signin_still_paused"), slog.String("job_id", sc.JobID),
 			slog.String("started_at", f.StartedAt), slog.String("provider", f.Provider.String()))
 	}
-	out := signInOutput{Secret: "unchanged", Restarted: restarted, Live: live, StartedAt: f.StartedAt}
+	out := signInOutput{Secret: "unchanged", Restarted: restarted, Live: live, StartedAt: f.StartedAt, Waiting: waiting}
 	if written {
 		out.Secret = "written"
 	}
 	return json.Marshal(out)
+}
+
+// doorErrText is the door's last error as a record's err.
+func doorErrText(err error) string {
+	if err == nil {
+		return "the home door has not been asked while sign-in is paused"
+	}
+	return err.Error()
 }
 
 // secretErrClass is the class of a secret source's error.

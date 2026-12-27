@@ -79,6 +79,13 @@ func TestMeshSignInConfig_TC1035_16_03(t *testing.T) {
 // testSignInSupervisor is a docker supervisor with sign-in, never started.
 func testSignInSupervisor(t *testing.T) (*mesh.DockerSupervisor, *mesh.SignInConfig) {
 	t.Helper()
+	sup, si, _ := testSignInSupervisorCA(t)
+	return sup, si
+}
+
+// testSignInSupervisorCA is testSignInSupervisor and its controlplane CA.
+func testSignInSupervisorCA(t *testing.T) (*mesh.DockerSupervisor, *mesh.SignInConfig, *tlsca.CA) {
+	t.Helper()
 	cp, err := tlsca.Ensure(tlsca.ControlplaneConfig(), t.TempDir(), "test", tlscatest.Deps())
 	if err != nil {
 		t.Fatal(err)
@@ -95,7 +102,7 @@ func testSignInSupervisor(t *testing.T) (*mesh.DockerSupervisor, *mesh.SignInCon
 	if err != nil {
 		t.Fatal(err)
 	}
-	return sup, si
+	return sup, si, cp
 }
 
 type readyMonitor struct{}
@@ -104,11 +111,12 @@ func (readyMonitor) Ready(context.Context) error { return nil }
 
 // TC-1035-16 (the wiring's half): the watch, its trigger and entry are built
 // only for a self-hosted supervisor with sign-in set, and a missing
-// collaborator is refused.
+// collaborator, an empty issuer or a CA PEM with no certificate is refused.
 func TestMeshSignInWiring_TC1035_16(t *testing.T) {
-	sup, si := testSignInSupervisor(t)
+	sup, si, cp := testSignInSupervisorCA(t)
 	log, _ := logkittest.New()
-	full := meshSignInDeps{sup: sup, signIn: si, session: &secretAdmin{}, monitor: readyMonitor{}, ledger: openJobStore(t), now: time.Now, log: log}
+	full := meshSignInDeps{sup: sup, signIn: si, session: &secretAdmin{}, monitor: readyMonitor{}, ledger: openJobStore(t), now: time.Now, log: log,
+		caPEM: cp.CertPEM, doorAddr: "127.0.0.1:443"}
 	for name, d := range map[string]meshSignInDeps{
 		"no supervisor": {signIn: si, session: full.session, monitor: full.monitor, ledger: full.ledger, now: time.Now, log: log},
 		"no sign-in":    {sup: sup, session: full.session, monitor: full.monitor, ledger: full.ledger, now: time.Now, log: log},
@@ -129,6 +137,60 @@ func TestMeshSignInWiring_TC1035_16(t *testing.T) {
 	noSession.session = nil
 	if _, err := meshSignInWiring(noSession); err == nil {
 		t.Error("a nil session is accepted")
+	}
+	noIssuer := full
+	si2 := *si
+	si2.Issuer = ""
+	noIssuer.signIn = &si2
+	if w, err := meshSignInWiring(noIssuer); err == nil || w.watch != nil {
+		t.Errorf("an empty issuer: %+v, %v; want an error and no watch", w, err)
+	}
+	noCA := full
+	noCA.caPEM = []byte("not a certificate")
+	if w, err := meshSignInWiring(noCA); err == nil || w.watch != nil {
+		t.Errorf("a CA PEM with no certificate: %+v, %v; want an error and no watch", w, err)
+	}
+}
+
+// TC-1035-16 (doorDialAddr): a wildcard or empty host dials the loopback,
+// an explicit host is kept, and no https address stays empty.
+func TestDoorDialAddr_TC1035_16(t *testing.T) {
+	for in, want := range map[string]string{
+		":443":           "127.0.0.1:443",
+		"0.0.0.0:443":    "127.0.0.1:443",
+		"[::]:443":       "127.0.0.1:443",
+		"127.0.0.1:8443": "127.0.0.1:8443",
+		"192.0.2.10:443": "192.0.2.10:443",
+		"":               "",
+	} {
+		if got := doorDialAddr(in); got != want {
+			t.Errorf("doorDialAddr(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// countDoor counts the probes it was asked to make.
+type countDoor struct{ calls int }
+
+func (d *countDoor) Answers(context.Context) error { d.calls++; return nil }
+
+// flipMonitor is an identity service whose readiness the test sets.
+type flipMonitor struct{ err error }
+
+func (m *flipMonitor) Ready(context.Context) error { return m.err }
+
+// F-1035-20: while the identity service is not ready, the door reads as not
+// answering and is not dialed; once ready, the probe is asked.
+func TestReadyDoor_F1035_20(t *testing.T) {
+	ctx := context.Background()
+	inner, mon := &countDoor{}, &flipMonitor{err: errors.New("keycloak.service is not answering")}
+	d := readyDoor{ready: mon, door: inner}
+	if err := d.Answers(ctx); err == nil || !strings.Contains(err.Error(), "not ready") || inner.calls != 0 {
+		t.Errorf("not ready: %v, %d probes; want an error naming readiness and no probe", err, inner.calls)
+	}
+	mon.err = nil
+	if err := d.Answers(ctx); err != nil || inner.calls != 1 {
+		t.Errorf("ready: %v, %d probes; want nil and one probe", err, inner.calls)
 	}
 }
 

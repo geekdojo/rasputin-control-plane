@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"time"
@@ -25,7 +26,7 @@ import (
 // an OIDC client of the home door, under keycloak with the doors on. Its
 // secret comes from the identity service's Admin API, and a converge job,
 // submitted on facts, writes it and restarts Headscale once when it started
-// before the identity service.
+// before the home door answered, after the door is seen answering.
 
 // meshClient is the realm's client Headscale signs people in through.
 const meshClient = "rasputin-mesh"
@@ -134,6 +135,48 @@ type meshSignInDeps struct {
 	ledger *jobs.Store
 	now    func() time.Time
 	log    *slog.Logger
+	// caPEM is the controlplane CA the home door's leaf chains to, and
+	// doorAddr the address the door probe dials (doorDialAddr).
+	caPEM    []byte
+	doorAddr string
+}
+
+// readyDoor is the home door probe behind the identity service's readiness:
+// while Ready fails the door reads as not answering and is not dialed, so an
+// identity outage adds no relayed request, and no door WARN, each check
+// (F-1035-20). The door relays to the identity service, so it could not
+// answer anyway.
+type readyDoor struct {
+	ready interface {
+		Ready(ctx context.Context) error
+	}
+	door interface {
+		Answers(ctx context.Context) error
+	}
+}
+
+func (r readyDoor) Answers(ctx context.Context) error {
+	if err := r.ready.Ready(ctx); err != nil {
+		return fmt.Errorf("the home door was not asked: the identity service is not ready: %w", err)
+	}
+	return r.door.Answers(ctx)
+}
+
+// doorDialAddr is where the door probe dials for the api's https address: a
+// wildcard or empty host is the loopback, an explicit host is kept, and ""
+// (no https listener) stays "", so the probe dials the issuer's host.
+func doorDialAddr(httpsAddr string) string {
+	if httpsAddr == "" {
+		return ""
+	}
+	host, port, err := net.SplitHostPort(httpsAddr)
+	if err != nil {
+		return httpsAddr
+	}
+	if host == "" || host == "0.0.0.0" || host == "::" {
+		host = "127.0.0.1"
+	}
+	return net.JoinHostPort(host, port)
 }
 
 // meshSignIn is what meshSignInWiring built: all nil when nothing is.
@@ -153,7 +196,12 @@ func meshSignInWiring(d meshSignInDeps) (meshSignIn, error) {
 	if d.session == nil || d.monitor == nil || d.ledger == nil || d.now == nil || d.log == nil {
 		return meshSignIn{}, errors.New("mesh sign-in: a collaborator is nil")
 	}
-	w, err := mesh.NewSignInWatch(mesh.SignInWatchDeps{Coordinator: d.sup, Secrets: meshClientSecret{session: d.session}, Now: d.now, Log: d.log})
+	probe, err := mesh.NewIssuerProbe(d.signIn.Issuer, d.doorAddr, d.caPEM)
+	if err != nil {
+		return meshSignIn{}, fmt.Errorf("mesh sign-in: %w", err)
+	}
+	w, err := mesh.NewSignInWatch(mesh.SignInWatchDeps{Coordinator: d.sup, Secrets: meshClientSecret{session: d.session},
+		Door: readyDoor{ready: d.monitor, door: probe}, Now: d.now, Log: d.log})
 	if err != nil {
 		return meshSignIn{}, fmt.Errorf("mesh sign-in: %w", err)
 	}

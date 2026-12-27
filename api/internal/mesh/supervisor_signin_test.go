@@ -583,13 +583,17 @@ func TestSignInFact_TC1035_09(t *testing.T) {
 
 // TC-1035-10: Observe probes once per container start. A settled reading is
 // kept for its StartedAt while docker inspect runs on every call; a new
-// StartedAt probes once more; an unknown reading is asked again.
+// StartedAt probes once more; an unknown reading is asked again. The reading
+// is paused (rendered, healthy, 404), so the door is asked on every Observe,
+// and it adds no request to Headscale.
 func TestSignInWatch_TC1035_10_ProbeOncePerStart(t *testing.T) {
 	ca := testCA(t)
 	st := newRouteStub(t, ca, http.StatusNotFound)
 	fd := newFakeDocker()
 	s := probedSupervisor(t, ca, st, fd)
-	w, err := NewSignInWatch(SignInWatchDeps{Coordinator: s, Secrets: &fakeSecrets{}, Now: time.Now, Log: discardLog()})
+	writeSecretFile(t, s, fixtureSecret)
+	door := &fakeDoor{}
+	w, err := NewSignInWatch(SignInWatchDeps{Coordinator: s, Secrets: &fakeSecrets{}, Door: door, Now: time.Now, Log: discardLog()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -609,6 +613,9 @@ func TestSignInWatch_TC1035_10_ProbeOncePerStart(t *testing.T) {
 	if h, c, i := st.count("/health"), st.count("/oidc/callback"), inspects(); h != 1 || c != 1 || i != 4 {
 		t.Errorf("four checks of one start: %d /health, %d /oidc/callback, %d inspects; want 1, 1, 4", h, c, i)
 	}
+	if n := door.count(); n != 4 {
+		t.Errorf("four checks of a paused reading asked the door %d times, want 4", n)
+	}
 	fd.mu.Lock()
 	fd.starts++
 	fd.mu.Unlock()
@@ -616,6 +623,9 @@ func TestSignInWatch_TC1035_10_ProbeOncePerStart(t *testing.T) {
 	w.Observe(ctx)
 	if h, c := st.count("/health"), st.count("/oidc/callback"); h != 2 || c != 2 {
 		t.Errorf("after a new start: %d /health, %d /oidc/callback; want 2, 2", h, c)
+	}
+	if n := door.count(); n != 6 {
+		t.Errorf("six checks of a paused reading asked the door %d times, want 6", n)
 	}
 	fd.mu.Lock()
 	fd.starts++
