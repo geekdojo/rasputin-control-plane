@@ -982,6 +982,22 @@ Two tests prove it against the pin, and neither has a skip path in CI:
     seen yet.
   - With `rasputin-signing` deleted through the Admin API, converge raises the exact critical
     alert and creates or changes no key component (TC-1033-30).
+  - **The fallback leg.** A failed update trial falls back, and the OS puts the identity
+    database back from its pre-update copy, which never had the trial's key. `rasputin.db` is
+    not put back, so its record still names that key. When the update is retried, m0001 mints a
+    new key. The test plays this out: it exports the baseline as the pre-update copy, runs a
+    trial that records K1, and imports the copy again in its place. It then records an
+    `os.identity_rollback` job with outcome `restored` and runs the retry, with m0001 wrapped
+    by the Keeper's `Reinstalled` as `main` wires it. The retry records the new key K2 with one
+    `identity.signing_key.rerecorded` WARN, and raises no alert. The component id read from
+    the real POST's `Location` is the `providerId` that `GET /keys` reports for K2. The JWKS
+    lists only K2, and the SAML descriptor's certificate is the recorded one (TC-1033-59).
+    These still raise the alert:
+    - a deletion after the re-record, and a migration level reset to 0 plus a deletion, which
+      mints K3 (TC-1033-60);
+    - a retry with no restore job (TC-1033-61);
+    - a `rasputin-signing` planted before the retry, which m0001 does not POST over
+      (TC-1033-62).
 - **`TestIdentitySystemd_SigningKey`** (`api/internal/identitytest/signingkey_systemd_test.go`)
   runs on the console stack, so CI's `-test.run '^TestIdentitySystemd_'` step runs it under
   `RASPUTIN_IDENTITY_SYSTEMD_FUNCTIONAL=required`. It proves:
@@ -1000,10 +1016,15 @@ Two tests prove it against the pin, and neither has a skip path in CI:
 
 What they do not prove: a real SAML device accepting the certificate (none exists before
 Identity 7.8), a key changed outside Rasputin being caught before the next identity-service
-start, and any Keycloak but the pin. The unit tests (`api/internal/identity/signingkey`,
+start, and any Keycloak but the pin. The fallback leg imports a realm in place of the OS's
+PostgreSQL restore, so the restore itself is proven by rasputin-os
+(`test/identity-rollback-test.sh`). The unit tests (`api/internal/identity/signingkey`,
 `migrations` and `converge`, `api/internal/api` and `api/cmd/rasputin-api`; TC-1033-01 to
 TC-1033-26 and TC-1033-33) prove the mint, the Check's decisions, the rotation's fail-closed
-paths, the generation and converge's due-once, over fake Admin APIs.
+paths, the generation and converge's due-once, over fake Admin APIs. TC-1033-46 to TC-1033-58,
+TC-1033-64 and TC-1033-65 (`signingkey`, `migrations`, `identitystate` and
+`api/cmd/rasputin-api`) prove the re-record's conditions, the mismatch mark, `migrations.Around`
+and its recorder, `identitystate.Restores` and the wiring.
 
 | Test case | Where |
 |---|---|
@@ -1013,3 +1034,7 @@ paths, the generation and converge's due-once, over fake Admin APIs.
 | TC-1033-30 | `TestSigningKey_AgainstPinnedKeycloak`, subtest TC-1033-30 (CI) |
 | TC-1033-31 | `TestIdentitySystemd_SigningKey`, the rotation subtest (CI) |
 | TC-1033-32 | `TestIdentitySystemd_SigningKey`, the rotation subtest (CI) |
+| TC-1033-59 | `TestSigningKey_AgainstPinnedKeycloak`, subtest TC-1033-59 (CI) |
+| TC-1033-60 | `TestSigningKey_AgainstPinnedKeycloak`, subtest TC-1033-60 (CI) |
+| TC-1033-61 | `TestSigningKey_AgainstPinnedKeycloak`, subtest TC-1033-61 (CI) |
+| TC-1033-62 | `TestSigningKey_AgainstPinnedKeycloak`, subtest TC-1033-62 (CI) |

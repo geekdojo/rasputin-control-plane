@@ -211,13 +211,20 @@ func identityConvergeWiring(d identityConvergeDeps) (identityConverge, error) {
 		return identityConverge{}, errors.New("identity converge: a collaborator is nil under keycloak")
 	}
 	lock := &sync.Mutex{}
-	runner, err := migrations.New(migrations.Deps{Admin: d.session, Realm: identityRealm, Lock: lock, All: migrations.All,
+	settings := d.settings
+	keeper, err := signingkey.New(signingkey.Deps{Admin: d.session, Settings: settings,
+		Restores: identitystate.Restores{Ledger: d.ledger}, Realm: identityRealm, Lock: lock,
 		Rand: d.rand, Now: d.now, Log: d.log})
 	if err != nil {
 		return identityConverge{}, fmt.Errorf("identity converge: %w", err)
 	}
-	settings := d.settings
-	keeper, err := signingkey.New(signingkey.Deps{Admin: d.session, Settings: settings, Realm: identityRealm, Lock: lock,
+	// m0001 runs inside the Keeper's Reinstalled, so the key it mints after
+	// a restore is recorded (geekdojo/geekdojo-brain#1033).
+	all, err := migrations.Around(migrations.All, migrations.SigningKeyID, keeper.Reinstalled)
+	if err != nil {
+		return identityConverge{}, fmt.Errorf("identity converge: %w", err)
+	}
+	runner, err := migrations.New(migrations.Deps{Admin: d.session, Realm: identityRealm, Lock: lock, All: all,
 		Rand: d.rand, Now: d.now, Log: d.log})
 	if err != nil {
 		return identityConverge{}, fmt.Errorf("identity converge: %w", err)
