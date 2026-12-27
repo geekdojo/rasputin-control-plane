@@ -927,6 +927,7 @@ jobs:
             RASPUTIN_GRAFANA_FUNCTIONAL=required \
             RASPUTIN_JOURNAL_FUNCTIONAL=required \
             RASPUTIN_STOREAUDIT_FUNCTIONAL=required \
+            RASPUTIN_MESHLOG_FUNCTIONAL=required \
             PATH="$PATH" \
             "$RUNNER_TEMP/obs.test" -test.v -test.count=1 -test.timeout=25m
 

@@ -201,7 +201,9 @@ var defaultImage = func() string {
 }()
 
 const (
-	defaultContainerName = "rasputin-headscale"
+	// DefaultContainerName is the Headscale container's name unless the
+	// config names another.
+	DefaultContainerName = "rasputin-headscale"
 	// Bind to all interfaces by default. On a real Rasputin chassis the
 	// controlplane sits behind Node N (the firewall) on a LAN-only
 	// interface — there is no WAN-facing NIC to accidentally expose, so
@@ -230,7 +232,7 @@ func NewDockerSupervisor(cfg DockerSupervisorConfig) (*DockerSupervisor, error) 
 		return nil, err
 	}
 	if cfg.ContainerName == "" {
-		cfg.ContainerName = defaultContainerName
+		cfg.ContainerName = DefaultContainerName
 	}
 	if cfg.Image == "" {
 		cfg.Image = defaultImage

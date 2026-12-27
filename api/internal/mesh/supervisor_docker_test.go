@@ -289,7 +289,7 @@ func TestDockerSupervisor_Constructor_AppliesDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewDockerSupervisor: %v", err)
 	}
-	if s.cfg.ContainerName != defaultContainerName {
+	if s.cfg.ContainerName != DefaultContainerName {
 		t.Errorf("ContainerName: %q", s.cfg.ContainerName)
 	}
 	if s.cfg.Image != defaultImage {
@@ -426,7 +426,7 @@ func TestDockerSupervisor_Start_RunArgsIncludePortAndMounts(t *testing.T) {
 	}
 	joined := strings.Join(runCall.Args, " ")
 	for _, want := range []string{
-		"--name " + defaultContainerName,
+		"--name " + DefaultContainerName,
 		"--restart unless-stopped",
 		"-p 127.0.0.1:19999:8080",
 		"/etc/headscale:ro",
