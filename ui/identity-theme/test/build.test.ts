@@ -8,7 +8,8 @@ import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, unl
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
-import { readJSON, THEME, UI } from './theme-files';
+import { sha256 } from './checks';
+import { read, readJSON, THEME, UI } from './theme-files';
 
 const scratch: string[] = [];
 after(() => scratch.forEach((d) => rmSync(d, { recursive: true, force: true })));
@@ -80,6 +81,23 @@ test('TC-988-09: the build writes the tree, the tokens, the fonts and the allowl
   // parent-base resources a template or module references
   for (const f of ['js/passwordVisibility.js', 'js/menu-button-links.js']) assert.ok(allow.login.includes(f), f);
   assert.ok(!allow.login.includes('js/authChecker.js'), 'a base module nothing references is not allowed');
+});
+
+test('the sign-in mask and favicon ship the approved A2-R1 mark', () => {
+  const { out, allow } = built(UI);
+  const res = path.join(out, 'login/resources', allow.assets);
+  // Pin the rasputin-site originals so the build stays independent of a sibling checkout.
+  // The mask needs transparent padding. An opaque field would paint a solid square.
+  const pins = [
+    ['brand.svg', 'brand/rasputin-mark-transparent.svg', 'afe514471f9785c0e1bd6cd8c33f6b73c05d52ebe54ccfcf07b4d2326a789c86'],
+    ['favicon.svg', 'favicon.svg', '75296862a462dc030a21e626cd2adb10f2fe470c95f4b9631cbcfc77deefe790'],
+  ];
+  for (const [name, source, digest] of pins) {
+    const svg = read(path.join(res, 'img', name)).replace(/\r\n/g, '\n');
+    assert.equal(sha256(svg), digest, `Restore ${name} from rasputin-site/static/${source}`);
+  }
+  assert.match(read(path.join(res, 'css/signin.css')), /\.rasp-icon-brand\s*\{[^}]*mask-image:\s*url\(['"]?\.\.\/img\/brand\.svg['"]?\)/);
+  assert.match(read(path.join(out, 'login/template.ftl')), /<link rel="icon"[^>]*\/img\/favicon\.svg"/);
 });
 
 // TC-988-57: <H> is a pure function of every served file, and of nothing else.
