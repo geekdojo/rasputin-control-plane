@@ -284,8 +284,20 @@ func (h *harness) run(ctx context.Context) <-chan struct{} {
 	if h.cfg.Trigger == nil {
 		h.cfg.Trigger = NewTrigger()
 	}
+	ctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() { Run(ctx, h.cfg); close(done) }()
+	// A test must not end while Run is still looking: a pass that finishes
+	// late writes the drop-in into a directory t.TempDir is removing. Cleanups
+	// run last-registered first, so this one runs before TempDir's.
+	h.t.Cleanup(func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			h.t.Error("Run was still going 5 s after its context was cancelled")
+		}
+	})
 	return done
 }
 
@@ -1103,6 +1115,10 @@ func TestRun_StartKeepsTheAnsweringPinUntilTheBusConfirmsIt(t *testing.T) {
 	h.bus("192.168.1.181")
 	h.cfg.Trigger.Fire()
 	waitFor(t, "the connect pass to ask again", func() bool { return len(ns.queries()) >= 2 })
+	// The ask comes before the pass decides whether to write. Run makes one
+	// pass at a time, so a third ask means the connect pass has finished.
+	h.cfg.Trigger.Fire()
+	waitFor(t, "the pass after the connect pass", func() bool { return len(ns.queries()) >= 3 })
 	if pinnedIP(h.path()) != "192.168.1.181" {
 		t.Error("pin changed when the bus connected to the address already pinned")
 	}
