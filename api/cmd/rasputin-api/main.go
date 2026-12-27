@@ -1565,7 +1565,7 @@ func main() {
 	var meshSignInW meshSignIn
 	if meshSignInCfg != nil && mw.docker != nil {
 		meshSignInW, err = meshSignInWiring(meshSignInDeps{sup: mw.docker, signIn: meshSignInCfg, session: identityW.session,
-			monitor: identityState.monitor, ledger: jobStore, now: time.Now, log: logger})
+			monitor: identityState.monitor, ledger: jobStore, now: time.Now, log: logger, caPEM: cpCA.CertPEM, doorAddr: doorDialAddr(httpsAddr)})
 		if err != nil {
 			logger.Log(ctx, logkit.LevelFatal, "rasputin-api: mesh sign-in", "err", err.Error())
 			os.Exit(1)

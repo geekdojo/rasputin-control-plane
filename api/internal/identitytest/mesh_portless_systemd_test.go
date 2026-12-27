@@ -470,8 +470,10 @@ func TestIdentitySystemd_MeshPortlessJoin(t *testing.T) {
 		t.Errorf("Chromium's load of %s: %+v, want 200", authURL, doc)
 	}
 
-	// TC-1035-22: the identity service comes back; the api restarts the
-	// coordinator once, with no manual step, and the warning clears.
+	// TC-1035-22: the identity service comes back; once the api's door probe
+	// reads the real home door (CI's loopback :443) as answering, it restarts
+	// the coordinator once, with no manual step, and the warning clears. A
+	// Job waiting on the home door may come first.
 	back := time.Now()
 	if out, err := s.cfg.Run(ctx, "systemctl", "start", s.pair.KCUnit); err != nil {
 		t.Fatalf("systemctl start %s: %v: %s", s.pair.KCUnit, err, out)
@@ -490,6 +492,18 @@ func TestIdentitySystemd_MeshPortlessJoin(t *testing.T) {
 		st := p.status(hc).BackendState
 		return st == "Running", st
 	})
+	var restartedJobs []signInJob
+	for _, j := range p.signInJobs(s, back) {
+		switch {
+		case j.Output.Restarted:
+			restartedJobs = append(restartedJobs, j)
+		case len(restartedJobs) == 0 && j.Output.Waiting != "" && j.Output.Waiting != "the home door":
+			t.Errorf("TC-1035-22: Job %s waits on %q, want the home door", j.ID, j.Output.Waiting)
+		}
+	}
+	if len(restartedJobs) != 1 || !restartedJobs[0].Output.Live {
+		t.Errorf("TC-1035-22: Jobs with restarted:true since the identity service's start: %+v, want exactly one, live", restartedJobs)
+	}
 	if st := p.status(a).BackendState; st != "Running" {
 		t.Errorf("TC-1035-22: client A is %s after the restart, want Running", st)
 	}

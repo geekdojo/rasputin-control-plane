@@ -79,6 +79,7 @@ type signInJob struct {
 		Restarted bool   `json:"restarted"`
 		Live      bool   `json:"live"`
 		StartedAt string `json:"started_at"`
+		Waiting   string `json:"waiting"`
 	}
 }
 
