@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -177,7 +178,9 @@ func TestStartNodeProxy_TC1293_20_SubscribesBeforeFirstLoad(t *testing.T) {
 		t.Fatal("StartNodeProxy on compute returned nil")
 	}
 	pid := waitStubPID(t, g.mark)
-	waitFor(t, stubWithin, "caddy's start push", func() bool { return g.admin.count() == 1 })
+	// Wait on the order log itself: the admin counts a load before it runs
+	// onLoad, so the count can be 1 while "load" is not in the log yet.
+	waitFor(t, stubWithin, "caddy's start push", func() bool { return slices.Contains(order.get(), "load") })
 
 	if got := order.get(); len(got) < 2 || got[0] != "subscribe" || got[1] != "load" {
 		t.Errorf("order = %v, want subscribe before the first load", got)

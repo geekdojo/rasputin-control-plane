@@ -1068,7 +1068,7 @@ func TestRun_PinsOnBusConnectWithoutWaitingForATick(t *testing.T) {
 // A re-dial that lands on a control plane that moved re-pins to where it is
 // now; a re-fire with the same address does not restart resolved.
 func TestRun_RepinsOnRedialToANewAddressAndIsQuietWhenUnchanged(t *testing.T) {
-	h, _ := connected(t, "192.168.1.181")
+	h, ns := connected(t, "192.168.1.181")
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -1080,7 +1080,11 @@ func TestRun_RepinsOnRedialToANewAddressAndIsQuietWhenUnchanged(t *testing.T) {
 
 	// nats reconnect to the same server: onConnected fires again.
 	h.cfg.Trigger.Fire()
-	time.Sleep(100 * time.Millisecond)
+	waitFor(t, "the re-fire to ask again", func() bool { return len(ns.queries()) >= 2 })
+	// The ask comes before the pass decides whether to write. Run makes one
+	// pass at a time, so a third ask means the re-fire's pass has finished.
+	h.cfg.Trigger.Fire()
+	waitFor(t, "the pass after the re-fire", func() bool { return len(ns.queries()) >= 3 })
 	if got := h.reloaded(); got != 1 {
 		t.Errorf("an unchanged re-fire restarted resolved: reloads = %d, want 1", got)
 	}
