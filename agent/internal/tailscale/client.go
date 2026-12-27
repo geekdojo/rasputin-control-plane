@@ -52,4 +52,10 @@ type Status struct {
 	Hostname  string   `json:"hostname,omitempty"`
 	Routes    []string `json:"routes,omitempty"`
 	PeerCount int      `json:"peerCount,omitempty"`
+	// BackendState is tailscaled's state as `tailscale status --json`
+	// reports it: "Running", "NeedsLogin", "Starting", "Stopped", ...
+	// The api re-enrols a listed node only on "NeedsLogin" (T442,
+	// geekdojo/geekdojo-brain#1035); Enrolled alone cannot tell a lost
+	// login from a restart.
+	BackendState string `json:"backendState,omitempty"`
 }

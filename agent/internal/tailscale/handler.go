@@ -136,13 +136,14 @@ func handleStatus(backend Backend, m *nats.Msg) {
 		return
 	}
 	bus.Respond(m, proto.MeshStatusAck{
-		OK:        true,
-		Enrolled:  st.Enrolled,
-		TailnetID: st.TailnetID,
-		TailnetIP: st.TailnetIP,
-		Hostname:  st.Hostname,
-		Routes:    st.Routes,
-		PeerCount: st.PeerCount,
-		Backend:   backend.Name(),
+		OK:           true,
+		Enrolled:     st.Enrolled,
+		TailnetID:    st.TailnetID,
+		TailnetIP:    st.TailnetIP,
+		Hostname:     st.Hostname,
+		Routes:       st.Routes,
+		PeerCount:    st.PeerCount,
+		BackendState: st.BackendState,
+		Backend:      backend.Name(),
 	})
 }

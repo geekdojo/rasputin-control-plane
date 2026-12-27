@@ -165,3 +165,29 @@ func TestNewRealBackend_NameOrLookupErr(t *testing.T) {
 		t.Errorf("real backend Name: %q want tailscale", b.Name())
 	}
 }
+
+// TC-1035-40: the mock reports the state a real tailscaled would: NeedsLogin
+// when fresh, Running after Enroll, NeedsLogin again after Leave.
+func TestMockBackend_ReportsBackendState_TC1035_40(t *testing.T) {
+	mb := newTSMock(t)
+	ctx := context.Background()
+	want := func(step, state string) {
+		t.Helper()
+		st, err := mb.Status(ctx)
+		if err != nil {
+			t.Fatalf("%s: Status: %v", step, err)
+		}
+		if st.BackendState != state {
+			t.Errorf("%s: BackendState = %q, want %q", step, st.BackendState, state)
+		}
+	}
+	want("fresh", "NeedsLogin")
+	if _, err := mb.Enroll(ctx, EnrollInput{AuthKey: "k", Hostname: "n"}); err != nil {
+		t.Fatalf("Enroll: %v", err)
+	}
+	want("after Enroll", "Running")
+	if err := mb.Leave(ctx); err != nil {
+		t.Fatalf("Leave: %v", err)
+	}
+	want("after Leave", "NeedsLogin")
+}

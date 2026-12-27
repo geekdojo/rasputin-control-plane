@@ -256,7 +256,7 @@ func TestRealBackend_NameAndEnrollValidation(t *testing.T) {
 
 // fakeTSBin writes a shell script to a temp dir that emulates the tailscale
 // CLI. mode controls behavior: "ok-status" returns valid JSON from `status`,
-// "fail" returns non-zero exit, "ok" returns success with no output. Returns
+// "needs-login" returns a logged-out client's status, "fail" returns non-zero exit, "ok" returns success with no output. Returns
 // the binary's absolute path. Skipped on Windows since the shim is /bin/sh.
 func fakeTSBin(t *testing.T, mode string) string {
 	t.Helper()
@@ -273,6 +273,18 @@ func fakeTSBin(t *testing.T, mode string) string {
 case "$1" in
   status)
     echo '{"Self":{"ID":"abc","HostName":"node-1","TailscaleIPs":["100.64.0.1"],"PrimaryRoutes":["10.0.0.0/24"],"Online":true},"Peer":{},"BackendState":"Running"}'
+    ;;
+  *)
+    exit 0
+    ;;
+esac
+`
+	case "needs-login":
+		// What tailscaled reports with no login: exit 0, NeedsLogin, no IPs.
+		body = `#!/bin/sh
+case "$1" in
+  status)
+    echo '{"Self":{"ID":"","HostName":"node-1","TailscaleIPs":null,"Online":false},"Peer":{},"BackendState":"NeedsLogin"}'
     ;;
   *)
     exit 0
@@ -426,5 +438,61 @@ func TestRegisterHandlers_EnrollReportsTrustAndFiresHook(t *testing.T) {
 	case <-fired:
 		t.Fatal("hook fired for a failed enroll")
 	case <-time.After(200 * time.Millisecond):
+	}
+}
+
+// TC-1035-40: the agent reports tailscaled's own state. A logged-out client
+// reads NeedsLogin and not enrolled; a logged-in one reads Running and
+// enrolled, as before the field existed.
+func TestRealBackend_StatusReportsBackendState_TC1035_40(t *testing.T) {
+	for _, tc := range []struct {
+		mode, state string
+		enrolled    bool
+		ip          string
+	}{
+		{"needs-login", "NeedsLogin", false, ""},
+		{"ok-status", "Running", true, "100.64.0.1"},
+	} {
+		b := &RealBackend{binary: fakeTSBin(t, tc.mode), trust: testTrust(t), log: discardLog()}
+		st, err := b.Status(context.Background())
+		if err != nil {
+			t.Fatalf("%s: Status: %v", tc.mode, err)
+		}
+		if st.BackendState != tc.state || st.Enrolled != tc.enrolled || st.TailnetIP != tc.ip {
+			t.Errorf("%s: Status = %+v, want BackendState %q, Enrolled %v, TailnetIP %q", tc.mode, st, tc.state, tc.enrolled, tc.ip)
+		}
+	}
+}
+
+// TC-1035-40: mesh.status, over a real in-process NATS, carries the state
+// under the JSON key backendState; a failing binary answers ok:false with no
+// backendState key at all.
+func TestRegisterHandlers_StatusCarriesBackendState_TC1035_40(t *testing.T) {
+	raw := func(t *testing.T, mode string) map[string]any {
+		t.Helper()
+		nc := startNATS(t)
+		b := &RealBackend{binary: fakeTSBin(t, mode), trust: testTrust(t), log: discardLog()}
+		subs, err := RegisterHandlers(nc, "node-1", b)
+		if err != nil {
+			t.Fatalf("RegisterHandlers: %v", err)
+		}
+		t.Cleanup(func() {
+			for _, s := range subs {
+				_ = s.Unsubscribe()
+			}
+		})
+		var ack map[string]any
+		request(t, nc, proto.MeshStatusSubject("node-1"), proto.MeshStatusCmd{}, &ack)
+		return ack
+	}
+	if ack := raw(t, "needs-login"); ack["ok"] != true || ack["backendState"] != "NeedsLogin" {
+		t.Errorf("logged-out ack = %v, want ok:true backendState:NeedsLogin", ack)
+	}
+	if ack := raw(t, "ok-status"); ack["ok"] != true || ack["backendState"] != "Running" {
+		t.Errorf("logged-in ack = %v, want ok:true backendState:Running", ack)
+	}
+	ack := raw(t, "fail")
+	if _, has := ack["backendState"]; ack["ok"] != false || has {
+		t.Errorf("failing-binary ack = %v, want ok:false and no backendState key", ack)
 	}
 }
