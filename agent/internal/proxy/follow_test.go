@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/geekdojo/rasputin-control-plane/logkit/logkittest"
 )
@@ -60,6 +61,12 @@ func (a *fakeAdmin) setStatus(s int) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.status = s
+}
+
+func (a *fakeAdmin) setOnLoad(f func()) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.onLoad = f
 }
 
 func (a *fakeAdmin) count() int {
@@ -474,8 +481,19 @@ func TestAddressFollower_RunChecksPerSignalUntilClosed(t *testing.T) {
 	done := make(chan struct{})
 	go func() { f.run(); close(done) }()
 
+	pushed := make(chan struct{}, 2)
+	g.admin.setOnLoad(func() { pushed <- struct{}{} })
+
 	g.addrs.set("100.64.0.9", "192.0.2.2")
 	changes <- struct{}{}
+	// The send returns when the signal is received, before the check reads the
+	// addresses. Its push proves it has read them; changing them any earlier
+	// lets the first check see the second change, and then one push is right.
+	select {
+	case <-pushed:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the first changed signal pushed nothing")
+	}
 	g.addrs.set("100.64.0.10", "192.0.2.2")
 	changes <- struct{}{} // accepted only once the first check has finished
 	close(changes)
