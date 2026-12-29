@@ -249,7 +249,16 @@ func TestTransferRefusalsLeaveTheAppRunningAndTheStageIntact(t *testing.T) {
 // is untouched (it was restarted at stage time), the staged copy is intact
 // for a retry, and no partial member exists on the target.
 func TestTransferSurvivesTheDestinationDyingMidUpload(t *testing.T) {
-	r := newXferRig(t)
+	// served gets one value each time the endpoint has finished with a request.
+	served := make(chan struct{}, 8)
+	r := newXferRigOn(t, func(h http.Handler) *httptest.Server {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			defer func() { served <- struct{}{} }()
+			h.ServeHTTP(w, req)
+		}))
+		t.Cleanup(srv.Close)
+		return srv
+	})
 	rt := newFake(t)
 	s := newStager(t, rt)
 	staged := stageVault(t, rt, s)
@@ -319,25 +328,27 @@ func TestTransferSurvivesTheDestinationDyingMidUpload(t *testing.T) {
 		t.Fatal("the staged copy is gone; a retry would have to re-quiesce")
 	}
 	// The endpoint's side: no partial, no record, and the retry lands.
-	deadline := time.Now().Add(3 * time.Second)
-	for {
-		if _, ok := r.ingest.Landed(xferGen, member); ok {
-			t.Fatal("the endpoint recorded a member that never finished")
+	// Wait for the endpoint to finish the torn upload, not for its partial
+	// file to go: it removes the file before it stops counting the member as
+	// in flight, and refuses a retry that arrives in between.
+	select {
+	case <-served:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the endpoint never finished the torn upload")
+	}
+	if _, ok := r.ingest.Landed(xferGen, member); ok {
+		t.Fatal("the endpoint recorded a member that never finished")
+	}
+	if err := filepath.Walk(r.genDir, func(p string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
 		}
-		left := false
-		_ = filepath.Walk(r.genDir, func(p string, info os.FileInfo, err error) error {
-			if err == nil && !info.IsDir() {
-				left = true
-			}
-			return nil
-		})
-		if !left || time.Now().After(deadline) {
-			if left {
-				t.Fatal("a partial member is on the target after a torn upload")
-			}
-			break
+		if !info.IsDir() {
+			t.Errorf("a partial member is on the target after a torn upload: %s", p)
 		}
-		time.Sleep(20 * time.Millisecond)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 	retry := s.Transfer(context.Background(), r.transferCmd(t, staged, member))
 	if !retry.OK {
