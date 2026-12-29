@@ -51,7 +51,7 @@ This repo follows the [Geekdojo development principles](https://github.com/geekd
 
 ## Go dependencies (Go gotcha)
 
-The Go workspace pins to **`go 1.26`** in every `go.mod` and `go.work`. The exact
+The Go workspace pins to **`go 1.27`** in every `go.mod` and `go.work`. The exact
 version is `go.work`'s `toolchain` line and nowhere else: CI and the release build read
 it through setup-go's `go-version-file`, and the scripts through
 `scripts/go-toolchain.sh`. A Go patch release is a bump of that line plus the version and
@@ -60,8 +60,8 @@ change touches dependencies:
 
 - **Pin new deps to exact versions** (`go get foo@v1.2.3`) rather than fetching `@latest`.
   `go get @latest` pulls transitive deps whose `go.mod` directives can demand a newer Go
-  (1.27+); they build silently on a dev box with a newer toolchain and then blow up CI with
-  errors like `module foo@vX requires go >= 1.27.0`.
+  (1.28+); they build silently on a dev box with a newer toolchain and then blow up CI with
+  errors like `module foo@vX requires go >= 1.28.0`.
 - **`go mod tidy` is a trap on newer local toolchains** — it auto-bumps the `go` directive
   in `go.mod`/`go.work` to whatever the deepest transitive demands. If you must run it,
   prefix it with `GOTOOLCHAIN="$(scripts/go-toolchain.sh)"`, OR manually roll the

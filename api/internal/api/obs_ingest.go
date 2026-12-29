@@ -333,13 +333,12 @@ func (s *Server) reverseProxyIngest(w http.ResponseWriter, r *http.Request, base
 		writeError(w, http.StatusInternalServerError, label+": backend misconfigured")
 		return
 	}
-	proxy := httputil.NewSingleHostReverseProxy(target)
-	originalDirector := proxy.Director
-	proxy.Director = func(req *http.Request) {
-		originalDirector(req) // sets scheme + host from target
-		req.URL.Path = path
-		req.URL.RawQuery = rawQuery
-	}
+	proxy := &httputil.ReverseProxy{Rewrite: func(pr *httputil.ProxyRequest) {
+		pr.SetURL(target) // sets scheme + host from target
+		pr.Out.Host = pr.In.Host
+		pr.Out.URL.Path = path
+		pr.Out.URL.RawQuery = rawQuery
+	}}
 	proxy.ErrorHandler = func(w http.ResponseWriter, _ *http.Request, err error) {
 		log.Printf("%s: proxy to backend failed: %v", label, err)
 		writeError(w, http.StatusBadGateway, label+": backend error")
