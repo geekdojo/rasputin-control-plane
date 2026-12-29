@@ -74,30 +74,35 @@ func (s *Server) handleObservabilityProxy(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusInternalServerError, "observability proxy: misconfigured")
 		return
 	}
-	proxy := httputil.NewSingleHostReverseProxy(target)
+	proxy := &httputil.ReverseProxy{Rewrite: func(pr *httputil.ProxyRequest) {
+		pr.SetURL(target)
+		// Grafana compares the browser's Origin with Host, so it keeps the
+		// host the browser asked for.
+		pr.Out.Host = pr.In.Host
+		// ReverseProxy has already dropped the client's own X-Forwarded-*
+		// headers; these name the peer the api sees.
+		pr.SetXForwarded()
+		out := pr.Out.Header
+		// Strip every X-Webauth-* a client might have set so they
+		// can't claim a different identity or role than the session's.
+		for k := range out {
+			if strings.HasPrefix(strings.ToLower(k), "x-webauth-") {
+				out.Del(k)
+			}
+		}
+		out.Set("X-Webauth-User", p.Sub)
+		out.Set("X-Webauth-Role", role)
+		auth.StripCookies(out)
+		// Grafana behind serve_from_sub_path expects the original path.
+		// The target has no path of its own, so SetURL leaves the
+		// /observability prefix as it came.
+	}}
 	// On Linux Grafana has no TCP listener: it serves on a unix socket and
 	// `target` carries a placeholder host (geekdojo-brain#453). The
 	// transport is what actually reaches it, so a nil transport here would
 	// send the request to a host that does not resolve.
 	if tr := s.obs.GrafanaTransport(r.Context()); tr != nil {
 		proxy.Transport = tr
-	}
-	originalDirector := proxy.Director
-	proxy.Director = func(req *http.Request) {
-		originalDirector(req)
-		// Strip every X-Webauth-* a client might have set so they
-		// can't claim a different identity or role than the session's.
-		for k := range req.Header {
-			if strings.HasPrefix(strings.ToLower(k), "x-webauth-") {
-				req.Header.Del(k)
-			}
-		}
-		req.Header.Set("X-Webauth-User", p.Sub)
-		req.Header.Set("X-Webauth-Role", role)
-		auth.StripCookies(req.Header)
-		// Grafana behind serve_from_sub_path expects the original
-		// path. httputil leaves r.URL.Path untouched after Director,
-		// which is what we want — the /observability prefix stays.
 	}
 	proxy.ErrorHandler = func(w http.ResponseWriter, _ *http.Request, err error) {
 		log.Printf("api/obs proxy: upstream error: %v", err)
