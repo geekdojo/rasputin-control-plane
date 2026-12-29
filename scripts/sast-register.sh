@@ -85,10 +85,10 @@ cd "$(dirname "$0")/.."
 # Exact pin, never @latest — a new gosec release can change rule behaviour or
 # drag in a newer toolchain requirement, either of which moves the register
 # under us. Bumping this is a deliberate act with a register diff to review.
-GOSEC_VERSION=v2.28.0
+GOSEC_VERSION=v2.31.0
 # Matches the version quality-sweep.yml preinstalls, so the advisory sweep and
 # this gate can never disagree about what staticcheck considers a finding.
-STATICCHECK_VERSION=2025.1.1
+STATICCHECK_VERSION=2026.2.2
 
 # The module list is DERIVED from go.work, not written out here.
 #

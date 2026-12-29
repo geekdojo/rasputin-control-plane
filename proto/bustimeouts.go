@@ -30,7 +30,7 @@ const (
 	// BusAuthTimeout is the auth timeout nats-server derives for the bus. The
 	// api leaves server.Options.AuthTimeout unset, and for a TLS listener
 	// nats-server then uses TLSTimeout + 1 s (server/opts.go,
-	// getDefaultAuthTimeout, nats-server v2.15.3). This constant mirrors that
+	// getDefaultAuthTimeout, nats-server v2.15.4). This constant mirrors that
 	// rule; api/internal/bus's tests fail if nats-server stops deriving it.
 	BusAuthTimeout = BusTLSTimeout + time.Second
 

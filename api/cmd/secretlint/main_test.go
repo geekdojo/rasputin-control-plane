@@ -45,7 +45,7 @@ func fixture(t *testing.T, files map[string]string) string {
 	secretDir := secretModuleDir(t)
 	t.Setenv("GOWORK", "off")
 	root := t.TempDir()
-	files["go.mod"] = "module example.com/fx\n\ngo 1.26\n\nrequire github.com/geekdojo/rasputin-control-plane/secret v0.0.0\n\n" +
+	files["go.mod"] = "module example.com/fx\n\ngo 1.27\n\nrequire github.com/geekdojo/rasputin-control-plane/secret v0.0.0\n\n" +
 		"replace github.com/geekdojo/rasputin-control-plane/secret => " + secretDir + "\n"
 	for name, body := range files {
 		p := filepath.Join(root, name)

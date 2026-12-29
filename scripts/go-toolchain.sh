@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # go-toolchain.sh — print the one Go toolchain this repo builds with, as
-# "go1.26.12", read from go.work's toolchain line.
+# "go1.27.5", read from go.work's toolchain line.
 #
 # WHY THIS EXISTS. The version used to be written out in nine workflows, three
 # scripts and a Dockerfile, and they drifted: the scripts said go1.26.4, the
