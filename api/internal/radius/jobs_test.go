@@ -241,22 +241,35 @@ func TestOnlyWarning(t *testing.T) {
 		t.Errorf("DisableWarning = %q", DisableWarning)
 	}
 	fset := token.NewFileSet()
-	pkgs, err := parser.ParseDir(fset, ".", func(fi os.FileInfo) bool { return !strings.HasSuffix(fi.Name(), "_test.go") }, 0)
+	files, err := filepath.Glob("*.go")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, p := range pkgs {
-		for _, f := range p.Files {
-			for name, obj := range f.Scope.Objects {
-				if !ast.IsExported(name) {
-					continue
-				}
-				low := strings.ToLower(name)
-				if (strings.Contains(low, "confirm") || strings.Contains(low, "warning") || strings.Contains(low, "token")) && name != "DisableWarning" {
-					t.Errorf("exported %s %s", obj.Kind, name)
-				}
+	warningSeen := false
+	for _, file := range files {
+		if strings.HasSuffix(file, "_test.go") {
+			continue
+		}
+		f, err := parser.ParseFile(fset, file, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, obj := range f.Scope.Objects {
+			if !ast.IsExported(name) {
+				continue
+			}
+			if name == "DisableWarning" {
+				warningSeen = true
+				continue
+			}
+			low := strings.ToLower(name)
+			if strings.Contains(low, "confirm") || strings.Contains(low, "warning") || strings.Contains(low, "token") {
+				t.Errorf("exported %s %s", obj.Kind, name)
 			}
 		}
+	}
+	if !warningSeen {
+		t.Error("the scan did not find DisableWarning, so it read nothing")
 	}
 	for _, spec := range []any{EmptySpec{}, PasswordWiFiSpec{}, WiFiNamesSpec{}} {
 		ty := reflect.TypeOf(spec)

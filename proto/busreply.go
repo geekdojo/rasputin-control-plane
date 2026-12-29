@@ -20,7 +20,7 @@ import "time"
 // (DEFAULT_ALLOW_RESPONSE_MAX_MSGS) and 2 minutes
 // (DEFAULT_ALLOW_RESPONSE_EXPIRATION), both in server/const.go, applied by
 // validateResponsePermissions in server/auth.go. Verified against the pinned
-// nats-server v2.11.17.
+// nats-server v2.15.4.
 //
 // MaxMsgs was set to -1 on purpose, to defeat the default of 1. Expires was
 // left at zero — so every reply grant died 120 seconds after delivery while

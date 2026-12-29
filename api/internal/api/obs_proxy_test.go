@@ -76,6 +76,51 @@ func TestObsProxy_ForwardsUserHeader(t *testing.T) {
 	}
 }
 
+// TestObsProxy_ForwardedHeaders holds what Grafana is told about the request
+// itself: the path and query unchanged, the browser's own Host (Grafana
+// compares it with Origin), and forwarded headers that name the peer the api
+// sees, never the ones the client sent.
+func TestObsProxy_ForwardedHeaders(t *testing.T) {
+	got := make(chan *http.Request, 1)
+	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got <- r
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer stub.Close()
+
+	sup := &fakeSupGrafana{healthy: true, vmURL: "http://x", grafanaURL: stub.URL}
+	sink, err := obs.NewVMSink(obs.VMSinkConfig{Supervisor: sup})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &Server{obs: obs.NewStatus(sup, sink, nil)}
+
+	req := httptest.NewRequest(http.MethodGet, "https://home.local/observability/d/x?orgId=1", nil)
+	req.RemoteAddr = "192.0.2.7:4711"
+	req.Header.Set("X-Forwarded-For", "203.0.113.9")
+	req.Header.Set("X-Forwarded-Host", "elsewhere.example")
+	req = req.WithContext(auth.WithPrincipal(req.Context(), auth.Principal{Sub: "sub-alice", Roles: []string{"viewer"}}))
+	w := httptest.NewRecorder()
+	srv.handleObservabilityProxy(w, req)
+	if w.Code != http.StatusNoContent {
+		t.Fatalf("want 204, got %d body=%s", w.Code, w.Body.String())
+	}
+
+	up := <-got
+	if up.Host != "home.local" || up.URL.RequestURI() != "/observability/d/x?orgId=1" {
+		t.Errorf("upstream saw %s %s, want home.local /observability/d/x?orgId=1", up.Host, up.URL.RequestURI())
+	}
+	for k, want := range map[string]string{
+		"X-Forwarded-For":   "192.0.2.7",
+		"X-Forwarded-Host":  "home.local",
+		"X-Forwarded-Proto": "https",
+	} {
+		if v := up.Header.Values(k); len(v) != 1 || v[0] != want {
+			t.Errorf("%s = %q, want only %q", k, v, want)
+		}
+	}
+}
+
 // TestObsProxy_ServiceUnavailableWhenGrafanaOff confirms the proxy
 // returns 503 — not 502 — when Grafana isn't configured. That keeps
 // the operator-facing error specific ("Grafana is disabled") vs.
