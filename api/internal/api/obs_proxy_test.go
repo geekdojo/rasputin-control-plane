@@ -121,6 +121,40 @@ func TestObsProxy_ForwardedHeaders(t *testing.T) {
 	}
 }
 
+// TestObsProxy_IdentityHeadersAlwaysReachGrafana holds that the api's identity
+// headers always reach Grafana, whatever the request's Connection header names.
+func TestObsProxy_IdentityHeadersAlwaysReachGrafana(t *testing.T) {
+	got := make(chan http.Header, 1)
+	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got <- r.Header
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer stub.Close()
+
+	sup := &fakeSupGrafana{healthy: true, vmURL: "http://x", grafanaURL: stub.URL}
+	sink, err := obs.NewVMSink(obs.VMSinkConfig{Supervisor: sup})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &Server{obs: obs.NewStatus(sup, sink, nil)}
+
+	req := httptest.NewRequest(http.MethodGet, "/observability/", nil)
+	req.Header.Set("Connection", "X-Webauth-User, X-Webauth-Role")
+	req = req.WithContext(auth.WithPrincipal(req.Context(), auth.Principal{Sub: "sub-alice", Roles: []string{"viewer"}}))
+	w := httptest.NewRecorder()
+	srv.handleObservabilityProxy(w, req)
+	if w.Code != http.StatusNoContent {
+		t.Fatalf("want 204, got %d body=%s", w.Code, w.Body.String())
+	}
+
+	up := <-got
+	for k, want := range map[string]string{"X-Webauth-User": "sub-alice", "X-Webauth-Role": "Viewer"} {
+		if v := up.Values(k); len(v) != 1 || v[0] != want {
+			t.Errorf("%s = %q, want only %q", k, v, want)
+		}
+	}
+}
+
 // TestObsProxy_ServiceUnavailableWhenGrafanaOff confirms the proxy
 // returns 503 — not 502 — when Grafana isn't configured. That keeps
 // the operator-facing error specific ("Grafana is disabled") vs.

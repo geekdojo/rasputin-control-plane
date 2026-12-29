@@ -1,7 +1,7 @@
 'use client';
 
 // /trust — unauthenticated first-run landing page, served over plain HTTP
-// by the api's bootstrap listener (an operator browsing http://rasputin.local
+// by the api's bootstrap listener (an operator browsing http://<cluster>.local
 // is 302'd here). Walks the operator through installing this installation's
 // certificate once per device, then hands off to the HTTPS login page where
 // the passkey ceremony has the secure context it needs.
@@ -63,10 +63,12 @@ export default function TrustPage() {
   const byAddress = isIPLiteral(host) && clusterHostname !== '';
   // "Reach this system" address. The QR encodes the cluster's .local name — the
   // identity that works end-to-end (CA install AND the later passkey, whose RP ID
-  // is <cluster>.local). A same-segment phone resolves it over mDNS, and off-
-  // segment it resolves by unicast once the control plane's nameserver answers
-  // <cluster>.local (E3) — so the old "reach it by IP" fallback is gone. Falls
-  // back to the reached host on a dev box with no cluster name.
+  // is <cluster>.local). A same-segment phone resolves it over mDNS. Off-segment
+  // it resolves only for a device that sends .local names to unicast DNS, which
+  // Apple devices do not, and whose DNS server answers this one: the control
+  // plane's nameserver (E3) or a Rasputin firewall. The old "reach it by IP"
+  // fallback is retired. Falls back to the reached host when the cluster name
+  // is not known, as on a dev box.
   const qrURL = `http://${clusterHostname || host}/`;
 
   const macCmd = `curl -fsS ${caURL} -o rasputin-mesh-ca.pem && sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain rasputin-mesh-ca.pem`;
@@ -127,10 +129,10 @@ export default function TrustPage() {
         </div>
 
         {/* Reach-this-system: the name + a QR to open on another device.
-            The control plane's nameserver now answers <cluster>.local by unicast
-            (E3), so the name resolves off-segment too and the old IP fallback is
-            retired — the QR carries the name unconditionally. The passkey RP ID
-            stays <cluster>.local (ADR-0003 lock); DNS only makes .local resolve
+            The old IP fallback is retired: the QR carries the cluster's name
+            whenever it is known. Off-segment that name resolves only for some
+            devices (see qrURL above). The passkey RP ID stays <cluster>.local
+            (ADR-0003); DNS only makes .local resolve
             wider, it never moves passkey off the name. */}
         <section
           style={{

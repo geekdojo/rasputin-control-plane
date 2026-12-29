@@ -86,6 +86,26 @@ func TestBuildIOSMobileConfig_ProducesValidXML(t *testing.T) {
 	}
 }
 
+// iOS shows the profile's description on the install screen and in Settings,
+// so it is vendor-neutral like the rest of the copy a customer reads.
+func TestBuildIOSMobileConfig_DescriptionIsVendorNeutral(t *testing.T) {
+	body, err := BuildIOSMobileConfig(freshSelfSignedCertPEM(t, "Rasputin Test CA"), "", "")
+	if err != nil {
+		t.Fatalf("BuildIOSMobileConfig: %v", err)
+	}
+	_, after, found := strings.Cut(string(body), "<key>PayloadDescription</key>")
+	_, after, opened := strings.Cut(after, "<string>")
+	desc, _, closed := strings.Cut(after, "</string>")
+	if !found || !opened || !closed || strings.TrimSpace(desc) == "" {
+		t.Fatalf("no PayloadDescription in the profile:\n%s", body)
+	}
+	for _, vendor := range []string{"tailscale", "headscale", "keycloak", "openbao", "docker"} {
+		if strings.Contains(strings.ToLower(desc), vendor) {
+			t.Errorf("PayloadDescription names %s: %q", vendor, desc)
+		}
+	}
+}
+
 func TestBuildIOSMobileConfig_RoundTripsCertBytes(t *testing.T) {
 	certPEM := freshSelfSignedCertPEM(t, "Rasputin Round Trip")
 	block, _ := pem.Decode(certPEM)

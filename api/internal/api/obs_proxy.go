@@ -25,7 +25,7 @@ import (
 //     principal, an empty subject or no obs.read the request is refused
 //     403 route_not_permitted and never reaches Grafana: there is no shared
 //     fallback identity (ERR-CLOSED).
-//  3. The Director deletes every client-supplied X-Webauth-* header, then
+//  3. Rewrite deletes every client-supplied X-Webauth-* header, then
 //     sets exactly two: X-Webauth-User, the account's opaque subject, and
 //     X-Webauth-Role, the Grafana organisation role authz.GrafanaOrgRole
 //     maps the principal's operations to: Viewer for whoever holds obs.read
@@ -33,7 +33,7 @@ import (
 //     auth proxy treats them as a trusted identity assertion, creates the
 //     user on first sight and syncs its organisation role from the header.
 //     No name or email is sent.
-//  4. The Director also removes the api's own cookies (the session and
+//  4. Rewrite also removes the api's own cookies (the session and
 //     the pending ceremony, auth.StripCookies). Grafana authenticates by
 //     the headers above and never needs them; Grafana's own cookies pass.
 //
