@@ -1,8 +1,11 @@
 # Rasputin — System Architecture
 
 > **Status: beta.** Rasputin is in its commodity-hardware proof phase.
-> Everything described here is under active development; APIs, wire formats,
-> and image layouts change without notice.
+> Starting with 2026.12.1, you can update to newer stable releases without
+> reflashing. Read the release notes before you update: if a release requires
+> installing another one first, they will say so.
+> Everything described here is under active development, and APIs, wire
+> formats, and image layouts can still change between releases.
 
 This document is the system-level overview for the Rasputin open-source repos.
 It describes how the pieces fit together; each repo's README covers its own

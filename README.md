@@ -23,7 +23,10 @@ nodes) and
 (firewall node).
 
 > **Status: beta.** Rasputin is in its commodity-hardware proof phase.
-> APIs, wire formats, and schemas change without notice. Nothing here is
+> Starting with 2026.12.1, you can update to newer stable releases without
+> reflashing. Read the release notes before you update: if a release requires
+> installing another one first, they will say so. APIs, wire formats, and
+> schemas can still change between releases. Nothing here is
 > ready to protect a network you care about — yet.
 
 **Start with [ARCHITECTURE.md](ARCHITECTURE.md)** for the system-level
