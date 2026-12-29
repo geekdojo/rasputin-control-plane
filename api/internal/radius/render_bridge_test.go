@@ -73,10 +73,22 @@ func TestRender_RestModule_TC1043_27(t *testing.T) {
 	}
 	data := regexp.MustCompile(`data = "([^"]*)"`)
 	expand := regexp.MustCompile(`%\{([^{}]*(\{[^{}]*\})?)\}`)
-	for _, m := range data.FindAllStringSubmatch(rest, -1) {
+	// An attribute is quoted. A module's expansion never is: FreeRADIUS can
+	// empty one nested in another, so the device is the client's shortname
+	// itself, a device id Render has checked (TestRadius_DeviceIDSent
+	// provokes it on the real server).
+	attribute := regexp.MustCompile(`^urlquote:%\{[A-Za-z0-9-]+\}$`)
+	rows := data.FindAllStringSubmatch(rest, -1)
+	if len(rows) != 4 {
+		t.Errorf("mods/rest has %d data lines, want 4", len(rows))
+	}
+	for _, m := range rows {
+		if !strings.HasPrefix(m[1], "device=%{client:shortname}") {
+			t.Errorf("data %q does not start with the bare client shortname", m[1])
+		}
 		for _, x := range expand.FindAllStringSubmatch(m[1], -1) {
-			if !strings.HasPrefix(x[1], "urlquote:") {
-				t.Errorf("data %q expands %q outside urlquote", m[1], x[0])
+			if x[1] != "client:shortname" && !attribute.MatchString(x[1]) {
+				t.Errorf("data %q expands %q, which is neither the client's shortname nor one quoted attribute", m[1], x[0])
 			}
 		}
 	}

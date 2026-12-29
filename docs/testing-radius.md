@@ -91,6 +91,16 @@ the log holds "Ready to process requests".
   on amd64, which is the CI runner. arm64 is not run, and there is no architecture-specific code.
   The remote-LAN-host path is not CI's: a host on the runner reaches its own LAN address.
 
+- **Every call the server makes to the api names the device** (`TestRadius_DeviceIDSent`,
+  `radius_deviceid_test.go`). FreeRADIUS 3.2.11 can lose `%{client:shortname}` when it is nested in
+  another expansion: it reads the unused end of an uncleared buffer, and a stray backslash there
+  empties the value, so the api refuses the request and the sign-in goes unanswered. The test
+  preloads a small library (`testdata/stale-buffer.c`, built with the host's `cc`) that puts the
+  backslash there every time. It then makes a certificate sign-in, a password sign-in, a password
+  Wi-Fi sign-in and an accounting request against the product's rendered configuration. A control
+  runs the same configuration with the device nested again, and must lose it on all four. The
+  api behind this server is a stand-in that records each request.
+
 ## How to run it
 
 It is an **enforced gate**. The required `backend (vet + test + build)` CI job runs

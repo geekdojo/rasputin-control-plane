@@ -61,3 +61,15 @@ func TestRadius_CIR(t *testing.T) {
 	}
 	identitytest.RunCIRCases(t, rig, env)
 }
+
+// TestRadius_DeviceIDSent: every call the RADIUS server makes to the api
+// names the device, with the server's buffers left in the state that used
+// to empty it, and the old configuration loses it there every time
+// (radius_deviceid_test.go).
+func TestRadius_DeviceIDSent(t *testing.T) {
+	rig := pkg.Radius(t)
+	if rig == nil {
+		return
+	}
+	identitytest.RunDeviceID(t, rig)
+}

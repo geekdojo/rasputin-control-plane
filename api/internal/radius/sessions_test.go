@@ -170,10 +170,10 @@ func TestRestTemplate_AccountingData_TC1046_21(t *testing.T) {
 	}
 	conf := string(b)
 	for _, want := range []string{
-		`data = "device=%{urlquote:%{client:shortname}}&status=%{urlquote:%{Acct-Status-Type}}&session=%{urlquote:%{Acct-Session-Id}}&station=%{urlquote:%{Calling-Station-Id}}&user=%{urlquote:%{User-Name}}&class=%{urlquote:%{Class}}&src=%{urlquote:%{Packet-Src-IP-Address}}"`,
-		`data = "device=%{urlquote:%{client:shortname}}&serial=%{urlquote:%{TLS-Client-Cert-Serial}}&cn=%{urlquote:%{TLS-Client-Cert-Common-Name}}"`,
-		`data = "device=%{urlquote:%{client:shortname}}"`,
-		`data = "device=%{urlquote:%{client:shortname}}&inner=1"`,
+		`data = "device=%{client:shortname}&status=%{urlquote:%{Acct-Status-Type}}&session=%{urlquote:%{Acct-Session-Id}}&station=%{urlquote:%{Calling-Station-Id}}&user=%{urlquote:%{User-Name}}&class=%{urlquote:%{Class}}&src=%{urlquote:%{Packet-Src-IP-Address}}"`,
+		`data = "device=%{client:shortname}&serial=%{urlquote:%{TLS-Client-Cert-Serial}}&cn=%{urlquote:%{TLS-Client-Cert-Common-Name}}"`,
+		`data = "device=%{client:shortname}"`,
+		`data = "device=%{client:shortname}&inner=1"`,
 	} {
 		if strings.Count(conf, want) != 1 {
 			t.Errorf("the rendered rest module holds %d of %s", strings.Count(conf, want), want)
