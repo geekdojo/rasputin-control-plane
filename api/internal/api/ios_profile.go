@@ -61,7 +61,7 @@ func BuildIOSMobileConfig(rootPEM []byte, displayName, organization string) ([]b
 	<key>PayloadDisplayName</key>
 	<string>%s</string>
 	<key>PayloadDescription</key>
-	<string>Adds your Rasputin's own certificate. This device uses it to check secure connections to your Rasputin and the apps on it.</string>
+	<string>Adds your Rasputin's own certificate, so this device can check secure connections to your Rasputin and the apps on it.</string>
 	<key>PayloadOrganization</key>
 	<string>%s</string>
 	<key>PayloadContent</key>
