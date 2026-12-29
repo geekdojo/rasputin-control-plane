@@ -200,9 +200,13 @@ func (s *Service) Replace(ctx context.Context, a Actor, r Ref, value secret.Valu
 }
 
 // Delete removes r with every version. A secret that is already absent is
-// success: the end state holds either way. A caller deletes the database
-// row that references r before it deletes r (S15 part 2), so no captured
-// row ever names an entry the store copy lacks.
+// success: the end state holds either way. A caller should delete
+// the database row that references r before it deletes r (S15 part 2). That
+// narrows the backup's gap without closing it: a backup snapshots the database
+// first and copies the store after, and a delete does not wait for the capture
+// lock the backup holds, so one that lands between the two leaves a captured
+// row naming an entry the store copy lacks. After a restore,
+// store.reference_check (appsecret/refcheck.go) looks for such app references.
 func (s *Service) Delete(ctx context.Context, a Actor, r Ref) error {
 	if err := s.authorize(ctx, opDelete, a, r); err != nil {
 		return err

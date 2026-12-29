@@ -61,7 +61,7 @@ func BuildIOSMobileConfig(rootPEM []byte, displayName, organization string) ([]b
 	<key>PayloadDisplayName</key>
 	<string>%s</string>
 	<key>PayloadDescription</key>
-	<string>Installs the Rasputin internal root CA so iOS apps (e.g. Tailscale) trust the Headscale TLS endpoint.</string>
+	<string>Adds your Rasputin's own certificate. This device uses it to check secure connections to your Rasputin and the apps on it.</string>
 	<key>PayloadOrganization</key>
 	<string>%s</string>
 	<key>PayloadContent</key>

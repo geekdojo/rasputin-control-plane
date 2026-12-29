@@ -898,7 +898,8 @@ func main() {
 	warnLegacyTrustRoot(logger, trustDir, publisherRoot)
 	verifier, catalogVerifier := wirePublisherTrust(logger, publisherRoot)
 	// Public URL the agent uses to fetch bundles. In dev the api is at
-	// :8080; in production this is the api's tailnet hostname.
+	// :8080; on an appliance it is https://<cluster-id>.local, the control
+	// plane's own name on the LAN, unless RASPUTIN_PUBLIC_BASE_URL overrides it.
 	publicBaseURL := envOr("RASPUTIN_PUBLIC_BASE_URL", applianceOr(
 		func(h string) string { return "https://" + h }, "http://localhost:8080"))
 	// The control plane's own LAN IPv4, followed from kernel address events
@@ -2960,10 +2961,12 @@ func ensureAPILeaf(cpCA *tlsca.CA, dataDir, clusterName string, lanIP net.IP) (t
 
 // apiLeafSpec builds the SAN set for the api's HTTPS leaf:
 //
-//	DNS: rasputin.local (the mDNS name the OS image advertises via
-//	     systemd-resolved), localhost (same-host curl/debug, and
+//	DNS: rasputin.local (a fixed name every api leaf carries, whatever
+//	     the cluster is called), localhost (same-host curl/debug, and
 //	     symmetric with the Headscale leaf), the machine hostname, and
-//	     <hostname>.local when the hostname is a bare label.
+//	     <hostname>.local when the hostname is a bare label: the mDNS name
+//	     systemd-resolved advertises. The cluster's own <cid>.local is
+//	     fittedAPILeafSpec's to add.
 //	IP:  127.0.0.1 plus the discovered primary LAN IP, so operators who
 //	     browse by address before mDNS resolves still get a clean lock.
 //
