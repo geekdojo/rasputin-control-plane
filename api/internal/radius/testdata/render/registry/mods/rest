@@ -3,8 +3,13 @@
 # alone (ca_info_file; no ca_file, no ca_path). FreeRADIUS presents the
 # bridge key. No connection is opened at start: the api being down leaves
 # the server running, and every request it cannot ask about unanswered.
-# Every expanded data value goes through urlquote, and User-Password is
-# never in data: it travels only in the Basic header rlm_rest builds.
+# Every attribute in data goes through urlquote. The device, the client's
+# shortname, must not: it is one of our device ids (a-z, 0-9 and -), so it
+# needs no quoting, and nesting it can empty it. FreeRADIUS 3.2.11 hands a
+# module expansion like %{client:...} to urlquote with the unused rest of
+# its 2048-byte buffer, and a stray backslash there fails the expansion.
+# User-Password is never in data: it travels only in the Basic header
+# rlm_rest builds.
 rest {
 	# The certificate route: check-eap-tls calls it from authorize, the
 	# one section whose request carries the client certificate.
@@ -12,7 +17,7 @@ rest {
 		uri = "https://home1.local:8443/radius/v1/certificate"
 		method = "post"
 		body = "post"
-		data = "device=%{urlquote:%{client:shortname}}&serial=%{urlquote:%{TLS-Client-Cert-Serial}}&cn=%{urlquote:%{TLS-Client-Cert-Common-Name}}"
+		data = "device=%{client:shortname}&serial=%{urlquote:%{TLS-Client-Cert-Serial}}&cn=%{urlquote:%{TLS-Client-Cert-Common-Name}}"
 		timeout = 4
 		tls {
 			ca_info_file = ${certdir}/controlplane-ca.pem
@@ -29,7 +34,7 @@ rest {
 		method = "post"
 		body = "post"
 		auth = "basic"
-		data = "device=%{urlquote:%{client:shortname}}"
+		data = "device=%{client:shortname}"
 		timeout = 4
 		tls {
 			ca_info_file = ${certdir}/controlplane-ca.pem
@@ -47,7 +52,7 @@ rest {
 		uri = "https://home1.local:8443/radius/v1/accounting"
 		method = "post"
 		body = "post"
-		data = "device=%{urlquote:%{client:shortname}}&status=%{urlquote:%{Acct-Status-Type}}&session=%{urlquote:%{Acct-Session-Id}}&station=%{urlquote:%{Calling-Station-Id}}&user=%{urlquote:%{User-Name}}&class=%{urlquote:%{Class}}&src=%{urlquote:%{Packet-Src-IP-Address}}"
+		data = "device=%{client:shortname}&status=%{urlquote:%{Acct-Status-Type}}&session=%{urlquote:%{Acct-Session-Id}}&station=%{urlquote:%{Calling-Station-Id}}&user=%{urlquote:%{User-Name}}&class=%{urlquote:%{Class}}&src=%{urlquote:%{Packet-Src-IP-Address}}"
 		timeout = 4
 		tls {
 			ca_info_file = ${certdir}/controlplane-ca.pem
@@ -76,7 +81,7 @@ rest rest_inner {
 		method = "post"
 		body = "post"
 		auth = "basic"
-		data = "device=%{urlquote:%{client:shortname}}&inner=1"
+		data = "device=%{client:shortname}&inner=1"
 		timeout = 4
 		tls {
 			ca_info_file = ${certdir}/controlplane-ca.pem
