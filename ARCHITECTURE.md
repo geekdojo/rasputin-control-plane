@@ -1,6 +1,6 @@
 # Rasputin — System Architecture
 
-> **Status: alpha.** Rasputin is in its commodity-hardware proof phase.
+> **Status: beta.** Rasputin is in its commodity-hardware proof phase.
 > Everything described here is under active development; APIs, wire formats,
 > and image layouts change without notice.
 
