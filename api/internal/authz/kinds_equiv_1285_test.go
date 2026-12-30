@@ -22,6 +22,9 @@ type frozenKind struct{ shape, cap string }
 //
 // 2026-12-24, geekdojo/geekdojo-brain#1289: the three role definition kinds
 // are added, each control with its own operation in the iam task.
+//
+// 2026-12-30, geekdojo/geekdojo-brain#1299: "roster.converge" is added,
+// sysOnly, as trust.converge is.
 var frozenKinds = map[string]frozenKind{
 	"accounts.define_role":               {"control", "iam"},
 	"accounts.edit_role":                 {"control", "iam"},
@@ -119,6 +122,7 @@ var frozenKinds = map[string]frozenKind{
 	"os.store_provision":                 {"never", ""},
 	"os.store_rollback":                  {"never", ""},
 	"radius.converge":                    {"sysOnly", ""},
+	"roster.converge":                    {"sysOnly", ""},
 	"radius.device_add":                  {"control", "iam"},
 	"radius.device_edit":                 {"control", "iam"},
 	"radius.device_remove":               {"control", "iam"},
