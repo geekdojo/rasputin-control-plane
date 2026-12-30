@@ -18,7 +18,8 @@
 #   * each directory under externals/ (node24, and node24_alpine on x64):
 #     every licence file it ships at its top level. None is a failure.
 #   * every `type: package` library in the union of bin/*.deps.json. Each
-#     .nupkg is fetched from api.nuget.org, its repository signature
+#     .nupkg is fetched from api.nuget.org (a transient failure retried as
+#     fetch-verified.sh retries one), its repository signature
 #     (.signature.p7s) removed with `zip -d`, and the result checked against
 #     the sha512 deps.json records — NuGet's content hash, which excludes that
 #     signature. A mismatch fails. Then, into nuget/<id>/<version>/:
@@ -113,7 +114,8 @@ def fetch(pid, ver):
     if not os.path.isfile(path):
         url = f"https://api.nuget.org/v3-flatcontainer/{lid}/{lver}/{lid}.{lver}.nupkg"
         r = subprocess.run(["curl", "--fail", "--silent", "--show-error", "--location",
-                            "--proto", "=https", "--retry", "3", "--output", path + ".part", url])
+                            "--proto", "=https", "--retry", "10", "--retry-max-time", "240",
+                            "--output", path + ".part", url])
         if r.returncode != 0:
             return None
         os.replace(path + ".part", path)

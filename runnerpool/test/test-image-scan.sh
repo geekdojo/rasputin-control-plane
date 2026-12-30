@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 #
 # test-image-scan.sh — TC-1222-28: image-scan.sh's gate against fixture Trivy
-# reports and registers. No network, no Trivy.
+# reports and registers; and that `install` fetches Trivy with curl's bounded
+# retry, over HTTPS only, failing on an HTTP error. No network, no Trivy: a
+# stub curl on PATH records its arguments.
 #
 # Run: runnerpool/test/test-image-scan.sh
 set -uo pipefail
@@ -66,5 +68,28 @@ mk stale
 gate stale $'CVE-2026-9999\tlibold\trunner\tHIGH\tfixed since\tgeekdojo/geekdojo-brain#1'
 [ "$rc" = 0 ] && grep -q 'stale register row.*CVE-2026-9999' "$tmp/stale/log" &&
 	pass "a stale row is printed and the gate still passes" || fail "stale: rc $rc"
+
+# install: a stub curl records its arguments and fails as an exhausted retry
+# would, so install must stop before the sha256 check and fail.
+cat >"$tmp/bin/curl" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$@" >"$STUB_CURL_ARGS"
+exit 22
+SH
+chmod +x "$tmp/bin/curl"
+rc=0
+STUB_CURL_ARGS="$tmp/curl.args" "$SCAN" install "$tmp/trivy" >"$tmp/install.log" 2>&1 || rc=$?
+args="$(tr '\n' ' ' <"$tmp/curl.args" 2>/dev/null)"
+want_ok=1
+for want in "--retry 10 " "--retry-max-time 240 " "--fail " "--proto =https " \
+	"https://github.com/aquasecurity/trivy/releases/download/v"; do
+	case " $args" in *" $want"*) ;; *) want_ok=0; fail "install's curl lacks '$want': $args" ;; esac
+done
+if [ "$rc" != 0 ] && [ ! -e "$tmp/trivy/trivy" ] && [ "$want_ok" = 1 ]; then
+	pass "install fetches Trivy with curl --fail --proto =https --retry 10 --retry-max-time 240, and fails when curl does"
+else
+	fail "install: rc $rc, args: $args"
+fi
+rm -f "$tmp/bin/curl"
 
 finish

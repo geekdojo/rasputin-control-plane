@@ -27,6 +27,12 @@
 #               (deprecated), R (revoked), an unknown U, B under the other arch
 #               and B's index digest are refused, by coordinator v2's baked
 #               policy; v1's policy admits A.
+#   #1222 fetch retries (the 2026-12-30 publish failure): every apt in
+#               both build stages retries a transient failure, bounded
+#               (apt-config dump in the runner image on every platform, and
+#               in the fetch stage), and apt and fetch-verified.sh each fetch
+#               a file that a local stub answers with 503 four times first
+#               (test/fetch-retries.sh, in the fetch stage, native platform).
 #
 # What it does not prove: that GitHub accepts the runner or runs a job on it
 # (the rasputin-runner-pool-test bench skill in geekdojo-brain), that GitHub
@@ -97,6 +103,18 @@ if toolcheck "$img" "linux/$a" "$tmp/empty.list" >/dev/null 2>&1; then
 else
 	pass "toolcheck fails with an empty tools.list"
 fi
+
+# ── #1222 fetch retries: the runner stage's apt configuration ──────────────
+# The fetch stage's, and the retries themselves, are checked with the negative
+# notice runs below, where that stage is built.
+for a in "${arches[@]}"; do
+	img="$runner_repo@$(rec images.runner.platforms."$a")"
+	if docker run --rm --platform "linux/$a" "$img" apt-config dump 2>&1 | grep -qxF 'Acquire::Retries "10";'; then
+		pass "linux/$a runner stage: apt retries 10 times"
+	else
+		fail "linux/$a runner image: apt-config dump lacks Acquire::Retries \"10\""
+	fi
+done
 
 # ── TC-1222-22 / 23: the coordinator runs, and fails closed ─────────────────
 # wait_log CONTAINER TEXT — until TEXT is in the logs or the container exits;
@@ -228,6 +246,11 @@ done
 # copy of the unpacked runner. The fetched packages are cached across runs.
 fetch_img="rp-func-fetch:$$"
 if docker buildx build --quiet --load --platform "linux/${arches[0]}" --target fetch -t "$fetch_img" "$rp/images/runner" >/dev/null; then
+	if docker run --rm -i "$fetch_img" bash -s <"$here/fetch-retries.sh"; then
+		pass "the fetch stage's apt and fetch-verified.sh retry four 503s"
+	else
+		fail "the fetch stage's fetch retries (fetch-retries.sh, above)"
+	fi
 	mkdir -p "$tmp/nupkg"
 	negative() { # NAME WANT MUTATION
 		local out
