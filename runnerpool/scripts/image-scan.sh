@@ -129,7 +129,12 @@ case "${1:-}" in
 		dir="${2:?}"
 		mkdir -p "$dir"
 		tarball="trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
-		curl --fail --silent --show-error --location --proto '=https' --output "$dir/$tarball" \
+		# A transient failure (a timeout, or HTTP 408, 429, 500, 502, 503 or
+		# 504) is retried against the same URL, bounded as in
+		# images/runner/fetch-verified.sh (geekdojo/geekdojo-brain#1222); the
+		# sha256 check below is unchanged.
+		curl --fail --silent --show-error --location --proto '=https' --retry 10 --retry-max-time 240 \
+			--output "$dir/$tarball" \
 			"https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/$tarball"
 		echo "$TRIVY_SHA256  $dir/$tarball" | sha256sum --check --strict
 		tar -xzf "$dir/$tarball" -C "$dir" trivy
