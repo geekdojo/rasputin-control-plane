@@ -140,6 +140,7 @@ jobs:
           ./runnerpool/test/test-rescan-alarm.sh
           ./runnerpool/test/test-bump-pins.sh
           ./runnerpool/test/test-image-scan.sh
+          ./runnerpool/test/test-release-assets.sh
 
   images:
     if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
@@ -265,11 +266,16 @@ jobs:
           version="${GITHUB_REF_NAME#runner-pool-v}"
           ./runnerpool/scripts/ci-images.sh --registry "$REGISTRY" --version "$version" --publish ghcr.io/geekdojo
       - *evidence
+      # GitHub rejects an empty release asset, and a clean scan's
+      # scan-failures.txt is empty, so the list leaves empty files out, naming
+      # each (release-assets.sh).
       - name: release the evidence
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          list="$(./runnerpool/scripts/release-assets.sh runnerpool/dist/evidence)"
+          mapfile -t assets <<<"$list"
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --latest=false \
             --title "Runner pool ${GITHUB_REF_NAME#runner-pool-v}" \
             --notes "Runner pool images ${GITHUB_REF_NAME#runner-pool-v}. Digests, SBOMs, provenance and scan results are attached; the images are unsigned and pinned by digest in the signed catalog." \
-            runnerpool/dist/evidence/*
+            "${assets[@]}"
