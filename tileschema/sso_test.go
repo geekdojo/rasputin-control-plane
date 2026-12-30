@@ -673,15 +673,15 @@ func TestParseFetchedBundleKeepsTheSSOTile(t *testing.T) {
 }
 
 // TC-1025-20 (rewritten by TC-1029-29): tile.sso is recorded at minor 9, the
-// known set holds it as its fifth entry, and the surface holds its capability
+// known set holds it (six entries since TC-1227-13), and the surface holds its capability
 // line beside the sso fields, with no groups line. The version itself is
 // TestContractVersion.
 func TestSSOIsRecordedAtOneNine(t *testing.T) {
 	if minor, ok := CapabilityMinor(CapabilitySSO); !ok || minor != 9 {
 		t.Fatalf("CapabilityMinor(%q) = %d, %v; want 9, true", CapabilitySSO, minor, ok)
 	}
-	if len(KnownCapabilities) != 5 || !KnownCapabilities[CapabilitySSO] {
-		t.Fatalf("KnownCapabilities = %v, want 5 entries with %q", KnownCapabilities, CapabilitySSO)
+	if len(KnownCapabilities) != 6 || !KnownCapabilities[CapabilitySSO] {
+		t.Fatalf("KnownCapabilities = %v, want 6 entries with %q", KnownCapabilities, CapabilitySSO)
 	}
 	surface := contractSurface()
 	if !slices.Contains(surface, "tiles[].tile.sso.delivery string") {
