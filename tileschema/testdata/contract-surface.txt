@@ -1,5 +1,6 @@
 capability privilege-tiers-v1 1.1
 capability tile.operator-secrets 1.4
+capability tile.runner-pool 1.10
 capability tile.secrets 1.3
 capability tile.sso 1.9
 capability tile.web-port 1.2
@@ -62,6 +63,17 @@ tiles[].tile.privilege.tier string
 tiles[].tile.privilege.why string
 tiles[].tile.ramFloorMB int
 tiles[].tile.requires []string
+tiles[].tile.runnerPool *tileschema.RunnerPool
+tiles[].tile.runnerPool.coordinator tileschema.ImageBinding
+tiles[].tile.runnerPool.coordinator.image string
+tiles[].tile.runnerPool.coordinator.platforms []tileschema.PlatformDigest
+tiles[].tile.runnerPool.coordinator.platforms[].arch string
+tiles[].tile.runnerPool.coordinator.platforms[].digest string
+tiles[].tile.runnerPool.worker tileschema.ImageBinding
+tiles[].tile.runnerPool.worker.image string
+tiles[].tile.runnerPool.worker.platforms []tileschema.PlatformDigest
+tiles[].tile.runnerPool.worker.platforms[].arch string
+tiles[].tile.runnerPool.worker.platforms[].digest string
 tiles[].tile.sso *tileschema.SSO
 tiles[].tile.sso.accountKey string
 tiles[].tile.sso.claimShape string

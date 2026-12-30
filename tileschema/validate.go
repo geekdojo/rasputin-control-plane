@@ -184,6 +184,11 @@ func ValidateTile(t Tile) error {
 	if err := validatePlatformRefs(t); err != nil {
 		return err
 	}
+	// Runner pool (geekdojo/geekdojo-brain#1227), known since contract 1.10;
+	// see CapabilityRunnerPool.
+	if err := validateRunnerPool(t); err != nil {
+		return err
+	}
 
 	// A tile promising public exposure with nothing to expose is a metadata
 	// bug that would otherwise surface as a broken proxy route at install.
@@ -366,7 +371,7 @@ func ValidateTileSafety(t Tile, f SafetyFacts) error {
 		return fmt.Errorf("maps host devices (%s) but declares no needsHardware", strings.Join(f.Devices, ", "))
 	}
 
-	return nil
+	return validateRunnerPoolSafety(t, f)
 }
 
 // undeclaredGrants returns the derived grants the tile did not declare, in
@@ -413,7 +418,21 @@ func validateImagePin(img string) error {
 	if at < 0 {
 		return fmt.Errorf("must be digest-pinned (name@sha256:...), not a tag")
 	}
-	digest := img[at+1:]
+	if err := validateDigest(img[at+1:]); err != nil {
+		return err
+	}
+	// "repo:tag@sha256:..." is legal in the OCI grammar and resolves by digest,
+	// so the tag is cosmetic — but an EMPTY name is not a reference at all.
+	if strings.TrimSpace(img[:at]) == "" {
+		return fmt.Errorf("missing image name before the digest")
+	}
+	return nil
+}
+
+// validateDigest requires sha256:<64 lowercase hex>. It is the digest half of
+// validateImagePin, shared with the runner-pool per-architecture digests so one
+// rule decides what a digest is.
+func validateDigest(digest string) error {
 	if !strings.HasPrefix(digest, "sha256:") {
 		return fmt.Errorf("digest must be sha256, got %q", digest)
 	}
@@ -425,11 +444,6 @@ func validateImagePin(img string) error {
 		if !((r >= '0' && r <= '9') || (r >= 'a' && r <= 'f')) {
 			return fmt.Errorf("sha256 digest contains a non-hex character %q", r)
 		}
-	}
-	// "repo:tag@sha256:..." is legal in the OCI grammar and resolves by digest,
-	// so the tag is cosmetic — but an EMPTY name is not a reference at all.
-	if strings.TrimSpace(img[:at]) == "" {
-		return fmt.Errorf("missing image name before the digest")
 	}
 	return nil
 }

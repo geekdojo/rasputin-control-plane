@@ -99,6 +99,12 @@ var (
 // predates it refuses an sso tile rather than deploying it without platform
 // values, a client, an access gate or the back-channel sign-out relay.
 //
+// tile.runner-pool is the sixth (CapabilityRunnerPool,
+// geekdojo/geekdojo-brain#1227), at 1.10. A control plane that predates it
+// would ignore the runnerPool block and load the tile as an ordinary app, with
+// nothing tying the coordinator and worker images to the signed catalog; it
+// refuses the tile instead.
+//
 // Since geekdojo/geekdojo-brain#897 it is BUILT from the capability history
 // in contract.go, which records the minor each capability arrived in; add a
 // capability there, not here. The exported map keeps its type for importers
@@ -242,6 +248,12 @@ type Tile struct {
 	// POINTER, like Privilege, so a tile without sign-in emits nothing and
 	// `"sso": null` reads as absent.
 	SSO *SSO `json:"sso,omitempty"`
+
+	// RunnerPool binds a runner-pool tile to its coordinator and worker images
+	// (geekdojo/geekdojo-brain#1227). A tile carrying it must list
+	// tile.runner-pool in Requires. A POINTER, like SSO, so a tile without it
+	// emits nothing and `"runnerPool": null` reads as absent. See RunnerPool.
+	RunnerPool *RunnerPool `json:"runnerPool,omitempty"`
 
 	// ComposeYAML is loaded from the sibling docker-compose.yml, not tile.json.
 	// A preview tile may omit it — it cannot be installed.

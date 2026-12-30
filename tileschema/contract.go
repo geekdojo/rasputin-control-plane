@@ -38,7 +38,7 @@ package tileschema
 // not bump the minor over the latest tileschema tag.
 const (
 	ContractMajor = 1
-	ContractMinor = 9
+	ContractMinor = 10
 	ContractPatch = 0
 )
 
@@ -73,6 +73,9 @@ var capabilityIntroducedIn = map[string]int{
 	// 7.5), once the platform values, the client, the access gate and the
 	// back-channel sign-out relay all exist.
 	CapabilitySSO: 9,
+	// tile.runner-pool arrives at 1.10 (geekdojo/geekdojo-brain#1227) with the
+	// RunnerPool block it guards.
+	CapabilityRunnerPool: 10,
 }
 
 // CapabilityMinor reports the contract minor that introduced capability, and
