@@ -24,6 +24,9 @@ Repo facts an agent should know:
   package comment are the reference. ⚠️ Its `claim` verb formats a disk, and
   it REFUSES to run when the real block tooling is missing rather than falling back to the mock.
 - Go code: run `gofmt` before pushing; check CI after every push.
+- `runnerpool/` (the runner pool coordinator and runner images) is a **standalone module
+  outside `go.work`**, with `go 1.27.3` (its scale set client's floor): run every Go command
+  in it with `GOWORK=off`. Its gates run in `.github/workflows/runner-pool.yml`, not `ci.yml`.
 - Changing anything under `api/internal/updater`? The fan-out state machine has a
   simulated-fleet **regression net** — a whole cluster's rollout, on the real sagas and the real
   bus, in about eleven seconds. Run it and read

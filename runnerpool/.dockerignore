@@ -1,0 +1,5 @@
+# The coordinator image is built from runnerpool/ and copies only dist/.
+*
+!dist/linux-*/coordinator
+!dist/worker-images.json
+!dist/licenses

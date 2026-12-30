@@ -1,0 +1,19 @@
+# .github/image-scan-register.tsv — the reviewed record of every fixed High or
+# Critical vulnerability accepted in a runner pool image (runnerpool/).
+#
+# Policy, gate rules and the reasoning behind this file's shape:
+#   runnerpool/scripts/image-scan.sh (and scripts/npm-audit.sh, whose design it reuses)
+#
+# Columns (tab-separated):
+#   advisory  the CVE or GHSA id Trivy reports (identity, with package and image)
+#   package   the vulnerable package, as Trivy names it
+#   image     runner or coordinator
+#   severity  HIGH or CRITICAL, as Trivy rated it when the row was written
+#   reason    why it is accepted rather than fixed. Required.
+#   issue     the issue tracking its fix, as owner/repo#N. Required.
+#
+# The default answer to a finding is a snapshot or release bump
+# (runnerpool/scripts/bump-pins.sh), not a row. Rows are added by hand, one at a
+# time, by someone who has read the advisory. Stale rows are printed by the
+# gate; remove them.
+advisory	package	image	severity	reason	issue

@@ -104,16 +104,10 @@ jobs:
             echo "and correctly chained can still be uninstallable by the entire fleet — see §9.5."
           } >> body.md
 
-          existing=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open \
-            --label leaf-expiry --limit 1 --json number -q '.[0].number // empty')
-
-          if [ -n "$existing" ]; then
-            gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" --body-file body.md
-            echo "updated existing alarm #$existing"
-          else
-            gh label create leaf-expiry --repo "$GITHUB_REPOSITORY" \
-              --description "Publisher signing leaf approaching expiry" --color B60205 2>/dev/null || true
-            gh issue create --repo "$GITHUB_REPOSITORY" \
-              --title "Signing leaf expires in $soonest days — $severity" \
-              --label leaf-expiry --body-file body.md
-          fi
+          # The raise-or-update logic is shared with the runner pool alarms
+          # (scripts/raise-alarm.sh). An open alarm is commented AND retitled,
+          # so its title carries the current day count and severity.
+          ./scripts/raise-alarm.sh leaf-expiry \
+            "Publisher signing leaf approaching expiry" \
+            "Signing leaf expires in $soonest days — $severity" \
+            body.md

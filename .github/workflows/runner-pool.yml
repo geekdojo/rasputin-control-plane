@@ -1,0 +1,273 @@
+name: runner-pool
+
+# The runner pool (runnerpool/, geekdojo/geekdojo-brain#1222): a standalone Go
+# module outside go.work and its two images, the coordinator and the runner.
+#
+# The module is NOT in go.work, deliberately: it links the preview scale set
+# client (github.com/actions/scaleset), which would otherwise enter every core
+# gate. So none of the workspace-derived jobs in ci.yml, sast.yml or
+# vuln-scan.yml see it, and this workflow runs its gates itself, every Go
+# command with GOWORK=off. codeql.yml builds it too, so a High CodeQL finding
+# in runnerpool blocks release.yml as well as this workflow's publish.
+#
+#   go              gofmt, vet, -race tests, gosec, staticcheck, the
+#                   secret.Value analyzer, and the alarm and gate script tests.
+#   images          build both images for both platforms into a local
+#                   registry, run the functional test, scan, export evidence.
+#   runner-version  weekly: the runner bump alarm (runner-version-alarm.sh).
+#   rescan          weekly: rebuild and rescan the current pins; a red result
+#                   raises its own issue (rescan-alarm.sh).
+#   codeql          on a runner-pool-v* tag: the shared CodeQL gate.
+#   publish         on a runner-pool-v* tag only, under the runner-pool-publish
+#                   environment: the public publish gate. Bryce pushes the
+#                   tag and approves the environment; agents never push it.
+#
+# Images are unsigned. Their digests are pinned in the signed catalog bundle
+# (geekdojo/geekdojo-brain#1227).
+
+on:
+  pull_request:
+    branches: [main]
+    paths: &paths
+      - "runnerpool/**"
+      - "logkit/**"
+      - "secret/**"
+      - "go.work"
+      - "scripts/go-toolchain.sh"
+      - "scripts/raise-alarm.sh"
+      - "scripts/test-raise-alarm.sh"
+      - ".github/image-scan-register.tsv"
+      - ".github/workflows/runner-pool.yml"
+  push:
+    branches: [main]
+    # Path filters are not evaluated for tag pushes, so a runner-pool-v* tag
+    # always runs.
+    tags: ["runner-pool-v*"]
+    paths: *paths
+  schedule:
+    # Weekly, Monday, after leaf-expiry's slot.
+    - cron: "41 7 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  REGISTRY: localhost:5000/geekdojo
+
+jobs:
+  go:
+    if: github.event_name == 'pull_request' || github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          # go.work's toolchain line is the one Go version pin; see AGENTS.md.
+          go-version-file: go.work
+          cache-dependency-path: "runnerpool/go.sum"
+
+      - name: runnerpool is not a go.work module
+        run: |
+          if ./scripts/workspace-modules.sh | grep -qx runnerpool; then
+            echo "::error::runnerpool is listed in go.work; it must stay a standalone module (runner-pool.yml header)."
+            exit 1
+          fi
+          # Without GOWORK=off the go command refuses the module, so no
+          # command here can silently build it inside the workspace.
+          if (cd runnerpool && go list ./... >/dev/null 2>&1); then
+            echo "::error::the go command accepted runnerpool inside the workspace."
+            exit 1
+          fi
+
+      - name: gofmt
+        run: |
+          unformatted="$(gofmt -l runnerpool)"
+          if [ -n "$unformatted" ]; then
+            echo "::error::gofmt would change these files:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: vet and test
+        working-directory: runnerpool
+        env:
+          GOWORK: "off"
+        run: |
+          go vet ./...
+          go test -race -coverprofile=coverage.out ./...
+          go build -o "$RUNNER_TEMP/coordinator" ./cmd/coordinator
+          go version -m "$RUNNER_TEMP/coordinator" | tee go-version-m.txt
+          grep -q "^$RUNNER_TEMP/coordinator: $(../scripts/go-toolchain.sh)\$" go-version-m.txt
+          grep -qE '^[[:space:]]+dep[[:space:]]+github.com/actions/scaleset[[:space:]]+v0\.5\.0[[:space:]]' go-version-m.txt
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: runnerpool-coverage
+          path: |
+            runnerpool/coverage.out
+            runnerpool/go-version-m.txt
+
+      # The pins sast.yml uses (scripts/sast-register.sh --install). Zero
+      # findings: no register here, a finding stops the build for a ruling.
+      - name: gosec and staticcheck
+        run: |
+          ./scripts/sast-register.sh --install
+          export PATH="$(go env GOPATH)/bin:$PATH"
+          cd runnerpool
+          export GOWORK=off GOOS=linux GOARCH=amd64 CGO_ENABLED=0
+          staticcheck ./...
+          gosec -quiet ./...
+
+      # The secret.Value analyzer (ADR-0009), built from the workspace and run
+      # over runnerpool with GOWORK=off, against runnerpool's own allowlist
+      # (empty: no Reveal is allowed here).
+      - name: secret.Value analyzer
+        run: |
+          go build -o "$RUNNER_TEMP/secretlint" ./api/cmd/secretlint
+          cd runnerpool
+          pkgs="$(GOWORK=off go list ./...)"
+          GOWORK=off "$RUNNER_TEMP/secretlint" -allow secret-reveal-allow.tsv $pkgs
+
+      - name: alarm and gate script tests
+        run: |
+          ./scripts/test-raise-alarm.sh
+          ./runnerpool/test/test-check-pins.sh
+          ./runnerpool/test/test-runner-version-alarm.sh
+          ./runnerpool/test/test-rescan-alarm.sh
+          ./runnerpool/test/test-bump-pins.sh
+          ./runnerpool/test/test-image-scan.sh
+
+  images:
+    if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-24.04
+    services: &registry
+      registry:
+        # registry 3.1.5
+        image: registry@sha256:b16f50434f3fc0f545c4b340b166b0d80f229c027859729bff1407396d006586
+        ports: ["5000:5000"]
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - &setup-go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.work
+          cache-dependency-path: "runnerpool/go.sum"
+      - &qemu
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          # tonistiigi/binfmt qemu-v10.2.3
+          image: tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
+      - &buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          # moby/buildkit v0.35.2; network=host so the builder reaches the
+          # registry service on localhost:5000.
+          driver-opts: image=moby/buildkit@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c,network=host
+      - &trivy
+        name: install Trivy
+        run: |
+          ./runnerpool/scripts/image-scan.sh install "$RUNNER_TEMP/trivy"
+          echo "$RUNNER_TEMP/trivy" >> "$GITHUB_PATH"
+      - name: build, test and scan both images
+        run: ./runnerpool/scripts/ci-images.sh --registry "$REGISTRY" --version "0.0.0-ci.${GITHUB_RUN_ID}"
+      - &evidence
+        uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: runner-pool-evidence-${{ github.job }}
+          path: runnerpool/dist/evidence/
+
+  runner-version:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - *checkout
+      - name: runner bump alarm
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./runnerpool/scripts/runner-version-alarm.sh
+
+  rescan:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      issues: write
+    services: *registry
+    steps:
+      - *checkout
+      - *setup-go
+      - *qemu
+      - *buildx
+      - *trivy
+      - name: rebuild and rescan the current pins
+        run: ./runnerpool/scripts/ci-images.sh --registry "$REGISTRY" --version "0.0.0-rescan.${GITHUB_RUN_ID}"
+      - *evidence
+      - name: raise the rescan alarm
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          ./runnerpool/scripts/rescan-alarm.sh runnerpool/dist/evidence/scan-failures.txt
+          "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+
+  codeql:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/runner-pool-v')
+    uses: ./.github/workflows/codeql.yml
+    permissions:
+      contents: read
+      security-events: write
+
+  publish:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/runner-pool-v')
+    needs: [go, codeql]
+    runs-on: ubuntu-24.04
+    environment: runner-pool-publish
+    permissions:
+      contents: write
+      packages: write
+      actions: read
+    services: *registry
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # main's history, for the ancestor check.
+          fetch-depth: 0
+      - *setup-go
+      - *qemu
+      - *buildx
+      - *trivy
+      - name: log in to GHCR
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: refuse anything but a first publish of merged code
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#runner-pool-v}"
+          ./runnerpool/scripts/publish-guard.sh runner-pool-publish "$version" ghcr.io/geekdojo
+      - name: build, test, scan and publish
+        run: |
+          version="${GITHUB_REF_NAME#runner-pool-v}"
+          ./runnerpool/scripts/ci-images.sh --registry "$REGISTRY" --version "$version" --publish ghcr.io/geekdojo
+      - *evidence
+      - name: release the evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --latest=false \
+            --title "Runner pool ${GITHUB_REF_NAME#runner-pool-v}" \
+            --notes "Runner pool images ${GITHUB_REF_NAME#runner-pool-v}. Digests, SBOMs, provenance and scan results are attached; the images are unsigned and pinned by digest in the signed catalog." \
+            runnerpool/dist/evidence/*

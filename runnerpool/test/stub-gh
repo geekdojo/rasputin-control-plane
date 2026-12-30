@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+#
+# stub-gh — a stand-in for the gh CLI that records every call, for the alarm
+# script tests (scripts/test-raise-alarm.sh and runnerpool/test/test-*.sh).
+# It is put first on PATH as `gh`; it never reaches the network.
+#
+# Every call appends one line to $STUB_GH_LOG: the arguments joined by the
+# unit separator (\x1f), so an argument holding spaces or shell
+# metacharacters is recorded as exactly one field. A --body-file argument's
+# file is also copied to "$STUB_GH_LOG.body.<n>", n counting from 1.
+#
+# Behaviour, set through the environment:
+#   STUB_GH_EXISTING=N       `issue list` prints N (an open issue); empty: none
+#   STUB_GH_LIST_FAIL=1      `issue list` fails
+#   STUB_GH_LABEL_EXISTS=1   `label create` fails as "already exists"
+#   STUB_GH_WRITE_FAIL=1     `issue create|comment|edit` fail
+#   STUB_GH_API_FILE=F       `api …` prints F; unset: `api` fails
+
+set -uo pipefail
+: "${STUB_GH_LOG:?STUB_GH_LOG must name the call log}"
+
+(IFS=$'\x1f'; printf '%s\n' "$*") >>"$STUB_GH_LOG"
+
+prev=""
+for a in "$@"; do
+	if [ "$prev" = "--body-file" ]; then
+		n=$(( $(ls "$STUB_GH_LOG".body.* 2>/dev/null | wc -l) + 1 ))
+		cp "$a" "$STUB_GH_LOG.body.$n" || exit 1
+	fi
+	prev="$a"
+done
+
+case "${1:-} ${2:-}" in
+	"issue list")
+		[ "${STUB_GH_LIST_FAIL:-}" = 1 ] && { echo "stub gh: list failed" >&2; exit 1; }
+		[ -n "${STUB_GH_EXISTING:-}" ] && printf '%s\n' "$STUB_GH_EXISTING"
+		exit 0 ;;
+	"label create")
+		[ "${STUB_GH_LABEL_EXISTS:-}" = 1 ] && { echo "label already exists" >&2; exit 1; }
+		exit 0 ;;
+	"issue create"|"issue comment"|"issue edit")
+		[ "${STUB_GH_WRITE_FAIL:-}" = 1 ] && { echo "stub gh: write failed" >&2; exit 1; }
+		[ "$2" = create ] && echo "https://github.com/stub/stub/issues/1"
+		exit 0 ;;
+esac
+if [ "${1:-}" = api ]; then
+	[ -n "${STUB_GH_API_FILE:-}" ] && exec cat "$STUB_GH_API_FILE"
+	echo "stub gh: api unavailable" >&2
+	exit 1
+fi
+echo "stub gh: unexpected call: $*" >&2
+exit 1
