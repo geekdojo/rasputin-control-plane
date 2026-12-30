@@ -37,7 +37,7 @@ ARG DOTNET_TPN_SHA256=97c1a7b3da6a4c6ad516448719f45114b41a4d4c5aa300a944476e2e4f
 # npm, npx and corepack are removed from the bundled Node in the RUN that
 # unpacks the runner (strip-node-tools.sh), so no layer holds them and the
 # notices are collected over what ships.
-FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/runtime-deps:8.0-noble@sha256:7745316518f2abec3e133889558c2e8d4b616d3ca138db4c5b8c0914a0af3919 AS fetch
+FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/runtime-deps:10.0-noble@sha256:14ef568e29509363c849d0817d7cce71220d0c8b14d30911546320c956c09329 AS fetch
 ARG TARGETARCH
 ARG UBUNTU_SNAPSHOT
 ARG RUNNER_VERSION
@@ -83,7 +83,7 @@ RUN collect-notices.sh --runner /out/runner --out /out/licenses \
       --notices /src/notices --spdx /src/spdx --dotnet-version "$DOTNET_VERSION"
 
 # ── the runner image ─────────────────────────────────────────────────────────
-FROM mcr.microsoft.com/dotnet/runtime-deps:8.0-noble@sha256:7745316518f2abec3e133889558c2e8d4b616d3ca138db4c5b8c0914a0af3919
+FROM mcr.microsoft.com/dotnet/runtime-deps:10.0-noble@sha256:14ef568e29509363c849d0817d7cce71220d0c8b14d30911546320c956c09329
 ARG UBUNTU_SNAPSHOT
 ARG RUNNER_VERSION
 ARG GH_VERSION
