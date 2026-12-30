@@ -40,7 +40,7 @@ done <"$list"
 command -v sudo >/dev/null 2>&1 && bad "sudo is present" || ok "no sudo"
 command -v docker >/dev/null 2>&1 && bad "docker is present" || ok "no docker"
 
-if v="$(/home/runner/config.sh --version 2>/dev/null)" && [ "$v" = "$RUNNER_VERSION" ]; then
+if v="$(env -u ACTIONS_RUNNER_PRINT_LOG_TO_STDOUT /home/runner/config.sh --version 2>/dev/null)" && [ "$v" = "$RUNNER_VERSION" ]; then
 	ok "runner $v"
 else
 	bad "config.sh --version printed '${v:-nothing}', want $RUNNER_VERSION"

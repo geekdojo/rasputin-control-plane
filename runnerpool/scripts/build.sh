@@ -161,6 +161,10 @@ for a in "${arches[@]}"; do
 		exit 1
 	fi
 done
+# The image copies the file with its mode: world-readable, so the nonroot
+# coordinator can read it. (COPY --chmod would also give the directory it
+# creates that mode, and a 0444 directory cannot be entered.)
+chmod 0444 "$dist/worker-images.json"
 
 # ── 5. coordinator notices ───────────────────────────────────────────────────
 rm -rf "$dist/licenses"

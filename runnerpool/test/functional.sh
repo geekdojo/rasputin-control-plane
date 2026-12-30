@@ -112,10 +112,13 @@ wait_log() {
 	return 1
 }
 coord_index="$coord_repo@$(rec images.coordinator.index)"
+# One platform's manifest per run: the classic image store keeps one platform
+# per index digest ("cannot overwrite digest" on the second).
+coord_img() { echo "$coord_repo@$(rec images.coordinator.platforms."$1")"; }
 for a in "${arches[@]}"; do
 	c="rp-func-coord-$a-$$"
 	containers+=("$c")
-	docker run -d --name "$c" --platform "linux/$a" "$coord_index" >/dev/null
+	docker run -d --name "$c" --platform "linux/$a" "$(coord_img "$a")" >/dev/null
 	user="$(docker inspect -f '{{.Config.User}}' "$c")"
 	if ! wait_log "$c" "setup required"; then
 		fail "linux/$a coordinator never logged setup required: $(docker logs "$c" 2>&1)"
@@ -147,7 +150,7 @@ for a in "${arches[@]}"; do
 		"unavailable:-v $tmp/emptydir:/etc/rasputin-runner-pool:ro"; do
 		want="${c%%:*}"
 		# shellcheck disable=SC2086  # the mount is two words on purpose
-		out="$(docker run --rm --platform "linux/$a" ${c#*:} "$coord_index" 2>&1)"
+		out="$(docker run --rm --platform "linux/$a" ${c#*:} "$(coord_img "$a")" 2>&1)"
 		code=$?
 		if [ "$code" != 0 ] && grep -q "level=FATAL msg=\"worker image policy $want\"" <<<"$out" && ! grep -q 'setup required' <<<"$out"; then
 			pass "linux/$a coordinator exits $code with FATAL $want"
@@ -162,7 +165,7 @@ done
 for a in "${arches[@]}"; do
 	c="rp-func-notices-$a-$$"
 	containers+=("$c")
-	docker create --name "$c" --platform "linux/$a" "$coord_index" >/dev/null
+	docker create --name "$c" --platform "linux/$a" "$(coord_img "$a")" >/dev/null
 	rm -rf "$tmp/coord-$a"
 	mkdir -p "$tmp/coord-$a"
 	docker cp "$c:/usr/local/bin/coordinator" "$tmp/coord-$a/coordinator" >/dev/null

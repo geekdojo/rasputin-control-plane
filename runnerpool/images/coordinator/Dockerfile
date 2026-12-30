@@ -9,7 +9,7 @@ ARG TARGETARCH
 ARG VERSION=unset
 ARG REVISION=unset
 COPY --chmod=0555 dist/linux-${TARGETARCH}/coordinator /usr/local/bin/coordinator
-COPY --chmod=0444 dist/worker-images.json /etc/rasputin-runner-pool/worker-images.json
+COPY dist/worker-images.json /etc/rasputin-runner-pool/worker-images.json
 COPY dist/licenses/ /usr/share/licenses/rasputin-runner-pool/
 LABEL org.opencontainers.image.title="rasputin-runner-pool-coordinator" \
       org.opencontainers.image.source="https://github.com/geekdojo/rasputin-control-plane" \
