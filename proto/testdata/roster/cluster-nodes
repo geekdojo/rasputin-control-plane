@@ -1,0 +1,17 @@
+rasputin-cluster-nodes 1
+c1 compute 10.50.0.10
+c1 compute 100.64.0.10
+c1 compute fd7a:115c:a1e0::10
+c2 compute 10.50.0.20
+c2 compute 100.64.0.20
+c2 compute fd7a:115c:a1e0::20
+cp controlplane 10.50.0.2
+cp controlplane 100.64.0.2
+cp controlplane fd7a:115c:a1e0::2
+fw firewall 10.50.0.1
+fw firewall 100.64.0.1
+fw firewall 203.0.113.7
+fw firewall fd7a:115c:a1e0::1
+s1 storage 10.50.0.30
+s1 storage 100.64.0.30
+s1 storage fd7a:115c:a1e0::30

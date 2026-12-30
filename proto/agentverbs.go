@@ -155,6 +155,18 @@ var verbMinAgentVersion = map[string]string{
 	// agent is too old to deliver sign-outs" through inventory's
 	// ExplainNoResponder.
 	AppLogoutVerb: "2026.12.1-dev.251",
+	// roster.install (geekdojo/geekdojo-brain#1299): entered when the verb was
+	// authored, before its release existed, as the NEXT release run after
+	// v2026.12.1 (run 253, the newest published control-plane release at the
+	// time, and a STABLE one; `gh run list --workflow release.yml`), on base
+	// 2026.12.2 for the reason docker.deploy_platform's is. If a release was
+	// cut between this entry and the one that ships the verb, confirm with
+	// `git tag --contains` once the release exists and correct the floor.
+	//
+	// Load-bearing: roster.converge skips a compute below this floor without
+	// a send, in event and refresh passes alike, and ExplainNoResponder reads
+	// its silence as an agent too old for the verb.
+	RosterInstallVerb: "2026.12.2-dev.254",
 }
 
 // RestoreReplayMinAgentVersion is the first agent release whose
@@ -263,6 +275,14 @@ var metadataMinAgentVersion = map[string]string{
 	// (geekdojo/geekdojo-brain#517), so a node at or above the floor that
 	// reports none is a fault.
 	MetadataNodeKeys: "2026.09.4-dev.172",
+	// clusterRoster, sshGuard and hostAddrs (geekdojo/geekdojo-brain#1299):
+	// entered with roster.install, at the same floor and for the same reason.
+	// An agent below it reports none of them: a compute then has no guard
+	// report, and a controlplane or firewall is listed by its LANIP and mesh
+	// addresses only.
+	MetadataClusterRoster: "2026.12.2-dev.254",
+	MetadataSSHGuard:      "2026.12.2-dev.254",
+	MetadataHostAddrs:     "2026.12.2-dev.254",
 }
 
 // MetadataMinAgentVersion reports the first agent release whose registration

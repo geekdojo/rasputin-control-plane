@@ -36,12 +36,14 @@ import (
 	"github.com/geekdojo/rasputin-control-plane/agent/internal/openwrt"
 	"github.com/geekdojo/rasputin-control-plane/agent/internal/proxy"
 	"github.com/geekdojo/rasputin-control-plane/agent/internal/quiesce"
+	"github.com/geekdojo/rasputin-control-plane/agent/internal/roster"
 	"github.com/geekdojo/rasputin-control-plane/agent/internal/sdnotify"
 	"github.com/geekdojo/rasputin-control-plane/agent/internal/storage"
 	"github.com/geekdojo/rasputin-control-plane/agent/internal/system"
 	"github.com/geekdojo/rasputin-control-plane/agent/internal/tailscale"
 	"github.com/geekdojo/rasputin-control-plane/agent/internal/updater"
 	"github.com/geekdojo/rasputin-control-plane/logkit"
+	"github.com/geekdojo/rasputin-control-plane/netlinkwatch"
 	"github.com/geekdojo/rasputin-control-plane/proto"
 	"github.com/nats-io/nats.go"
 )
@@ -346,12 +348,24 @@ func main() {
 		}
 		return trustHandler.ReportedFingerprint()
 	}
+	// rosterHandler answers roster.install on a compute (nil on every other
+	// role), and hostAddrs collects this node's interface addresses on every
+	// role (geekdojo/geekdojo-brain#1299). Both are built once rereg exists,
+	// below, and before the first dial; every registration reads them.
+	var rosterHandler *roster.Handler
+	var hostAddrs *roster.HostAddrs
 	reregister := func(c *nats.Conn) {
-		publishRegistered(c, nodeID, role, host.Storage(storageDataPath, growpartLogPath), bmcHost.Advertisement(), &faults, lanAddr,
-			registrationFacts{
-				TrustFingerprint: trustFingerprint,
-				NodeKeys:         nodeKeySet.Hashes(),
-			})
+		facts := registrationFacts{
+			TrustFingerprint: trustFingerprint,
+			NodeKeys:         nodeKeySet.Hashes(),
+		}
+		if rosterHandler != nil {
+			facts.Roster = rosterHandler.Report
+		}
+		if hostAddrs != nil {
+			facts.HostAddrs = hostAddrs.Report
+		}
+		publishRegistered(c, nodeID, role, host.Storage(storageDataPath, growpartLogPath), bmcHost.Advertisement(), &faults, lanAddr, facts)
 	}
 	// The cluster-DNS pin follows the bus connection: every successful
 	// connect — first dial, nats reconnect, re-dial — fires this right after
@@ -398,6 +412,31 @@ func main() {
 	// For hooks that re-register outside a bus event (a simulated reboot, a
 	// mesh enroll, a BMC swap): always the current conn, never a captured one.
 	rereg := func() { reregister(client.Conn()) }
+
+	// The SSH guard's cluster roster (geekdojo/geekdojo-brain#1299). On
+	// Rasputin OS the state dir is /var/lib/rasputin/agent-state, so the file
+	// is proto.RosterFilePath, where the guard reads it.
+	hostAddrs = roster.NewHostAddrs(roster.SystemInterfaces, rereg, logger)
+	if roster.ServesRole(role) {
+		h, err := roster.New(roster.Options{
+			FilePath:   filepath.Join(stateDir, filepath.Base(proto.RosterFilePath)),
+			UnitFile:   roster.GuardUnitFile,
+			RecordPath: roster.GuardRecordPath,
+			Runner:     roster.Systemctl{Run: roster.ExecRun},
+			Write:      atrest.WriteSecretFile,
+			Reregister: rereg,
+			Log:        logger,
+		})
+		if err != nil {
+			logger.Log(ctx, logkit.LevelFatal, "rasputin-agent: roster.install handler", "err", err.Error())
+			os.Exit(1)
+		}
+		rosterHandler = h
+		subscribe(func(c *nats.Conn) error {
+			_, err := rosterHandler.Subscribe(c, nodeID)
+			return err
+		})
+	}
 
 	pingSubj := proto.NodeCmdSubject(nodeID, "diag.ping")
 	subscribe(func(c *nats.Conn) error {
@@ -1019,6 +1058,12 @@ func main() {
 		log.Printf("rasputin-agent: bmc backend=%s (host, targets=%d, pinned=%t)", bmcHost.Name(), len(adv.Targets), adv.Pinned)
 	}
 
+	// The guard ran at boot; repair any drift between the roster file and
+	// what it applied before the first registration reports it (F-1299-16).
+	if rosterHandler != nil {
+		rosterHandler.Start(ctx)
+	}
+
 	// Every backend is built and every handler is collected — dial. The
 	// client subscribes them all on the new conn and then publishes the
 	// registration, and keeps doing both for the life of the process.
@@ -1060,6 +1105,15 @@ func main() {
 	}
 
 	go runHeartbeats(ctx, client, nodeID)
+	// hostAddrs re-registers when an address change alters the set.
+	go hostAddrs.Run(ctx, func(ctx context.Context) (<-chan struct{}, error) {
+		return netlinkwatch.Subscribe(ctx, netlinkwatch.Config{
+			Groups: netlinkwatch.GroupIPv4IfAddr | roster.GroupIPv6IfAddr,
+			OnStop: func(err error) {
+				logger.Error("rasputin-agent: address subscription ended; hostAddrs changes are sent on the next registration only", "err", err.Error())
+			},
+		})
+	})
 	// Disk metric measures the persistent data partition, not "/" (the
 	// read-only squashfs rootfs, ~100% by design on the appliance). Default to
 	// the agent's own state dir — on the appliance that's
@@ -1122,6 +1176,11 @@ type registrationFacts struct {
 	TrustFingerprint func() string
 	// NodeKeys are this node's registered key SPKI hashes.
 	NodeKeys proto.NodeKeys
+	// Roster reports the roster the SSH guard applied and the guard's state
+	// (roster.Handler.Report), or nil on a node without the handler.
+	Roster func() (clusterRoster, sshGuard string)
+	// HostAddrs reports this node's interface addresses, or nil.
+	HostAddrs func() []string
 }
 
 func publishRegistered(nc *nats.Conn, nodeID string, role proto.NodeRole, storage *proto.StorageInfo, bmcAdv *bmc.Advertisement, faults *configfault.Set, lanAddr func() (ip, cidr string), facts registrationFacts) {
@@ -1141,6 +1200,23 @@ func publishRegistered(nc *nats.Conn, nodeID string, role proto.NodeRole, storag
 	if facts.TrustFingerprint != nil {
 		if fp := facts.TrustFingerprint(); fp != "" {
 			meta[proto.MetadataTrustFingerprint] = fp
+		}
+	}
+	// The SSH guard's report and the host addresses
+	// (geekdojo/geekdojo-brain#1299). Absent when empty, so an api reads a
+	// node that holds no roster as reporting none.
+	if facts.Roster != nil {
+		cr, guard := facts.Roster()
+		if cr != "" {
+			meta[proto.MetadataClusterRoster] = cr
+		}
+		if guard != "" {
+			meta[proto.MetadataSSHGuard] = guard
+		}
+	}
+	if facts.HostAddrs != nil {
+		if addrs := facts.HostAddrs(); addrs != nil {
+			meta[proto.MetadataHostAddrs] = addrs
 		}
 	}
 	lanIP, lanCIDR := lanAddr()

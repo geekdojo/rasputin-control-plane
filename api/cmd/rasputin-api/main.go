@@ -59,6 +59,7 @@ import (
 	"github.com/geekdojo/rasputin-control-plane/api/internal/obs"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/radius"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/releases"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/roster"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/scheduler"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/sdnotify"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/secrets"
@@ -1242,6 +1243,14 @@ func main() {
 	runner.Register(mesh.ReconcileWorkflow(meshSvc, invStore, jobStore, runner, busSrv.Conn()))
 	runner.Register(mesh.EnrollNodeWorkflow(meshSvc, invStore, busSrv.Conn()))
 	runner.Register(nodeTrust.ConvergeWorkflow())
+	// The SSH guard's cluster roster (geekdojo/geekdojo-brain#1299): an event
+	// pass on each inventory change that alters it, and the refresh entry in
+	// reconcileEntries.
+	rosterSvc, err := wireRoster(ctx, invStore, meshSvc, meshStore, runner, busSrv.Conn(), logger)
+	if err != nil {
+		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: cluster roster", "err", err.Error())
+		os.Exit(1)
+	}
 	runner.Register(storeAud.workflow)
 	// The controlplane's ONE leaf-renewal driver (§7.1). Everything holding a
 	// controlplane-CA leaf registers with the sweeper — the api's own HTTPS leaf and
@@ -2488,6 +2497,7 @@ func main() {
 	alertsSvc.SetMeshMembership(meshSvc.Membership)
 	alertsSvc.SetAppDoorReachAlerts(meshSvc.AppDoorReachAlerts)
 	alertsSvc.SetMeshOwedAlerts(meshSvc.OwedExpiryAlerts)
+	alertsSvc.SetSSHGuardAlerts(rosterSvc.Alerts)
 	if fn := meshSignInW.alerts(); fn != nil {
 		alertsSvc.SetMeshSignInAlerts(fn)
 	}
@@ -3111,6 +3121,12 @@ func reconcileEntries(fwReconcileEvery, appsReconcileEvery, meshReconcileEvery, 
 		// mesh.reconcile; it re-reads every node's reported fingerprint, so
 		// the tick only bounds how long a drift goes unnoticed.
 		{Kind: nodetrust.ConvergeKind, Interval: meshReconcileEvery, InitialDelay: 90 * time.Second},
+		// roster.converge's refresh re-sends the current cluster roster to
+		// every eligible compute, whatever each reports: it SETS the state,
+		// which ARCH-FACTS allows (Bryce, 2026-12-30), and repairs a lost
+		// event, a freed disk or a hand edit within one tick. Event passes
+		// are submitted by the roster's own inventory trigger.
+		{Kind: roster.ConvergeKind, Spec: roster.RefreshSpec(), Interval: meshReconcileEvery, InitialDelay: 90 * time.Second},
 		// ONE entry for leaf renewal, whatever holds the leaf. apps.leaf_rotate
 		// is still a workflow — the sweep submits it, and the PATCH handler
 		// still drives one app's leaf directly — but it no longer has a tick of
