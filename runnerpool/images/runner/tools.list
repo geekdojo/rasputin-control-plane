@@ -1,0 +1,24 @@
+# tools.list — the runner image's job tool set, one tool per line:
+#
+#   <source> <name> <proof command>
+#
+# source `apt` is installed by the Dockerfile from the Ubuntu snapshot (name is
+# the package); source `release` is installed by the Dockerfile from a pinned,
+# sha256-checked upstream release. toolcheck.sh runs every proof command in the
+# built image as uid 1001, and fails on the first one that does not pass. Why
+# each tool is here, and which jobs need it: TOOLS.md.
+apt ca-certificates test -s /etc/ssl/certs/ca-certificates.crt
+apt curl curl --version
+apt git git --version
+apt jq jq --version
+apt unzip unzip -v
+apt xz-utils xz --version
+apt zstd zstd --version
+apt lsb-release lsb_release -rs
+apt libatomic1 test -e "/usr/lib/$(uname -m)-linux-gnu/libatomic.so.1"
+apt python3 python3 -c 'import sys; assert sys.version_info[:2] == (3, 12), sys.version'
+apt make make --version
+apt gcc gcc --version
+apt libc6-dev test -e /usr/include/stdio.h
+apt sqlite3 sqlite3 --version
+release gh gh --version

@@ -81,6 +81,43 @@ updates:
       prefix: chore
       include: scope
 
+  # ── Go modules: runnerpool, outside go.work ───────────────────────────────
+  # runnerpool/ is a standalone module (not in go.work, so the block above and
+  # its --verify-dependabot check do not cover it). Its own block, so its
+  # preview scale set client is bumped on its own PR.
+  - package-ecosystem: gomod
+    directory: /runnerpool
+    schedule:
+      interval: weekly
+      day: monday
+      time: "07:30"
+      timezone: Etc/UTC
+    open-pull-requests-limit: 5
+    groups:
+      runnerpool-go-modules:
+        patterns: ["*"]
+        update-types: [minor, patch]
+    commit-message:
+      prefix: chore
+      include: scope
+
+  # ── Docker: the runner pool images' digest-pinned bases ───────────────────
+  # A base bump is a new image digest, published only through a reviewed PR
+  # and a runner-pool-v* tag.
+  - package-ecosystem: docker
+    directories:
+      - /runnerpool/images/runner
+      - /runnerpool/images/coordinator
+    schedule:
+      interval: weekly
+      day: monday
+      time: "07:30"
+      timezone: Etc/UTC
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: chore
+      include: scope
+
   # ── GitHub Actions ────────────────────────────────────────────────────────
   # The workflows here run with repository secrets (CLA_SIGNATURES_TOKEN,
   # CLAUDE_CODE_OAUTH_TOKEN) and cut signed releases, so a stale third-party

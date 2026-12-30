@@ -57,6 +57,11 @@ release binaries published by this repo's CI. Pure Go (`modernc.org/sqlite`,
 embedded NATS, no cgo) means one `CGO_ENABLED=0` binary per arch runs on both
 the glibc-based Buildroot OS and the musl-based OpenWrt firewall.
 
+This repo also produces the runner pool's two images, `rasputin-runner-pool-coordinator`
+and `rasputin-runner-pool-runner`, from `runnerpool/`: a standalone Go module outside
+`go.work`, built and published by `.github/workflows/runner-pool.yml` (see
+[`runnerpool/README.md`](runnerpool/README.md)).
+
 ## api + agent split
 
 - **`rasputin-api`** runs only on the controlplane node. Single Go binary: it

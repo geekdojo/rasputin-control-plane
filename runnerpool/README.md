@@ -1,0 +1,118 @@
+# runnerpool — the runner pool images
+
+The runner pool runs GitHub Actions jobs on Rasputin hardware, one job per container. This
+module builds its two images:
+
+- **`rasputin-runner-pool-coordinator`**: the coordinator (`cmd/coordinator`). In this release it
+  loads the worker image policy baked into its image, logs it, and waits in "setup required":
+  there is no GitHub App binding yet, so no runner can register. The scale set and JIT paths come
+  with geekdojo/geekdojo-brain#1224 and #1225.
+- **`rasputin-runner-pool-runner`**: the GitHub Actions runner and the job tool set
+  ([`images/runner/TOOLS.md`](images/runner/TOOLS.md)).
+
+Both are built for linux/amd64 and linux/arm64. They are unsigned: their digests are pinned in the
+signed catalog bundle (geekdojo/geekdojo-brain#1227).
+
+## Why `GOWORK=off`
+
+`runnerpool` is a standalone Go module and is **not** in the repo's `go.work`. It links the
+preview scale set client (`github.com/actions/scaleset` v0.5.0, which needs Go 1.27.3, hence
+`go 1.27.3` in `go.mod`), and putting that in the workspace would put it in every core gate. So
+every Go command here runs with `GOWORK=off`; without it, the go command refuses the module,
+because the workspace does not list it. It still builds on the workspace's one Go pin: `build.sh`
+reads `scripts/go-toolchain.sh`, and CI's setup-go reads `go.work`. `logkit` and `secret` come
+from this repo through `replace` lines.
+
+```sh
+cd runnerpool
+GOWORK=off go test -race ./...
+```
+
+Its gates run in [`.github/workflows/runner-pool.yml`](../.github/workflows/runner-pool.yml), not
+`ci.yml`.
+
+## The worker image policy
+
+`internal/workerimage` decides which runner image digest a worker may run, per architecture. Its
+package doc is the contract the JIT path (#1225) follows: `Admit(arch, digest)` before any JIT
+configuration, refused on any error. `cmd/workerpolicy` generates the policy and checks a digest
+against it:
+
+```sh
+GOWORK=off go run ./cmd/workerpolicy check --policy dist/worker-images.json --arch arm64 --digest sha256:…
+```
+
+It exits 0 when admitted, 1 when refused (the reason on stderr) and 2 for a usage error.
+`worker-images.retired.json` lists superseded digests; a digest someone forgets to add there is
+still refused, as `worker_image.unknown`.
+
+## Building locally
+
+You need Docker with buildx, QEMU binfmt for the foreign platform, Go and python3. Start a local
+registry and a builder that can reach it, then build:
+
+```sh
+docker run -d --name rp-registry -p 5000:5000 registry:3
+docker buildx create --name rp-builder --driver-opt network=host --use
+runnerpool/scripts/build.sh --registry localhost:5000/geekdojo --version 0.0.0-local
+```
+
+`build.sh` cross-builds the Go binaries, builds and pushes the runner, generates the policy from
+the runner's per-arch digests, checks the policy admits them, collects the licence notices, builds
+and pushes the coordinator, and writes `dist/runner-pool-images.json`, the record of both images.
+Remove the registry and builder when you are done (`docker rm -f rp-registry`,
+`docker buildx rm rp-builder`).
+
+## The functional test
+
+[`test/functional.sh`](test/functional.sh) runs in CI against what `build.sh` pushed, on both
+platforms. Its header lists what it proves (the tool set, the coordinator's start, stop and
+fail-closed paths, the licence notices, the build's refusal of a policy that does not admit its
+runner, and admission moving from one runner to the next on an update) and what it does not
+(GitHub accepting the runner, JIT registration, the network). Run it after a local build:
+
+```sh
+runnerpool/test/functional.sh runnerpool/dist/runner-pool-images.json
+```
+
+The script tests (`test/test-*.sh`, and `scripts/test-raise-alarm.sh` at the repo root) need only
+bash and python3, use a stub `gh`, and run in the `go` job.
+
+## Releasing
+
+An image reaches GHCR only through the `publish` job in `runner-pool.yml`, and only Bryce can
+start it:
+
+1. Bryce pushes a `runner-pool-v<YYYY.MM.N>` tag on a commit on `main`. Agents never push it.
+2. The job waits for his approval of the `runner-pool-publish` environment. It refuses to run
+   unless that environment has a required-reviewers rule, the commit is on `main`, and neither the
+   GHCR tags nor the release exist yet, so a re-run never moves a published tag.
+3. It builds, tests and scans both images again, copies the tested indexes to
+   `ghcr.io/geekdojo` by digest, checks the GHCR digests equal the tested ones, and creates the
+   release `runner-pool-v<version>` (not marked latest) with the record, SBOMs, provenance and
+   scan results attached.
+
+## The runner update model
+
+- **Updates are disabled** (`ghclient.RunnerSetting`). The runner moves only by a reviewed image
+  bump.
+- **GitHub stops assigning jobs** to a runner 63 days after the first runner release newer than
+  it, and at once when it marks a release a critical security update.
+- **The alarm.** The weekly `runner-version` job opens one `runner-pool-runner-bump` issue at the
+  **first weekly run after a newer stable release is published**, titled with that release and
+  the window end. At 30 days it is retitled URGENT and the job fails.
+- The weekly `rescan` job rebuilds the current pins and rescans them. A red result opens or
+  updates one `runner-pool-rescan` issue. The usual fix is a snapshot bump.
+
+### Bumping the runner
+
+The session working this repo does this, from the open alarm issue:
+
+1. `runnerpool/scripts/bump-pins.sh <runner-version> <gh-version>` rewrites the Ubuntu snapshot,
+   the runner version and its sha256s, the runner LICENSE sha256, and the gh version and sha256s
+   in `images/runner/Dockerfile`, and nothing else. A runner release that moves the bundled .NET
+   runtime also needs the `DOTNET_*` pins; the build says so.
+2. Open a PR, get a fresh review and merge on green CI (the `images` job builds, tests and scans
+   the bumped images).
+3. Bryce publishes it (above).
+4. A follow-up PR adds the old runner digests to `worker-images.retired.json` as `deprecated`.

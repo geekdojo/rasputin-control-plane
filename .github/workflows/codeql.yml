@@ -178,6 +178,13 @@ jobs:
             echo "::endgroup::"
           done
 
+      # runnerpool/ is a standalone module outside go.work (runner-pool.yml),
+      # so the workspace loop above cannot see it. Built here, it is in the Go
+      # database, and a High finding in it blocks release.yml as well.
+      - name: build runnerpool (outside go.work)
+        if: matrix.language == 'go'
+        run: (cd runnerpool && GOWORK=off go build ./...)
+
       - uses: github/codeql-action/analyze@v4
         with:
           category: /language:${{ matrix.language }}
