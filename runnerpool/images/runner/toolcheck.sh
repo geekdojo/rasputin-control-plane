@@ -13,6 +13,9 @@
 #   * neither sudo nor docker is present;
 #   * the runner is the pinned version, and gh is the pinned release in
 #     /usr/local/bin with no apt gh package installed;
+#   * the runner's bundled Node runs (externals/node24/bin/node), and npm, npx
+#     and corepack are absent from every externals/ directory, notices
+#     included (strip-node-tools.sh removed them);
 #   * every licence notice the build collected is present.
 # Every failure is printed; the exit is 1 if any failed.
 set -uo pipefail
@@ -52,9 +55,19 @@ else
 fi
 dpkg-query -W gh >/dev/null 2>&1 && bad "an apt gh package is installed" || ok "no apt gh package"
 
+node=/home/runner/externals/node24/bin/node
+if nv="$("$node" -e 'process.stdout.write(process.version)' 2>/dev/null)" && [ -n "$nv" ]; then
+	ok "bundled node $nv runs"
+else
+	bad "$node does not run"
+fi
+left="$(find /home/runner/externals /usr/share/licenses/runner-externals \( -iname npm -o -iname 'npm.*' \
+	-o -iname npx -o -iname 'npx.*' -o -iname corepack -o -iname 'corepack.*' -o -name node_modules \) -print 2>/dev/null)"
+[ -z "$left" ] && ok "no npm, npx or corepack in externals/" || bad "npm, npx or corepack in externals/: $(tr '\n' ' ' <<<"$left")"
+
 for f in /usr/share/licenses/actions-runner/LICENSE /usr/share/licenses/gh/LICENSE \
 	/usr/share/licenses/dotnet-runtime-*/LICENSE.TXT /usr/share/licenses/dotnet-runtime-*/THIRD-PARTY-NOTICES.TXT \
-	/usr/share/doc/git/copyright; do
+	/usr/share/licenses/runner-externals/node24/LICENSE /usr/share/doc/git/copyright; do
 	[ -s "$f" ] && ok "notice $f" || bad "notice missing: $f"
 done
 for d in /home/runner/externals/*/; do

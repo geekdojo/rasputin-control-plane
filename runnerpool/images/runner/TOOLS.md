@@ -10,6 +10,7 @@ proves it.
 | Tool | Source | Jobs that need it |
 |---|---|---|
 | Actions runner 2.339.1 | `actions/runner` release tarball, sha256-pinned | every job |
+| Node 24 (`node` only), in `externals/node24` | inside the runner tarball; npm, npx and corepack removed | the runner itself, to run JavaScript actions (`actions/checkout`, `actions/github-script`, …) |
 | .NET 8 runtime dependencies | the base, `mcr.microsoft.com/dotnet/runtime-deps:8.0-noble`, by digest | the runner itself |
 | `ca-certificates`, `curl` | apt | every job that fetches anything |
 | `git` | apt | `actions/checkout` and every job that commits or reads history |
@@ -42,6 +43,20 @@ the download sources the actions document; #1218 confirms them against a bench r
 | Actions, release assets | `github.com`, `api.github.com`, `codeload.github.com`, `objects.githubusercontent.com` |
 | The job itself | `*.actions.githubusercontent.com`, `results-receiver.actions.githubusercontent.com` |
 
+Node and npm for a job's own steps come from `actions/setup-node`, which fetches both. The
+runner's bundled Node is for the runner, and has no npm (see below).
+
+## Removed from the runner
+
+- **npm, npx and corepack.** The runner tarball bundles them with its Node in
+  `externals/node24`. The runner never uses them: it runs JavaScript actions with
+  `externals/node24/bin/node` alone, and v2.339.1's source (`src/**/*.cs`,
+  `src/Misc/externals.sh`) names none of them. They carried fixed High advisories, in npm's own
+  bundled `tar`, that the image scan gate refuses. So `strip-node-tools.sh` removes them in the
+  build stage that unpacks the runner, before anything is copied into the image, and fails the
+  build if a runner bump changes that layout or brings npm back. `toolcheck.sh` proves they are
+  absent and that the bundled `node` runs. Node's own licence notice is kept.
+
 ## Excluded
 
 - **sudo.** A pool job runs unprivileged. GitHub's own `ghcr.io/actions/actions-runner` image
@@ -67,7 +82,7 @@ skill `rasputin-runner-pool-test` in geekdojo-brain runs them and records the re
 | hs ci / go, go-pool, tile, sqlite; govulncheck | runs | setup-go 1.27.5, golangci-lint v2.16.0, make; `gcc` and `libc6-dev` for `-race`; sqlite3; sqlc v1.31.1. Peak memory on the 4 GB board is recorded. |
 | hs ci / web | runs | setup-node 26 (needs `libatomic1`), npm |
 | hs ci / python (per tool) | runs | setup-python 3.14 arm64, pip, ruff, pytest |
-| hs ci / docker, blob-upgrade, e2e | **cannot** | Each needs a Docker daemon. e2e also runs `playwright install --with-deps`, which needs root. The pool gives no socket and no elevation. |
+| hs ci / docker, blob-upgrade, e2e | **cannot** | Each needs a Docker daemon. e2e also runs `npx playwright install --with-deps chromium`, which installs system packages and so needs root; the image has no sudo. The pool gives no socket and no elevation. |
 | hs ci / msix; release / package | **cannot** | `windows-latest` |
 | hs ci / ios-core | **cannot** | `macos-latest` |
 | hs codeql / analyze (go, js-ts, python) | **decided by the bench run** | Runs with `upload: never`. The bench recording holds the result, and this row is updated from it (TC-1222-37). |

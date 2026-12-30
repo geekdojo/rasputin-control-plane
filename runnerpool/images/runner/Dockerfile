@@ -34,6 +34,9 @@ ARG DOTNET_TPN_SHA256=97c1a7b3da6a4c6ad516448719f45114b41a4d4c5aa300a944476e2e4f
 # ── fetch: download, verify and unpack; collect the notices ────────────────
 # Runs on the build platform (no emulation) and fetches the TARGET arch's
 # tarballs, so the notice collection, which reads 149 packages, is native.
+# npm, npx and corepack are removed from the bundled Node in the RUN that
+# unpacks the runner (strip-node-tools.sh), so no layer holds them and the
+# notices are collected over what ships.
 FROM --platform=$BUILDPLATFORM mcr.microsoft.com/dotnet/runtime-deps:8.0-noble@sha256:7745316518f2abec3e133889558c2e8d4b616d3ca138db4c5b8c0914a0af3919 AS fetch
 ARG TARGETARCH
 ARG UBUNTU_SNAPSHOT
@@ -54,6 +57,7 @@ RUN apt-snapshot.sh "$UBUNTU_SNAPSHOT" \
  && rm -rf /var/lib/apt/lists/*
 
 COPY fetch-verified.sh /usr/local/bin/get
+COPY strip-node-tools.sh /usr/local/bin/strip-node-tools.sh
 
 RUN case "$TARGETARCH" in \
       amd64) rarch=x64;   rsha="$RUNNER_SHA256_X64"; gsha="$GH_SHA256_AMD64" ;; \
@@ -64,6 +68,7 @@ RUN case "$TARGETARCH" in \
  && get "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_${TARGETARCH}.tar.gz" "$gsha" /tmp/gh.tgz \
  && mkdir -p /out/runner /out/gh /out/licenses/actions-runner /out/licenses/gh "/out/licenses/dotnet-runtime-${DOTNET_VERSION}" \
  && tar -xzf /tmp/runner.tgz -C /out/runner \
+ && strip-node-tools.sh /out/runner \
  && tar -xzf /tmp/gh.tgz -C /out/gh --strip-components=1 \
  && cp /out/gh/LICENSE /out/licenses/gh/LICENSE \
  && get "https://raw.githubusercontent.com/actions/runner/v${RUNNER_VERSION}/LICENSE" "$RUNNER_LICENSE_SHA256" /out/licenses/actions-runner/LICENSE \

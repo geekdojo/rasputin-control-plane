@@ -5,8 +5,11 @@
 # record: amd64 natively and arm64 under QEMU.
 #
 # What it proves:
-#   TC-1222-21  toolcheck.sh passes in the runner image as uid 1001, and fails
-#               against the bare base image and with an empty tools.list.
+#   TC-1222-21  toolcheck.sh passes in the runner image as uid 1001 (the
+#               bundled node runs; npm, npx and corepack are absent), and fails
+#               against the bare base image and with an empty tools.list; and
+#               strip-node-tools.sh fails when its targets are missing, when
+#               npm is left anywhere under externals/, or when node is gone.
 #   TC-1222-22  the coordinator runs as nonroot, logs the policy it loaded
 #               with the record's per-arch runner digests and "setup
 #               required", and `docker stop` ends it with exit 0 after an
@@ -247,6 +250,32 @@ for f in glob.glob('/tmp/r/bin/*.deps.json'):
 	negative "a reviewed notice removed" "Minimatch 2.0.0" "rm -rf /tmp/n/Minimatch"
 	negative "a package with no notice from any source" "licence expression MIT has no checked-in SPDX text" "rm -f /tmp/s/MIT.txt"
 	negative "an externals directory with no notice" "externals/node24: ships no licence file" "rm -f /tmp/r/externals/node24/LICENSE"
+
+	# TC-1222-21: the npm/npx/corepack strip fails rather than passing quietly.
+	# /out/runner is already stripped; restore puts the five targets back.
+	# shellcheck disable=SC2016  # expanded by the container's shell, not here
+	restore='n=/tmp/r/externals/node24; mkdir -p $n/lib/node_modules/npm $n/lib/node_modules/corepack
+for b in npm npx corepack; do ln -s ../lib/node_modules/npm/x.js $n/bin/$b; done'
+	strip_run() { # NAME WANT MUTATION — WANT empty means the strip must pass
+		local out code
+		out="$(docker run --rm "$fetch_img" bash -euo pipefail -c "
+cp -a /out/runner /tmp/r
+$3
+strip-node-tools.sh /tmp/r && ! find /tmp/r/externals -name node_modules -o -name npm | grep -q ." 2>&1)"
+		code=$?
+		if [ -z "$2" ]; then
+			[ "$code" = 0 ] && pass "strip-node-tools passes $1" || fail "strip-node-tools on $1: exit $code: $(tail -5 <<<"$out")"
+		elif [ "$code" != 0 ] && grep -q '::error::strip-node-tools' <<<"$out" && grep -q -- "$2" <<<"$out"; then
+			pass "strip-node-tools stops on $1, naming $2"
+		else
+			fail "strip-node-tools on $1: exit $code, did not name '$2': $(tail -5 <<<"$out")"
+		fi
+	}
+	strip_run "the runner's own layout" "" "$restore"
+	strip_run "a runner with the targets missing" "externals/node24/bin/npm is not in the runner" ":"
+	strip_run "npm in a second Node directory" "still under externals" \
+		"$restore; mkdir -p /tmp/r/externals/node26/lib/node_modules/npm"
+	strip_run "a runner with no node" "bin/node is not an executable file" "$restore; rm /tmp/r/externals/node24/bin/node"
 	docker rmi "$fetch_img" >/dev/null 2>&1
 else
 	fail "could not build the runner's fetch stage for the negative notice runs"
