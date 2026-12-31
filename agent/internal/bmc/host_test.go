@@ -25,7 +25,7 @@ func attachHost(t *testing.T, h *Host) (*nats.Conn, *int) {
 }
 
 func TestHost_BootOffByDefault(t *testing.T) {
-	h, err := NewHost("n1", t.TempDir(), "", Config{})
+	h, err := NewHost("n1", t.TempDir(), "", Config{}, discardLog)
 	if err != nil {
 		t.Fatalf("NewHost: %v", err)
 	}
@@ -36,7 +36,7 @@ func TestHost_BootOffByDefault(t *testing.T) {
 
 func TestHost_ConfigureTurnsOnAndPersists(t *testing.T) {
 	dir := t.TempDir()
-	h, err := NewHost("n1", dir, "", Config{})
+	h, err := NewHost("n1", dir, "", Config{}, discardLog)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +71,7 @@ func TestHost_ConfigureTurnsOnAndPersists(t *testing.T) {
 
 func TestHost_DeconfigureGoesHardOff(t *testing.T) {
 	dir := t.TempDir()
-	h, err := NewHost("n1", dir, "", Config{})
+	h, err := NewHost("n1", dir, "", Config{}, discardLog)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,7 +104,7 @@ func TestHost_BootReappliesPersistedSelection(t *testing.T) {
 	if err := persistSelection(dir, sel); err != nil {
 		t.Fatal(err)
 	}
-	h, err := NewHost("n1", dir, "", Config{})
+	h, err := NewHost("n1", dir, "", Config{}, discardLog)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +115,7 @@ func TestHost_BootReappliesPersistedSelection(t *testing.T) {
 }
 
 func TestHost_EnvPinNacksConfigure(t *testing.T) {
-	h, err := NewHost("n1", t.TempDir(), "mock", Config{StateDir: t.TempDir(), MockTargets: []string{"pin-t"}})
+	h, err := NewHost("n1", t.TempDir(), "mock", Config{StateDir: t.TempDir(), MockTargets: []string{"pin-t"}}, discardLog)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +136,7 @@ func TestHost_EnvPinNacksConfigure(t *testing.T) {
 
 func TestHost_BadSelectionRollsBack(t *testing.T) {
 	dir := t.TempDir()
-	h, err := NewHost("n1", dir, "", Config{})
+	h, err := NewHost("n1", dir, "", Config{}, discardLog)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,7 +171,7 @@ func TestHost_CorruptPersistedSelectionComesUpOff(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, hostConfigFile), []byte("not-json"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	h, err := NewHost("n1", dir, "", Config{})
+	h, err := NewHost("n1", dir, "", Config{}, discardLog)
 	if err != nil {
 		t.Fatalf("corrupt selection must not fail NewHost: %v", err)
 	}
@@ -188,7 +188,7 @@ func TestHost_CorruptPersistedSelectionComesUpOff(t *testing.T) {
 // so it never reaches, let alone identifies, the board we pointed it at.
 func TestHost_ProbeUsesEndpointFromCommand(t *testing.T) {
 	board := unauthedBoard(t) // a fake BMC: 401 + the vendor marker
-	h, err := NewHost("n1", t.TempDir(), "", Config{})
+	h, err := NewHost("n1", t.TempDir(), "", Config{}, discardLog)
 	if err != nil {
 		t.Fatalf("NewHost: %v", err)
 	}

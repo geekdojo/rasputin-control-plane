@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"log/slog"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"sync"
@@ -41,6 +43,16 @@ type Host struct {
 	cfgSub  *nats.Subscription
 	hash    string
 	rereg   func()
+
+	// log is the injected logger (the composition root's).
+	log *slog.Logger
+	// endpoint and addrs are the last good endpoint set: the name it was
+	// resolved from and its addresses (endpoint.go). Only a deconfigure
+	// clears them.
+	endpoint string
+	addrs    []netip.Addr
+	// swapped tells WatchEndpoint a backend swap happened.
+	swapped chan struct{}
 }
 
 // Advertisement is the Host's contribution to the registration event:
@@ -56,6 +68,10 @@ type Advertisement struct {
 	Capabilities []proto.BMCTarget
 	ConfigHash   string
 	Pinned       bool
+	// EndpointAddrs is the last good set the network BMC's endpoint
+	// resolved to (proto.MetadataBMCEndpointAddrs). Empty for a backend
+	// with no network endpoint.
+	EndpointAddrs []string
 }
 
 // NewHost resolves the boot-time selection: the env pin wins; else the
@@ -65,11 +81,19 @@ type Advertisement struct {
 // is fatal (same as the pre-Host env path); a persisted selection that
 // fails logs and comes up off (the api re-pushes on registration, and a
 // hardware fault shouldn't crash-loop the whole agent).
-func NewHost(nodeID, stateDir, envKind string, envCfg Config) (*Host, error) {
+//
+// The persisted endpoint set is loaded first, before the env pin is read, so
+// a pinned and a settings-selected host both report it from the first
+// registration (geekdojo/geekdojo-brain#1300).
+func NewHost(nodeID, stateDir, envKind string, envCfg Config, logger *slog.Logger) (*Host, error) {
+	if logger == nil {
+		return nil, fmt.Errorf("bmc host: a logger is required")
+	}
 	if err := atrest.EnsureSecretDir(stateDir); err != nil {
 		return nil, fmt.Errorf("bmc host: mkdir %s: %w", stateDir, err)
 	}
-	host := &Host{nodeID: nodeID, stateDir: stateDir}
+	host := &Host{nodeID: nodeID, stateDir: stateDir, log: logger, swapped: make(chan struct{}, 1)}
+	host.endpoint, host.addrs = loadEndpointSet(stateDir, logger)
 	// An existing install's file was written 0644 by an older agent and is
 	// not rewritten until something changes it. Tighten it at start.
 	if err := atrest.TightenIfExists(filepath.Join(stateDir, hostConfigFile)); err != nil {
@@ -130,10 +154,11 @@ func (h *Host) Advertisement() *Advertisement {
 	}
 	caps := h.backend.Targets()
 	return &Advertisement{
-		Targets:      proto.BMCTargetIDs(caps),
-		Capabilities: caps,
-		ConfigHash:   h.hash,
-		Pinned:       h.pinned,
+		Targets:       proto.BMCTargetIDs(caps),
+		Capabilities:  caps,
+		ConfigHash:    h.hash,
+		Pinned:        h.pinned,
+		EndpointAddrs: addrStrings(h.addrs),
 	}
 }
 
@@ -264,6 +289,11 @@ func (h *Host) handleConfigure(m *nats.Msg) {
 		if err := clearPersistedSelection(h.stateDir); err != nil {
 			log.Printf("rasputin-agent: bmc: clear persisted selection: %v", err)
 		}
+		h.endpoint, h.addrs = "", nil
+		if err := clearEndpointSet(h.stateDir); err != nil {
+			h.log.Error("bmc: the persisted BMC endpoint addresses could not be removed",
+				"path", filepath.Join(h.stateDir, endpointAddrsFile), "err", err.Error())
+		}
 		h.mu.Unlock()
 		h.rereg()
 		respond(m, proto.BMCConfigureAck{OK: true})
@@ -292,6 +322,7 @@ func (h *Host) handleConfigure(m *nats.Msg) {
 			}
 		}
 		h.mu.Unlock()
+		h.signalSwap()
 		h.rereg()
 		respond(m, proto.BMCConfigureAck{OK: false, Detail: detail})
 		return
@@ -301,6 +332,7 @@ func (h *Host) handleConfigure(m *nats.Msg) {
 	if err := h.registerLocked(); err != nil {
 		h.teardownLocked("BMC configure failed")
 		h.mu.Unlock()
+		h.signalSwap()
 		h.rereg()
 		respond(m, proto.BMCConfigureAck{OK: false, Detail: err.Error()})
 		return
@@ -311,6 +343,7 @@ func (h *Host) handleConfigure(m *nats.Msg) {
 		log.Printf("rasputin-agent: bmc: persist selection: %v", err)
 	}
 	h.mu.Unlock()
+	h.signalSwap()
 	h.rereg()
 	respond(m, proto.BMCConfigureAck{OK: true, ConfigHash: cmd.ConfigHash})
 	log.Printf("rasputin-agent: bmc: configured backend=%s targets=%d", cmd.Kind, len(b.Targets()))

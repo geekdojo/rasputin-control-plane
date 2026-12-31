@@ -21,6 +21,9 @@ import (
 // maxHostAddrs bounds how many self-reported addresses one node contributes.
 const maxHostAddrs = 32
 
+// maxBMCAddrs bounds how many BMC endpoint addresses the BMC host contributes.
+const maxBMCAddrs = 8
+
 // Nodes is what the package reads from inventory. *inventory.Store satisfies
 // it.
 type Nodes interface {
@@ -40,6 +43,13 @@ type Devices interface {
 	ListDevices(ctx context.Context) ([]*mesh.Device, error)
 }
 
+// BMCHost reads the configured BMC host's node id (bmc.host_node_id). "" with
+// a nil error means no BMC host is configured; an error is a failed read,
+// which fails the build rather than dropping the BMC's line.
+type BMCHost interface {
+	Host(ctx context.Context) (string, error)
+}
+
 // Built is one build of the roster and the inventory it was built from.
 type Built struct {
 	Entries     []proto.RosterEntry
@@ -54,6 +64,7 @@ type builder struct {
 	nodes   Nodes
 	mesh    MeshNodes
 	devices Devices
+	bmc     BMCHost
 	log     *slog.Logger
 }
 
@@ -70,10 +81,16 @@ type builder struct {
 //     (F-1299-13).
 //   - An address in a controlplane or firewall entry is removed from every
 //     compute and storage entry.
+//   - The configured BMC host's self-reported bmcEndpointAddrs, when it
+//     advertises bmc-targets, are listed as its own RosterRoleBMC entry, at
+//     most maxBMCAddrs of them (geekdojo/geekdojo-brain#1300). Any other
+//     node's are ignored with a warn line: the BMC host is the trust anchor,
+//     as for every BMC verb.
 //
-// A failed inventory or Headscale read fails the build: without the mesh
-// listing the roster would leave mesh addresses out and could not tell a
-// self-reported mesh address from a real one.
+// A failed inventory, Headscale or BMC-host read fails the build: without the
+// mesh listing the roster would leave mesh addresses out and could not tell a
+// self-reported mesh address from a real one, and without the BMC host it
+// would drop the BMC's line and open it to the runner pool's workers.
 func (b *builder) build(ctx context.Context) (Built, error) {
 	nodes, err := b.nodes.List(ctx)
 	if err != nil {
@@ -87,6 +104,10 @@ func (b *builder) build(ctx context.Context) (Built, error) {
 	devs, err := b.devices.ListDevices(ctx)
 	if err != nil {
 		return Built{}, fmt.Errorf("read the mesh device bindings: %w", err)
+	}
+	bmcHost, err := b.bmc.Host(ctx)
+	if err != nil {
+		return Built{}, fmt.Errorf("read the configured BMC host: %w", err)
 	}
 	bound, dup := mesh.BoundDevices(devs)
 	byHSID := make(map[string]mesh.HSNode, len(hs))
@@ -132,6 +153,9 @@ func (b *builder) build(ctx context.Context) (Built, error) {
 		}
 		e.Addrs = dedupe(e.Addrs)
 		entries = append(entries, e)
+		if be, ok := b.bmcEntry(ctx, n, bmcHost); ok {
+			entries = append(entries, be)
+		}
 	}
 
 	infra := map[netip.Addr]bool{}
@@ -181,11 +205,12 @@ func (b *builder) addr(ctx context.Context, node, field, s string) (netip.Addr, 
 	return a, true
 }
 
-// hostAddrs is n's self-reported addresses the roster may list.
-func (b *builder) hostAddrs(ctx context.Context, n *proto.Node, assigned map[netip.Addr]bool) []netip.Addr {
-	raw, ok := n.Metadata[proto.MetadataHostAddrs]
+// metaAddrList is the list of addresses n reports under the metadata key
+// field, each checked with b.addr. ok is false when the key is absent.
+func (b *builder) metaAddrList(ctx context.Context, n *proto.Node, field string) (addrs []netip.Addr, ok bool) {
+	raw, ok := n.Metadata[field]
 	if !ok {
-		return nil // an agent that predates the key: LANIP and mesh only
+		return nil, false
 	}
 	var list []any
 	switch v := raw.(type) {
@@ -196,20 +221,31 @@ func (b *builder) hostAddrs(ctx context.Context, n *proto.Node, assigned map[net
 			list = append(list, s)
 		}
 	default:
-		b.log.WarnContext(ctx, "roster: a node's hostAddrs is not a list; none of it is used", "node", n.ID, "field", proto.MetadataHostAddrs)
-		return nil
+		b.log.WarnContext(ctx, "roster: a node's "+field+" is not a list; none of it is used", "node", n.ID, "field", field)
+		return nil, true
 	}
 	var out []netip.Addr
 	for _, item := range list {
 		s, ok := item.(string)
 		if !ok {
-			b.log.WarnContext(ctx, "roster: address dropped from a node's entry: not a string", "node", n.ID, "field", proto.MetadataHostAddrs)
+			b.log.WarnContext(ctx, "roster: address dropped from a node's entry: not a string", "node", n.ID, "field", field)
 			continue
 		}
-		a, ok := b.addr(ctx, n.ID, proto.MetadataHostAddrs, s)
-		if !ok {
-			continue
+		if a, ok := b.addr(ctx, n.ID, field, s); ok {
+			out = append(out, a)
 		}
+	}
+	return out, true
+}
+
+// hostAddrs is n's self-reported addresses the roster may list.
+func (b *builder) hostAddrs(ctx context.Context, n *proto.Node, assigned map[netip.Addr]bool) []netip.Addr {
+	list, ok := b.metaAddrList(ctx, n, proto.MetadataHostAddrs)
+	if !ok {
+		return nil // an agent that predates the key: LANIP and mesh only
+	}
+	var out []netip.Addr
+	for _, a := range list {
 		if assigned[a] {
 			b.log.WarnContext(ctx, "roster: address dropped from a node's entry: Headscale assigned it, so only Headscale's listing is trusted for it",
 				"node", n.ID, "field", proto.MetadataHostAddrs, "address", a.String())
@@ -224,6 +260,35 @@ func (b *builder) hostAddrs(ctx context.Context, n *proto.Node, assigned map[net
 		out = out[:maxHostAddrs]
 	}
 	return out
+}
+
+// bmcEntry is n's RosterRoleBMC entry: the endpoint addresses it reports,
+// taken only when n is the configured BMC host and advertises bmc-targets.
+// ok is false when there is nothing to list.
+func (b *builder) bmcEntry(ctx context.Context, n *proto.Node, bmcHost string) (proto.RosterEntry, bool) {
+	field := proto.MetadataBMCEndpointAddrs
+	if _, reported := n.Metadata[field]; !reported {
+		return proto.RosterEntry{}, false // an older agent, or no network BMC
+	}
+	switch {
+	case n.ID != bmcHost:
+		b.log.WarnContext(ctx, "roster: BMC addresses ignored: the node is not the configured BMC host", "node", n.ID, "field", field)
+		return proto.RosterEntry{}, false
+	case !slices.Contains(n.Capabilities, proto.CapabilityBMCTargets):
+		b.log.WarnContext(ctx, "roster: BMC addresses ignored: the node does not advertise bmc-targets", "node", n.ID, "field", field)
+		return proto.RosterEntry{}, false
+	}
+	list, _ := b.metaAddrList(ctx, n, field)
+	list = dedupe(list)
+	if len(list) > maxBMCAddrs {
+		b.log.WarnContext(ctx, "roster: the BMC host reported more BMC addresses than the roster takes; the rest are left out",
+			"node", n.ID, "field", field, "reported", len(list), "kept", maxBMCAddrs)
+		list = list[:maxBMCAddrs]
+	}
+	if len(list) == 0 {
+		return proto.RosterEntry{}, false
+	}
+	return proto.RosterEntry{NodeID: n.ID, Role: proto.RosterRoleBMC, Addrs: list}, true
 }
 
 // dedupe sorts as and drops repeats.

@@ -3,7 +3,7 @@
 package runnernet
 
 // The CI functional test of geekdojo/geekdojo-brain#1218: TC-1218-21 to
-// TC-1218-28 and TC-1218-34, as root, against the real Docker, Compose, Squid
+// TC-1218-29 and TC-1218-34, as root, against the real Docker, Compose, Squid
 // and iptables of the machine it runs on.
 //
 // What it proves: a unit runs as a Compose project and a worker with every
@@ -970,5 +970,96 @@ func TestRunnernetFunctional(t *testing.T) {
 			t.Fatalf("Teardown: %v", err)
 		}
 		e.assertBaseline(base, "after TC-1218-34")
+	})
+
+	// TC-1218-29 (geekdojo/geekdojo-brain#1300, TC-1300-21): an address the
+	// roster marks bmc is denied on every port with Home on at its default
+	// range and with every switch on; the proxy refuses it; no ACCEPT rule
+	// names it; and a rewrite that adds the bmc line under a running unit
+	// denies it from the re-render on.
+	t.Run("TC-1218-29 a BMC address is denied on every port", func(t *testing.T) {
+		e.t = t
+		// The stand-in serves 22 and 443; port 80 is added for this case.
+		var ln80 net.Listener
+		if err := inNetns("/run/netns/"+fnNetns, func() error {
+			var err error
+			ln80, err = net.Listen("tcp4", fnStandIn+":80")
+			return err
+		}); err != nil {
+			t.Fatalf("stand-in listener 80: %v", err)
+		}
+		srv80 := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, "stand-in 80\n") // a probe reply; the probe reads it
+		}), ReadHeaderTimeout: fnStep}
+		go func() { _ = srv80.Serve(ln80) }() // ends when the listener closes below
+		defer func() { _ = srv80.Close() }()  // test listener
+
+		bmcLine := "c-3 bmc " + fnStandIn
+		ports := []string{"22", "80", "443"}
+		url := func(port string) string { return "http://" + fnStandIn + ":" + port + "/" }
+		denied := func(what, w string) {
+			t.Helper()
+			for _, port := range ports {
+				if _, rc := probe(t, w, "--noproxy", "*", "-o", "/dev/null", "--connect-timeout", "3", "-m", "10", url(port)); rc != 28 {
+					t.Errorf("%s, direct to %s: curl exit %d, want 28 (no connection)", what, port, rc)
+				}
+				// --noproxy "": with Home on, the worker's NO_PROXY holds the
+				// LAN prefix, and curl honours it over -x, so without this the
+				// probe goes direct and never reaches the proxy.
+				if code, _ := probe(t, w, "--noproxy", "", "-x", ProxyURL, "-o", "/dev/null", "-w", "%{http_code}", "-m", "10", url(port)); code != "403" {
+					t.Errorf("%s, through the proxy to %s: code %s, want 403", what, port, code)
+				}
+			}
+			for _, l := range strings.Split(fnMust(t, "iptables-save"), "\n") {
+				if strings.Contains(l, "-d "+fnStandIn+"/32") && strings.HasSuffix(l, "-j ACCEPT") {
+					t.Errorf("%s: an ACCEPT rule names the BMC: %s", what, l)
+				}
+			}
+		}
+
+		e.writeRoster(fnRoster(t, bmcLine))
+		for _, c := range []struct {
+			id   UnitID
+			spec Spec
+		}{
+			{"t29a", specHome},
+			{"t29b", Spec{Home: true, Mesh: true, Console: true, EgressMode: ModeGitHub}},
+		} {
+			a := e.prepare(c.id, c.spec)
+			w := e.startWorker(c.id, a, fnCurlImage, []string{"sleep", "3600"})
+			if s := fnMust(t, "iptables", "-w", "-t", "mangle", "-S", "RRP-w"+string(c.id)); !strings.Contains(s, "-A RRP-w"+string(c.id)+" -d "+fnStandIn+"/32 -j DROP") {
+				t.Errorf("%s: no BMC drop in the worker chain:\n%s", c.id, s)
+			}
+			denied(string(c.id), w)
+			if err := e.teardown(c.id); err != nil {
+				t.Fatalf("Teardown %s: %v", c.id, err)
+			}
+		}
+
+		// A running unit, then the bmc line is added.
+		e.writeRoster(fnRoster(t))
+		a := e.prepare("t29c", specHome)
+		w := e.startWorker("t29c", a, fnCurlImage, []string{"sleep", "3600"})
+		if code, rc := probe(t, w, "--noproxy", "*", "-o", "/dev/null", "-w", "%{http_code}", "--connect-timeout", "3", "-m", "10", url("443")); rc != 0 || code != "200" {
+			t.Fatalf("positive control before the bmc line: exit %d code %s", rc, code)
+		}
+		marks := len(e.rec.Matching(slog.LevelInfo, "re-rendered"))
+		e.writeRoster(fnRoster(t, bmcLine))
+		deadline := time.Now().Add(fnStep)
+		for len(e.rec.Matching(slog.LevelInfo, "re-rendered")) <= marks {
+			if time.Now().After(deadline) {
+				t.Fatalf("no re-render after the bmc line was added\n%s", e.rec.Text())
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		denied("after the re-render", w)
+		if err := e.svc.Verify(context.Background(), "t29c"); err != nil {
+			t.Errorf("Verify t29c: %v", err)
+		}
+		if err := e.teardown("t29c"); err != nil {
+			t.Fatalf("Teardown t29c: %v", err)
+		}
+		e.writeRoster(fnRoster(t))
+		e.assertBaseline(base, "after TC-1218-29")
 	})
 }

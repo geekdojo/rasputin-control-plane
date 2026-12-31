@@ -284,7 +284,7 @@ func main() {
 			reason+" — BMC is OFF on this node until the board is detected again (no power control, no serial console)")
 		bmcKind = bmc.BackendNone
 	}
-	bmcHost, err := bmc.NewHost(nodeID, filepath.Join(stateDir, "bmc"), bmcKind, bmcCfg)
+	bmcHost, err := bmc.NewHost(nodeID, filepath.Join(stateDir, "bmc"), bmcKind, bmcCfg, logger)
 	if err != nil {
 		// THE SITE THAT WAS PROVEN ON HARDWARE (tp-cp1, 2026-07-28): an env pin
 		// naming a backend this image doesn't carry used to be fatal, and took
@@ -299,7 +299,7 @@ func main() {
 		if errors.Is(err, bmc.ErrUnknownBackend) {
 			faults.Reject("RASPUTIN_BMC_BACKEND", bmcKind, append([]string{bmc.BackendNone}, bmc.Names()...),
 				"BMC is OFF on this node — no power control, no serial console")
-			bmcHost, err = bmc.NewHost(nodeID, filepath.Join(stateDir, "bmc"), bmc.BackendNone, bmcCfg)
+			bmcHost, err = bmc.NewHost(nodeID, filepath.Join(stateDir, "bmc"), bmc.BackendNone, bmcCfg, logger)
 		}
 		if err != nil {
 			log.Fatalf("rasputin-agent: bmc host: %v", err)
@@ -1059,6 +1059,13 @@ func main() {
 		return nil
 	})
 	defer bmcHost.Shutdown()
+	// The BMC endpoint watch (geekdojo/geekdojo-brain#1300): resolved at
+	// start, on a swap, and every bmcRecheckInterval (EXCEPTIONS.md EX-5).
+	bmcRecheck := make(chan struct{}, 1)
+	bmcTicker := time.NewTicker(bmcRecheckInterval)
+	defer bmcTicker.Stop()
+	go forwardTicks(ctx, bmcTicker.C, bmcRecheck)
+	go bmcHost.WatchEndpoint(ctx, bmc.NewResolver(logger), bmcRecheck, logger)
 	if bmcHost.Active() {
 		adv := bmcHost.Advertisement()
 		log.Printf("rasputin-agent: bmc backend=%s (host, targets=%d, pinned=%t)", bmcHost.Name(), len(adv.Targets), adv.Pinned)
@@ -1271,6 +1278,9 @@ func publishRegistered(nc *nats.Conn, nodeID string, role proto.NodeRole, storag
 		}
 		if bmcAdv.Pinned {
 			meta[proto.MetadataBMCConfigPinned] = true
+		}
+		if len(bmcAdv.EndpointAddrs) > 0 {
+			meta[proto.MetadataBMCEndpointAddrs] = bmcAdv.EndpointAddrs
 		}
 	}
 	ev := proto.NodeRegisteredEvt{

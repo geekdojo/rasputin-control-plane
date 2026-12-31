@@ -136,6 +136,12 @@ func chainRules(id UnitID, p Policy, inv Inventory) (egress, worker []Rule) {
 	tcp443 := []string{"-p", "tcp", "-m", "tcp", "--dport", "443"}
 	add(&worker, wc, argEstablished)
 	hard(&worker, wc)
+	// Every network BMC is dropped next, ahead of every switch accept, so no
+	// switch, entry or 443 allowance can open it, even when its address is
+	// also listed as a node's (geekdojo/geekdojo-brain#1300).
+	for _, a := range inv.BMC {
+		add(&worker, wc, []string{"-d", host32(a)}, argDrop)
+	}
 	if p.Console {
 		for _, a := range inv.ControlPlane {
 			add(&worker, wc, []string{"-d", host32(a)}, tcp443, argAccept)

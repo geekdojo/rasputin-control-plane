@@ -9,7 +9,7 @@ import (
 )
 
 // Inventory is the cluster as the roster lists it: the one cluster list
-// (proto.ParseRosterFile), never a second one.
+// (proto.ParseRosterFileBMC), never a second one.
 type Inventory struct {
 	// ControlPlane is every IPv4 address of a controlplane node.
 	ControlPlane []netip.Addr
@@ -18,6 +18,12 @@ type Inventory struct {
 	OtherMesh []netip.Addr
 	// OtherLAN is every other non-controlplane node's remaining IPv4 address.
 	OtherLAN []netip.Addr
+	// BMC is every IPv4 address the roster marks as a network BMC's
+	// (proto.RosterRoleBMC, geekdojo/geekdojo-brain#1300), whichever node's
+	// id it is listed under, this node's included. It is in Cluster and All
+	// too, and never in ControlPlane, OtherMesh or OtherLAN, so no switch
+	// opens it.
+	BMC []netip.Addr
 	// Cluster is every IPv4 address in the roster, this node's included.
 	Cluster []netip.Addr
 	// All is every address in the roster, IPv6 included, for the proxy.
@@ -26,10 +32,10 @@ type Inventory struct {
 	Fingerprint string
 }
 
-// NewInventory parses roster for node nodeID. Any roster ParseRosterFile
+// NewInventory parses roster for node nodeID. Any roster ParseRosterFileBMC
 // refuses, an empty one included, is no_inventory.
 func NewInventory(roster []byte, nodeID string) (Inventory, error) {
-	entries, err := proto.ParseRosterFile(roster)
+	entries, err := proto.ParseRosterFileBMC(roster)
 	if err != nil {
 		return Inventory{}, refuse(ReasonNoInventory, "", fmt.Errorf("cluster roster: %w", err))
 	}
@@ -43,6 +49,8 @@ func NewInventory(roster []byte, nodeID string) (Inventory, error) {
 			}
 			inv.Cluster = append(inv.Cluster, a)
 			switch {
+			case e.Role == proto.RosterRoleBMC:
+				inv.BMC = append(inv.BMC, a)
 			case e.Role == proto.RoleControlPlane:
 				inv.ControlPlane = append(inv.ControlPlane, a)
 			case other && meshRange.Contains(a):
@@ -52,7 +60,7 @@ func NewInventory(roster []byte, nodeID string) (Inventory, error) {
 			}
 		}
 	}
-	for _, l := range []*[]netip.Addr{&inv.ControlPlane, &inv.OtherMesh, &inv.OtherLAN, &inv.Cluster, &inv.All} {
+	for _, l := range []*[]netip.Addr{&inv.ControlPlane, &inv.OtherMesh, &inv.OtherLAN, &inv.BMC, &inv.Cluster, &inv.All} {
 		*l = sortedUnique(*l)
 	}
 	return inv, nil

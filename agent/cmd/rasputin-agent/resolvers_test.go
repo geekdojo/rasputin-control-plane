@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -182,7 +183,7 @@ func TestBMCBackendFromEnv_FailsClosedOnEveryShapeOfInput(t *testing.T) {
 	newHost := func(t *testing.T) (*bmc.Host, error) {
 		t.Helper()
 		dir := filepath.Join(t.TempDir(), "bmc")
-		return bmc.NewHost("n1", dir, bmcBackendFromEnv(), bmcConfigFromEnv(dir))
+		return bmc.NewHost("n1", dir, bmcBackendFromEnv(), bmcConfigFromEnv(dir), slog.New(slog.DiscardHandler))
 	}
 
 	// TC-591-07: absent, empty or none is off, with a fresh state dir.
