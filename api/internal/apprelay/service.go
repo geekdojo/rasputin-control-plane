@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/apps"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/ghapp"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/secrets"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/secretstore"
 	"github.com/geekdojo/rasputin-control-plane/proto"
@@ -49,10 +50,11 @@ type RuntimeSecrets interface {
 }
 
 // TokenIssuer mints a GitHub installation token for a coordinator app
-// (geekdojo/geekdojo-brain#1223): *ghapp.Service satisfies it. The value is a
-// proto.GitHubToken as JSON; the caller destroys it.
+// (geekdojo/geekdojo-brain#1223): *ghapp.Service satisfies it. Issued.Reply
+// is a proto.GitHubToken as JSON, carrying the checked runner scope
+// (geekdojo/geekdojo-brain#1224); the caller destroys it.
 type TokenIssuer interface {
-	Issue(ctx context.Context, app *apps.App) (secret.Value, error)
+	Issue(ctx context.Context, app *apps.App) (ghapp.Issued, error)
 }
 
 // The service's own refusals, before the secrets service is called.
@@ -143,8 +145,10 @@ func (s *Service) Do(ctx context.Context, c Call) (secret.Value, error) {
 		return secret.Value{}, fmt.Errorf("%w: %s is on %s, the call came from %s", ErrWrongNode, c.AppID, app.TargetNode, c.Node)
 	}
 	if c.Op == proto.AppGitHubTokenOp {
-		// The GitHub token service checks its own grant and the binding.
-		return s.d.GitHub.Issue(ctx, app)
+		// The GitHub token service checks its own grant, the binding and the
+		// runner scope; the reply goes to the app as it is.
+		got, err := s.d.GitHub.Issue(ctx, app)
+		return got.Reply, err
 	}
 	actor := secrets.RuntimeActor(c.AppID, c.Node)
 	switch c.Op {

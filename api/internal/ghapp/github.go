@@ -23,8 +23,10 @@ type HTTPDoer interface {
 // maxResponseBytes bounds how much of one GitHub answer is read.
 const maxResponseBytes = 1 << 20
 
-// GitHub is the two GitHub REST calls the service makes as the App: listing
-// its installations and minting an installation token. It makes no decision.
+// GitHub is the GitHub REST calls the service makes: as the App, listing its
+// installations and minting an installation token; as the installation, the
+// GETs the scope check reads (geekdojo/geekdojo-brain#1224). It makes no
+// decision.
 type GitHub struct {
 	doer HTTPDoer
 	base *url.URL
@@ -111,11 +113,106 @@ func (g *GitHub) CreateToken(ctx context.Context, jwt secret.Value, installation
 	return Minted{Token: secret.New([]byte(w.Token)), ExpiresAt: w.ExpiresAt}, nil
 }
 
-// call sends one request and returns the body of an answer with status
-// want. Any other answer is a *GitHubError: ErrRefused for 401, 403, 404 and
+// RunnerGroup is an organization runner group as GitHub reports it.
+type RunnerGroup struct {
+	ID                       int64    `json:"id"`
+	Name                     string   `json:"name"`
+	Visibility               string   `json:"visibility"`
+	Default                  bool     `json:"default"`
+	Inherited                bool     `json:"inherited"`
+	AllowsPublicRepositories bool     `json:"allows_public_repositories"`
+	RestrictedToWorkflows    bool     `json:"restricted_to_workflows"`
+	SelectedWorkflows        []string `json:"selected_workflows"`
+}
+
+// Repository is one repository in a GitHub listing. DefaultBranch is empty
+// where GitHub gives none: the runner group listing answers null (live read,
+// 2026-12-31), so only the installation listing carries it.
+type Repository struct {
+	ID            int64  `json:"id"`
+	FullName      string `json:"full_name"`
+	Private       bool   `json:"private"`
+	DefaultBranch string `json:"default_branch"`
+	Owner         struct {
+		ID int64 `json:"id"`
+	} `json:"owner"`
+}
+
+// RepositoryList is a listing: GitHub's total_count and the repositories
+// read. When Total is more than maxRepositories, only the first page is
+// read, and the caller refuses.
+type RepositoryList struct {
+	Total        int
+	Repositories []Repository
+}
+
+// pageSize and maxPages bound a listing: five pages of 100, so at most
+// maxRepositories.
+const (
+	pageSize = 100
+	maxPages = maxRepositories / pageSize
+)
+
+// RunnerGroup is GET /orgs/{org}/actions/runner-groups/{id} as the
+// installation, with its token tok.
+func (g *GitHub) RunnerGroup(ctx context.Context, tok secret.Value, org string, id int64) (RunnerGroup, error) {
+	const op = "get_runner_group"
+	body, err := g.call(ctx, op, http.MethodGet, "/orgs/"+url.PathEscape(org)+"/actions/runner-groups/"+strconv.FormatInt(id, 10),
+		tok, nil, http.StatusOK)
+	if err != nil {
+		return RunnerGroup{}, err
+	}
+	var out RunnerGroup
+	if err := json.Unmarshal(body, &out); err != nil {
+		return RunnerGroup{}, &GitHubError{Op: op, Status: http.StatusOK, Kind: ErrUnavailable, Err: errors.New("the answer is not a runner group")}
+	}
+	return out, nil
+}
+
+// RunnerGroupRepositories is GET
+// /orgs/{org}/actions/runner-groups/{id}/repositories, paged.
+func (g *GitHub) RunnerGroupRepositories(ctx context.Context, tok secret.Value, org string, id int64) (RepositoryList, error) {
+	return g.list(ctx, "list_runner_group_repositories",
+		"/orgs/"+url.PathEscape(org)+"/actions/runner-groups/"+strconv.FormatInt(id, 10)+"/repositories", tok)
+}
+
+// InstallationRepositories is GET /installation/repositories, paged: the
+// repositories the token reaches.
+func (g *GitHub) InstallationRepositories(ctx context.Context, tok secret.Value) (RepositoryList, error) {
+	return g.list(ctx, "list_installation_repositories", "/installation/repositories", tok)
+}
+
+// list reads a {total_count, repositories} listing at per_page=100, up to
+// maxPages pages and no further than total_count. A total_count above
+// maxRepositories stops after the first page.
+func (g *GitHub) list(ctx context.Context, op, path string, tok secret.Value) (RepositoryList, error) {
+	var out RepositoryList
+	for page := 1; page <= maxPages; page++ {
+		body, err := g.call(ctx, op, http.MethodGet, fmt.Sprintf("%s?per_page=%d&page=%d", path, pageSize, page), tok, nil, http.StatusOK)
+		if err != nil {
+			return RepositoryList{}, err
+		}
+		var w struct {
+			TotalCount   *int         `json:"total_count"`
+			Repositories []Repository `json:"repositories"`
+		}
+		if err := json.Unmarshal(body, &w); err != nil || w.TotalCount == nil || *w.TotalCount < 0 {
+			return RepositoryList{}, &GitHubError{Op: op, Status: http.StatusOK, Kind: ErrUnavailable, Err: errors.New("the answer is not a repository listing")}
+		}
+		out.Total = *w.TotalCount
+		out.Repositories = append(out.Repositories, w.Repositories...)
+		if out.Total > maxRepositories || len(out.Repositories) >= out.Total || len(w.Repositories) == 0 {
+			break
+		}
+	}
+	return out, nil
+}
+
+// call sends one request, authorized with bearer (an App JWT or an
+// installation token), and returns the body of an answer with status want. Any other answer is a *GitHubError: ErrRefused for 401, 403, 404 and
 // 422, ErrUnavailable for everything else and for a transport failure. Its
 // body is never kept.
-func (g *GitHub) call(ctx context.Context, op, method, path string, jwt secret.Value, in []byte, want int) ([]byte, error) {
+func (g *GitHub) call(ctx context.Context, op, method, path string, bearer secret.Value, in []byte, want int) ([]byte, error) {
 	u, err := g.base.Parse(path)
 	if err != nil {
 		return nil, fmt.Errorf("ghapp: %s: build the URL: %w", op, err)
@@ -130,7 +227,7 @@ func (g *GitHub) call(ctx context.Context, op, method, path string, jwt secret.V
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
-	req.Header.Set("Authorization", "Bearer "+string(jwt.Reveal()))
+	req.Header.Set("Authorization", "Bearer "+string(bearer.Reveal()))
 	if in != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}

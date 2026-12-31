@@ -6,10 +6,12 @@
 #   build.sh --registry HOST[:PORT]/NS --version V [--platforms P,P]
 #
 #   1. Takes the Go version from scripts/go-toolchain.sh (go.work's toolchain
-#      line, the repo's one Go pin) and cross-builds coordinator and
-#      workerpolicy for each platform with CGO_ENABLED=0 -trimpath, GOWORK=off.
+#      line, the repo's one Go pin) and cross-builds coordinator, workerpolicy
+#      and jobgate for each platform with CGO_ENABLED=0 -trimpath, GOWORK=off.
 #   2. Builds and pushes the runner image for every platform, with BuildKit
 #      provenance (mode=max) and an SPDX SBOM from the pinned syft scanner.
+#      The runner's jobgate comes from the dist directory, a named build
+#      context (--build-context jobgate=DIST).
 #   3. Reads the per-platform manifest digests from the pushed index.
 #   4. Generates the worker image policy from them and
 #      worker-images.retired.json, then checks that the policy admits each
@@ -100,7 +102,7 @@ done
 echo "::group::go build ($go_pin)"
 (cd "$rp" && go build -o "$dist/host/workerpolicy" ./cmd/workerpolicy)
 for a in "${arches[@]}"; do
-	(cd "$rp" && GOOS=linux GOARCH="$a" go build -o "$dist/linux-$a/" ./cmd/coordinator ./cmd/workerpolicy)
+	(cd "$rp" && GOOS=linux GOARCH="$a" go build -o "$dist/linux-$a/" ./cmd/coordinator ./cmd/workerpolicy ./cmd/jobgate)
 done
 echo "::endgroup::"
 workerpolicy="$dist/host/workerpolicy"
@@ -134,7 +136,7 @@ build_push() { # NAME CONTEXT DOCKERFILE [extra buildx args...]
 runner_ref="$registry/rasputin-runner-pool-runner:$version"
 variant=()
 [ -n "${RUNNER_VARIANT:-}" ] && variant=(--label "org.geekdojo.rasputin-runner-pool.variant=$RUNNER_VARIANT")
-build_push runner "$rp/images/runner" "$rp/images/runner/Dockerfile" "${variant[@]}"
+build_push runner "$rp/images/runner" "$rp/images/runner/Dockerfile" --build-context "jobgate=$dist" "${variant[@]}"
 runner_digests="$(inspect "$runner_ref")"
 digest_of() { awk -v k="$2" '$1 == k { print $2 }' <<<"$1"; }
 

@@ -21,6 +21,16 @@ const githubAPIBase = "https://api.github.com"
 // githubCallTimeout bounds one GitHub call, below the relay's issue bound.
 const githubCallTimeout = 10 * time.Second
 
+// publicRepositoriesEnabled is the release switch for public runner groups
+// (geekdojo/geekdojo-brain#1224). It ships false: a binding with a public
+// group is refused as repository_public, and a private group alone is
+// admitted. It turns on in a reviewed api release, never by a setting, once
+// all of these hold: the schedule payload is seen (P5e or RPT-12 S7) beside
+// P5's and P6's passes; the image hook case passes under --read-only with
+// #1219's runner root; RPT-12's public steps pass on the bench; and Bryce
+// has ruled on risks R3, R4, R6, R7 and R8.
+const publicRepositoriesEnabled = false
+
 // newPoolCredentials builds the runner pool GitHub App service over the
 // secrets service and the app rows, granting githubTokenGrants.
 func newPoolCredentials(secretsSvc ghapp.CredentialStore, appsStore ghapp.AppLookup, logger *slog.Logger) (*ghapp.Service, error) {
@@ -32,6 +42,12 @@ func newPoolCredentials(secretsSvc ghapp.CredentialStore, appsStore ghapp.AppLoo
 	if err != nil {
 		return nil, err
 	}
-	return ghapp.NewService(ghapp.Deps{Secrets: secretsSvc, Apps: appsStore, Grants: ghapp.NewTileGrants(githubTokenGrants),
-		GitHub: gh, Now: time.Now, Log: logger})
+	return ghapp.NewService(poolCredentialsDeps(secretsSvc, appsStore, gh, logger))
+}
+
+// poolCredentialsDeps is the service's collaborators as the composition
+// root wires them, with the release switch.
+func poolCredentialsDeps(secretsSvc ghapp.CredentialStore, appsStore ghapp.AppLookup, gh ghapp.GitHubAPI, logger *slog.Logger) ghapp.Deps {
+	return ghapp.Deps{Secrets: secretsSvc, Apps: appsStore, Grants: ghapp.NewTileGrants(githubTokenGrants),
+		GitHub: gh, Now: time.Now, Log: logger, PublicRepositories: publicRepositoriesEnabled}
 }

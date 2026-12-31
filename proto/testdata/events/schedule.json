@@ -1,0 +1,19 @@
+{
+  "schedule": "*/5 * * * *",
+  "repository": {
+    "id": 1100,
+    "node_id": "R_kgDOsynth",
+    "name": "q",
+    "full_name": "acme/q",
+    "private": false,
+    "owner": {
+      "login": "acme",
+      "id": 777,
+      "type": "Organization"
+    },
+    "html_url": "https://github.com/acme/q",
+    "default_branch": "develop",
+    "visibility": "public"
+  },
+  "workflow": ".github/workflows/listed.yml"
+}

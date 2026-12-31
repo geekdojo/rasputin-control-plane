@@ -26,6 +26,9 @@ const (
 	codeGitHubAppBindingMismatch     = "github_app_binding_mismatch"
 	codeGitHubAppRefused             = "github_app_refused"
 	codeGitHubAppPermissionsMismatch = "github_app_permissions_mismatch"
+	codeGitHubScopeRefused           = "github_scope_refused"
+	codeGitHubAppNameInvalid         = "github_app_name_invalid"
+	codeGitHubAppNameChanged         = "github_app_name_changed"
 	codeGitHubUnavailable            = "github_unavailable"
 	codePoolCredentialsUnavailable   = "pool_credentials_unavailable"
 	codePoolCredentialsFailed        = "pool_credentials_failed"
@@ -33,10 +36,12 @@ const (
 
 // The sentences each code carries. None names the key, a JWT or a token.
 const (
-	msgGitHubAppRequestInvalid   = "The request body must be a JSON object with clientId, installationId, scope, repositoryIds, acknowledgeResidualPrivilege and, to import or rotate, privateKey, and be no larger than 16 KiB."
+	msgGitHubAppRequestInvalid   = "The request body must be a JSON object with clientId, installationId, scope, repositoryIds, privateRunnerGroupId, publicRunnerGroupId, scaleSetName, acknowledgeResidualPrivilege and, to import or rotate, privateKey, and be no larger than 16 KiB."
 	msgGitHubAppIDsInvalid       = "The clientId or installationId was refused. clientId must be the GitHub App's client ID (it starts Iv23li or Iv1.) or its numeric App ID, not its name or slug: 1 to 64 letters, digits or dots. installationId must be a positive whole number."
 	msgGitHubAppKeyInvalid       = "The private key was refused. It must be the GitHub App's own RSA private key, of at least 2048 bits, in one unencrypted PEM block; a first binding needs one."
-	msgGitHubAppScopeInvalid     = "The scope was refused. Repository scope names 1 to 500 distinct repository IDs; organization scope names none and needs an organization account."
+	msgGitHubAppScopeInvalid     = "Repository scope names 1 to 500 distinct repository IDs and no runner group; organization scope names a privateRunnerGroupId, a publicRunnerGroupId, or both (positive and different), no repository IDs, and needs an organization account."
+	msgGitHubAppNameInvalid      = "The scaleSetName was refused. It must be 1 to 64 letters, digits, dots, dashes or underscores, or 1 to 57 when a public group is bound (Rasputin adds -public for that group's set)."
+	msgGitHubAppNameChanged      = "The scaleSetName differs from the bound one. A bound name cannot change; revoke the binding and bind again to rename it."
 	msgGitHubAppBindingMismatch  = "The request names another GitHub App or installation than the one bound to this app, or GitHub reports another account or App. Revoke the binding first to bind another."
 	msgGitHubAppRefused          = "GitHub refused the App's key, or did not list exactly the one installation named. The api log names the cause."
 	msgGitHubUnavailable         = "GitHub could not be reached, or answered with an error. Try again later."
@@ -68,6 +73,9 @@ type gitHubAppRequest struct {
 	PrivateKey                   *string `json:"privateKey"`
 	Scope                        string  `json:"scope"`
 	RepositoryIDs                []int64 `json:"repositoryIds"`
+	PrivateRunnerGroupID         int64   `json:"privateRunnerGroupId"`
+	PublicRunnerGroupID          int64   `json:"publicRunnerGroupId"`
+	ScaleSetName                 string  `json:"scaleSetName"`
 	AcknowledgeResidualPrivilege bool    `json:"acknowledgeResidualPrivilege"`
 }
 
@@ -147,7 +155,8 @@ func decodeGitHubAppRequest(body io.Reader) (ghapp.BindRequest, error) {
 		return ghapp.BindRequest{}, errGitHubAppBody
 	}
 	req := ghapp.BindRequest{ClientID: w.ClientID, InstallationID: w.InstallationID, Scope: ghapp.Scope(w.Scope),
-		RepositoryIDs: w.RepositoryIDs, AcknowledgeResidualPrivilege: w.AcknowledgeResidualPrivilege}
+		RepositoryIDs: w.RepositoryIDs, PrivateRunnerGroupID: w.PrivateRunnerGroupID, PublicRunnerGroupID: w.PublicRunnerGroupID,
+		ScaleSetName: w.ScaleSetName, AcknowledgeResidualPrivilege: w.AcknowledgeResidualPrivilege}
 	if w.PrivateKey != nil && *w.PrivateKey != "" {
 		req.PrivateKey = secret.New([]byte(*w.PrivateKey))
 	}
@@ -170,6 +179,7 @@ func (s *Server) writeGitHubAppError(w http.ResponseWriter, r *http.Request, id 
 	var pe *ghapp.PermissionsError
 	var ge *ghapp.GitHubError
 	var se *secretstore.Error
+	var sce *ghapp.ScopeError
 	if errors.As(err, &ge) {
 		at = append(at, ge.LogAttrs()...)
 	}
@@ -182,6 +192,12 @@ func (s *Server) writeGitHubAppError(w http.ResponseWriter, r *http.Request, id 
 		s.writeCodedError(w, r, http.StatusBadRequest, codeInvalidRequest, msgGitHubAppIDsInvalid, append(at, slog.String("cause", "ids_invalid"))...)
 	case errors.Is(err, ghapp.ErrKeyInvalid):
 		s.writeCodedError(w, r, http.StatusBadRequest, codeGitHubAppKeyInvalid, msgGitHubAppKeyInvalid, at...)
+	case errors.Is(err, ghapp.ErrNameInvalid):
+		s.writeCodedError(w, r, http.StatusBadRequest, codeGitHubAppNameInvalid, msgGitHubAppNameInvalid, at...)
+	case errors.Is(err, ghapp.ErrNameChanged):
+		s.writeCodedError(w, r, http.StatusConflict, codeGitHubAppNameChanged, msgGitHubAppNameChanged, at...)
+	case errors.As(err, &sce):
+		s.writeCodedError(w, r, http.StatusUnprocessableEntity, codeGitHubScopeRefused, sce.Sentence(), append(at, sce.LogAttrs()...)...)
 	case errors.Is(err, ghapp.ErrScopeInvalid):
 		s.writeCodedError(w, r, http.StatusBadRequest, codeGitHubAppScopeInvalid, msgGitHubAppScopeInvalid, at...)
 	case errors.Is(err, ghapp.ErrBindingMismatch):

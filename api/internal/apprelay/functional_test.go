@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -139,6 +140,31 @@ type relayRig struct {
 	// GitHub tokens, fnTileRelayOnly only a relay identity.
 	gh   *fnGitHub
 	pool *ghapp.Service
+	// poolOn is the same service with the public-repository release switch
+	// on (test wiring only; the api ships it off), and issuer the relay's
+	// GitHub issuer: pool unless a test switches it (geekdojo/geekdojo-brain#1224).
+	poolOn *ghapp.Service
+	issuer *switchIssuer
+}
+
+// switchIssuer is the relay's token issuer, delegating to the service a
+// test chose.
+type switchIssuer struct {
+	mu  sync.Mutex
+	svc *ghapp.Service
+}
+
+func (s *switchIssuer) use(svc *ghapp.Service) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.svc = svc
+}
+
+func (s *switchIssuer) Issue(ctx context.Context, app *apps.App) (ghapp.Issued, error) {
+	s.mu.Lock()
+	svc := s.svc
+	s.mu.Unlock()
+	return svc.Issue(ctx, app)
 }
 
 // newRelayRig starts the store with b, then runs provision (nil for none)
@@ -270,13 +296,19 @@ func newRelayRig(t *testing.T, b secretstoretest.Bootstrap, provision func(*secr
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.pool, err = ghapp.NewService(ghapp.Deps{Secrets: r.svc, Apps: r.appStore, Grants: ghapp.NewTileGrants([]string{fnTile}),
-		GitHub: ghClient, Now: time.Now, Log: log})
+	poolDeps := ghapp.Deps{Secrets: r.svc, Apps: r.appStore, Grants: ghapp.NewTileGrants([]string{fnTile}),
+		GitHub: ghClient, Now: time.Now, Log: log}
+	r.pool, err = ghapp.NewService(poolDeps)
 	if err != nil {
 		t.Fatal(err)
 	}
+	poolDeps.PublicRepositories = true
+	if r.poolOn, err = ghapp.NewService(poolDeps); err != nil {
+		t.Fatal(err)
+	}
+	r.issuer = &switchIssuer{svc: r.pool}
 	relaySvc, err := apprelay.NewService(apprelay.ServiceDeps{Apps: r.appStore, Grants: r.identity, Index: r.appStore, Secrets: r.svc,
-		GitHub: r.pool})
+		GitHub: r.issuer})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -33,9 +33,14 @@ func TestIssue_MintBodyPerScope_TC1223_14(t *testing.T) {
 		scope Scope
 		ids   []int64
 		body  string
+		// scope is the runner scope check's GETs after the mint
+		// (geekdojo/geekdojo-brain#1224).
+		scopeCalls []string
 	}{
-		{ScopeRepository, []int64{11, 12}, `{"repository_ids":[11,12],"permissions":{"administration":"write","metadata":"read"}}`},
-		{ScopeOrganization, nil, `{"permissions":{"organization_self_hosted_runners":"write","metadata":"read"}}`},
+		{ScopeRepository, []int64{11, 12}, `{"repository_ids":[11,12],"permissions":{"administration":"write","metadata":"read"}}`,
+			[]string{"GET /installation/repositories"}},
+		{ScopeOrganization, nil, `{"permissions":{"organization_self_hosted_runners":"write","metadata":"read"}}`,
+			[]string{"GET /orgs/acme/actions/runner-groups/7", "GET /orgs/acme/actions/runner-groups/7/repositories"}},
 	} {
 		t.Run(string(c.scope), func(t *testing.T) {
 			k := testKey(t, 0)
@@ -50,10 +55,10 @@ func TestIssue_MintBodyPerScope_TC1223_14(t *testing.T) {
 				t.Fatal(err)
 			}
 			calls := gh.callLog()[from:]
-			if !slices.Equal(calls, []string{"GET /app/installations", "POST /app/installations/4242/access_tokens"}) {
-				t.Errorf("calls %v, want the list, then the mint", calls)
+			if !slices.Equal(calls, append([]string{"GET /app/installations", "POST /app/installations/4242/access_tokens"}, c.scopeCalls...)) {
+				t.Errorf("calls %v, want the list, then the mint, then the scope check", calls)
 			}
-			if got := canonical(t, gh.bodies[len(gh.bodies)-1]); got != canonical(t, c.body) {
+			if got := canonical(t, gh.bodies[from+1]); got != canonical(t, c.body) {
 				t.Errorf("mint body %s, want %s", got, c.body)
 			}
 			var tok proto.GitHubToken
@@ -280,13 +285,14 @@ func TestExactPermissions_TC1223_39(t *testing.T) {
 			if _, err := r.bind(req(ScopeRepository, pkcs1(k), 11)); err != nil {
 				t.Fatalf("the exact set: %v", err)
 			}
+			minted := gh.mints()
 			gh.set(func(f *fakeGitHub) { f.installations[0].Permissions = c.granted })
 			_, err = r.bind(req(ScopeRepository, nil, 11, 12))
 			check("scope update", err)
 			_, err = r.issue(appA)
 			check("issue", err)
-			if gh.mints() != 0 {
-				t.Error("a token was minted")
+			if gh.mints() != minted {
+				t.Error("a token was minted against the wrong permissions")
 			}
 			r.wantNoLeak()
 		})

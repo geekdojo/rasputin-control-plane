@@ -75,6 +75,20 @@ runner, and admission moving from one runner to the next on an update) and what 
 runnerpool/test/functional.sh runnerpool/dist/runner-pool-images.json
 ```
 
+It also runs the board check's hook case (TC-1224-50): the runner image's hook variables, the
+hook admitting and refusing fixture events against a stand-in PID 1, and the files' owner and
+mode.
+
+The coordinator's scale set connection has its own functional test, run by `go test` in the `go`
+job: `TestCoordinator_Functional_TC1224_35` in
+[`internal/poolscope/functional_test.go`](internal/poolscope/functional_test.go). It drives the
+real scaleset client, built through `ghclient.NewClient` per target, against a GitHub Enterprise
+Server fake with runner group and scale set endpoints, and the real relay token source and
+`RelayLedger` over a TLS 1.3 Unix socket. It shows a two-group scope creating `<name>` and
+`<name>-public` in their groups, a second connect and a fresh process reusing them, a foreign set
+of the same name refused and left unchanged, an api refusal refusing an admission without a
+latch, and a member or pin change latching.
+
 The script tests (`test/test-*.sh`, and `scripts/test-raise-alarm.sh` at the repo root) need only
 bash and python3, use a stub `gh`, and run in the `go` job.
 

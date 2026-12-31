@@ -8,6 +8,7 @@ import (
 	"maps"
 	"regexp"
 
+	"github.com/geekdojo/rasputin-control-plane/proto"
 	"github.com/geekdojo/rasputin-control-plane/secret"
 )
 
@@ -18,8 +19,8 @@ const (
 	// ScopeRepository: one scale set per selected private repository, each
 	// token narrowed to the selected repositories.
 	ScopeRepository Scope = "repository"
-	// ScopeOrganization: one restricted organization runner group; a token is
-	// not narrowed by repository.
+	// ScopeOrganization: a private runner group, a public one, or both, each
+	// with its own scale set; a token is not narrowed by repository.
 	ScopeOrganization Scope = "organization"
 )
 
@@ -110,25 +111,41 @@ func NewResidualPrivilege(s Scope) ResidualPrivilege {
 
 // BindRequest is an import, a rotation or a scope update, as the endpoint
 // parsed it. PrivateKey is empty for a scope update; the caller destroys it.
+//
+// PrivateRunnerGroupID and PublicRunnerGroupID are organization scope's
+// groups (geekdojo/geekdojo-brain#1224): at least one, each positive when
+// set, and different. ScaleSetName is the pool's scale set base name,
+// required on every request and fixed once bound.
 type BindRequest struct {
 	ClientID                     string
 	InstallationID               int64
 	PrivateKey                   secret.Value
 	Scope                        Scope
 	RepositoryIDs                []int64
+	PrivateRunnerGroupID         int64
+	PublicRunnerGroupID          int64
+	ScaleSetName                 string
 	AcknowledgeResidualPrivilege bool
 }
 
 // Binding is a binding as an owner sees it: everything but the key.
 type Binding struct {
-	ClientID          string            `json:"clientId"`
-	GitHubAppID       int64             `json:"githubAppId"`
-	InstallationID    int64             `json:"installationId"`
-	Account           Account           `json:"account"`
-	Scope             Scope             `json:"scope"`
-	RepositoryIDs     []int64           `json:"repositoryIds"`
-	Generation        int               `json:"generation"`
-	Suspended         bool              `json:"suspended"`
+	ClientID       string  `json:"clientId"`
+	GitHubAppID    int64   `json:"githubAppId"`
+	InstallationID int64   `json:"installationId"`
+	Account        Account `json:"account"`
+	Scope          Scope   `json:"scope"`
+	RepositoryIDs  []int64 `json:"repositoryIds"`
+	// The organization groups (0 when not bound) and the scale set name.
+	PrivateRunnerGroupID int64  `json:"privateRunnerGroupId"`
+	PublicRunnerGroupID  int64  `json:"publicRunnerGroupId"`
+	ScaleSetName         string `json:"scaleSetName"`
+	Generation           int    `json:"generation"`
+	Suspended            bool   `json:"suspended"`
+	// EffectiveScope is the scope Bind just checked against GitHub: each
+	// group's kind, members, public access and pins, the scope the owner
+	// confirms.
+	EffectiveScope    proto.GitHubScope `json:"effectiveScope"`
 	ResidualPrivilege ResidualPrivilege `json:"residualPrivilege"`
 }
 
@@ -136,7 +153,7 @@ type Binding struct {
 var clientIDRE = regexp.MustCompile(`^[A-Za-z0-9.]{1,64}$`)
 
 // checkRequest checks the fields that need no GitHub answer: the client ID,
-// the installation ID, and the scope with its repository IDs.
+// the installation ID, and the scope with its repository and group IDs.
 func checkRequest(r BindRequest) error {
 	if !clientIDRE.MatchString(r.ClientID) {
 		return fmt.Errorf("%w: the client ID is not a GitHub App client ID", ErrRequestInvalid)
@@ -144,14 +161,32 @@ func checkRequest(r BindRequest) error {
 	if r.InstallationID <= 0 {
 		return fmt.Errorf("%w: the installation ID is not a positive number", ErrRequestInvalid)
 	}
-	return checkScope(r.Scope, r.RepositoryIDs)
+	return checkScope(r.Scope, r.RepositoryIDs, r.PrivateRunnerGroupID, r.PublicRunnerGroupID)
+}
+
+// checkName is ErrNameInvalid for a scale set name proto.ValidScaleSetName
+// refuses, or, with a public group, one whose public name it refuses (so
+// the base name is at most 57 characters then).
+func checkName(name string, publicGroupID int64) error {
+	if !proto.ValidScaleSetName(name) {
+		return fmt.Errorf("%w: it is not 1 to 64 letters, digits, dots, dashes or underscores", ErrNameInvalid)
+	}
+	if publicGroupID != 0 && !proto.ValidScaleSetName(proto.PublicScaleSetName(name)) {
+		return fmt.Errorf("%w: with a public group it is at most 57 characters", ErrNameInvalid)
+	}
+	return nil
 }
 
 // checkScope: repository scope names 1 to maxRepositories distinct positive
-// IDs; organization scope names none.
-func checkScope(s Scope, ids []int64) error {
+// IDs and no runner group; organization scope names no repository and a
+// private group, a public group or both, each positive when set, and
+// different.
+func checkScope(s Scope, ids []int64, privateGroup, publicGroup int64) error {
 	switch s {
 	case ScopeRepository:
+		if privateGroup != 0 || publicGroup != 0 {
+			return fmt.Errorf("%w: repository scope names no runner group", ErrScopeInvalid)
+		}
 		if len(ids) == 0 || len(ids) > maxRepositories {
 			return fmt.Errorf("%w: repository scope names 1 to %d repositories, not %d", ErrScopeInvalid, maxRepositories, len(ids))
 		}
@@ -164,8 +199,15 @@ func checkScope(s Scope, ids []int64) error {
 		}
 		return nil
 	case ScopeOrganization:
-		if len(ids) != 0 {
+		switch {
+		case len(ids) != 0:
 			return fmt.Errorf("%w: organization scope names no repositories", ErrScopeInvalid)
+		case privateGroup == 0 && publicGroup == 0:
+			return fmt.Errorf("%w: organization scope names a private runner group, a public one, or both", ErrScopeInvalid)
+		case privateGroup < 0 || publicGroup < 0:
+			return fmt.Errorf("%w: a runner group ID is not positive", ErrScopeInvalid)
+		case privateGroup == publicGroup:
+			return fmt.Errorf("%w: the private and public runner groups are the same", ErrScopeInvalid)
 		}
 		return nil
 	}
@@ -195,9 +237,16 @@ type document struct {
 	Account        Account `json:"account"`
 	Scope          Scope   `json:"scope"`
 	RepositoryIDs  []int64 `json:"repositoryIds"`
-	Generation     int     `json:"generation"`
-	Suspended      bool    `json:"suspended"`
-	PrivateKey     []byte  `json:"privateKey"`
+	// The organization groups and the members the owner last confirmed for
+	// each (geekdojo/geekdojo-brain#1224); none in repository scope.
+	PrivateGroupID            int64   `json:"privateGroupId,omitempty"`
+	PublicGroupID             int64   `json:"publicGroupId,omitempty"`
+	PrivateGroupRepositoryIDs []int64 `json:"privateGroupRepositoryIds,omitempty"`
+	PublicGroupRepositoryIDs  []int64 `json:"publicGroupRepositoryIds,omitempty"`
+	ScaleSetName              string  `json:"scaleSetName"`
+	Generation                int     `json:"generation"`
+	Suspended                 bool    `json:"suspended"`
+	PrivateKey                []byte  `json:"privateKey"`
 }
 
 // encode is the document as the stored value. The caller destroys it.
@@ -243,8 +292,13 @@ func decodeDocument(v secret.Value) (document, error) {
 		why = "the account type is neither Organization nor User"
 	case d.Generation < 1:
 		why = "the generation is not positive"
-	case checkScope(d.Scope, d.RepositoryIDs) != nil:
+	case checkScope(d.Scope, d.RepositoryIDs, d.PrivateGroupID, d.PublicGroupID) != nil:
 		why = "the scope is not valid"
+	case checkName(d.ScaleSetName, d.PublicGroupID) != nil:
+		why = "scaleSetName is missing or malformed"
+	case (d.PrivateGroupID != 0) != (len(d.PrivateGroupRepositoryIDs) != 0),
+		(d.PublicGroupID != 0) != (len(d.PublicGroupRepositoryIDs) != 0):
+		why = "a runner group and its confirmed repositories do not match"
 	}
 	if why != "" {
 		d.destroy()
@@ -253,11 +307,29 @@ func decodeDocument(v secret.Value) (document, error) {
 	return d, nil
 }
 
-// binding is the owner's view of d.
-func (d document) binding() Binding {
+// binding is the owner's view of d, with the scope Bind just checked.
+func (d document) binding(sc proto.GitHubScope) Binding {
 	return Binding{ClientID: d.ClientID, GitHubAppID: d.GitHubAppID, InstallationID: d.InstallationID, Account: d.Account,
-		Scope: d.Scope, RepositoryIDs: append([]int64(nil), d.RepositoryIDs...), Generation: d.Generation, Suspended: d.Suspended,
-		ResidualPrivilege: NewResidualPrivilege(d.Scope)}
+		Scope: d.Scope, RepositoryIDs: append([]int64(nil), d.RepositoryIDs...), PrivateRunnerGroupID: d.PrivateGroupID,
+		PublicRunnerGroupID: d.PublicGroupID, ScaleSetName: d.ScaleSetName, Generation: d.Generation, Suspended: d.Suspended,
+		EffectiveScope: sc, ResidualPrivilege: NewResidualPrivilege(d.Scope)}
+}
+
+// withScope is d bound to req's scope, with the members sc confirmed for
+// each group.
+func (d document) withScope(req BindRequest, sc proto.GitHubScope) document {
+	d.Scope, d.RepositoryIDs = req.Scope, req.RepositoryIDs
+	d.PrivateGroupID, d.PublicGroupID = req.PrivateRunnerGroupID, req.PublicRunnerGroupID
+	d.PrivateGroupRepositoryIDs, d.PublicGroupRepositoryIDs = nil, nil
+	for _, g := range sc.RunnerGroups {
+		ids := append([]int64(nil), g.RepositoryIDs...)
+		if g.Kind == proto.GitHubGroupPrivate {
+			d.PrivateGroupRepositoryIDs = ids
+		} else {
+			d.PublicGroupRepositoryIDs = ids
+		}
+	}
+	return d
 }
 
 // permRE bounds what a permission name or level from GitHub may be before

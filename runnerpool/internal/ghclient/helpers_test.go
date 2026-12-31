@@ -127,7 +127,7 @@ func (f *fakeSource) Token(context.Context) (InstallationToken, error) {
 		if onFail != nil {
 			onFail()
 		}
-		return InstallationToken{}, fmt.Errorf("ghclient: the relay refused the token: status 503, code %q, correlation id %q", "unavailable", "CID9")
+		return InstallationToken{}, fmt.Errorf("ghclient: the token: %w", &RelayError{Status: 503, Code: "unavailable", CorrelationID: "CID9"})
 	}
 	return InstallationToken{Token: secret.New([]byte(tok)), ExpiresAt: time.Now().Add(time.Hour), InstallationID: f.installationID, Generation: 1}, nil
 }

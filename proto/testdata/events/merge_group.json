@@ -1,0 +1,27 @@
+{
+  "action": "checks_requested",
+  "merge_group": {
+    "head_ref": "refs/heads/gh-readonly-queue/develop/pr-1-cccccccccccccccccccccccccccccccccccccccc",
+    "base_ref": "refs/heads/develop"
+  },
+  "repository": {
+    "id": 1100,
+    "node_id": "R_kgDOsynth",
+    "name": "q",
+    "full_name": "acme/q",
+    "private": false,
+    "owner": {
+      "login": "acme",
+      "id": 777,
+      "type": "Organization"
+    },
+    "html_url": "https://github.com/acme/q",
+    "default_branch": "develop",
+    "visibility": "public"
+  },
+  "sender": {
+    "login": "octo",
+    "id": 4242,
+    "type": "User"
+  }
+}

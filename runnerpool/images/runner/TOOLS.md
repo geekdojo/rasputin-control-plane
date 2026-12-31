@@ -22,6 +22,7 @@ proves it.
 | `make`, `gcc`, `libc6-dev` | apt | hs `make` targets; `go test -race` (cgo) |
 | `sqlite3` | apt | hs `ci / sqlite` |
 | `gh` 2.108.0 | `cli/cli` release tarball, sha256-pinned, in `/usr/local/bin` | brain jobs that call `gh api` |
+| `jobgate` and `job-started.sh`, root-owned 0555 in `/usr/local/lib/rasputin-runner-pool` | built from `runnerpool/cmd/jobgate` by `build.sh`; the runner's job-started hook (`ACTIONS_RUNNER_HOOK_JOB_STARTED`) | every job: the board check (geekdojo/geekdojo-brain#1224). Before any step runs, it ends the container unless the job is a private repository's, or a public repository's `push` or `workflow_dispatch` on the default branch or `schedule` |
 
 Ubuntu's own `gh` (2.45.0) is not used: it carries a stale Go standard library. Every apt package
 comes from one Ubuntu snapshot (`UBUNTU_SNAPSHOT` in the Dockerfile), and the base is upgraded

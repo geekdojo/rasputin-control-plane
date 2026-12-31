@@ -1,0 +1,70 @@
+{
+  "action": "opened",
+  "number": 1,
+  "pull_request": {
+    "number": 1,
+    "head": {
+      "ref": "feature",
+      "sha": "cccccccccccccccccccccccccccccccccccccccc",
+      "repo": {
+        "id": 1100,
+        "node_id": "R_kgDOsynth",
+        "name": "q",
+        "full_name": "acme/q",
+        "private": false,
+        "owner": {
+          "login": "acme",
+          "id": 777,
+          "type": "Organization"
+        },
+        "html_url": "https://github.com/acme/q",
+        "default_branch": "develop",
+        "visibility": "public"
+      }
+    },
+    "base": {
+      "ref": "develop",
+      "sha": "dddddddddddddddddddddddddddddddddddddddd",
+      "repo": {
+        "id": 1100,
+        "node_id": "R_kgDOsynth",
+        "name": "q",
+        "full_name": "acme/q",
+        "private": false,
+        "owner": {
+          "login": "acme",
+          "id": 777,
+          "type": "Organization"
+        },
+        "html_url": "https://github.com/acme/q",
+        "default_branch": "develop",
+        "visibility": "public"
+      }
+    },
+    "user": {
+      "login": "octo",
+      "id": 4242,
+      "type": "User"
+    }
+  },
+  "repository": {
+    "id": 1100,
+    "node_id": "R_kgDOsynth",
+    "name": "q",
+    "full_name": "acme/q",
+    "private": false,
+    "owner": {
+      "login": "acme",
+      "id": 777,
+      "type": "Organization"
+    },
+    "html_url": "https://github.com/acme/q",
+    "default_branch": "develop",
+    "visibility": "public"
+  },
+  "sender": {
+    "login": "octo",
+    "id": 4242,
+    "type": "User"
+  }
+}
