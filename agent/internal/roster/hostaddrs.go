@@ -123,12 +123,19 @@ func (c *HostAddrs) OnSignal() {
 // Run follows signal until ctx ends or the subscription closes. Off Linux,
 // where no signal exists, it logs once and returns: the set still rides on
 // every registration.
+//
+// Once subscribed it re-reads the set once before waiting on a signal: the
+// first registration can report before the subscription opens, and an address
+// that arrives in that gap sends no signal (F-1299-52). A subscription that
+// ends is not re-established, as with every netlinkwatch caller: its OnStop
+// logs that changes are no longer followed.
 func (c *HostAddrs) Run(ctx context.Context, signal AddrSignal) {
 	ch, err := signal(ctx)
 	if err != nil {
 		c.log.Info("roster: address changes are not followed; hostAddrs is sent on each registration only", "err", err.Error())
 		return
 	}
+	c.OnSignal()
 	for range ch {
 		c.OnSignal()
 	}

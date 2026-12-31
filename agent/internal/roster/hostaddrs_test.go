@@ -62,13 +62,15 @@ func TestHostAddrs_TC1299_41(t *testing.T) {
 		t.Errorf("changed set re-registered %d times, want 1", rereg)
 	}
 
-	// Run follows the signal until it closes.
+	// Run re-reads once on subscribing, then follows the signal until it
+	// closes. rereg here does not register, so the set still differs from the
+	// last registered on both reads.
 	ch := make(chan struct{}, 1)
 	ch <- struct{}{}
 	close(ch)
 	c.Run(context.Background(), func(context.Context) (<-chan struct{}, error) { return ch, nil })
-	if rereg != 2 {
-		t.Errorf("Run: rereg = %d, want 2 (the set still differs from the last registered)", rereg)
+	if rereg != 3 {
+		t.Errorf("Run: rereg = %d, want 3 (one re-read on subscribing, one signal)", rereg)
 	}
 	// No signal off Linux: Run returns.
 	c.Run(context.Background(), func(context.Context) (<-chan struct{}, error) { return nil, errors.ErrUnsupported })
@@ -79,8 +81,43 @@ func TestHostAddrs_TC1299_41(t *testing.T) {
 		t.Error("reported on error")
 	}
 	bad.OnSignal()
-	if rereg != 2 {
+	if rereg != 3 {
 		t.Error("re-registered on error")
+	}
+}
+
+// F-1299-52: the first registration reports before the address subscription
+// opens. An address that lands in that gap sends no signal, so Run re-reads
+// once on subscribing: a changed set re-registers exactly once with no signal,
+// an unchanged one not at all.
+func TestHostAddrs_GapBeforeSubscribe_F1299_52(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		lease bool
+		want  int
+	}{
+		{"address lands in the gap", true, 1},
+		{"no change", false, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ifaces := []Iface{{Name: "eth0", Addrs: addrs("192.168.1.1")}}
+			rereg := 0
+			c := NewHostAddrs(func() ([]Iface, error) { return ifaces, nil }, func() { rereg++ }, slog.New(slog.NewTextHandler(io.Discard, nil)))
+			c.Report() // the first registration, before the subscription
+			signal := func(context.Context) (<-chan struct{}, error) {
+				if tc.lease {
+					// The WAN lease arrives before the subscription opens.
+					ifaces = append(ifaces, Iface{Name: "wan", Addrs: addrs("203.0.113.7")})
+				}
+				ch := make(chan struct{})
+				close(ch) // no signal ever arrives
+				return ch, nil
+			}
+			c.Run(context.Background(), signal)
+			if rereg != tc.want {
+				t.Errorf("rereg = %d, want %d", rereg, tc.want)
+			}
+		})
 	}
 }
 
