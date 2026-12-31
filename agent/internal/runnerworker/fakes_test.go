@@ -1,0 +1,411 @@
+package runnerworker
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/geekdojo/rasputin-control-plane/agent/internal/docker"
+	"github.com/geekdojo/rasputin-control-plane/proto"
+)
+
+const (
+	tNode    = "n1"
+	tArch    = "arm64"
+	tPool    = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+	tAttempt = "01BX5ZZKBKACTAV9WEVGEMMVRZ"
+	tOther   = "01CX5ZZKBKACTAV9WEVGEMMVRZ"
+	tDigest  = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	tWorker  = "7777777777777777777777777777777777777777777777777777777777777777"
+	tNet     = "n1-net"
+	tRoot    = "/var/lib/rasputin/docker"
+	gib      = 1 << 30
+)
+
+func testCmd(gen uint64) proto.RunnerWorkerAdmitCmd {
+	return proto.RunnerWorkerAdmitCmd{
+		Version: 1, NodeID: tNode, CorrelationID: "corr-1",
+		Scope: proto.RunnerWorkerScope{PoolID: tPool, Generation: gen, AttemptID: tAttempt},
+		Image: proto.RunnerWorkerImage{Repository: proto.RunnerWorkerRepository, Arch: tArch, Digest: tDigest},
+		Budget: proto.RunnerWorkerBudget{
+			CPUMillis: 2000, MemoryBytes: 512 << 20, Pids: 256, MinFreeDiskBytes: 2 * gib,
+			Scratch: proto.RunnerWorkerScratch{HomeBytes: 64 << 20, WorkBytes: 128 << 20, TmpBytes: 64 << 20, DiagBytes: 16 << 20, CredBytes: 1 << 20},
+		},
+	}
+}
+
+func testPreload() proto.RunnerWorkerPreloadCmd {
+	return proto.RunnerWorkerPreloadCmd{
+		Version: 1, NodeID: tNode, CorrelationID: "corr-p",
+		Image:            proto.RunnerWorkerImage{Repository: proto.RunnerWorkerRepository, Arch: tArch, Digest: tDigest},
+		MinFreeDiskBytes: 2 * gib,
+	}
+}
+
+// goodObserved is what Docker reports for a container created from spec.
+func goodObserved(spec docker.WorkerSpec, id string) docker.ObservedWorker {
+	pids := int64(spec.PidsLimit)
+	tmpfs := map[string]string{}
+	for _, t := range spec.Tmpfs {
+		tmpfs[t.Path] = t.Options
+	}
+	labels := map[string]string{"org.opencontainers.image.version": "x"}
+	for k, v := range spec.Labels {
+		labels[k] = v
+	}
+	k, v, _ := strings.Cut(spec.Sysctl, "=")
+	return docker.ObservedWorker{
+		ID: id, Name: spec.Name, State: "created", Image: spec.Image, User: spec.User, Labels: labels, OpenStdin: true,
+		ReadonlyRootfs: true, CapDrop: []string{"ALL"}, SecurityOpt: []string{"no-new-privileges"},
+		PidsLimit: &pids, NanoCPUs: int64(spec.NanoCPUs), Memory: int64(spec.MemoryBytes), MemorySwap: int64(spec.MemoryBytes),
+		Tmpfs: tmpfs, Ulimits: []docker.WorkerUlimit{spec.Ulimit}, Sysctls: map[string]string{k: v},
+		RestartPolicy: "no", LogConfig: map[string]string{"max-size": spec.LogMaxSize}, NetworkMode: spec.Network,
+		IpcMode: "private", CgroupnsMode: "private",
+	}
+}
+
+// callLog is the ordered record of every collaborator call. It also flags
+// two calls in flight at once, which the Service's lock must prevent.
+type callLog struct {
+	mu       sync.Mutex
+	calls    []string
+	inFlight int
+	overlap  bool
+}
+
+func (l *callLog) enter(name string) func() {
+	l.mu.Lock()
+	l.calls = append(l.calls, name)
+	l.inFlight++
+	if l.inFlight > 1 {
+		l.overlap = true
+	}
+	l.mu.Unlock()
+	return func() { l.mu.Lock(); l.inFlight--; l.mu.Unlock() }
+}
+
+func (l *callLog) has(name string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, c := range l.calls {
+		if c == name || strings.HasPrefix(c, name+"(") {
+			return true
+		}
+	}
+	return false
+}
+
+func (l *callLog) count(name string) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	n := 0
+	for _, c := range l.calls {
+		if c == name || strings.HasPrefix(c, name+"(") {
+			n++
+		}
+	}
+	return n
+}
+
+func (l *callLog) index(name string) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for i, c := range l.calls {
+		if c == name || strings.HasPrefix(c, name+"(") {
+			return i
+		}
+	}
+	return -1
+}
+
+func (l *callLog) snapshot() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([]string(nil), l.calls...)
+}
+
+type fakeRuntime struct {
+	log *callLog
+	mu  sync.Mutex
+
+	info    docker.WorkerInfo
+	infoErr error
+	// lists are answered in turn; the last repeats.
+	lists    [][]docker.WorkerContainer
+	listErr  error
+	present  bool
+	imgArch  string
+	imgOS    string
+	imgErr   error
+	createID string
+	// createErr fails Create.
+	createErr error
+	// createGate, when set, blocks Create until it is closed.
+	createGate chan struct{}
+	created    []docker.WorkerSpec
+	// inspect answers Inspect; nil means goodObserved of the last spec.
+	inspect    func(id string) (docker.ObservedWorker, error)
+	mutate     func(*docker.ObservedWorker)
+	removeErr  error
+	removed    []string
+	listsTaken int
+}
+
+func (f *fakeRuntime) Info(context.Context) (docker.WorkerInfo, error) {
+	defer f.log.enter("Info")()
+	return f.info, f.infoErr
+}
+
+func (f *fakeRuntime) Containers(context.Context) ([]docker.WorkerContainer, error) {
+	defer f.log.enter("Containers")()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
+	if len(f.lists) == 0 {
+		return nil, nil
+	}
+	i := min(f.listsTaken, len(f.lists)-1)
+	f.listsTaken++
+	return f.lists[i], nil
+}
+
+func (f *fakeRuntime) ImagePresent(_ context.Context, ref string) (bool, string, string, error) {
+	defer f.log.enter("ImagePresent(" + ref + ")")()
+	return f.present, f.imgArch, f.imgOS, f.imgErr
+}
+
+func (f *fakeRuntime) Create(_ context.Context, s docker.WorkerSpec) (string, error) {
+	defer f.log.enter("Create")()
+	if f.createGate != nil {
+		<-f.createGate
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.created = append(f.created, s)
+	if f.createErr != nil {
+		return "", f.createErr
+	}
+	// The new worker appears in every later listing.
+	w := docker.WorkerContainer{ID: f.createID, Name: s.Name, Labels: s.Labels}
+	for i := range f.lists {
+		f.lists[i] = append(f.lists[i], w)
+	}
+	if len(f.lists) == 0 {
+		f.lists = [][]docker.WorkerContainer{{w}}
+	}
+	return f.createID, nil
+}
+
+func (f *fakeRuntime) Inspect(_ context.Context, id string) (docker.ObservedWorker, error) {
+	defer f.log.enter("Inspect(" + id + ")")()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.inspect != nil {
+		o, err := f.inspect(id)
+		if err == nil && f.mutate != nil {
+			f.mutate(&o)
+		}
+		return o, err
+	}
+	o := goodObserved(f.created[len(f.created)-1], id)
+	if f.mutate != nil {
+		f.mutate(&o)
+	}
+	return o, nil
+}
+
+func (f *fakeRuntime) Remove(_ context.Context, x string) error {
+	defer f.log.enter("Remove(" + x + ")")()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.removed = append(f.removed, x)
+	if f.removeErr != nil {
+		return f.removeErr
+	}
+	for i, l := range f.lists {
+		f.lists[i] = slices.DeleteFunc(slices.Clone(l), func(c docker.WorkerContainer) bool { return c.ID == x || c.Name == x })
+	}
+	return nil
+}
+
+type fakeStore struct {
+	log     *callLog
+	mu      sync.Mutex
+	rec     Reservation
+	loadErr error
+	saveErr error
+}
+
+func (s *fakeStore) Load() (Reservation, error) {
+	defer s.log.enter("Load")()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.rec, s.loadErr
+}
+
+func (s *fakeStore) Save(r Reservation) error {
+	defer s.log.enter(fmt.Sprintf("Save(%d)", r.Generation))()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.saveErr != nil {
+		return s.saveErr
+	}
+	s.rec = r
+	return nil
+}
+
+func (s *fakeStore) get() Reservation {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.rec
+}
+
+type fakeNet struct {
+	log        *callLog
+	att        NetworkAttachment
+	prepareErr error
+	lookup     NetworkAttachment
+	lookupErr  error
+	releaseErr error
+}
+
+func (n *fakeNet) Prepare(context.Context, WorkerRef) (NetworkAttachment, error) {
+	defer n.log.enter("Prepare")()
+	return n.att, n.prepareErr
+}
+
+func (n *fakeNet) Lookup(context.Context, WorkerRef) (NetworkAttachment, error) {
+	defer n.log.enter("Lookup")()
+	return n.lookup, n.lookupErr
+}
+
+func (n *fakeNet) Release(context.Context, WorkerRef) error {
+	defer n.log.enter("Release")()
+	return n.releaseErr
+}
+
+type fakePuller struct {
+	log     *callLog
+	appID   string
+	compose string
+	detail  string
+	err     error
+}
+
+func (p *fakePuller) Pull(_ context.Context, appID, compose string) (string, error) {
+	defer p.log.enter("Pull")()
+	p.appID, p.compose = appID, compose
+	return p.detail, p.err
+}
+
+// logRecord is one captured slog record.
+type logRecord struct {
+	level slog.Level
+	attrs map[string]any
+}
+
+type captureHandler struct {
+	mu   *sync.Mutex
+	recs *[]logRecord
+}
+
+func (h captureHandler) Enabled(context.Context, slog.Level) bool { return true }
+func (h captureHandler) WithAttrs([]slog.Attr) slog.Handler       { return h }
+func (h captureHandler) WithGroup(string) slog.Handler            { return h }
+func (h captureHandler) Handle(_ context.Context, r slog.Record) error {
+	attrs := map[string]any{}
+	r.Attrs(func(a slog.Attr) bool { attrs[a.Key] = a.Value.Any(); return true })
+	h.mu.Lock()
+	*h.recs = append(*h.recs, logRecord{level: r.Level, attrs: attrs})
+	h.mu.Unlock()
+	return nil
+}
+
+type harness struct {
+	log     *callLog
+	rt      *fakeRuntime
+	store   *fakeStore
+	net     *fakeNet
+	puller  *fakePuller
+	mem     uint64
+	memErr  error
+	disk    uint64
+	diskErr error
+	diskArg string
+	recsMu  sync.Mutex
+	recs    []logRecord
+	svc     *Service
+}
+
+func newHarness(t *testing.T) *harness {
+	t.Helper()
+	l := &callLog{}
+	h := &harness{
+		log: l,
+		rt: &fakeRuntime{log: l, createID: tWorker, present: true, imgArch: tArch, imgOS: "linux",
+			info: docker.WorkerInfo{NCPU: 4, DockerRootDir: tRoot, CgroupVersion: "2",
+				SecurityOptions: []string{"name=seccomp,profile=builtin", "name=cgroupns"}}},
+		store:  &fakeStore{log: l},
+		net:    &fakeNet{log: l, att: NetworkAttachment{Network: tNet}, lookup: NetworkAttachment{Network: tNet}},
+		puller: &fakePuller{log: l},
+		mem:    8 * gib,
+		disk:   100 * gib,
+	}
+	svc, err := NewService(Options{
+		NodeID: tNode, Arch: tArch, Repository: proto.RunnerWorkerRepository,
+		Runtime: h.rt, Puller: h.puller, Store: h.store, Network: h.net,
+		MemAvailable: func() (uint64, error) { defer l.enter("MemAvailable")(); return h.mem, h.memErr },
+		DiskFree: func(dir string) (uint64, error) {
+			defer l.enter("DiskFree(" + dir + ")")()
+			h.diskArg = dir
+			return h.disk, h.diskErr
+		},
+		Log: slog.New(captureHandler{mu: &h.recsMu, recs: &h.recs}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.svc = svc
+	return h
+}
+
+// records returns the captured records whose event is event.
+func (h *harness) records(event string) []logRecord {
+	h.recsMu.Lock()
+	defer h.recsMu.Unlock()
+	var out []logRecord
+	for _, r := range h.recs {
+		if r.attrs["event"] == event {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// persistWorker puts generation gen of the test scope in the store, and its
+// worker (with the labels the admission gave it) on the node.
+func (h *harness) persistWorker(gen uint64) proto.RunnerWorkerAdmitCmd {
+	cmd := testCmd(gen)
+	h.store.rec = Reservation{PoolID: tPool, Generation: gen, AttemptID: tAttempt}
+	spec := buildSpec(tNode, cmd, tNet)
+	h.rt.lists = [][]docker.WorkerContainer{{{ID: tWorker, Name: spec.Name, Labels: spec.Labels}}}
+	h.rt.inspect = func(id string) (docker.ObservedWorker, error) {
+		if id != tWorker {
+			return docker.ObservedWorker{}, errors.New("Error: No such container: " + id)
+		}
+		return goodObserved(spec, id), nil
+	}
+	return cmd
+}
+
+// appContainer is a container of an installed app.
+func appContainer(id string) docker.WorkerContainer {
+	return docker.WorkerContainer{ID: id, Labels: map[string]string{composeProjectLabel: "rasp_01hzzzzzzzzzzzzzzzzzzzzzzz"}}
+}

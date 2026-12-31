@@ -1,0 +1,559 @@
+package runnerworker
+
+import (
+	"bufio"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/geekdojo/rasputin-control-plane/agent/internal/docker"
+	"github.com/geekdojo/rasputin-control-plane/proto"
+	"github.com/shirou/gopsutil/v4/disk"
+	"github.com/shirou/gopsutil/v4/mem"
+)
+
+// The functional half of geekdojo/geekdojo-brain#1217 (TC-1217-25 to -33):
+// the real Service, WorkerRuntime, ComposeBackend.Pull and
+// FileGenerationStore against a real Docker daemon of the version Rasputin OS
+// ships, 28.5.2. The daemon is a docker:28.5.2-dind container of the test's
+// own, so the exclusivity checks see only the containers this test makes: the
+// host daemon carries other suites' rasp_ projects in the same run. Only the
+// network policy is a fake (it answers "none"; the real one is #1218's), and
+// DiskFree reads the test's temp dir rather than the fixture's Docker root.
+//
+// It skips where Docker is absent, and RASPUTIN_RUNNERWORKER_FUNCTIONAL=
+// required turns the skip into a failure: CI's `test (remaining modules)`
+// step sets it, so on every PR this test must run and pass. See
+// docs/testing-runner-worker.md.
+
+const runnerWorkerFunctionalEnv = "RASPUTIN_RUNNERWORKER_FUNCTIONAL"
+
+// dindImage is Docker 28.5.2, the version Rasputin OS ships, pinned by digest.
+const dindImage = "docker:28.5.2-dind@sha256:2a232a42256f70d78e3cc5d2b5d6b3276710a0de0596c145f627ecfae90282ac"
+
+// fnRepo is the repository the functional Service accepts in place of the
+// runner image's: busybox 1.36.1, by its per-arch digest.
+const fnRepo = "busybox"
+
+var fnDigests = map[string]string{
+	"arm64": "sha256:bd44eb136a95dcc8dc58995e43abc40a413f2e8e3d4a2aae6bccbe94686acb05",
+	"amd64": "sha256:b7f3d86d6e84fc17718c48bcde1450807faa2d56704205c697b4bd5df7b9e29f",
+}
+
+// fixture is the dind daemon: hostEnv reaches the host's daemon, and the
+// process environment (set by startDind) reaches the fixture.
+type fixture struct {
+	hostEnv []string
+}
+
+func requireDocker(t *testing.T) {
+	t.Helper()
+	required := os.Getenv(runnerWorkerFunctionalEnv) == "required"
+	skip := func(why string) {
+		t.Helper()
+		if required {
+			t.Fatalf("%s=required but %s", runnerWorkerFunctionalEnv, why)
+		}
+		t.Skip(why)
+	}
+	if _, err := exec.LookPath("docker"); err != nil {
+		skip("docker not on PATH: " + err.Error())
+	}
+	if out, err := exec.Command("docker", "info", "--format", "{{.ServerVersion}}").CombinedOutput(); err != nil {
+		skip("docker daemon unreachable: " + err.Error() + " " + strings.TrimSpace(string(out)))
+	}
+	if out, err := exec.Command("docker", "compose", "version").CombinedOutput(); err != nil {
+		skip("docker compose plugin unavailable: " + err.Error() + " " + strings.TrimSpace(string(out)))
+	}
+	if _, ok := fnDigests[runtime.GOARCH]; !ok {
+		skip("no busybox digest for " + runtime.GOARCH)
+	}
+}
+
+func (f *fixture) host(t *testing.T, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("docker", args...)
+	cmd.Env = f.hostEnv
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("host docker %v: %v\n%s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// startDind starts the fixture daemon and points this process's docker CLI
+// at it. Only the container it started is stopped, by name; --rm removes it
+// and everything inside it.
+func startDind(t *testing.T) *fixture {
+	t.Helper()
+	f := &fixture{hostEnv: os.Environ()}
+	var pulled bool
+	for attempt := 1; attempt <= 3 && !pulled; attempt++ {
+		cmd := exec.Command("docker", "pull", "--quiet", dindImage)
+		cmd.Env = f.hostEnv
+		out, err := cmd.CombinedOutput()
+		if err == nil {
+			pulled = true
+			break
+		}
+		t.Logf("docker pull %s failed (attempt %d of 3): %v %s", dindImage, attempt, err, out)
+	}
+	if !pulled {
+		t.Fatalf("docker pull %s failed 3 times", dindImage)
+	}
+	b := make([]byte, 6)
+	if _, err := rand.Read(b); err != nil {
+		t.Fatal(err)
+	}
+	name := "rasputin-rw1217-" + hex.EncodeToString(b)
+	f.host(t, "run", "-d", "--privileged", "--rm", "--name", name, "-e", "DOCKER_TLS_CERTDIR=/certs",
+		"-p", "127.0.0.1::2376", dindImage)
+	t.Cleanup(func() {
+		cmd := exec.Command("docker", "stop", name)
+		cmd.Env = f.hostEnv
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Errorf("stop the fixture %s: %v %s", name, err, out)
+		}
+	})
+	waitForAPI(t, f.hostEnv, name)
+	var addr string
+	for _, l := range strings.Split(f.host(t, "port", name, "2376"), "\n") {
+		if strings.HasPrefix(l, "127.0.0.1:") {
+			addr = strings.TrimSpace(l)
+		}
+	}
+	if addr == "" {
+		t.Fatal("the fixture publishes no 127.0.0.1 port")
+	}
+	// The certs stay in the container; the client half is copied out, so no
+	// root-owned file lands in the temp dir.
+	certs := filepath.Join(t.TempDir(), "client")
+	f.host(t, "cp", name+":/certs/client", certs)
+	t.Setenv("DOCKER_HOST", "tcp://"+addr)
+	t.Setenv("DOCKER_TLS_VERIFY", "1")
+	t.Setenv("DOCKER_CERT_PATH", certs)
+	t.Setenv("DOCKER_CONTEXT", "")
+	_ = os.Unsetenv("DOCKER_CONTEXT") // restored by the Setenv above
+	if v := dind(t, "version", "--format", "{{.Server.Version}}"); v != "28.5.2" {
+		t.Fatalf("fixture server version %q, want 28.5.2", v)
+	}
+	return f
+}
+
+// waitForAPI follows the fixture's log until the daemon says its TCP API is
+// listening. The bound only marks a fixture that never starts as dead.
+func waitForAPI(t *testing.T, env []string, name string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "docker", "logs", "-f", name)
+	cmd.Env = env
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd.Stderr = cmd.Stdout
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { cancel(); _ = cmd.Wait() }()
+	sc := bufio.NewScanner(out)
+	for sc.Scan() {
+		if strings.Contains(sc.Text(), "API listen on [::]:2376") {
+			return
+		}
+	}
+	t.Fatalf("the fixture's daemon never listened: %v", sc.Err())
+}
+
+// dind runs the docker CLI against the fixture.
+func dind(t *testing.T, args ...string) string {
+	t.Helper()
+	out, err := exec.Command("docker", args...).CombinedOutput()
+	if err != nil {
+		t.Fatalf("docker %v: %v\n%s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func psAll(t *testing.T) []string {
+	t.Helper()
+	ids := strings.Fields(dind(t, "ps", "-aq", "--no-trunc"))
+	slices.Sort(ids)
+	return ids
+}
+
+func imageList(t *testing.T) string {
+	t.Helper()
+	return dind(t, "image", "ls", "--digests", "--no-trunc")
+}
+
+// nonePolicy is the fake network policy: every worker is on "none". It
+// counts Lookup, so a replay is shown to have asked it.
+type nonePolicy struct {
+	mu      sync.Mutex
+	network string
+	lookups int
+}
+
+func (p *nonePolicy) Prepare(context.Context, WorkerRef) (NetworkAttachment, error) {
+	return NetworkAttachment{Network: "none"}, nil
+}
+
+func (p *nonePolicy) Lookup(context.Context, WorkerRef) (NetworkAttachment, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.lookups++
+	if p.network != "" {
+		return NetworkAttachment{Network: p.network}, nil
+	}
+	return NetworkAttachment{Network: "none"}, nil
+}
+
+func (p *nonePolicy) Release(context.Context, WorkerRef) error { return nil }
+
+type fnEnv struct {
+	storeDir string
+	tmpDir   string
+	policy   *nonePolicy
+	puller   *docker.ComposeBackend
+	ncpu     int
+}
+
+func (e *fnEnv) service(t *testing.T) *Service {
+	t.Helper()
+	svc, err := NewService(Options{
+		NodeID: tNode, Arch: runtime.GOARCH, Repository: fnRepo,
+		Runtime: docker.NewWorkerRuntime(), Puller: e.puller, Store: NewFileGenerationStore(e.storeDir),
+		Network: e.policy,
+		MemAvailable: func() (uint64, error) {
+			v, err := mem.VirtualMemory()
+			if err != nil {
+				return 0, err
+			}
+			return v.Available, nil
+		},
+		DiskFree: func(string) (uint64, error) {
+			u, err := disk.Usage(e.tmpDir)
+			if err != nil {
+				return 0, err
+			}
+			return u.Free, nil
+		},
+		Log: slog.New(slog.NewTextHandler(os.Stderr, nil)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return svc
+}
+
+func fnCmd(gen uint64, attempt string) proto.RunnerWorkerAdmitCmd {
+	return proto.RunnerWorkerAdmitCmd{
+		Version: 1, NodeID: tNode, CorrelationID: fmt.Sprintf("fn-%d", gen),
+		Scope: proto.RunnerWorkerScope{PoolID: tPool, Generation: gen, AttemptID: attempt},
+		Image: proto.RunnerWorkerImage{Repository: fnRepo, Arch: runtime.GOARCH, Digest: fnDigests[runtime.GOARCH]},
+		Budget: proto.RunnerWorkerBudget{
+			CPUMillis: 1000, MemoryBytes: 256 << 20, Pids: 256, MinFreeDiskBytes: 1 << 20,
+			Scratch: proto.RunnerWorkerScratch{HomeBytes: 16 << 20, WorkBytes: 32 << 20, TmpBytes: 16 << 20, DiagBytes: 4 << 20, CredBytes: 1 << 20},
+		},
+	}
+}
+
+func fnPreload(floor uint64) proto.RunnerWorkerPreloadCmd {
+	return proto.RunnerWorkerPreloadCmd{
+		Version: 1, NodeID: tNode, CorrelationID: "fn-preload",
+		Image:            proto.RunnerWorkerImage{Repository: fnRepo, Arch: runtime.GOARCH, Digest: fnDigests[runtime.GOARCH]},
+		MinFreeDiskBytes: floor,
+	}
+}
+
+func admitBytes(t *testing.T, svc *Service, body []byte) proto.RunnerWorkerAdmitAck {
+	t.Helper()
+	return handleAdmit(context.Background(), tNode, svc, slog.New(slog.DiscardHandler), body)
+}
+
+func admitCmd(t *testing.T, svc *Service, cmd proto.RunnerWorkerAdmitCmd) proto.RunnerWorkerAdmitAck {
+	t.Helper()
+	b, err := json.Marshal(cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return admitBytes(t, svc, b)
+}
+
+// refusedLeavingNothing asserts ack is refusal want and the node's
+// containers are what they were.
+func refusedLeavingNothing(t *testing.T, ack proto.RunnerWorkerAdmitAck, want proto.RunnerWorkerRefusal, before []string) {
+	t.Helper()
+	if ack.OK || ack.Refusal != want {
+		t.Fatalf("ack %+v, want %s", ack, want)
+	}
+	if after := psAll(t); !slices.Equal(after, before) {
+		t.Fatalf("containers changed: %v -> %v", before, after)
+	}
+}
+
+func TestRunnerWorkerFunctional(t *testing.T) {
+	requireDocker(t)
+	startDind(t)
+	ncpu := 0
+	if _, err := fmt.Sscan(dind(t, "info", "--format", "{{.NCPU}}"), &ncpu); err != nil || ncpu < 1 {
+		t.Fatalf("NCPU %d, %v", ncpu, err)
+	}
+	cb, err := docker.NewComposeBackend(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &fnEnv{storeDir: filepath.Join(t.TempDir(), "runner-worker"), tmpDir: t.TempDir(), policy: &nonePolicy{}, puller: cb, ncpu: ncpu}
+	svc := e.service(t)
+	ref := fnRepo + "@" + fnDigests[runtime.GOARCH]
+	pre := func(c proto.RunnerWorkerPreloadCmd) proto.RunnerWorkerPreloadAck {
+		b, _ := json.Marshal(c)
+		return handlePreload(context.Background(), tNode, svc, slog.New(slog.DiscardHandler), b)
+	}
+
+	// TC-1217-25: preload, the disk check before it.
+	t.Run("TC-1217-25 preload", func(t *testing.T) {
+		before := imageList(t)
+		u, err := disk.Usage(e.tmpDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ack := pre(fnPreload(u.Free + 1<<40)); ack.Refusal != proto.RunnerWorkerInsufficientDisk {
+			t.Fatalf("low-disk preload %+v", ack)
+		}
+		if after := imageList(t); after != before {
+			t.Fatalf("images changed on a refused preload:\n%s\n%s", before, after)
+		}
+		if ack := pre(fnPreload(1 << 20)); !ack.OK {
+			t.Fatalf("preload %+v", ack)
+		}
+		id := dind(t, "image", "inspect", "--format", "{{.Id}}", "--", ref)
+		listed := imageList(t)
+		if ack := pre(fnPreload(1 << 20)); !ack.OK {
+			t.Fatalf("repeat preload %+v", ack)
+		}
+		if again := dind(t, "image", "inspect", "--format", "{{.Id}}", "--", ref); again != id || imageList(t) != listed {
+			t.Fatal("the repeat preload changed the image store")
+		}
+	})
+
+	var worker string
+	// TC-1217-26: a worker within enforced limits.
+	t.Run("TC-1217-26 admit", func(t *testing.T) {
+		ack := admitCmd(t, svc, fnCmd(1, tAttempt))
+		if !ack.OK || ack.ContainerID == "" {
+			t.Fatalf("ack %+v", ack)
+		}
+		worker = ack.ContainerID
+		var ci map[string]any
+		if err := json.Unmarshal([]byte(dind(t, "container", "inspect", "--format", "{{json .}}", "--", worker)), &ci); err != nil {
+			t.Fatal(err)
+		}
+		get := func(path string) any {
+			var v any = ci
+			for _, p := range strings.Split(path, ".") {
+				v = v.(map[string]any)[p]
+			}
+			return v
+		}
+		eq := func(path string, want any) {
+			t.Helper()
+			got, _ := json.Marshal(get(path))
+			w, _ := json.Marshal(want)
+			if string(got) != string(w) {
+				t.Errorf("%s = %s, want %s", path, got, w)
+			}
+		}
+		empty := func(path string) {
+			t.Helper()
+			switch v := get(path).(type) {
+			case nil:
+			case []any:
+				if len(v) > 0 {
+					t.Errorf("%s = %v, want empty", path, v)
+				}
+			default:
+				t.Errorf("%s = %v, want empty", path, v)
+			}
+		}
+		c := fnCmd(1, tAttempt)
+		eq("State.Status", "created")
+		eq("State.Running", false)
+		eq("Config.User", "1001:1001")
+		eq("Config.Image", ref)
+		eq("Config.OpenStdin", true)
+		eq("HostConfig.Memory", c.Budget.MemoryBytes)
+		eq("HostConfig.MemorySwap", c.Budget.MemoryBytes)
+		eq("HostConfig.NanoCpus", c.Budget.CPUMillis*1_000_000)
+		eq("HostConfig.PidsLimit", c.Budget.Pids)
+		eq("HostConfig.Tmpfs", map[string]string{
+			"/home/runner":      "exec,size=16777216,uid=1001",
+			"/opt/runner/_work": "exec,size=33554432",
+			"/tmp":              "exec,size=16777216",
+			"/opt/runner/_diag": "noexec,size=4194304",
+			"/rrp/cred":         "noexec,size=1048576,mode=0700,uid=1001",
+		})
+		eq("HostConfig.CapDrop", []string{"ALL"})
+		eq("HostConfig.SecurityOpt", []string{"no-new-privileges"})
+		eq("HostConfig.ReadonlyRootfs", true)
+		eq("HostConfig.Privileged", false)
+		eq("HostConfig.Ulimits", []map[string]any{{"Name": "core", "Hard": 0, "Soft": 0}})
+		eq("HostConfig.Sysctls", map[string]string{"net.ipv6.conf.all.disable_ipv6": "1"})
+		eq("HostConfig.RestartPolicy.Name", "no")
+		eq("HostConfig.NetworkMode", "none")
+		eq("HostConfig.LogConfig.Config", map[string]string{"max-size": "10m"})
+		empty("HostConfig.Binds")
+		empty("HostConfig.Mounts")
+		empty("HostConfig.Devices")
+		empty("Mounts")
+		labels, _ := get("Config.Labels").(map[string]any)
+		for k, v := range workerLabels(tNode, c.Scope) {
+			if labels[k] != v {
+				t.Errorf("Config.Labels[%s] = %v, want %s", k, labels[k], v)
+			}
+		}
+	})
+
+	// TC-1217-27: versions and unknown fields leave no container.
+	t.Run("TC-1217-27 version and unknown fields", func(t *testing.T) {
+		before := psAll(t)
+		base, _ := json.Marshal(fnCmd(2, tAttempt))
+		with := func(extra string) []byte {
+			return []byte(strings.TrimSuffix(string(base), "}") + "," + extra + "}")
+		}
+		v2 := strings.Replace(string(base), `"version":1`, `"version":2`, 1)
+		refusedLeavingNothing(t, admitBytes(t, svc, []byte(v2)), proto.RunnerWorkerUnsupportedVersion, before)
+		refusedLeavingNothing(t, admitBytes(t, svc, with(`"binds":["/:/host"]`)), proto.RunnerWorkerMalformed, before)
+		refusedLeavingNothing(t, admitBytes(t, svc, with(`"privileged":true`)), proto.RunnerWorkerMalformed, before)
+	})
+
+	// TC-1217-29: the replay re-verifies, against the policy's network.
+	t.Run("TC-1217-29 replay", func(t *testing.T) {
+		before := psAll(t)
+		ack := admitCmd(t, svc, fnCmd(1, tAttempt))
+		if !ack.OK || !ack.Replayed || ack.ContainerID != worker {
+			t.Fatalf("ack %+v", ack)
+		}
+		if after := psAll(t); !slices.Equal(after, before) {
+			t.Fatalf("containers changed: %v -> %v", before, after)
+		}
+		if e.policy.lookups == 0 {
+			t.Fatal("the replay never asked the policy for the network")
+		}
+		// A policy that expects another network refuses the same worker.
+		e.policy.network = "bridge"
+		refusedLeavingNothing(t, admitCmd(t, svc, fnCmd(1, tAttempt)), proto.RunnerWorkerLimitNotEnforced, before)
+		e.policy.network = ""
+		dind(t, "rm", "-f", "--", worker)
+	})
+
+	// TC-1217-28: a stale generation, including across a restart.
+	t.Run("TC-1217-28 stale generation", func(t *testing.T) {
+		ack := admitCmd(t, svc, fnCmd(7, tAttempt))
+		if !ack.OK {
+			t.Fatalf("generation 7: %+v", ack)
+		}
+		dind(t, "rm", "-f", "--", ack.ContainerID)
+		before := psAll(t)
+		for _, c := range []proto.RunnerWorkerAdmitCmd{fnCmd(6, tAttempt), fnCmd(7, tOther)} {
+			a := admitCmd(t, svc, c)
+			refusedLeavingNothing(t, a, proto.RunnerWorkerStaleGeneration, before)
+			if a.CurrentGeneration != 7 {
+				t.Errorf("CurrentGeneration %d", a.CurrentGeneration)
+			}
+		}
+		restarted := e.service(t)
+		a := admitCmd(t, restarted, fnCmd(6, tAttempt))
+		refusedLeavingNothing(t, a, proto.RunnerWorkerStaleGeneration, before)
+		if a.CurrentGeneration != 7 {
+			t.Errorf("after a restart CurrentGeneration %d", a.CurrentGeneration)
+		}
+	})
+
+	// TC-1217-30: capacity the node does not have.
+	t.Run("TC-1217-30 capacity", func(t *testing.T) {
+		before := psAll(t)
+		v, err := mem.VirtualMemory()
+		if err != nil {
+			t.Fatal(err)
+		}
+		big := fnCmd(10, tAttempt)
+		big.Budget.MemoryBytes = v.Available + 1
+		refusedLeavingNothing(t, admitCmd(t, svc, big), proto.RunnerWorkerInsufficientCapacity, before)
+		cpu := fnCmd(11, tAttempt)
+		cpu.Budget.CPUMillis = uint64(e.ncpu)*1000 + 1
+		refusedLeavingNothing(t, admitCmd(t, svc, cpu), proto.RunnerWorkerInsufficientCapacity, before)
+		u, err := disk.Usage(e.tmpDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := fnCmd(12, tAttempt)
+		d.Budget.MinFreeDiskBytes = u.Free + 1<<40
+		refusedLeavingNothing(t, admitCmd(t, svc, d), proto.RunnerWorkerInsufficientDisk, before)
+	})
+
+	// TC-1217-31: another workload blocks; the platform collector alone does
+	// not.
+	t.Run("TC-1217-31 conflicts", func(t *testing.T) {
+		gen := uint64(20)
+		other := workerLabels(tNode, proto.RunnerWorkerScope{PoolID: tPool, Generation: 3, AttemptID: tOther})
+		var otherArgs []string
+		for k, v := range other {
+			otherArgs = append(otherArgs, "--label", k+"="+v)
+		}
+		blockers := map[string][]string{
+			"a stopped app container": {"run", "--label", "com.docker.compose.project=rasp_01hzzzzzzzzzzzzzzzzzzzzzzz", ref, "true"},
+			"a non-allowlisted rasp_": {"create", "--label", "com.docker.compose.project=rasp_other-platform", ref},
+			"another worker":          append(append([]string{"create"}, otherArgs...), ref),
+			"an unlabelled container": {"create", ref},
+		}
+		for name, args := range blockers {
+			t.Run(name, func(t *testing.T) {
+				out := dind(t, args...)
+				id := out[strings.LastIndex(out, "\n")+1:]
+				if args[0] == "run" {
+					id = dind(t, "ps", "-aq", "--no-trunc", "--latest")
+				}
+				defer dind(t, "rm", "-f", "--", id)
+				before := psAll(t)
+				gen++
+				refusedLeavingNothing(t, admitCmd(t, svc, fnCmd(gen, tAttempt)), proto.RunnerWorkerConflict, before)
+			})
+		}
+		obs := dind(t, "create", "--label", "com.docker.compose.project=rasp_obs-collector", ref)
+		gen++
+		ack := admitCmd(t, svc, fnCmd(gen, tAttempt))
+		if !ack.OK {
+			t.Fatalf("beside the collector: %+v", ack)
+		}
+		dind(t, "rm", "-f", "--", ack.ContainerID, obs)
+	})
+
+	// TC-1217-32: an arbitrary image is refused on a real daemon.
+	t.Run("TC-1217-32 arbitrary image", func(t *testing.T) {
+		before, images := psAll(t), imageList(t)
+		alpine := fnCmd(40, tAttempt)
+		alpine.Image.Repository = "docker.io/library/alpine"
+		refusedLeavingNothing(t, admitCmd(t, svc, alpine), proto.RunnerWorkerImageNotAllowed, before)
+		tagged := fnCmd(41, tAttempt)
+		tagged.Image.Repository = fnRepo + ":1.36.1"
+		refusedLeavingNothing(t, admitCmd(t, svc, tagged), proto.RunnerWorkerMalformed, before)
+		if imageList(t) != images {
+			t.Fatal("the image store changed")
+		}
+	})
+}
