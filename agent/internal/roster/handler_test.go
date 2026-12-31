@@ -55,7 +55,8 @@ func newRig(t *testing.T, guard bool) *rig {
 			t.Fatal(err)
 		}
 	}
-	h, err := New(Options{FilePath: r.path, UnitFile: r.unitFile, RecordPath: r.record, Runner: r, Write: r.write,
+	h, err := New(Options{FilePath: r.path, UnitFile: r.unitFile, RecordPath: r.record, Runner: r,
+		RestartTimeout: DefaultRestartTimeout, Write: r.write,
 		Reregister: r.reregister, Log: slog.New(slog.NewTextHandler(r.logs, nil))})
 	if err != nil {
 		t.Fatal(err)
@@ -601,6 +602,81 @@ func TestNoRedeliveryLoopAndRecovery_TC1299_43(t *testing.T) {
 func TestNew_RefusesMissingOptions(t *testing.T) {
 	if _, err := New(Options{}); err == nil {
 		t.Error("empty options accepted")
+	}
+	r := newRig(t, true)
+	if _, err := New(Options{FilePath: r.path, UnitFile: r.unitFile, RecordPath: r.record, Runner: r,
+		Write: r.write, Reregister: r.reregister, Log: slog.New(slog.NewTextHandler(r.logs, nil))}); err == nil {
+		t.Error("options without RestartTimeout accepted")
+	}
+}
+
+// F-1299-37: a guard restart that never ends is bounded. A runner that
+// blocks until its ctx is done gives two bounded attempts and failed/drift,
+// at start and on an install, and the handler's mutex is released, so the
+// next install proceeds and applies.
+func TestRestartTimeout_F1299_37(t *testing.T) {
+	const bound = 20 * time.Millisecond
+	r := newRig(t, true)
+	r.h.restartTimeout = bound
+	var mu sync.Mutex
+	var blocked int
+	r.h.runner = runnerFunc(func(ctx context.Context, unit string) error {
+		mu.Lock()
+		blocked++
+		mu.Unlock()
+		if _, ok := ctx.Deadline(); !ok {
+			t.Error("restart ran with no deadline")
+		}
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	attempts := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		n := blocked
+		blocked = 0
+		return n
+	}
+	within := func(name string, f func()) {
+		t.Helper()
+		done := make(chan struct{})
+		go func() { defer close(done); f() }()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s did not return: the restart is unbounded", name)
+		}
+	}
+
+	r.putFile(rosterA)
+	r.writeRecord("applied", "ok", fp(rosterB))
+	within("Start", func() { r.h.Start(context.Background()) })
+	if n := attempts(); n != 2 {
+		t.Errorf("start: %d restart attempts, want 2", n)
+	}
+	if _, g := r.h.Report(); g != "failed/drift" {
+		t.Errorf("start: sshGuard = %q, want failed/drift", g)
+	}
+	if !strings.Contains(r.logs.String(), "did not finish within "+bound.String()) {
+		t.Errorf("no timeout in the log:\n%s", r.logs.String())
+	}
+
+	// The guard last applied the file on disk; the install brings another.
+	r.writeRecord("applied", "ok", fp(rosterA))
+	var ack proto.RosterInstallAck
+	within("Install", func() { ack = r.install(rosterB) })
+	if n := attempts(); n != 2 {
+		t.Errorf("install: %d restart attempts, want 2", n)
+	}
+	if ack.OK || ack.GuardReason != proto.SSHGuardReasonDrift {
+		t.Errorf("install ack = %+v, want failed/drift", ack)
+	}
+
+	// The mutex is free: the next install runs, with a guard that applies.
+	r.h.runner = r
+	within("next Install", func() { ack = r.install(rosterA) })
+	if !ack.OK || ack.GuardState != proto.SSHGuardApplied || ack.Fingerprint != fp(rosterA) {
+		t.Errorf("next install ack = %+v", ack)
 	}
 }
 

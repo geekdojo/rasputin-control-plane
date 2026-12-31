@@ -22,6 +22,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -45,6 +46,11 @@ const (
 // (F-1299-24): what the operator does, and that nothing else is needed.
 const WriteRemedy = "Free space on the data partition (/var/lib/rasputin); the guard recovers by itself within 5 minutes."
 
+// DefaultRestartTimeout bounds each guard restart (F-1299-37, ARCH-FACTS).
+// It is set past the unit's own TimeoutStartSec=90s, so systemd fails a stuck
+// run first; this bound is what marks the restart failed if systemd does not.
+const DefaultRestartTimeout = 150 * time.Second
+
 // UnitRunner restarts a systemd unit and returns once the restart has
 // finished: for a oneshot, once its run has ended.
 type UnitRunner interface {
@@ -66,6 +72,8 @@ type Options struct {
 	RecordPath string
 	// Runner restarts the guard.
 	Runner UnitRunner
+	// RestartTimeout bounds each restart; DefaultRestartTimeout on a node.
+	RestartTimeout time.Duration
 	// Write writes the roster file.
 	Write Writer
 	// Reregister re-publishes this node's registration.
@@ -78,6 +86,7 @@ type Options struct {
 type Handler struct {
 	path, unitFile, recordPath string
 	runner                     UnitRunner
+	restartTimeout             time.Duration
 	write                      Writer
 	rereg                      func()
 	log                        *slog.Logger
@@ -103,12 +112,12 @@ type report struct {
 
 // New builds the handler. Every option is required.
 func New(o Options) (*Handler, error) {
-	if o.FilePath == "" || o.UnitFile == "" || o.RecordPath == "" || o.Runner == nil || o.Write == nil || o.Reregister == nil || o.Log == nil {
-		return nil, errors.New("roster: Options needs FilePath, UnitFile, RecordPath, Runner, Write, Reregister and Log")
+	if o.FilePath == "" || o.UnitFile == "" || o.RecordPath == "" || o.Runner == nil || o.RestartTimeout <= 0 || o.Write == nil || o.Reregister == nil || o.Log == nil {
+		return nil, errors.New("roster: Options needs FilePath, UnitFile, RecordPath, Runner, RestartTimeout, Write, Reregister and Log")
 	}
 	return &Handler{
 		path: o.FilePath, unitFile: o.UnitFile, recordPath: o.RecordPath,
-		runner: o.Runner, write: o.Write, rereg: o.Reregister, log: o.Log,
+		runner: o.Runner, restartTimeout: o.RestartTimeout, write: o.Write, rereg: o.Reregister, log: o.Log,
 	}, nil
 }
 
@@ -151,7 +160,8 @@ func (h *Handler) Subscribe(nc *nats.Conn, nodeID string) (*nats.Subscription, e
 	subj := proto.RosterInstallSubject(nodeID)
 	sub, err := nc.Subscribe(subj, func(m *nats.Msg) {
 		// No deadline of its own: the slow part is the guard's restart,
-		// which systemd bounds, and the api's request is bounded by its job.
+		// which converge bounds with restartTimeout, and the api's request
+		// is bounded by its job.
 		h.Install(context.Background(), nodeID, m.Data, func(a proto.RosterInstallAck) { bus.Respond(m, a) })
 	})
 	if err != nil {
@@ -231,7 +241,9 @@ func (h *Handler) install(ctx context.Context, nodeID string, data []byte) proto
 
 // converge restarts the guard when force is set or its record does not name
 // file's fingerprint, and once more if it still does not; a record that still
-// differs is failed/drift. It sets or clears the agent's own failure.
+// differs is failed/drift. Each restart is bounded by restartTimeout; one
+// that runs past it is a failed restart. It sets or clears the agent's own
+// failure.
 func (h *Handler) converge(ctx context.Context, file []byte, force bool) {
 	want := fingerprint(file)
 	if !force {
@@ -241,8 +253,10 @@ func (h *Handler) converge(ctx context.Context, file []byte, force bool) {
 		}
 	}
 	var lastErr error
-	for attempt := 0; attempt < 2; attempt++ {
-		if err := h.runner.RestartUnit(ctx, GuardUnit); err != nil {
+	// range over a constant, not a counter: a mutated counter must not make
+	// this loop endless (F-1299-42).
+	for attempt := range 2 {
+		if err := h.restart(ctx); err != nil {
 			lastErr = err
 			h.log.ErrorContext(ctx, "roster: restarting the SSH guard failed", "unit", GuardUnit, "attempt", attempt+1, "err", err.Error())
 		}
@@ -258,6 +272,18 @@ func (h *Handler) converge(ctx context.Context, file []byte, force bool) {
 	h.log.ErrorContext(ctx, "roster: the SSH guard's applied roster still differs from the file after two restarts",
 		"path", h.path, "file_roster", want, "record", h.recordPath, "err", errText)
 	h.setFailure(proto.SSHGuardReasonDrift)
+}
+
+// restart restarts the guard once, within restartTimeout. A restart still
+// running at the deadline is a failure, whatever the runner returns.
+func (h *Handler) restart(ctx context.Context) error {
+	rctx, cancel := context.WithTimeout(ctx, h.restartTimeout)
+	defer cancel()
+	err := h.runner.RestartUnit(rctx, GuardUnit)
+	if errors.Is(rctx.Err(), context.DeadlineExceeded) {
+		return fmt.Errorf("the restart did not finish within %s: %w", h.restartTimeout, rctx.Err())
+	}
+	return err
 }
 
 // current is the report as it stands now.

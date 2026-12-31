@@ -393,7 +393,7 @@ func TestEventPassJob_TC1299_25(t *testing.T) {
 // inventory fails and sends nothing.
 func TestRefreshPass_TC1299_44(t *testing.T) {
 	ctx := context.Background()
-	nodes, fp := tc25(t)
+	nodes, _ := tc25(t)
 	nodes.put(node("c6", proto.RoleCompute, "192.168.1.26", newAgent, proto.StatusOnline, nil))
 	nodes.put(node("c7", proto.RoleCompute, "192.168.1.27", newAgent, proto.StatusOnline, nil))
 	log0, _ := newLog()
@@ -401,7 +401,7 @@ func TestRefreshPass_TC1299_44(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fp = built.Fingerprint
+	fp := built.Fingerprint
 	nodes.setMeta("c1", proto.MetadataClusterRoster, fp)
 	answer := func(id string, cmd proto.RosterInstallCmd) (proto.RosterInstallAck, error) {
 		switch id {

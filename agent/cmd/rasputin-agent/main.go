@@ -419,13 +419,14 @@ func main() {
 	hostAddrs = roster.NewHostAddrs(roster.SystemInterfaces, rereg, logger)
 	if roster.ServesRole(role) {
 		h, err := roster.New(roster.Options{
-			FilePath:   filepath.Join(stateDir, filepath.Base(proto.RosterFilePath)),
-			UnitFile:   roster.GuardUnitFile,
-			RecordPath: roster.GuardRecordPath,
-			Runner:     roster.Systemctl{Run: roster.ExecRun},
-			Write:      atrest.WriteSecretFile,
-			Reregister: rereg,
-			Log:        logger,
+			FilePath:       filepath.Join(stateDir, filepath.Base(proto.RosterFilePath)),
+			UnitFile:       roster.GuardUnitFile,
+			RecordPath:     roster.GuardRecordPath,
+			Runner:         roster.Systemctl{Run: roster.ExecRun},
+			RestartTimeout: roster.DefaultRestartTimeout,
+			Write:          atrest.WriteSecretFile,
+			Reregister:     rereg,
+			Log:            logger,
 		})
 		if err != nil {
 			logger.Log(ctx, logkit.LevelFatal, "rasputin-agent: roster.install handler", "err", err.Error())
