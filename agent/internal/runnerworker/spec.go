@@ -88,10 +88,10 @@ func verify(spec docker.WorkerSpec, o docker.ObservedWorker) []string {
 			bad = append(bad, "Config.Labels["+k+"]")
 		}
 	}
-	check(o.PidsLimit != nil && *o.PidsLimit == int64(spec.PidsLimit), "PidsLimit")
-	check(o.Memory > 0 && o.Memory == int64(spec.MemoryBytes), "Memory")
-	check(o.MemorySwap == int64(spec.MemoryBytes), "MemorySwap")
-	check(o.NanoCPUs == int64(spec.NanoCPUs), "NanoCpus")
+	check(o.PidsLimit != nil && sameCount(*o.PidsLimit, spec.PidsLimit), "PidsLimit")
+	check(o.Memory > 0 && sameCount(o.Memory, spec.MemoryBytes), "Memory")
+	check(sameCount(o.MemorySwap, spec.MemoryBytes), "MemorySwap")
+	check(sameCount(o.NanoCPUs, spec.NanoCPUs), "NanoCpus")
 	check(len(o.Binds) == 0, "Binds")
 	check(len(o.HostMounts) == 0, "HostConfig.Mounts")
 	check(len(o.Mounts) == 0, "Mounts")
@@ -120,4 +120,15 @@ func verify(spec docker.WorkerSpec, o docker.ObservedWorker) []string {
 	k, v, _ := strings.Cut(spec.Sysctl, "=")
 	check(maps.Equal(o.Sysctls, map[string]string{k: v}), "Sysctls")
 	return bad
+}
+
+// sameCount reports whether Docker's signed reading equals the spec's
+// unsigned value. It converts only a reading already known to be
+// non-negative, so nothing wraps: a negative reading never equals a spec
+// value, and the field is reported as differing.
+func sameCount(observed int64, want uint64) bool {
+	if observed < 0 {
+		return false
+	}
+	return uint64(observed) == want
 }

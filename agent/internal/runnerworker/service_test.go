@@ -77,14 +77,18 @@ func TestAdmitScopeRefusals(t *testing.T) {
 
 // TC-1217-08: the generation fence.
 func TestAdmitGenerationFence(t *testing.T) {
+	notCurrent := messages[proto.RunnerWorkerStaleGeneration]
 	stale := []struct {
 		name string
 		cmd  func() proto.RunnerWorkerAdmitCmd
+		msg  string
 	}{
-		{"lower generation", func() proto.RunnerWorkerAdmitCmd { return testCmd(4) }},
-		{"same generation, other attempt", func() proto.RunnerWorkerAdmitCmd { c := testCmd(5); c.Scope.AttemptID = tOther; return c }},
-		{"same generation, other pool", func() proto.RunnerWorkerAdmitCmd { c := testCmd(5); c.Scope.PoolID = tOther; return c }},
-		{"same reservation, no worker", func() proto.RunnerWorkerAdmitCmd { return testCmd(5) }},
+		{"lower generation", func() proto.RunnerWorkerAdmitCmd { return testCmd(4) }, notCurrent},
+		{"same generation, other attempt", func() proto.RunnerWorkerAdmitCmd { c := testCmd(5); c.Scope.AttemptID = tOther; return c }, notCurrent},
+		{"same generation, other pool", func() proto.RunnerWorkerAdmitCmd { c := testCmd(5); c.Scope.PoolID = tOther; return c }, notCurrent},
+		// F-1217-17: the generation is current here; the attempt has no worker.
+		{"same reservation, no worker", func() proto.RunnerWorkerAdmitCmd { return testCmd(5) },
+			"No worker on this node carries this reservation's attempt; reissue it at a new generation."},
 	}
 	for _, r := range stale {
 		t.Run(r.name, func(t *testing.T) {
@@ -94,6 +98,9 @@ func TestAdmitGenerationFence(t *testing.T) {
 			wantRefusal(t, ack, proto.RunnerWorkerStaleGeneration)
 			if ack.CurrentGeneration != 5 || h.log.has("Create") || h.log.has("Prepare") || h.log.has("Save") {
 				t.Fatalf("ack %+v, calls %v", ack, h.log.snapshot())
+			}
+			if ack.Message != r.msg {
+				t.Errorf("message %q, want %q", ack.Message, r.msg)
 			}
 		})
 	}
@@ -123,7 +130,12 @@ func TestAdmitGenerationFence(t *testing.T) {
 	t.Run("a failed save refuses before Info", func(t *testing.T) {
 		h := newHarness(t)
 		h.store.saveErr = errors.New("disk full")
-		wantRefusal(t, h.svc.Admit(ctx, testCmd(6)), proto.RunnerWorkerRuntimeError)
+		ack := h.svc.Admit(ctx, testCmd(6))
+		wantRefusal(t, ack, proto.RunnerWorkerRuntimeError)
+		// F-1217-17: the agent's own record failed, not the container runtime.
+		if want := "This node could not save its reservation record."; ack.Message != want {
+			t.Errorf("message %q, want %q", ack.Message, want)
+		}
 		if h.log.has("Info") || h.log.has("Create") {
 			t.Fatalf("calls %v", h.log.snapshot())
 		}
@@ -296,16 +308,19 @@ func TestAdmitCapacity(t *testing.T) {
 		mod  func(*harness, *proto.RunnerWorkerAdmitCmd)
 		ok   bool
 		want proto.RunnerWorkerRefusal
+		msg  string // the ack sentence, when the code's own would misdescribe it (F-1217-17)
 	}{
-		{"cpu above NCPU", func(_ *harness, c *proto.RunnerWorkerAdmitCmd) { c.Budget.CPUMillis = 4001 }, false, proto.RunnerWorkerInsufficientCapacity},
-		{"memory one byte over", func(h *harness, _ *proto.RunnerWorkerAdmitCmd) { h.mem = cmdMem + 256<<20 - 1 }, false, proto.RunnerWorkerInsufficientCapacity},
-		{"memory more than available", func(h *harness, _ *proto.RunnerWorkerAdmitCmd) { h.mem = cmdMem - 1 }, false, proto.RunnerWorkerInsufficientCapacity},
-		{"memory exactly fits", func(h *harness, _ *proto.RunnerWorkerAdmitCmd) { h.mem = cmdMem + 256<<20 }, true, ""},
-		{"cpu exactly fits", func(_ *harness, c *proto.RunnerWorkerAdmitCmd) { c.Budget.CPUMillis = 4000 }, true, ""},
-		{"disk one byte short", func(h *harness, c *proto.RunnerWorkerAdmitCmd) { h.disk = c.Budget.MinFreeDiskBytes - 1 }, false, proto.RunnerWorkerInsufficientDisk},
-		{"memory reading fails", func(h *harness, _ *proto.RunnerWorkerAdmitCmd) { h.memErr = errors.New("no /proc") }, false, proto.RunnerWorkerRuntimeError},
-		{"disk reading fails", func(h *harness, _ *proto.RunnerWorkerAdmitCmd) { h.diskErr = errors.New("statfs") }, false, proto.RunnerWorkerRuntimeError},
-		{"no docker root", func(h *harness, _ *proto.RunnerWorkerAdmitCmd) { h.rt.info.DockerRootDir = "" }, false, proto.RunnerWorkerRuntimeError},
+		{"cpu above NCPU", func(_ *harness, c *proto.RunnerWorkerAdmitCmd) { c.Budget.CPUMillis = 4001 }, false, proto.RunnerWorkerInsufficientCapacity, ""},
+		{"memory one byte over", func(h *harness, _ *proto.RunnerWorkerAdmitCmd) { h.mem = cmdMem + 256<<20 - 1 }, false, proto.RunnerWorkerInsufficientCapacity, ""},
+		{"memory more than available", func(h *harness, _ *proto.RunnerWorkerAdmitCmd) { h.mem = cmdMem - 1 }, false, proto.RunnerWorkerInsufficientCapacity, ""},
+		{"memory exactly fits", func(h *harness, _ *proto.RunnerWorkerAdmitCmd) { h.mem = cmdMem + 256<<20 }, true, "", ""},
+		{"cpu exactly fits", func(_ *harness, c *proto.RunnerWorkerAdmitCmd) { c.Budget.CPUMillis = 4000 }, true, "", ""},
+		{"disk one byte short", func(h *harness, c *proto.RunnerWorkerAdmitCmd) { h.disk = c.Budget.MinFreeDiskBytes - 1 }, false, proto.RunnerWorkerInsufficientDisk, ""},
+		{"memory reading fails", func(h *harness, _ *proto.RunnerWorkerAdmitCmd) { h.memErr = errors.New("no /proc") }, false, proto.RunnerWorkerRuntimeError,
+			"This node could not read its available memory."},
+		{"disk reading fails", func(h *harness, _ *proto.RunnerWorkerAdmitCmd) { h.diskErr = errors.New("statfs") }, false, proto.RunnerWorkerRuntimeError,
+			"This node could not read the free disk space under its container runtime's root."},
+		{"no docker root", func(h *harness, _ *proto.RunnerWorkerAdmitCmd) { h.rt.info.DockerRootDir = "" }, false, proto.RunnerWorkerRuntimeError, ""},
 	}
 	for _, r := range rows {
 		t.Run(r.name, func(t *testing.T) {
@@ -321,6 +336,9 @@ func TestAdmitCapacity(t *testing.T) {
 				return
 			}
 			wantRefusal(t, ack, r.want)
+			if r.msg != "" && ack.Message != r.msg {
+				t.Errorf("message %q, want %q", ack.Message, r.msg)
+			}
 			if h.log.has("Create") {
 				t.Fatal("Create was called")
 			}
@@ -477,7 +495,8 @@ func TestAdmitVerifyRollback(t *testing.T) {
 	t.Run("an inspect error rolls back", func(t *testing.T) {
 		h := newHarness(t)
 		h.rt.inspect = func(string) (docker.ObservedWorker, error) { return docker.ObservedWorker{}, errors.New("gone") }
-		wantRefusal(t, h.svc.Admit(ctx, testCmd(1)), proto.RunnerWorkerLimitNotEnforced)
+		// F-1217-16: a failed read is a runtime error, not an unenforced limit.
+		wantRefusal(t, h.svc.Admit(ctx, testCmd(1)), proto.RunnerWorkerRuntimeError)
 		if !h.log.has("Remove(" + tWorker + ")") {
 			t.Fatal("no Remove")
 		}
@@ -710,6 +729,10 @@ func TestRecheck(t *testing.T) {
 		}, proto.RunnerWorkerLimitNotEnforced},
 		{"network other than the policy's", func(h *harness, _ *proto.RunnerWorkerAdmitCmd) { h.net.lookup = NetworkAttachment{Network: "other"} }, proto.RunnerWorkerLimitNotEnforced},
 		{"worker gone", func(h *harness, _ *proto.RunnerWorkerAdmitCmd) { h.rt.lists = nil }, proto.RunnerWorkerRuntimeError},
+		// F-1217-16: an inspect that fails is a failed read, not an unenforced limit.
+		{"inspect fails", func(h *harness, _ *proto.RunnerWorkerAdmitCmd) {
+			h.rt.inspect = func(string) (docker.ObservedWorker, error) { return docker.ObservedWorker{}, errors.New("gone") }
+		}, proto.RunnerWorkerRuntimeError},
 		{"store at generation 6", func(h *harness, _ *proto.RunnerWorkerAdmitCmd) { h.store.rec.Generation = 6 }, proto.RunnerWorkerStaleGeneration},
 		{"store for another attempt", func(h *harness, _ *proto.RunnerWorkerAdmitCmd) { h.store.rec.AttemptID = tOther }, proto.RunnerWorkerStaleGeneration},
 		{"store unreadable", func(h *harness, _ *proto.RunnerWorkerAdmitCmd) { h.store.loadErr = errors.New("x") }, proto.RunnerWorkerGenerationRecordUnreadable},

@@ -282,7 +282,7 @@ func fnPreload(floor uint64) proto.RunnerWorkerPreloadCmd {
 
 func admitBytes(t *testing.T, svc *Service, body []byte) proto.RunnerWorkerAdmitAck {
 	t.Helper()
-	return handleAdmit(context.Background(), svc, slog.New(slog.DiscardHandler), body)
+	return handleAdmit(context.Background(), tNode, svc, slog.New(slog.DiscardHandler), body)
 }
 
 func admitCmd(t *testing.T, svc *Service, cmd proto.RunnerWorkerAdmitCmd) proto.RunnerWorkerAdmitAck {
@@ -322,7 +322,7 @@ func TestRunnerWorkerFunctional(t *testing.T) {
 	ref := fnRepo + "@" + fnDigests[runtime.GOARCH]
 	pre := func(c proto.RunnerWorkerPreloadCmd) proto.RunnerWorkerPreloadAck {
 		b, _ := json.Marshal(c)
-		return handlePreload(context.Background(), svc, slog.New(slog.DiscardHandler), b)
+		return handlePreload(context.Background(), tNode, svc, slog.New(slog.DiscardHandler), b)
 	}
 
 	// TC-1217-25: preload, the disk check before it.

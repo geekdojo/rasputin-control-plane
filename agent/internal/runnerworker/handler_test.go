@@ -88,8 +88,8 @@ func TestHandlerVersion(t *testing.T) {
 	for _, r := range rows {
 		t.Run(r.name, func(t *testing.T) {
 			v := &recordingVerbs{}
-			a := handleAdmit(ctx, v, discardLog(), admitBody(t, r.extra))
-			p := handlePreload(ctx, v, discardLog(), preloadBody(t, r.extra))
+			a := handleAdmit(ctx, tNode, v, discardLog(), admitBody(t, r.extra))
+			p := handlePreload(ctx, tNode, v, discardLog(), preloadBody(t, r.extra))
 			for verb, got := range map[string]struct {
 				refusal proto.RunnerWorkerRefusal
 				sup     []int
@@ -109,7 +109,7 @@ func TestHandlerVersion(t *testing.T) {
 	t.Run("null version", func(t *testing.T) {
 		v := &recordingVerbs{}
 		body := strings.Replace(string(admitBody(t, nil)), `"version":1`, `"version":null`, 1)
-		if a := handleAdmit(ctx, v, discardLog(), []byte(body)); a.Refusal != proto.RunnerWorkerUnsupportedVersion {
+		if a := handleAdmit(ctx, tNode, v, discardLog(), []byte(body)); a.Refusal != proto.RunnerWorkerUnsupportedVersion {
 			t.Fatalf("ack %+v", a)
 		}
 	})
@@ -121,8 +121,8 @@ func TestHandlerStrictDecode(t *testing.T) {
 	for _, key := range []string{"privileged", "binds", "mounts", "command", "entrypoint", "devices", "pidMode", "network", "user", "env"} {
 		t.Run(key, func(t *testing.T) {
 			v := &recordingVerbs{}
-			a := handleAdmit(ctx, v, discardLog(), admitBody(t, map[string]any{key: "x"}))
-			p := handlePreload(ctx, v, discardLog(), preloadBody(t, map[string]any{key: "x"}))
+			a := handleAdmit(ctx, tNode, v, discardLog(), admitBody(t, map[string]any{key: "x"}))
+			p := handlePreload(ctx, tNode, v, discardLog(), preloadBody(t, map[string]any{key: "x"}))
 			if a.Refusal != proto.RunnerWorkerMalformed || p.Refusal != proto.RunnerWorkerMalformed {
 				t.Fatalf("acks %+v %+v", a, p)
 			}
@@ -143,10 +143,10 @@ func TestHandlerStrictDecode(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			v := &recordingVerbs{}
-			if a := handleAdmit(ctx, v, discardLog(), []byte(body)); a.Refusal != proto.RunnerWorkerMalformed {
+			if a := handleAdmit(ctx, tNode, v, discardLog(), []byte(body)); a.Refusal != proto.RunnerWorkerMalformed {
 				t.Fatalf("ack %+v", a)
 			}
-			if p := handlePreload(ctx, v, discardLog(), []byte(body)); p.Refusal != proto.RunnerWorkerMalformed {
+			if p := handlePreload(ctx, tNode, v, discardLog(), []byte(body)); p.Refusal != proto.RunnerWorkerMalformed {
 				t.Fatalf("preload ack %+v", p)
 			}
 			if len(v.admits)+len(v.preloads) != 0 {
@@ -154,11 +154,31 @@ func TestHandlerStrictDecode(t *testing.T) {
 			}
 		})
 	}
+	// F-1217-18: the decode-failure WARN carries node_id and, when the body
+	// is an object with one, its correlation_id.
+	t.Run("the refusal log names the node and correlation", func(t *testing.T) {
+		for name, c := range map[string]struct {
+			body []byte
+			corr string
+		}{
+			"extra key": {admitBody(t, map[string]any{"privileged": true}), "corr-1"},
+			"not JSON":  {[]byte("not json"), ""},
+		} {
+			var mu sync.Mutex
+			var recs []logRecord
+			log := slog.New(captureHandler{mu: &mu, recs: &recs})
+			handleAdmit(ctx, tNode, &recordingVerbs{}, log, c.body)
+			if len(recs) != 1 || recs[0].level != slog.LevelWarn ||
+				recs[0].attrs["node_id"] != tNode || recs[0].attrs["correlation_id"] != c.corr {
+				t.Errorf("%s: records %v", name, recs)
+			}
+		}
+	})
 	v := &recordingVerbs{}
-	if a := handleAdmit(ctx, v, discardLog(), admitBody(t, nil)); !a.OK || len(v.admits) != 1 || v.admits[0] != testCmd(5) {
+	if a := handleAdmit(ctx, tNode, v, discardLog(), admitBody(t, nil)); !a.OK || len(v.admits) != 1 || v.admits[0] != testCmd(5) {
 		t.Fatalf("a valid body: %+v, %v", a, v.admits)
 	}
-	if p := handlePreload(ctx, v, discardLog(), preloadBody(t, nil)); !p.OK || len(v.preloads) != 1 {
+	if p := handlePreload(ctx, tNode, v, discardLog(), preloadBody(t, nil)); !p.OK || len(v.preloads) != 1 {
 		t.Fatalf("a valid preload: %+v", p)
 	}
 }

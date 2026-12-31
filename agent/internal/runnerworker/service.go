@@ -121,6 +121,13 @@ var messages = map[proto.RunnerWorkerRefusal]string{
 	proto.RunnerWorkerRuntimeError:               "The node's container runtime failed.",
 }
 
+// said sets the ack sentence for a refusal whose code's sentence would
+// describe a different failure.
+func (r *Refusal) said(message string) *Refusal {
+	r.Message = message
+	return r
+}
+
 func (r *Refusal) message() string {
 	if r.Message != "" {
 		return r.Message
@@ -227,7 +234,8 @@ func (s *Service) admit(ctx context.Context, cmd proto.RunnerWorkerAdmitCmd, att
 	// A higher generation fences every older command from here on, even if a
 	// later check refuses this one.
 	if err := s.o.Store.Save(Reservation{PoolID: cmd.Scope.PoolID, Generation: g, AttemptID: cmd.Scope.AttemptID}); err != nil {
-		return "", false, refuse(proto.RunnerWorkerRuntimeError, "save the reservation: %s", err.Error())
+		return "", false, refuse(proto.RunnerWorkerRuntimeError, "save the reservation: %s", err.Error()).
+			said("This node could not save its reservation record.")
 	}
 	info, r := s.isolation(ctx)
 	if r != nil {
@@ -258,7 +266,7 @@ func (s *Service) admit(ctx context.Context, cmd proto.RunnerWorkerAdmitCmd, att
 	obs, err := s.o.Runtime.Inspect(ctx, id)
 	if err != nil {
 		s.rollback(ctx, attrs, id, ref)
-		r := refuse(proto.RunnerWorkerLimitNotEnforced, "inspect: %s", err.Error())
+		r := refuse(proto.RunnerWorkerRuntimeError, "inspect: %s", err.Error())
 		r.ContainerID = id
 		return "", false, r
 	}
@@ -309,7 +317,8 @@ func (s *Service) replay(ctx context.Context, cmd proto.RunnerWorkerAdmitCmd, re
 	w, r := s.ownWorker(cs, cmd)
 	if r != nil {
 		if r.Code == proto.RunnerWorkerRuntimeError {
-			return "", s.stale(rec, "no worker carries generation %d", cmd.Scope.Generation)
+			return "", s.stale(rec, "no worker carries generation %d", cmd.Scope.Generation).
+				said("No worker on this node carries this reservation's attempt; reissue it at a new generation.")
 		}
 		return "", r
 	}
@@ -382,7 +391,7 @@ func (s *Service) verifyExisting(ctx context.Context, cmd proto.RunnerWorkerAdmi
 	}
 	obs, err := s.o.Runtime.Inspect(ctx, w.ID)
 	if err != nil {
-		r := refuse(proto.RunnerWorkerLimitNotEnforced, "inspect: %s", err.Error())
+		r := refuse(proto.RunnerWorkerRuntimeError, "inspect: %s", err.Error())
 		r.ContainerID = w.ID
 		return r
 	}
@@ -534,7 +543,8 @@ func (s *Service) capacity(info docker.WorkerInfo, b proto.RunnerWorkerBudget) *
 	}
 	avail, err := s.o.MemAvailable()
 	if err != nil {
-		return refuse(proto.RunnerWorkerRuntimeError, "read available memory: %s", err.Error())
+		return refuse(proto.RunnerWorkerRuntimeError, "read available memory: %s", err.Error()).
+			said("This node could not read its available memory.")
 	}
 	if b.MemoryBytes > avail || avail-b.MemoryBytes < memoryHeadroom {
 		return refuse(proto.RunnerWorkerInsufficientCapacity, "memory %d with %d available", b.MemoryBytes, avail)
@@ -550,7 +560,8 @@ func (s *Service) disk(info docker.WorkerInfo, floor uint64) *Refusal {
 	}
 	free, err := s.o.DiskFree(info.DockerRootDir)
 	if err != nil {
-		return refuse(proto.RunnerWorkerRuntimeError, "read free space on %s: %s", info.DockerRootDir, err.Error())
+		return refuse(proto.RunnerWorkerRuntimeError, "read free space on %s: %s", info.DockerRootDir, err.Error()).
+			said("This node could not read the free disk space under its container runtime's root.")
 	}
 	if free < floor {
 		return refuse(proto.RunnerWorkerInsufficientDisk, "%d bytes free on %s, %d required", free, info.DockerRootDir, floor)
