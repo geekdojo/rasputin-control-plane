@@ -117,10 +117,11 @@ func (e *DockerEngine) Leftovers(ctx context.Context, id UnitID) ([]string, erro
 		return nil, fmt.Errorf("docker ps: %w", err)
 	}
 	for _, l := range lines(out) {
-		f := strings.Split(l, "\t")
-		for len(f) < 3 {
-			f = append(f, "")
-		}
+		// Split returns at least one field; two empty ones appended make
+		// f[1] and f[2] safe for a short line. No loop pads it: a loop whose
+		// condition is mutated (len(f) >= 3) appends without end and exhausts
+		// the mutation gate's runner (F-1218-18).
+		f := append(strings.Split(l, "\t"), "", "")
 		hit := f[0] == n.Proxy || f[1] == string(id)
 		for _, net := range strings.Split(f[2], ",") {
 			if nets[strings.TrimSpace(net)] {
