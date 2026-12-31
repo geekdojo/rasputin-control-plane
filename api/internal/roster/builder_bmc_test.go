@@ -164,6 +164,36 @@ func TestBuild_BMCFailurePaths_TC1300_15(t *testing.T) {
 	}
 }
 
+// TC-1300-15, at the cap (F-1300-21): a host that reports exactly eight
+// addresses keeps all eight and logs no warn line.
+func TestBuild_BMCAtTheCap_TC1300_15(t *testing.T) {
+	var eight []any
+	var want []string
+	for i := 1; i <= maxBMCAddrs; i++ {
+		eight = append(eight, fmt.Sprintf("10.1.0.%d", 100+i))
+	}
+	s, logs := bmcService(t, bmcCluster(endpointMeta(eight...), proto.CapabilityBMCTargets), &fakeBMCHost{id: "tp-host"})
+	b, err := s.b.build(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := bmcLines(b.File)
+	for _, a := range eight {
+		want = append(want, fmt.Sprint("tp-host bmc ", a))
+	}
+	if len(got) != len(want) {
+		t.Fatalf("%d bmc lines, want %d: %q", len(got), len(want), got)
+	}
+	for i, l := range got {
+		if l != want[i] {
+			t.Errorf("bmc line %d = %q, want %q", i, l, want[i])
+		}
+	}
+	if l := logs.String(); strings.Contains(l, "level=WARN") {
+		t.Errorf("a warn line at the cap:\n%s", l)
+	}
+}
+
 // TC-1300-16: a configured host on an older agent, with no key, gives the
 // roster byte for byte as a cluster with no BMC host; a configured host that
 // is offline still has its last-registered addresses listed.

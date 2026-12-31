@@ -1003,7 +1003,10 @@ func TestRunnernetFunctional(t *testing.T) {
 				if _, rc := probe(t, w, "--noproxy", "*", "-o", "/dev/null", "--connect-timeout", "3", "-m", "10", url(port)); rc != 28 {
 					t.Errorf("%s, direct to %s: curl exit %d, want 28 (no connection)", what, port, rc)
 				}
-				if code, _ := probe(t, w, "-x", ProxyURL, "-o", "/dev/null", "-w", "%{http_code}", "-m", "10", url(port)); code != "403" {
+				// --noproxy "": with Home on, the worker's NO_PROXY holds the
+				// LAN prefix, and curl honours it over -x, so without this the
+				// probe goes direct and never reaches the proxy.
+				if code, _ := probe(t, w, "--noproxy", "", "-x", ProxyURL, "-o", "/dev/null", "-w", "%{http_code}", "-m", "10", url(port)); code != "403" {
 					t.Errorf("%s, through the proxy to %s: code %s, want 403", what, port, code)
 				}
 			}
