@@ -2,11 +2,13 @@ package runnerworker
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -142,6 +144,8 @@ func buildWorkerImage(t *testing.T) proto.RunnerWorkerImage {
 // process environment (set by startDind) reaches the fixture.
 type fixture struct {
 	hostEnv []string
+	// name is the dind container's name on the host.
+	name string
 }
 
 func requireDocker(t *testing.T) {
@@ -204,6 +208,7 @@ func startDind(t *testing.T) *fixture {
 		t.Fatal(err)
 	}
 	name := "rasputin-rw1217-" + hex.EncodeToString(b)
+	f.name = name
 	f.host(t, "run", "-d", "--privileged", "--rm", "--name", name, "-e", "DOCKER_TLS_CERTDIR=/certs",
 		"-p", "127.0.0.1::2376", dindImage)
 	t.Cleanup(func() {
@@ -289,9 +294,10 @@ func imageList(t *testing.T) string {
 // nonePolicy is the fake network policy: every worker is on "none". It
 // counts Lookup, so a replay is shown to have asked it.
 type nonePolicy struct {
-	mu      sync.Mutex
-	network string
-	lookups int
+	mu        sync.Mutex
+	network   string
+	lookups   int
+	verifyErr error
 }
 
 func (p *nonePolicy) Prepare(context.Context, WorkerRef) (NetworkAttachment, error) {
@@ -308,7 +314,11 @@ func (p *nonePolicy) Lookup(context.Context, WorkerRef) (NetworkAttachment, erro
 	return NetworkAttachment{Networks: []string{"none"}}, nil
 }
 
-func (p *nonePolicy) Verify(context.Context, WorkerRef) error { return nil }
+func (p *nonePolicy) Verify(context.Context, WorkerRef) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.verifyErr
+}
 
 func (p *nonePolicy) Release(context.Context, WorkerRef) error { return nil }
 
@@ -320,6 +330,26 @@ type fnEnv struct {
 	policy   *nonePolicy
 	puller   *docker.ComposeBackend
 	ncpu     int
+	// log is where the Service logs: stderr, or FT-A's buffer.
+	log io.Writer
+}
+
+// lockedBuffer is a log sink the test reads while the Service writes.
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
 }
 
 func (e *fnEnv) service(t *testing.T) *Service {
@@ -342,12 +372,19 @@ func (e *fnEnv) service(t *testing.T) *Service {
 			}
 			return u.Free, nil
 		},
-		Log: slog.New(slog.NewTextHandler(os.Stderr, nil)),
+		Log: slog.New(slog.NewTextHandler(e.logTo(), nil)),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return svc
+}
+
+func (e *fnEnv) logTo() io.Writer {
+	if e.log != nil {
+		return e.log
+	}
+	return os.Stderr
 }
 
 func fnCmd(gen uint64, attempt string) proto.RunnerWorkerAdmitCmd {
@@ -399,7 +436,7 @@ func refusedLeavingNothing(t *testing.T, ack proto.RunnerWorkerAdmitAck, want pr
 
 func TestRunnerWorkerFunctional(t *testing.T) {
 	requireDocker(t)
-	startDind(t)
+	fx := startDind(t)
 	ncpu := 0
 	if _, err := fmt.Sscan(dind(t, "info", "--format", "{{.NCPU}}"), &ncpu); err != nil || ncpu < 1 {
 		t.Fatalf("NCPU %d, %v", ncpu, err)
@@ -656,4 +693,6 @@ func TestRunnerWorkerFunctional(t *testing.T) {
 			t.Fatal("the image store changed")
 		}
 	})
+
+	startFT(t, fx, e)
 }

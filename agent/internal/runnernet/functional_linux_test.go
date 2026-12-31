@@ -58,7 +58,10 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/geekdojo/rasputin-control-plane/agent/internal/docker"
+	"github.com/geekdojo/rasputin-control-plane/agent/internal/runnerworker"
 	"github.com/geekdojo/rasputin-control-plane/logkit/logkittest"
+	"github.com/geekdojo/rasputin-control-plane/proto"
 )
 
 const fnSwitch = "RASPUTIN_RUNNERNET_FUNCTIONAL"
@@ -1146,4 +1149,128 @@ func TestRunnernetFunctional(t *testing.T) {
 		}
 		e.assertBaseline(base, "after TC-1219-39")
 	})
+
+	// TC-1219-40: a worker is admitted beside its own real proxy, and a
+	// Recheck passes: the proxy carries the worker's scope labels, so the
+	// exclusivity scans count it as the worker's own. Admission refuses
+	// while any other workload runs on the node, so the app and the docker0
+	// container this test started go first; this case runs last.
+	t.Run("TC-1219-40 admission with real runnernet", func(t *testing.T) {
+		e.t = t
+		_, _ = fnRun(t, "docker", "compose", "-p", fnAppProj, "down") // this test's own app
+		_, _ = fnRun(t, "docker", "rm", "-f", fnDocker0Ct)            // this test's own container
+		img := fnWorkerImage(t)
+		mem := func() (uint64, error) { return 8 << 30, nil }
+		cb, err := docker.NewComposeBackend(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		svc, err := runnerworker.NewService(runnerworker.Options{
+			NodeID: "c-1", Arch: runtime.GOARCH, Repository: img.Repository, Runtime: docker.NewWorkerRuntime(), Puller: cb,
+			Store: runnerworker.NewFileGenerationStore(filepath.Join(t.TempDir(), "rw")), Network: &fnWorkerNet{s: e.svc, node: "c-1"},
+			MemAvailable: mem, DiskFree: func(string) (uint64, error) { return 1 << 40, nil }, NetworkMemoryBytes: ProxyMemoryBytes,
+			Log: slog.New(slog.NewTextHandler(os.Stderr, nil)),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := proto.RunnerWorkerAdmitCmd{
+			Version: 1, NodeID: "c-1", CorrelationID: "tc-1219-40",
+			Scope: proto.RunnerWorkerScope{PoolID: "01ARZ3NDEKTSV4RRFFQ69G5FAV", Generation: 40, AttemptID: "01BX5ZZKBKACTAV9WEVGEMMVRZ"},
+			Image: img,
+			Budget: proto.RunnerWorkerBudget{CPUMillis: 500, MemoryBytes: 256 << 20, Pids: 256, MinFreeDiskBytes: 1 << 20,
+				Scratch: proto.RunnerWorkerScratch{HomeBytes: 16 << 20, WorkBytes: 32 << 20, TmpBytes: 16 << 20, DiagBytes: 4 << 20, CredBytes: 1 << 20}},
+			Reach: proto.RunnerWorkerReach{Home: true, EgressMode: ModeGitHub},
+		}
+		ack := svc.Admit(context.Background(), cmd)
+		if ack.ContainerID != "" {
+			t.Cleanup(func() { _, _ = fnRun(t, "docker", "rm", "-f", ack.ContainerID) }) // test residue only
+		}
+		if !ack.OK {
+			t.Fatalf("admission beside its own proxy: %+v", ack)
+		}
+		if err := svc.Recheck(context.Background(), cmd); err != nil {
+			t.Fatalf("Recheck: %v", err)
+		}
+		fnMust(t, "docker", "rm", "-f", ack.ContainerID)
+		if err := e.teardown(UnitID(strconv.FormatUint(cmd.Scope.Generation, 36))); err != nil {
+			t.Fatalf("Teardown: %v", err)
+		}
+	})
+}
+
+// fnWorkerNet is the agent's adapter (agent/cmd/rasputin-agent,
+// runnernet_wiring.go) in brief: one unit per generation, base 36, with the
+// worker's scope labels on the proxy.
+type fnWorkerNet struct {
+	s    *Service
+	node string
+}
+
+func fnUnit(gen uint64) UnitID { return UnitID(strconv.FormatUint(gen, 36)) }
+
+func (w *fnWorkerNet) Prepare(ctx context.Context, ref runnerworker.WorkerRef) (runnerworker.NetworkAttachment, error) {
+	r := ref.Reach
+	a, err := w.s.Prepare(ctx, fnUnit(ref.Scope.Generation), &Spec{Home: r.Home, Mesh: r.Mesh, Console: r.Console,
+		HomeEntries: r.HomeEntries, MeshEntries: r.MeshEntries, EgressEntries: r.EgressEntries, EgressMode: r.EgressMode},
+		proto.RunnerWorkerScopeLabels(w.node, ref.Scope))
+	return runnerworker.NetworkAttachment{Networks: a.Networks, Env: a.Env}, err
+}
+
+func (w *fnWorkerNet) Lookup(_ context.Context, ref runnerworker.WorkerRef) (runnerworker.NetworkAttachment, error) {
+	a, err := w.s.Attachment(fnUnit(ref.Scope.Generation))
+	return runnerworker.NetworkAttachment{Networks: a.Networks, Env: a.Env}, err
+}
+
+func (w *fnWorkerNet) Verify(ctx context.Context, ref runnerworker.WorkerRef) error {
+	return w.s.Verify(ctx, fnUnit(ref.Scope.Generation))
+}
+
+func (w *fnWorkerNet) Release(ctx context.Context, ref runnerworker.WorkerRef) error {
+	return w.s.Teardown(ctx, fnUnit(ref.Scope.Generation))
+}
+
+// fnRegistryImage is registry 3.0.0's index, by digest.
+const fnRegistryImage = "registry:3.0.0@sha256:6c5666b861f3505b116bb9aa9b25175e71210414bd010d92035ff64018f9457e"
+
+// fnWorkerImage derives a worker image from the curl probe: the runner
+// image's hook environment (which verify requires) and a sleep as its
+// command. It is pushed to a registry of the test's own so it has a
+// repository digest; the registry is removed, the image stays.
+func fnWorkerImage(t *testing.T) proto.RunnerWorkerImage {
+	t.Helper()
+	fnMust(t, "docker", "pull", "-q", fnRegistryImage)
+	reg := fnMust(t, "docker", "run", "-d", "-p", "127.0.0.1::5000", fnRegistryImage)
+	defer func() { _, _ = fnRun(t, "docker", "rm", "-f", reg) }() // test residue only
+	var port string
+	for _, l := range strings.Split(fnMust(t, "docker", "port", reg, "5000"), "\n") {
+		if strings.HasPrefix(l, "127.0.0.1:") {
+			port = strings.TrimPrefix(strings.TrimSpace(l), "127.0.0.1:")
+		}
+	}
+	deadline := time.Now().Add(fnStep)
+	for {
+		resp, err := http.Get("http://127.0.0.1:" + port + "/v2/")
+		if err == nil {
+			_ = resp.Body.Close()
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the registry never served /v2/: %v", err)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	src := fnMust(t, "docker", "create", fnCurlImage)
+	defer func() { _, _ = fnRun(t, "docker", "rm", "-f", src) }() // test residue only
+	repo := "localhost:" + port + "/rrp-fn-worker"
+	fnMust(t, "docker", "commit",
+		"--change", "ENV ACTIONS_RUNNER_HOOK_JOB_STARTED=/usr/local/lib/rasputin-runner-pool/job-started.sh",
+		"--change", "ENV RASPUTIN_JOBGATE_CONTAINER=1",
+		"--change", `CMD ["sleep","3600"]`, src, repo+":1")
+	fnMust(t, "docker", "push", "-q", repo+":1")
+	_, digest, ok := strings.Cut(fnMust(t, "docker", "image", "inspect", "-f", "{{index .RepoDigests 0}}", repo+":1"), "@")
+	if !ok {
+		t.Fatal("the pushed image has no repository digest")
+	}
+	return proto.RunnerWorkerImage{Repository: repo, Arch: runtime.GOARCH, Digest: digest}
 }
