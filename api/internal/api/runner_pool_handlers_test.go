@@ -14,6 +14,7 @@ import (
 	"github.com/geekdojo/rasputin-control-plane/api/internal/ghapp"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/secrets"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/secretstore"
+	"github.com/geekdojo/rasputin-control-plane/proto"
 )
 
 // fakePoolCredentials is the GitHub App service the routes call.
@@ -21,6 +22,8 @@ type fakePoolCredentials struct {
 	mu        sync.Mutex
 	bindErr   error
 	revokeErr error
+	// scope is the EffectiveScope a successful Bind answers.
+	scope     proto.GitHubScope
 	binds     int
 	revokes   int
 	got       ghapp.BindRequest
@@ -37,7 +40,8 @@ func (f *fakePoolCredentials) Bind(_ context.Context, user, appID string, req gh
 		return ghapp.Binding{}, f.bindErr
 	}
 	return ghapp.Binding{ClientID: req.ClientID, InstallationID: req.InstallationID, Scope: req.Scope, RepositoryIDs: req.RepositoryIDs,
-		Generation: 1, ResidualPrivilege: ghapp.NewResidualPrivilege(req.Scope)}, nil
+		PrivateRunnerGroupID: req.PrivateRunnerGroupID, PublicRunnerGroupID: req.PublicRunnerGroupID, ScaleSetName: req.ScaleSetName,
+		Generation: 1, EffectiveScope: f.scope, ResidualPrivilege: ghapp.NewResidualPrivilege(req.Scope)}, nil
 }
 
 func (f *fakePoolCredentials) Revoke(_ context.Context, user, appID string) error {
@@ -265,4 +269,105 @@ func logText(c *logCapture) string {
 		b.WriteString("\n")
 	}
 	return b.String()
+}
+
+// TC-1224-17: the PUT body's group and name fields reach Bind; a scope
+// refusal answers 422 with its sentence and a WARN record carrying the scope
+// fields; the name refusals answer 400 and 409; the request- and
+// scope-invalid sentences name the new fields; and a success's
+// effectiveScope shows each group's kind, members, public access and pins.
+func TestRunnerPoolGitHubApp_Scope_TC1224_17(t *testing.T) {
+	f := newAPIFixture(t)
+	c := f.authenticate(t)
+	pc := &fakePoolCredentials{}
+	f.srv.SetPoolCredentials(pc)
+	org := `{"clientId":"Iv23li1","installationId":42,"scope":"organization","privateRunnerGroupId":7,"publicRunnerGroupId":9,` +
+		`"scaleSetName":"rp","acknowledgeResidualPrivilege":true}`
+
+	t.Run("fields and effectiveScope", func(t *testing.T) {
+		pc.scope = proto.GitHubScope{Kind: proto.GitHubScopeOrganization, ScaleSetName: "rp", RunnerGroups: []proto.GitHubRunnerGroup{
+			{ID: 7, Name: "pool-private", Kind: proto.GitHubGroupPrivate, Workflows: []string{}, RepositoryIDs: []int64{21}},
+			{ID: 9, Name: "pool-public", Kind: proto.GitHubGroupPublic, PublicAllowed: true, WorkflowsRestricted: true,
+				Workflows: []string{"acme/site/.github/workflows/ci.yml@refs/heads/main"}, RepositoryIDs: []int64{31}},
+		}}
+		w := f.do(t, http.MethodPut, poolPath, org, c)
+		if w.Code != http.StatusOK {
+			t.Fatalf("PUT = %d %s", w.Code, w.Body.String())
+		}
+		if pc.got.PrivateRunnerGroupID != 7 || pc.got.PublicRunnerGroupID != 9 || pc.got.ScaleSetName != "rp" || pc.got.Scope != ghapp.ScopeOrganization {
+			t.Errorf("Bind got %+v", pc.got)
+		}
+		var b struct {
+			EffectiveScope struct {
+				RunnerGroups []struct {
+					Kind          string   `json:"kind"`
+					PublicAllowed bool     `json:"publicAllowed"`
+					Workflows     []string `json:"workflows"`
+					RepositoryIDs []int64  `json:"repositoryIds"`
+				} `json:"runnerGroups"`
+			} `json:"effectiveScope"`
+			ScaleSetName string `json:"scaleSetName"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &b); err != nil {
+			t.Fatal(err)
+		}
+		g := b.EffectiveScope.RunnerGroups
+		if b.ScaleSetName != "rp" || len(g) != 2 || g[0].Kind != "private" || g[1].Kind != "public" || !g[1].PublicAllowed ||
+			len(g[1].Workflows) != 1 || g[1].RepositoryIDs[0] != 31 || g[0].RepositoryIDs[0] != 21 {
+			t.Errorf("effectiveScope %s", w.Body.String())
+		}
+	})
+
+	scopeErr := &ghapp.ScopeError{Reason: ghapp.ReasonGroupPublicHasPrivate, RunnerGroupID: 9, RepositoryID: 22}
+	for _, tc := range []struct {
+		why    string
+		err    error
+		status int
+		code   string
+		msg    string
+	}{
+		{"scope refused", scopeErr, 422, codeGitHubScopeRefused, scopeErr.Sentence()},
+		{"name invalid", fmt.Errorf("%w: x", ghapp.ErrNameInvalid), 400, codeGitHubAppNameInvalid, msgGitHubAppNameInvalid},
+		{"name changed", fmt.Errorf("%w: x", ghapp.ErrNameChanged), 409, codeGitHubAppNameChanged, msgGitHubAppNameChanged},
+		{"scope invalid", ghapp.ErrScopeInvalid, 400, codeGitHubAppScopeInvalid, msgGitHubAppScopeInvalid},
+	} {
+		t.Run(tc.why, func(t *testing.T) {
+			pc.bindErr = tc.err
+			defer func() { pc.bindErr = nil }()
+			w := f.do(t, http.MethodPut, poolPath, poolBody(""), c)
+			ce := decodeCoded(t, w.Body.Bytes())
+			if w.Code != tc.status || ce.Code != tc.code || ce.Error != tc.msg || !sentenceRe.MatchString(ce.Error) {
+				t.Errorf("= %d %+v, want %d %s %q", w.Code, ce, tc.status, tc.code, tc.msg)
+			}
+			recs := f.logs.withAttr("correlation_id", ce.CorrelationID)
+			if len(recs) != 1 || recs[0].Level != slog.LevelWarn {
+				t.Fatalf("want one WARN record, got %d", len(recs))
+			}
+			if tc.why == "scope refused" {
+				got := map[string]string{}
+				recs[0].Attrs(func(a slog.Attr) bool { got[a.Key] = a.Value.String(); return true })
+				for k, want := range map[string]string{"scope_reason": "group_public_has_private", "runner_group_id": "9", "repository_id": "22", "app_id": opAppID} {
+					if got[k] != want {
+						t.Errorf("%s = %q, want %q", k, got[k], want)
+					}
+				}
+			}
+		})
+	}
+	for _, want := range []string{"64", "57", "-public"} {
+		if !strings.Contains(msgGitHubAppNameInvalid, want) {
+			t.Errorf("the name sentence does not name %s", want)
+		}
+	}
+	if want := "Repository scope names 1 to 500 distinct repository IDs and no runner group; organization scope names a privateRunnerGroupId, a publicRunnerGroupId, or both (positive and different), no repository IDs, and needs an organization account."; msgGitHubAppScopeInvalid != want {
+		t.Errorf("scope-invalid sentence %q", msgGitHubAppScopeInvalid)
+	}
+	for _, field := range []string{"privateRunnerGroupId", "publicRunnerGroupId", "scaleSetName"} {
+		if !strings.Contains(msgGitHubAppRequestInvalid, field) {
+			t.Errorf("the request-invalid sentence does not name %s", field)
+		}
+	}
+	if strings.Contains(logText(f.logs), poolNeedle) {
+		t.Error("the key reached the log")
+	}
 }

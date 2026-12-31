@@ -289,6 +289,7 @@ const (
 	msgGitHubDeadline    = "GitHub did not answer in time; try again later."
 	msgGitHubStore       = "The secret store could not read the GitHub App binding; try again later."
 	msgGitHubMismatch    = "GitHub no longer reports the bound installation, account or App; its owner checks the App's installation."
+	msgGitHubScope       = "The GitHub runner scope no longer passes Rasputin's policy; the pool admits no new work until the owner updates the binding."
 )
 
 // tokenErrorReply is errorReply for github.token: a refusal before any
@@ -301,6 +302,7 @@ func (h *Handler) tokenErrorReply(ctx context.Context, c Call, cid string, err e
 	var pe *ghapp.PermissionsError
 	var ge *ghapp.GitHubError
 	var se *secretstore.Error
+	var sce *ghapp.ScopeError
 	switch {
 	case errors.Is(err, ErrNoApp), errors.Is(err, ErrNotGranted), errors.Is(err, ErrWrongNode), errors.Is(err, ghapp.ErrNotGranted):
 		r.Code, r.Message = proto.AppSecretForbidden, msgGitHubForbidden
@@ -313,6 +315,11 @@ func (h *Handler) tokenErrorReply(ctx context.Context, c Call, cid string, err e
 	case errors.As(err, &pe):
 		r.Message = pe.Sentence()
 		attrs = append(attrs, pe.LogAttrs()...)
+	case errors.As(err, &sce):
+		// The owner reads the reason's sentence in the console; the app is
+		// told only that the scope stopped passing.
+		r.Message = msgGitHubScope
+		attrs = append(attrs, sce.LogAttrs()...)
 	case errors.Is(err, ghapp.ErrSuspended):
 		r.Message = msgGitHubSuspended
 	case errors.Is(err, ghapp.ErrBindingMismatch):

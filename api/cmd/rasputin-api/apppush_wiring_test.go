@@ -9,6 +9,7 @@ import (
 	"github.com/geekdojo/rasputin-control-plane/api/internal/apps"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/catalog"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/doors"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/ghapp"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/inventory"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/jobs"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/mesh"
@@ -133,7 +134,7 @@ func TestNewAppIdentity_ShippedWiringGrantsNothing(t *testing.T) {
 // noTokens is an apprelay.TokenIssuer this test never reaches.
 type noTokens struct{}
 
-func (noTokens) Issue(context.Context, *apps.App) (secret.Value, error) { return secret.Value{}, nil }
+func (noTokens) Issue(context.Context, *apps.App) (ghapp.Issued, error) { return ghapp.Issued{}, nil }
 
 // noRuntimeSecrets is an apprelay.RuntimeSecrets this test never reaches.
 type noRuntimeSecrets struct{}

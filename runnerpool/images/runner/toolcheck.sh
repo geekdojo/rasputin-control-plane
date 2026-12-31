@@ -16,7 +16,11 @@
 #   * the runner's bundled Node runs (externals/node24/bin/node), and npm, npx
 #     and corepack are absent from every externals/ directory, notices
 #     included (strip-node-tools.sh removed them);
-#   * every licence notice the build collected is present.
+#   * every licence notice the build collected is present;
+#   * the board check (geekdojo/geekdojo-brain#1224): the job-started hook
+#     variable names the hook, the image sets RASPUTIN_JOBGATE_CONTAINER=1,
+#     and the hook and jobgate are root-owned, mode 0555. jobgate itself is
+#     never run here: in the image it ends the container.
 # Every failure is printed; the exit is 1 if any failed.
 set -uo pipefail
 
@@ -77,6 +81,15 @@ for d in /home/runner/externals/*/; do
 done
 pk="$(find /usr/share/licenses/nuget -mindepth 2 -maxdepth 2 -type d 2>/dev/null | wc -l)"
 [ "$pk" -gt 0 ] && ok "$pk NuGet package notices" || bad "no NuGet package notices"
+
+gate=/usr/local/lib/rasputin-runner-pool
+[ "${ACTIONS_RUNNER_HOOK_JOB_STARTED:-}" = "$gate/job-started.sh" ] && ok "the job-started hook is $gate/job-started.sh" ||
+	bad "ACTIONS_RUNNER_HOOK_JOB_STARTED is '${ACTIONS_RUNNER_HOOK_JOB_STARTED:-}', want $gate/job-started.sh"
+[ "${RASPUTIN_JOBGATE_CONTAINER:-}" = 1 ] && ok "RASPUTIN_JOBGATE_CONTAINER=1" || bad "RASPUTIN_JOBGATE_CONTAINER is not 1"
+for f in "$gate/job-started.sh" "$gate/jobgate"; do
+	[ "$(stat -c '%u %g %a' "$f" 2>/dev/null)" = "0 0 555" ] && ok "$f is root-owned, 0555" ||
+		bad "$f is not root-owned at 0555: $(stat -c '%u %g %a' "$f" 2>&1)"
+done
 
 if [ "$fails" -gt 0 ]; then
 	echo "toolcheck: $fails check(s) failed" >&2

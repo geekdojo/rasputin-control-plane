@@ -1,0 +1,140 @@
+[
+  {
+    "name": "push-default",
+    "event": "push",
+    "ref": "refs/heads/develop",
+    "payload": "push.json"
+  },
+  {
+    "name": "push-main",
+    "event": "push",
+    "ref": "refs/heads/main",
+    "payload": "push.json"
+  },
+  {
+    "name": "push-develop2",
+    "event": "push",
+    "ref": "refs/heads/develop2",
+    "payload": "push.json"
+  },
+  {
+    "name": "push-case",
+    "event": "push",
+    "ref": "refs/heads/DEVELOP",
+    "payload": "push.json"
+  },
+  {
+    "name": "push-tag-like-default",
+    "event": "push",
+    "ref": "refs/tags/develop",
+    "payload": "push-tag.json"
+  },
+  {
+    "name": "push-no-default-branch",
+    "event": "push",
+    "ref": "refs/heads/develop",
+    "payload": "push-nobranch.json"
+  },
+  {
+    "name": "dispatch-default",
+    "event": "workflow_dispatch",
+    "ref": "refs/heads/develop",
+    "payload": "workflow_dispatch.json"
+  },
+  {
+    "name": "dispatch-feature",
+    "event": "workflow_dispatch",
+    "ref": "refs/heads/feature",
+    "payload": "workflow_dispatch.json"
+  },
+  {
+    "name": "schedule-default",
+    "event": "schedule",
+    "ref": "refs/heads/develop",
+    "payload": "schedule.json"
+  },
+  {
+    "name": "schedule-no-repository",
+    "event": "schedule",
+    "ref": "refs/heads/develop",
+    "payload": "schedule-norepo.json"
+  },
+  {
+    "name": "schedule-tag",
+    "event": "schedule",
+    "ref": "refs/tags/x",
+    "payload": "schedule.json"
+  },
+  {
+    "name": "pull-request",
+    "event": "pull_request",
+    "ref": "refs/pull/1/merge",
+    "payload": "pull_request.json"
+  },
+  {
+    "name": "pull-request-at-default",
+    "event": "pull_request",
+    "ref": "refs/heads/develop",
+    "payload": "pull_request.json"
+  },
+  {
+    "name": "pull-request-fork",
+    "event": "pull_request",
+    "ref": "refs/pull/2/merge",
+    "payload": "pull_request-fork.json"
+  },
+  {
+    "name": "pull-request-fork-at-default",
+    "event": "pull_request",
+    "ref": "refs/heads/develop",
+    "payload": "pull_request-fork.json"
+  },
+  {
+    "name": "pull-request-target",
+    "event": "pull_request_target",
+    "ref": "refs/heads/develop",
+    "payload": "pull_request_target.json"
+  },
+  {
+    "name": "issue-comment",
+    "event": "issue_comment",
+    "ref": "refs/heads/develop",
+    "payload": "issue_comment.json"
+  },
+  {
+    "name": "workflow-run",
+    "event": "workflow_run",
+    "ref": "refs/heads/develop",
+    "payload": "workflow_run.json"
+  },
+  {
+    "name": "merge-group",
+    "event": "merge_group",
+    "ref": "refs/heads/develop",
+    "payload": "merge_group.json"
+  },
+  {
+    "name": "release",
+    "event": "release",
+    "ref": "refs/heads/develop",
+    "payload": "release.json"
+  },
+  {
+    "name": "release-tag",
+    "event": "release",
+    "ref": "refs/tags/v1.0.0",
+    "payload": "release.json"
+  },
+  {
+    "name": "repository-dispatch",
+    "event": "repository_dispatch",
+    "ref": "refs/heads/develop",
+    "payload": "repository_dispatch.json"
+  },
+  {
+    "name": "unknown-event",
+    "event": "deployment",
+    "ref": "refs/heads/develop",
+    "payload": "deployment.json"
+  }
+]

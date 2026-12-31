@@ -1,0 +1,39 @@
+# listed-workflow.yml: an example workflow file for a public repository in
+# the Rasputin runner pool's public runner group (geekdojo/geekdojo-brain#1224).
+#
+# Copy it to .github/workflows/ in a public repository of the public group,
+# and replace my-pool with the binding's scaleSetName: the public group's
+# scale set is <name>-public.
+#
+# The rules this file is written to:
+#   - List it in the public group's selected workflows pinned at
+#     refs/heads/<default branch>, for example
+#     acme/site/.github/workflows/ci.yml@refs/heads/main. Rasputin refuses any
+#     other pin: a short form (@main), a tag, a SHA or another branch.
+#   - Never give a listed file a workflow_call trigger: a pull request could
+#     call it at the default branch and reach the pool.
+#   - Every job's runs-on is this expression, unchanged. It sends a push or a
+#     manual run on the default branch, and a schedule, to the pool, and every
+#     other run to a GitHub-hosted runner. The pool's board check refuses
+#     anything else that reaches it, and ends that job before any step runs.
+#   - Private repositories, in the private group, use runs-on: <name> in any
+#     workflow, on any event; they need no listed file.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ${{ ((contains(fromJSON('["push","workflow_dispatch"]'), github.event_name) && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) || (github.event_name == 'schedule' && startsWith(github.ref, 'refs/heads/'))) && 'my-pool-public' || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v6
+      - run: make test

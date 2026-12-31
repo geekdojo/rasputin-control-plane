@@ -10,7 +10,9 @@ and calls the store with its own login. The same socket carries the app's own Tr
 encrypts and decrypts under, and destroys keys named `app-<its id>-<name>`, which the api
 reaches with a second store identity, `rasputin-app-keys`. A runner pool coordinator also asks it
 for a GitHub installation token, which the api mints from the owner's GitHub App binding
-([geekdojo-brain#1223](https://github.com/geekdojo/geekdojo-brain/issues/1223)). Five functional
+([geekdojo-brain#1223](https://github.com/geekdojo/geekdojo-brain/issues/1223)), after checking
+the binding's runner scope against GitHub
+([geekdojo-brain#1224](https://github.com/geekdojo/geekdojo-brain/issues/1224)). Six functional
 tests cover the parts that unit tests cannot show.
 
 | Test | File | Real dependencies |
@@ -18,11 +20,12 @@ tests cover the parts that unit tests cannot show.
 | `TestAppRelay_ScopeRuleAgainstTheRealStore` | `api/internal/apprelay/functional_test.go` | OpenBao, NATS with the auth callout enforcing, the delete saga |
 | `TestAppRelay_KeysOnAPreviousReleaseStore` | `api/internal/apprelay/functional_test.go` | OpenBao, NATS with the auth callout enforcing |
 | `TestAppRelay_GitHubTokenAgainstTheRealStore` | `api/internal/apprelay/github_functional_test.go` | OpenBao, NATS with the auth callout enforcing, a fake GitHub |
+| `TestAppRelay_RunnerScope_TC1224_34` | `api/internal/apprelay/github_functional_test.go` | OpenBao, NATS with the auth callout enforcing, a fake GitHub with runner groups |
 | `TestRelaySocket_Functional` | `agent/internal/apprelay/functional_test.go` | Unix socket, TLS 1.3, NATS |
 | `TestRelayOverrideFunctional_MountStatusAndRemoval` | `agent/internal/docker/relayoverride_functional_test.go` | Docker Compose and the Docker daemon |
 
-All five run in the required `backend (vet + test + build)` CI job on every PR into `main`.
-The three api tests run in the `test (api with coverage)` step, which sets
+All six run in the required `backend (vet + test + build)` CI job on every PR into `main`.
+The four api tests run in the `test (api with coverage)` step, which sets
 `RASPUTIN_SECRETSTORE_BIN` and `RASPUTIN_SECRETSTORE_FUNCTIONAL=required`. The two agent tests
 run in the `test (remaining modules)` step, which sets `RASPUTIN_APPSECRET_FUNCTIONAL=required`.
 None of them can pass by skipping.
@@ -93,8 +96,8 @@ the fixture App's public key. A's tile is granted GitHub tokens; C's tile has a 
 only.
 
 - An import stores the binding at generation 1, and A's `github.token` call answers the token,
-  after exactly one installation list and one mint whose body names A's repository and the
-  scope's permissions.
+  after exactly one installation list, one mint whose body names A's repository and the
+  scope's permissions, and one read of the repositories the minted token reaches.
 - B (granted, not bound) answers `not_found`; C and N acting as B answer `forbidden`; a call that
   carries claims answers `invalid`.
 - No runtime read reaches `_github-app`, and neither the operator nor a deploy actor can read
@@ -108,6 +111,20 @@ only.
   `not_found`, and a new import succeeds.
 - With the store sealed, a token call answers `unavailable` and an import is a store refusal.
   No slice of either key, no JWT and no token appears in the api log or any refusal.
+
+**`TestAppRelay_RunnerScope_TC1224_34`** runs the same wiring with an organization binding over a
+fake GitHub that also serves runner groups, their members and the installation's repositories,
+under the minted token. The rig wires the service twice: as the api ships it, with the
+public-repository release switch off, and, for this test only, with it on.
+
+- With the switch off, a private group alone answers a token whose scope holds that one group,
+  and binding a public group is refused as `repository_public`.
+- With the switch on, both groups answer a token carrying both, with their kinds and the public
+  group's pin.
+- A private repository added to the public group, public access turned on in the private group,
+  the public group's workflow list emptied, or a pin changed to `@main` each make the next token
+  `unavailable`, for the private group too; restoring each answers the token again.
+- GitHub sees no write except the mint.
 
 **`TestRelaySocket_Functional`** opens a real socket under the agent's `Manager`, with a
 certificate from a test CA over the key the Manager generated. A real NATS server and a stub

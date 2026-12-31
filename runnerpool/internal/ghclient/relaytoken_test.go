@@ -20,7 +20,7 @@ const bodyNeedle = "body-needle-1223-never-echoed"
 // echoed and no fallback.
 func TestRelayTokenSource_TC1223_25(t *testing.T) {
 	ca := newTestCA(t)
-	good := `{"token":"ghs_relaytoken","expiresAt":"2026-12-31T01:00:00Z","installationId":42,"generation":3}`
+	good := `{"token":"ghs_relaytoken","expiresAt":"2026-12-31T01:00:00Z","installationId":42,"generation":3,` + repoScope + `}`
 	var calls int
 	answer := func(status int, body string) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -38,7 +38,11 @@ func TestRelayTokenSource_TC1223_25(t *testing.T) {
 	source := func(t *testing.T, dir string, h http.Handler, cert tls.Certificate, maxVersion uint16, trust *testCA) *RelayTokenSource {
 		t.Helper()
 		sock := serveSocket(t, dir, cert, maxVersion, h)
-		s, err := NewRelayTokenSource(sock, trust.writeCA(t, dir), 5*time.Second)
+		c, err := NewRelayClient(sock, trust.writeCA(t, dir), 5*time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, err := NewRelayTokenSource(c)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -81,7 +85,7 @@ func TestRelayTokenSource_TC1223_25(t *testing.T) {
 		want   []string
 	}{
 		"malformed JSON":    {http.StatusOK, `{"token":` + bodyNeedle, nil},
-		"unknown field":     {http.StatusOK, `{"token":"ghs_x","expiresAt":"2026-12-31T01:00:00Z","installationId":1,"generation":1,"extra":"` + bodyNeedle + `"}`, nil},
+		"unknown field":     {http.StatusOK, `{"token":"ghs_x","expiresAt":"2026-12-31T01:00:00Z","installationId":1,"generation":1,` + repoScope + `,"extra":"` + bodyNeedle + `"}`, nil},
 		"no token":          {http.StatusOK, `{"expiresAt":"2026-12-31T01:00:00Z","installationId":1}`, nil},
 		"older agent (404)": {http.StatusNotFound, `{"code":"not_found","message":"` + bodyNeedle + `","correlationId":"CID1"}`, []string{`"not_found"`, `"CID1"`, "404"}},
 		"older api (400)":   {http.StatusBadRequest, `{"code":"invalid","message":"` + bodyNeedle + `","correlationId":"CID2"}`, []string{`"invalid"`, `"CID2"`, "400"}},
@@ -107,11 +111,71 @@ func TestRelayTokenSource_TC1223_25(t *testing.T) {
 			}
 		})
 	}
-	if _, err := NewRelayTokenSource("/nonexistent/relay.sock", "/nonexistent/ca.pem", time.Second); err == nil {
+	if _, err := NewRelayClient("/nonexistent/relay.sock", "/nonexistent/ca.pem", time.Second); err == nil {
 		t.Error("a missing CA was accepted")
 	}
 	dir := shortDir(t)
-	if _, err := NewRelayTokenSource(dir+"/relay.sock", ca.writeCA(t, dir), 0); err == nil {
+	if _, err := NewRelayClient(dir+"/relay.sock", ca.writeCA(t, dir), 0); err == nil {
 		t.Error("a zero timeout was accepted")
+	}
+	if _, err := NewRelayTokenSource(nil); err == nil {
+		t.Error("a nil relay client was accepted")
+	}
+}
+
+// repoScope is a valid repository scope as the token reply carries it.
+const repoScope = `"scope":{"kind":"repository","scaleSetName":"rp","account":{"id":7,"login":"acme","type":"Organization"},` +
+	`"runnerGroups":[],"repositories":[{"id":11,"fullName":"acme/a","private":true}]}`
+
+// TC-1224-21: decodeToken requires a scope Check accepts, and decodes a
+// two-group one; NewRelayClient keeps TLS 1.3, the mounted CA, the server
+// name and a positive timeout; a refusal is a typed RelayError.
+func TestDecodeToken_Scope_TC1224_21(t *testing.T) {
+	head := `{"token":"ghs_x","expiresAt":"2026-12-31T01:00:00Z","installationId":1,"generation":1`
+	org := func(groups string, name string) string {
+		return head + `,"scope":{"kind":"organization","scaleSetName":"` + name + `","account":{"id":7,"login":"acme","type":"Organization"},` +
+			`"runnerGroups":[` + groups + `],"repositories":[{"id":21,"fullName":"acme/a","private":true},{"id":31,"fullName":"acme/site","private":false}]}}`
+	}
+	priv := `{"id":7,"name":"pool-private","kind":"private","publicAllowed":false,"workflowsRestricted":false,"workflows":[],"repositoryIds":[21]}`
+	pub := `{"id":9,"name":"pool-public","kind":"public","publicAllowed":true,"workflowsRestricted":true,"workflows":["acme/site/.github/workflows/ci.yml@refs/heads/main"],"repositoryIds":[31]}`
+	for name, body := range map[string]string{
+		"no scope (an older api)": head + `}`,
+		"unknown kind":            strings.Replace(org(priv, "rp"), `"kind":"organization"`, `"kind":"enterprise"`, 1),
+		"unknown group kind":      org(strings.Replace(priv, `"kind":"private"`, `"kind":"shared"`, 1), "rp"),
+		"repeated group kind":     org(priv+","+strings.Replace(pub, `"kind":"public"`, `"kind":"private"`, 1), "rp"),
+		"empty name":              org(priv, ""),
+		"invalid name":            org(priv, "r p"),
+	} {
+		tok, err := decodeToken([]byte(body))
+		if err == nil || tok.Token.Len() != 0 || strings.Contains(err.Error(), "ghs_") {
+			t.Errorf("%s: decodeToken = %v with %d token bytes, want a refusal and no token", name, err, tok.Token.Len())
+		}
+	}
+	tok, err := decodeToken([]byte(org(priv+","+pub, "rp")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc := tok.Scope
+	if sc.Kind != proto.GitHubScopeOrganization || sc.ScaleSetName != "rp" || len(sc.RunnerGroups) != 2 ||
+		sc.RunnerGroups[1].Kind != proto.GitHubGroupPublic || sc.RunnerGroups[1].Workflows[0] != "acme/site/.github/workflows/ci.yml@refs/heads/main" ||
+		len(sc.Repositories) != 2 || sc.Repositories[1].Private {
+		t.Errorf("scope %+v", sc)
+	}
+
+	ca := newTestCA(t)
+	dir := shortDir(t)
+	c, err := NewRelayClient(dir+"/relay.sock", ca.writeCA(t, dir), 3*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := c.Transport.(*http.Transport)
+	if c.Timeout != 3*time.Second || tr.TLSClientConfig.MinVersion != tls.VersionTLS13 || tr.TLSClientConfig.ServerName != proto.AppRelayServerName ||
+		tr.TLSClientConfig.RootCAs == nil || tr.TLSClientConfig.InsecureSkipVerify {
+		t.Errorf("relay client %+v", tr.TLSClientConfig)
+	}
+
+	e := ReadRelayError(503, []byte(`{"code":"unavailable","message":"`+bodyNeedle+`","correlationId":"CID9"}`))
+	if e.Status != 503 || e.Code != "unavailable" || e.CorrelationID != "CID9" || strings.Contains(e.Error(), bodyNeedle) {
+		t.Errorf("relay error %+v", e)
 	}
 }

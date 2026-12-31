@@ -44,6 +44,16 @@ var (
 	// ErrUnavailable: GitHub could not be reached, answered 5xx or another
 	// status, or answered with something that is not its documented shape.
 	ErrUnavailable = errors.New("ghapp: GitHub is unavailable")
+	// ErrScopeRefused: GitHub reports a runner scope that Rasputin's policy
+	// refuses (geekdojo/geekdojo-brain#1224). The error is a *ScopeError,
+	// whose Sentence the owner reads.
+	ErrScopeRefused = errors.New("ghapp: the runner scope was refused")
+	// ErrNameInvalid: the scale set name is missing or malformed, or too long
+	// to take the public group's suffix. Nothing was read, called or written.
+	ErrNameInvalid = errors.New("ghapp: the scale set name is not valid")
+	// ErrNameChanged: the scale set name differs from the bound one, which
+	// never changes once bound. Nothing was written.
+	ErrNameChanged = errors.New("ghapp: the scale set name differs from the bound one")
 	// ErrStoredInvalid: the stored credential is not a version 1 document.
 	ErrStoredInvalid = errors.New("ghapp: the stored credential is not valid")
 )

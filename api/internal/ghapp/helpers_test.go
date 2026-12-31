@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -107,23 +108,146 @@ type fakeGitHub struct {
 	bodies    []string
 	// drop closes the connection with no answer.
 	drop bool
+
+	// The runner scope (geekdojo/geekdojo-brain#1224). groups are the
+	// organization's runner groups by ID (absent answers 404); members are
+	// each group's repositories; instRepos is the organization installation's
+	// listing (repository scope lists the last mint's repository_ids as
+	// private repositories of the account, unless instRepos is set).
+	// memberTotal and instTotal override total_count; scopeStatus answers
+	// every scope GET with that status; scopeDelay holds them back.
+	groups      map[int64]*RunnerGroup
+	members     map[int64][]Repository
+	instRepos   []Repository
+	memberTotal map[int64]int
+	instTotal   int
+	scopeStatus int
+	scopeDelay  time.Duration
+	// scopeDrop closes a scope GET's connection with no answer.
+	scopeDrop bool
+	lastMint  MintBody
+	// pages logs each listing GET as path?page=N.
+	pages []string
 }
 
 func newFakeGitHub(t *testing.T, pub ...*rsa.PublicKey) *fakeGitHub {
 	t.Helper()
-	f := &fakeGitHub{t: t, keys: pub, usedKey: -1, token: tokenNeedle, expires: time.Now().Add(time.Hour)}
+	f := &fakeGitHub{t: t, keys: pub, usedKey: -1, token: tokenNeedle, expires: time.Now().Add(time.Hour),
+		groups: map[int64]*RunnerGroup{}, members: map[int64][]Repository{}, memberTotal: map[int64]int{}}
 	f.srv = httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(f.srv.Close)
 	return f
 }
 
 // installed sets the one installation of account type typ with exactly the
-// scope's permissions.
+// scope's permissions. For organization scope it also sets a valid private
+// group 7 holding private repositories 21 and 22, and a valid public group 9
+// holding public repository 31 (acme/site, default branch main), its one
+// listed file pinned at refs/heads/main.
 func (f *fakeGitHub) installed(typ string, s Scope) *fakeGitHub {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.installations = []Installation{{ID: instID, AppID: ghAppID, Account: Account{ID: acctID, Login: "acme", Type: typ}, Permissions: perms(s)}}
+	if s == ScopeOrganization {
+		f.groups[7] = &RunnerGroup{ID: 7, Name: "pool-private", Visibility: "selected", SelectedWorkflows: []string{}}
+		f.members[7] = []Repository{repo(21, "acme/secret-a", true, ""), repo(22, "acme/secret-b", true, "")}
+		f.groups[9] = &RunnerGroup{ID: 9, Name: "pool-public", Visibility: "selected", AllowsPublicRepositories: true,
+			RestrictedToWorkflows: true, SelectedWorkflows: []string{"acme/site/.github/workflows/ci.yml@refs/heads/main"}}
+		f.members[9] = []Repository{repo(31, "acme/site", false, "")}
+		f.instRepos = []Repository{repo(21, "acme/secret-a", true, "main"), repo(22, "acme/secret-b", true, "main"),
+			repo(31, "acme/site", false, "main")}
+	}
 	return f
+}
+
+// repo is a repository of the bound account.
+func repo(id int64, fullName string, private bool, defaultBranch string) Repository {
+	r := Repository{ID: id, FullName: fullName, Private: private, DefaultBranch: defaultBranch}
+	r.Owner.ID = acctID
+	return r
+}
+
+// serveScope answers the runner scope GETs, which carry the installation
+// token, never a JWT.
+func (f *fakeGitHub) serveScope(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	tok, status, delay, drop := f.token, f.scopeStatus, f.scopeDelay, f.scopeDrop
+	f.mu.Unlock()
+	if drop {
+		hj, _ := w.(http.Hijacker)
+		c, _, _ := hj.Hijack()
+		_ = c.Close()
+		return
+	}
+	if r.Header.Get("Authorization") != "Bearer "+tok {
+		http.Error(w, `{"message":"`+bodyNeedle+`"}`, http.StatusUnauthorized)
+		return
+	}
+	f.wait(r.Context(), delay)
+	if status != 0 {
+		http.Error(w, `{"message":"`+bodyNeedle+`"}`, status)
+		return
+	}
+	if r.Method != http.MethodGet {
+		http.Error(w, "unexpected", http.StatusTeapot)
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	page := func(all []Repository, total int, groupListing bool) {
+		p, _ := strconv.Atoi(r.URL.Query().Get("page"))
+		f.pages = append(f.pages, r.URL.Path+"?page="+strconv.Itoa(p))
+		if r.URL.Query().Get("per_page") != "100" || p < 1 {
+			f.t.Errorf("listing %s per_page %q page %q", r.URL.Path, r.URL.Query().Get("per_page"), r.URL.Query().Get("page"))
+		}
+		lo, hi := min((p-1)*100, len(all)), min(p*100, len(all))
+		var out []map[string]any
+		for _, x := range all[lo:hi] {
+			m := map[string]any{"id": x.ID, "full_name": x.FullName, "private": x.Private, "owner": map[string]any{"id": x.Owner.ID}}
+			// The group listing answers default_branch null (live read,
+			// 2026-12-31); the installation listing a branch, or "" here.
+			if groupListing {
+				m["default_branch"] = nil
+			} else {
+				m["default_branch"] = x.DefaultBranch
+			}
+			out = append(out, m)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"total_count": total, "repositories": out})
+	}
+	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/"), "/")
+	switch {
+	case r.URL.Path == "/installation/repositories":
+		all := f.instRepos
+		if all == nil {
+			for _, id := range f.lastMint.RepositoryIDs {
+				all = append(all, repo(id, "acme/r"+strconv.FormatInt(id, 10), true, "main"))
+			}
+		}
+		total := len(all)
+		if f.instTotal != 0 {
+			total = f.instTotal
+		}
+		page(all, total, false)
+	case len(parts) >= 5 && parts[0] == "orgs" && parts[2] == "actions" && parts[3] == "runner-groups":
+		id, _ := strconv.ParseInt(parts[4], 10, 64)
+		g, ok := f.groups[id]
+		if !ok || g == nil {
+			http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
+			return
+		}
+		if len(parts) == 5 {
+			_ = json.NewEncoder(w).Encode(g)
+			return
+		}
+		total := len(f.members[id])
+		if n, ok := f.memberTotal[id]; ok {
+			total = n
+		}
+		page(f.members[id], total, true)
+	default:
+		http.Error(w, "unexpected", http.StatusTeapot)
+	}
 }
 
 func (f *fakeGitHub) set(fn func(f *fakeGitHub)) {
@@ -137,6 +261,12 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	f.calls = append(f.calls, r.Method+" "+r.URL.Path)
 	f.bodies = append(f.bodies, string(body))
+	if strings.HasPrefix(r.URL.Path, "/orgs/") || strings.HasPrefix(r.URL.Path, "/installation/") {
+		f.mu.Unlock()
+		w.Header().Set("X-GitHub-Request-Id", "REQ-1224")
+		f.serveScope(w, r)
+		return
+	}
 	raw := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 	f.jwts = append(f.jwts, raw)
 	f.usedKey = -1
@@ -187,6 +317,11 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, `{"message":"`+bodyNeedle+`"}`, mintStatus)
 			return
 		}
+		var mb MintBody
+		_ = json.Unmarshal(body, &mb)
+		f.mu.Lock()
+		f.lastMint = mb
+		f.mu.Unlock()
 		w.WriteHeader(http.StatusCreated)
 		_ = json.NewEncoder(w).Encode(map[string]any{"token": token, "expires_at": expires})
 	default:
@@ -408,6 +543,13 @@ type rig struct {
 
 func newRig(t *testing.T, gh *fakeGitHub) *rig {
 	t.Helper()
+	return newRigWith(t, gh, false)
+}
+
+// newRigWith is newRig with the public-repository release switch set to
+// public.
+func newRigWith(t *testing.T, gh *fakeGitHub, public bool) *rig {
+	t.Helper()
 	log, rec := logkittest.New()
 	r := &rig{t: t, store: newFakeStore(t), gh: gh, rec: rec, now: time.Now(),
 		apps: &fakeApps{rows: map[string]*apps.App{
@@ -417,7 +559,7 @@ func newRig(t *testing.T, gh *fakeGitHub) *rig {
 		grants: &countingGrants{g: NewTileGrants([]string{tileT})},
 	}
 	svc, err := NewService(Deps{Secrets: r.store, Apps: r.apps, Grants: r.grants, GitHub: gh.client(t),
-		Now: func() time.Time { return r.now }, Log: log})
+		Now: func() time.Time { return r.now }, Log: log, PublicRepositories: public})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -432,9 +574,13 @@ func (r *rig) keep(err error) error {
 	return err
 }
 
-// req is an acknowledged request for scope s with key (nil for none).
+// req is an acknowledged request for scope s with key (nil for none), named
+// rp. An organization request binds the private group 7.
 func req(s Scope, key []byte, ids ...int64) BindRequest {
-	r := BindRequest{ClientID: clientID, InstallationID: instID, Scope: s, RepositoryIDs: ids, AcknowledgeResidualPrivilege: true}
+	r := BindRequest{ClientID: clientID, InstallationID: instID, Scope: s, RepositoryIDs: ids, ScaleSetName: "rp", AcknowledgeResidualPrivilege: true}
+	if s == ScopeOrganization {
+		r.PrivateRunnerGroupID = 7
+	}
 	if key != nil {
 		r.PrivateKey = secret.New(key)
 	}
@@ -447,6 +593,12 @@ func (r *rig) bind(b BindRequest) (Binding, error) {
 }
 
 func (r *rig) issue(app string) (secret.Value, error) {
+	v, err := r.svc.Issue(context.Background(), r.apps.rows[app])
+	return v.Reply, r.keep(err)
+}
+
+// issued is Issue's whole answer.
+func (r *rig) issued(app string) (Issued, error) {
 	v, err := r.svc.Issue(context.Background(), r.apps.rows[app])
 	return v, r.keep(err)
 }

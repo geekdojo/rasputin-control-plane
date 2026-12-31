@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/apps"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/ghapp"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/secrets"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/secretstore"
 	"github.com/geekdojo/rasputin-control-plane/logkit/logkittest"
@@ -39,12 +40,12 @@ type spy struct {
 	token    string
 }
 
-func (s *spy) Issue(_ context.Context, app *apps.App) (secret.Value, error) {
+func (s *spy) Issue(_ context.Context, app *apps.App) (ghapp.Issued, error) {
 	s.note("issue " + app.ID)
 	if s.issueErr != nil {
-		return secret.Value{}, s.issueErr
+		return ghapp.Issued{}, s.issueErr
 	}
-	return secret.New([]byte(s.token)), nil
+	return ghapp.Issued{Reply: secret.New([]byte(s.token)), Scope: proto.GitHubScope{Kind: proto.GitHubScopeRepository}}, nil
 }
 
 func (s *spy) note(c string) {

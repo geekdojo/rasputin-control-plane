@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"testing"
 	"time"
 
@@ -35,7 +36,7 @@ func TestNewPoolCredentials_ShippedWiringGrantsNothing_TC1223_18(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = svc.Bind(t.Context(), "alice", id, ghapp.BindRequest{ClientID: "Iv23li1", InstallationID: 1, Scope: ghapp.ScopeRepository,
-		RepositoryIDs: []int64{1}, PrivateKey: secret.New([]byte("k")), AcknowledgeResidualPrivilege: true})
+		RepositoryIDs: []int64{1}, ScaleSetName: "rp", PrivateKey: secret.New([]byte("k")), AcknowledgeResidualPrivilege: true})
 	if !errors.Is(err, ghapp.ErrNotGranted) {
 		t.Errorf("Bind = %v, want ErrNotGranted", err)
 	}
@@ -45,6 +46,21 @@ func TestNewPoolCredentials_ShippedWiringGrantsNothing_TC1223_18(t *testing.T) {
 	}
 	if n := len(rec.Records()); n != 0 {
 		t.Errorf("%d records, want none from a refusal before any call", n)
+	}
+}
+
+// TC-1224-52: the release switch for public groups ships false, and the
+// composed Deps carries it.
+func TestPublicRepositoriesSwitchShipsOff_TC1224_52(t *testing.T) {
+	if publicRepositoriesEnabled {
+		t.Fatal("publicRepositoriesEnabled ships true; public runner groups must stay off in this release")
+	}
+	d := poolCredentialsDeps(untouchedStore{t}, openAppsStore(t), &ghapp.GitHub{}, slog.New(slog.DiscardHandler))
+	if d.PublicRepositories != publicRepositoriesEnabled || d.PublicRepositories {
+		t.Errorf("Deps.PublicRepositories = %t, want the switch (false)", d.PublicRepositories)
+	}
+	if _, err := ghapp.NewService(d); err != nil {
+		t.Errorf("the composed Deps is refused: %v", err)
 	}
 }
 

@@ -14,6 +14,7 @@ import (
 	"github.com/geekdojo/rasputin-control-plane/api/internal/secrets"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/secretstore"
 	"github.com/geekdojo/rasputin-control-plane/logkit/logkittest"
+	"github.com/geekdojo/rasputin-control-plane/proto"
 	"github.com/geekdojo/rasputin-control-plane/secret"
 )
 
@@ -32,7 +33,7 @@ func TestImport_Organization_TC1223_06(t *testing.T) {
 	d := r.store.doc(t, appA)
 	if d.Version != 1 || d.Generation != 1 || d.Suspended || d.Account.ID != acctID || d.Account.Type != accountOrganization ||
 		d.GitHubAppID != ghAppID || string(d.PrivateKey) != string(pkcs1(k)) || d.Scope != ScopeOrganization || len(d.RepositoryIDs) != 0 {
-		t.Errorf("stored %+v, want version 1, generation 1, the organization account, App %d and the key", d.binding(), ghAppID)
+		t.Errorf("stored %+v, want version 1, generation 1, the organization account, App %d and the key", d.binding(proto.GitHubScope{}), ghAppID)
 	}
 	j, _ := json.Marshal(b)
 	if strings.Contains(string(j), "privateKey") || strings.Contains(string(j), "PRIVATE KEY") {
@@ -64,7 +65,7 @@ func TestImport_PersonalAccount_TC1223_07(t *testing.T) {
 		t.Fatal(err)
 	}
 	if d := r.store.doc(t, appA); d.Account.Type != accountUser || !slices.Equal(d.RepositoryIDs, []int64{11, 12}) {
-		t.Errorf("stored %+v", d.binding())
+		t.Errorf("stored %+v", d.binding(proto.GitHubScope{}))
 	}
 
 	gh2 := newFakeGitHub(t, &k.PublicKey).installed(accountUser, ScopeOrganization)
@@ -371,7 +372,7 @@ func TestScopeUpdate_TC1223_37(t *testing.T) {
 	}
 	d := r.store.doc(t, appA)
 	if d.Generation != 3 || !slices.Equal(d.RepositoryIDs, []int64{11, 12}) || string(d.PrivateKey) != string(pkcs1(testKey(t, 0))) {
-		t.Errorf("stored %+v, want [11 12] at generation 3 with the same key", d.binding())
+		t.Errorf("stored %+v, want [11 12] at generation 3 with the same key", d.binding(proto.GitHubScope{}))
 	}
 	if len(r.rec.Matching(slog.LevelInfo, "GitHub App binding scope updated")) != 2 {
 		t.Error("want a ghapp.scope_updated record per update")
@@ -538,7 +539,7 @@ func TestCheckScope_Boundaries_F1223_22(t *testing.T) {
 		{"negative repository ID", []int64{-1}, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			err := checkScope(ScopeRepository, c.ids)
+			err := checkScope(ScopeRepository, c.ids, 0, 0)
 			switch {
 			case c.ok && err != nil:
 				t.Errorf("checkScope = %v, want accepted", err)

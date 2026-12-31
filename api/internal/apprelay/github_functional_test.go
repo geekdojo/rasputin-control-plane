@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -39,20 +40,29 @@ const (
 
 // fnGitHub is GitHub's App API for the rig: RS256 under the registered
 // public keys, one installation with the repository set, and a minted token.
+// The runner scope reads (geekdojo/geekdojo-brain#1224) carry the minted
+// token: an organization's runner groups and their members, and the
+// installation's repositories (for repository scope, the last mint's
+// repositories, private, unless instRepos is set).
 type fnGitHub struct {
-	srv   *httptest.Server
-	mu    sync.Mutex
-	keys  []*rsa.PublicKey
-	perms map[string]string
-	calls []string
-	body  []string
-	jwts  []string
-	bad   int
+	srv       *httptest.Server
+	mu        sync.Mutex
+	keys      []*rsa.PublicKey
+	perms     map[string]string
+	calls     []string
+	body      []string
+	jwts      []string
+	bad       int
+	groups    map[int64]*ghapp.RunnerGroup
+	members   map[int64][]ghapp.Repository
+	instRepos []ghapp.Repository
+	lastMint  []int64
 }
 
 func newFnGitHub(t *testing.T) *fnGitHub {
 	t.Helper()
-	f := &fnGitHub{perms: map[string]string{"administration": "write", "metadata": "read"}}
+	f := &fnGitHub{perms: map[string]string{"administration": "write", "metadata": "read"},
+		groups: map[int64]*ghapp.RunnerGroup{}, members: map[int64][]ghapp.Repository{}}
 	f.srv = httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(f.srv.Close)
 	return f
@@ -64,6 +74,11 @@ func (f *fnGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	f.calls = append(f.calls, r.Method+" "+r.URL.Path)
 	f.body = append(f.body, string(b))
+	if strings.HasPrefix(r.URL.Path, "/orgs/") || strings.HasPrefix(r.URL.Path, "/installation/") {
+		defer f.mu.Unlock()
+		f.serveScope(w, r, raw)
+		return
+	}
 	f.jwts = append(f.jwts, raw)
 	ok := false
 	for _, k := range f.keys {
@@ -89,8 +104,62 @@ func (f *fnGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode([]ghapp.Installation{{ID: fnInstall, AppID: fnGHApp,
 			Account: ghapp.Account{ID: fnAccount, Login: "acme", Type: "Organization"}, Permissions: perms}})
 	case r.Method == http.MethodPost && r.URL.Path == "/app/installations/5150/access_tokens":
+		var mb struct {
+			RepositoryIDs []int64 `json:"repository_ids"`
+		}
+		_ = json.Unmarshal(b, &mb)
+		f.mu.Lock()
+		f.lastMint = mb.RepositoryIDs
+		f.mu.Unlock()
 		w.WriteHeader(http.StatusCreated)
 		_ = json.NewEncoder(w).Encode(map[string]any{"token": fnToken, "expires_at": time.Now().Add(time.Hour)})
+	default:
+		http.Error(w, "unexpected", http.StatusTeapot)
+	}
+}
+
+// fnRepo is a repository of the fixture account.
+func fnRepo(id int64, fullName string, private bool, branch string) ghapp.Repository {
+	r := ghapp.Repository{ID: id, FullName: fullName, Private: private, DefaultBranch: branch}
+	r.Owner.ID = fnAccount
+	return r
+}
+
+// serveScope answers a runner scope GET under f.mu; bearer must be the
+// minted token.
+func (f *fnGitHub) serveScope(w http.ResponseWriter, r *http.Request, bearer string) {
+	if bearer != fnToken {
+		http.Error(w, `{"message":"Bad credentials"}`, http.StatusUnauthorized)
+		return
+	}
+	if r.Method != http.MethodGet {
+		http.Error(w, "unexpected", http.StatusTeapot)
+		return
+	}
+	list := func(all []ghapp.Repository) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"total_count": len(all), "repositories": all})
+	}
+	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/"), "/")
+	switch {
+	case r.URL.Path == "/installation/repositories":
+		all := f.instRepos
+		if all == nil {
+			for _, id := range f.lastMint {
+				all = append(all, fnRepo(id, "acme/r"+strconv.FormatInt(id, 10), true, "main"))
+			}
+		}
+		list(all)
+	case len(parts) >= 5 && parts[0] == "orgs" && parts[1] == "acme" && parts[3] == "runner-groups":
+		id, _ := strconv.ParseInt(parts[4], 10, 64)
+		g, ok := f.groups[id]
+		switch {
+		case !ok:
+			http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
+		case len(parts) == 5:
+			_ = json.NewEncoder(w).Encode(g)
+		default:
+			list(f.members[id])
+		}
 	default:
 		http.Error(w, "unexpected", http.StatusTeapot)
 	}
@@ -134,7 +203,7 @@ func TestAppRelay_GitHubTokenAgainstTheRealStore(t *testing.T) {
 	token := proto.AppSecretCall{AppID: fnAppA, Op: proto.AppGitHubTokenOp}
 	bind := func(key []byte, ids ...int64) (ghapp.Binding, error) {
 		rq := ghapp.BindRequest{ClientID: fnClientID, InstallationID: fnInstall, Scope: ghapp.ScopeRepository,
-			RepositoryIDs: ids, AcknowledgeResidualPrivilege: true}
+			RepositoryIDs: ids, ScaleSetName: "rp", AcknowledgeResidualPrivilege: true}
 		if key != nil {
 			rq.PrivateKey = secret.New(key)
 		}
@@ -182,10 +251,11 @@ func TestAppRelay_GitHubTokenAgainstTheRealStore(t *testing.T) {
 		}
 		calls, bodies := gh.log()
 		calls, bodies = calls[len(from):], bodies[len(from):]
-		if len(calls) != 2 || calls[0] != "GET /app/installations" || calls[1] != "POST /app/installations/5150/access_tokens" {
-			t.Errorf("GitHub saw %v, want the list, then the mint", calls)
+		if len(calls) != 3 || calls[0] != "GET /app/installations" || calls[1] != "POST /app/installations/5150/access_tokens" ||
+			calls[2] != "GET /installation/repositories" {
+			t.Errorf("GitHub saw %v, want the list, the mint, then the scope check (geekdojo/geekdojo-brain#1224)", calls)
 		}
-		if len(bodies) == 2 && bodies[1] != `{"repository_ids":[11],"permissions":{"administration":"write","metadata":"read"}}` {
+		if len(bodies) == 3 && bodies[1] != `{"repository_ids":[11],"permissions":{"administration":"write","metadata":"read"}}` {
 			t.Errorf("mint body %s", bodies[1])
 		}
 		if gh.bad != 0 {
@@ -321,7 +391,7 @@ func TestAppRelay_GitHubTokenAgainstTheRealStore(t *testing.T) {
 			t.Errorf("token with the store sealed = %+v, want unavailable", r)
 		}
 		if _, err := rg.pool.Bind(ctx, "alice", fnAppB, ghapp.BindRequest{ClientID: fnClientID, InstallationID: fnInstall,
-			PrivateKey: secret.New(pem0), Scope: ghapp.ScopeRepository, RepositoryIDs: []int64{1}, AcknowledgeResidualPrivilege: true}); err == nil ||
+			PrivateKey: secret.New(pem0), Scope: ghapp.ScopeRepository, RepositoryIDs: []int64{1}, ScaleSetName: "rp", AcknowledgeResidualPrivilege: true}); err == nil ||
 			!(errors.Is(err, secretstore.ErrSealed) || errors.Is(err, secretstore.ErrUnreachable) || errors.Is(err, secretstore.ErrDenied)) {
 			t.Errorf("an import with the store sealed = %v, want a store refusal", err)
 		}
@@ -381,4 +451,113 @@ func rawCall(t *testing.T, rg *relayRig, raw []byte) proto.AppSecretReply {
 		t.Fatal(err)
 	}
 	return r
+}
+
+// TC-1224-34: the runner scope end to end on the relay rig: the real store,
+// bus and callout, and the pool credential service over the fake GitHub.
+// With the release switch off a private group alone is issued and a public
+// group refused; with it on (test wiring) both groups are issued; each
+// policy break makes the next token unavailable for the whole pool, and
+// restoring it brings tokens back; nothing but the mint is written.
+func TestAppRelay_RunnerScope_TC1224_34(t *testing.T) {
+	rg, ok := newRelayRig(t, previousRelease(t), nil)
+	if !ok {
+		return
+	}
+	ctx, gh := rg.ctx, rg.gh
+	k, pemKey := fnKey(t)
+	const pin = "acme/site/.github/workflows/ci.yml@refs/heads/main"
+	reset := func(f *fnGitHub) {
+		f.keys = []*rsa.PublicKey{&k.PublicKey}
+		f.perms = map[string]string{"organization_self_hosted_runners": "write", "metadata": "read"}
+		f.groups = map[int64]*ghapp.RunnerGroup{
+			7: {ID: 7, Name: "pool-private", Visibility: "selected", SelectedWorkflows: []string{}},
+			9: {ID: 9, Name: "pool-public", Visibility: "selected", AllowsPublicRepositories: true, RestrictedToWorkflows: true,
+				SelectedWorkflows: []string{pin}},
+		}
+		f.members = map[int64][]ghapp.Repository{
+			7: {fnRepo(21, "acme/secret-a", true, ""), fnRepo(22, "acme/secret-b", true, "")},
+			9: {fnRepo(31, "acme/site", false, "")},
+		}
+		f.instRepos = []ghapp.Repository{fnRepo(21, "acme/secret-a", true, "main"), fnRepo(22, "acme/secret-b", true, "main"),
+			fnRepo(31, "acme/site", false, "main")}
+	}
+	gh.set(reset)
+	bind := func(svc *ghapp.Service, priv, pub int64) (ghapp.Binding, error) {
+		return svc.Bind(ctx, "alice", fnAppA, ghapp.BindRequest{ClientID: fnClientID, InstallationID: fnInstall, PrivateKey: secret.New(pemKey),
+			Scope: ghapp.ScopeOrganization, PrivateRunnerGroupID: priv, PublicRunnerGroupID: pub, ScaleSetName: "rp", AcknowledgeResidualPrivilege: true})
+	}
+	token := func(t *testing.T) (proto.AppSecretReply, proto.GitHubToken) {
+		t.Helper()
+		r := rg.call(t, rg.ncN, fnNodeN, proto.AppSecretCall{AppID: fnAppA, Op: proto.AppGitHubTokenOp})
+		var tok proto.GitHubToken
+		if r.Code == proto.AppSecretOK {
+			if err := json.Unmarshal([]byte(r.Value), &tok); err != nil {
+				t.Fatal(err)
+			}
+		} else if r.Value != "" || strings.Contains(r.Message, fnToken) {
+			t.Errorf("a refusal carried a value: %+v", r)
+		}
+		return r, tok
+	}
+
+	t.Run("switch off", func(t *testing.T) {
+		if _, err := bind(rg.pool, 7, 0); err != nil {
+			t.Fatal(err)
+		}
+		r, tok := token(t)
+		if r.Code != proto.AppSecretOK || len(tok.Scope.RunnerGroups) != 1 || tok.Scope.RunnerGroups[0].Kind != proto.GitHubGroupPrivate {
+			t.Errorf("token = %+v, scope %+v, want one private group", r, tok.Scope)
+		}
+		_, err := bind(rg.pool, 7, 9)
+		var se *ghapp.ScopeError
+		if !errors.As(err, &se) || se.Reason != ghapp.ReasonRepositoryPublic {
+			t.Errorf("binding a public group with the switch off = %v, want repository_public", err)
+		}
+	})
+
+	rg.issuer.use(rg.poolOn)
+	t.Run("switch on", func(t *testing.T) {
+		if _, err := bind(rg.poolOn, 7, 9); err != nil {
+			t.Fatal(err)
+		}
+		r, tok := token(t)
+		g := tok.Scope.RunnerGroups
+		if r.Code != proto.AppSecretOK || len(g) != 2 || g[0].Kind != proto.GitHubGroupPrivate || g[1].Kind != proto.GitHubGroupPublic ||
+			len(g[1].Workflows) != 1 || g[1].Workflows[0] != pin || !g[1].PublicAllowed {
+			t.Errorf("token = %+v, groups %+v, want both groups with the pin", r, g)
+		}
+	})
+
+	for name, brk := range map[string]func(f *fnGitHub){
+		"a private repository in the public group": func(f *fnGitHub) {
+			f.members[9] = append(f.members[9], fnRepo(32, "acme/secret-c", true, ""))
+			f.instRepos = append(f.instRepos, fnRepo(32, "acme/secret-c", true, "main"))
+		},
+		"public access on the private group": func(f *fnGitHub) { f.groups[7].AllowsPublicRepositories = true },
+		"the public group's list emptied":    func(f *fnGitHub) { f.groups[9].SelectedWorkflows = nil },
+		"a pin changed to @main":             func(f *fnGitHub) { f.groups[9].SelectedWorkflows = []string{"acme/site/.github/workflows/ci.yml@main"} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			gh.set(brk)
+			if r, _ := token(t); r.Code != proto.AppSecretUnavailable {
+				t.Errorf("token = %+v, want unavailable for the whole pool", r)
+			}
+			gh.set(reset)
+			if r, _ := token(t); r.Code != proto.AppSecretOK {
+				t.Errorf("token after the restore = %+v, want ok", r)
+			}
+		})
+	}
+
+	calls, _ := gh.log()
+	for _, c := range calls {
+		method, path, _ := strings.Cut(c, " ")
+		if method != http.MethodGet && !(method == http.MethodPost && strings.HasSuffix(path, "/access_tokens")) {
+			t.Errorf("GitHub saw %s, a write other than the mint", c)
+		}
+	}
+	if strings.Contains(rg.rec.Text(), fnToken) {
+		t.Error("the token reached the log")
+	}
 }

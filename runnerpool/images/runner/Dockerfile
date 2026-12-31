@@ -104,6 +104,17 @@ COPY --from=fetch /out/gh/bin/gh /usr/local/bin/gh
 COPY --from=fetch --chown=1001:1001 /out/runner /home/runner
 COPY --from=fetch /out/licenses /usr/share/licenses
 
+# The board check (geekdojo/geekdojo-brain#1224): the runner runs the
+# job-started hook before any step or action code, and jobgate ends the
+# container when the job is not one the pool admits (TOOLS.md). Root-owned
+# and 0555, so the job cannot change them. The jobgate context is build.sh's
+# dist directory (--build-context jobgate=...), holding linux-<arch>/jobgate.
+ARG TARGETARCH
+COPY --from=jobgate --chmod=0555 linux-${TARGETARCH}/jobgate /usr/local/lib/rasputin-runner-pool/jobgate
+COPY --chmod=0555 hooks/job-started.sh /usr/local/lib/rasputin-runner-pool/job-started.sh
+ENV ACTIONS_RUNNER_HOOK_JOB_STARTED=/usr/local/lib/rasputin-runner-pool/job-started.sh \
+    RASPUTIN_JOBGATE_CONTAINER=1
+
 LABEL org.opencontainers.image.title="rasputin-runner-pool-runner" \
       org.opencontainers.image.description="GitHub Actions runner ${RUNNER_VERSION} for the Rasputin runner pool, gh ${GH_VERSION}" \
       org.opencontainers.image.source="https://github.com/geekdojo/rasputin-control-plane"

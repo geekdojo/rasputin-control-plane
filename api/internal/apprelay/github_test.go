@@ -56,7 +56,8 @@ func TestParseCall_GitHubTokenIsStrict_TC1223_19(t *testing.T) {
 
 // TC-1223-20: github.token for an app that is missing, not identity-granted
 // or called from another node is refused before Issue; a granted app on its
-// own node passes its own row to Issue.
+// own node passes its own row to Issue. TC-1224-18: Do answers Issued.Reply
+// byte for byte.
 func TestService_GitHubTokenScoping_TC1223_20(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -111,6 +112,9 @@ func TestHandler_GitHubTokenErrors_TC1223_21(t *testing.T) {
 		{"deadline", &ghapp.GitHubError{Op: "list_installations", Kind: ghapp.ErrUnavailable, Err: context.DeadlineExceeded}, proto.AppSecretUnavailable, msgGitHubDeadline, slog.LevelError, "apprelay.github_failed"},
 		{"store down", sealed, proto.AppSecretUnavailable, msgGitHubStore, slog.LevelError, "apprelay.store_failed"},
 		{"stored invalid", ghapp.ErrStoredInvalid, proto.AppSecretUnavailable, msgGitHubStore, slog.LevelError, "apprelay.store_failed"},
+		// TC-1224-18: a scope refusal is unavailable with the generic scope
+		// sentence, and one ERROR record carrying the scope fields.
+		{"scope refused", &ghapp.ScopeError{Reason: ghapp.ReasonGroupPublicUnrestricted, RunnerGroupID: 9}, proto.AppSecretUnavailable, msgGitHubScope, slog.LevelError, "apprelay.github_failed"},
 	}
 	msgs := map[string]bool{}
 	for _, c := range cases {
@@ -142,6 +146,13 @@ func TestHandler_GitHubTokenErrors_TC1223_21(t *testing.T) {
 					t.Errorf("the sentence %q does not name the differing key", r.Message)
 				}
 			}
+			if c.name == "scope refused" {
+				for k, want := range map[string]string{"scope_reason": "group_public_unrestricted", "runner_group_id": "9", "repository_id": "0"} {
+					if got, _ := logkittest.Attr(recs[0], k); got != want {
+						t.Errorf("%s = %q, want %q", k, got, want)
+					}
+				}
+			}
 			if c.name == "refused" {
 				if got, _ := logkittest.Attr(recs[0], "github_status"); got != "401" {
 					t.Errorf("github_status = %q", got)
@@ -153,8 +164,8 @@ func TestHandler_GitHubTokenErrors_TC1223_21(t *testing.T) {
 		}
 	}
 	// Each unavailable cause has its own sentence (the two store causes share one).
-	if len(msgs) != 7 {
-		t.Errorf("%d distinct unavailable sentences, want 7", len(msgs))
+	if len(msgs) != 8 {
+		t.Errorf("%d distinct unavailable sentences, want 8", len(msgs))
 	}
 
 	// ok: the value is the token reply, verbatim.

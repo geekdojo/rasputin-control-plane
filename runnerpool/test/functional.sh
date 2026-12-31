@@ -27,6 +27,17 @@
 #               (deprecated), R (revoked), an unknown U, B under the other arch
 #               and B's index digest are refused, by coordinator v2's baked
 #               policy; v1's policy admits A.
+#   TC-1224-50  the board check in the runner image, on every platform:
+#               (a) Config.Env holds ACTIONS_RUNNER_HOOK_JOB_STARTED,
+#               RASPUTIN_JOBGATE_CONTAINER=1 and RUNNER_MANUALLY_TRAP_SIG=1,
+#               with no Entrypoint and the Dockerfile's CMD; (b) the hook,
+#               run as uid 1001 against a stand-in PID 1, leaves the
+#               container running for a public push on the default branch, a
+#               public schedule, and private pull_request and fork PR
+#               payloads; (c) it ends the container (137) within 5 s for a
+#               public pull_request, an issue_comment and an unreadable event
+#               file, with the exact refusal line in docker logs; (d) the hook
+#               and jobgate are root-owned, mode 0555.
 #   #1222 fetch retries (the 2026-12-30 publish failure): every apt in
 #               both build stages retries a transient failure, bounded
 #               (apt-config dump in the runner image on every platform, and
@@ -103,6 +114,98 @@ if toolcheck "$img" "linux/$a" "$tmp/empty.list" >/dev/null 2>&1; then
 else
 	pass "toolcheck fails with an empty tools.list"
 fi
+
+# ── TC-1224-50: the board check (job-started hook) ───────────────────────────
+# The stand-in PID 1 is the runner's own shape: bash waiting on a child. The
+# runner is not started; the hook runs through docker exec as the runner
+# does, with the event payload a fixture copy of GitHub's. The case runs
+# without --read-only until #1219's runner root lands (the image's runner
+# writes under /home/runner).
+gate=/usr/local/lib/rasputin-runner-pool
+events="$rp/../proto/testdata/events"
+want_cmd="$(sed -n -E 's/^CMD (.*)$/\1/p' "$rp/images/runner/Dockerfile")"
+private_copy() { # FIXTURE OUT — the fixture with every repository private
+	python3 -c 'import json,sys
+d=json.load(open(sys.argv[1]))
+def walk(o):
+    if isinstance(o, dict):
+        if "private" in o: o["private"] = True
+        for v in o.values(): walk(v)
+    elif isinstance(o, list):
+        for v in o: walk(v)
+walk(d); json.dump(d, open(sys.argv[2], "w"))' "$1" "$2"
+}
+private_copy "$events/pull_request.json" "$tmp/pr-private.json"
+private_copy "$events/pull_request-fork.json" "$tmp/fork-private.json"
+printf 'not json' >"$tmp/unreadable.json"
+echo "functional: TC-1224-50 runs without --read-only (#1219's runner root has not landed)"
+# hook_run IMAGE PLATFORM EVENT REF FILE — start the stand-in, run the hook,
+# and print "<hook exit> <running after> <container exit> <seconds>".
+hook_run() {
+	local c="rp-func-hook-$$-$RANDOM" code start running exit
+	containers+=("$c")
+	docker run -d --name "$c" --platform "$2" --tmpfs /tmp "$1" \
+		bash -c 'sleep infinity & wait $!; exit $?' >/dev/null || { echo "start-failed"; return; }
+	docker exec -i "$c" sh -c 'cat > /tmp/e.json' <"$5"
+	docker exec -u 1001 -e GITHUB_EVENT_NAME="$3" -e GITHUB_REF="$4" -e GITHUB_EVENT_PATH=/tmp/e.json \
+		"$c" "$gate/job-started.sh" >"$tmp/hook.out" 2>&1
+	code=$?
+	start=$SECONDS
+	running=true
+	while [ $((SECONDS - start)) -lt 5 ]; do
+		running="$(docker inspect -f '{{.State.Running}}' "$c")"
+		[ "$running" = true ] || break
+		sleep 0.2
+	done
+	[ "$running" = true ] && sleep 1 && running="$(docker inspect -f '{{.State.Running}}' "$c")"
+	exit="$(docker inspect -f '{{.State.ExitCode}}' "$c")"
+	docker logs "$c" >"$tmp/hook.log" 2>&1
+	echo "$code $running $exit $((SECONDS - start))"
+}
+for a in "${arches[@]}"; do
+	img="$runner_repo@$(rec images.runner.platforms."$a")"
+	docker pull --quiet --platform "linux/$a" "$img" >/dev/null 2>&1
+	env_json="$(docker image inspect -f '{{json .Config.Env}}' "$img")"
+	entry="$(docker image inspect -f '{{json .Config.Entrypoint}}' "$img")"
+	cmd="$(docker image inspect -f '{{json .Config.Cmd}}' "$img")"
+	missing=""
+	for v in "ACTIONS_RUNNER_HOOK_JOB_STARTED=$gate/job-started.sh" RASPUTIN_JOBGATE_CONTAINER=1 RUNNER_MANUALLY_TRAP_SIG=1; do
+		grep -qF "\"$v\"" <<<"$env_json" || missing="$missing $v"
+	done
+	if [ -z "$missing" ] && { [ "$entry" = null ] || [ "$entry" = "[]" ]; } && [ "$cmd" = "$want_cmd" ]; then
+		pass "linux/$a runner config: the hook variables, no entrypoint, CMD $cmd"
+	else
+		fail "linux/$a runner config: missing$missing; entrypoint $entry; cmd $cmd, want $want_cmd"
+	fi
+	modes="$(docker run --rm --platform "linux/$a" "$img" stat -c '%u %g %a' "$gate/job-started.sh" "$gate/jobgate" | tr '\n' ' ')"
+	if [ "$modes" = "0 0 555 0 0 555 " ]; then
+		pass "linux/$a hook and jobgate are root-owned, 0555"
+	else
+		fail "linux/$a hook and jobgate modes: $modes"
+	fi
+	for c in "push refs/heads/develop $events/push.json" "schedule refs/heads/develop $events/schedule.json" \
+		"pull_request refs/pull/4/merge $tmp/pr-private.json" "pull_request refs/pull/5/merge $tmp/fork-private.json"; do
+		read -r ev ref file <<<"$c"
+		read -r code running exit took <<<"$(hook_run "$img" "linux/$a" "$ev" "$ref" "$file")"
+		if [ "$code" = 0 ] && [ "$running" = true ] && ! grep -q 'rasputin-jobgate' "$tmp/hook.log"; then
+			pass "linux/$a hook admits $ev $(basename "$file") and the container keeps running"
+		else
+			fail "linux/$a hook on $ev $(basename "$file"): hook exit $code, running $running, log: $(cat "$tmp/hook.log" "$tmp/hook.out")"
+		fi
+	done
+	for c in "pull_request refs/pull/4/merge $events/pull_request.json event_refused" \
+		"issue_comment refs/heads/develop $events/issue_comment.json event_refused" \
+		"push refs/heads/develop $tmp/unreadable.json event_unreadable"; do
+		read -r ev ref file reason <<<"$c"
+		read -r code running exit took <<<"$(hook_run "$img" "linux/$a" "$ev" "$ref" "$file")"
+		line="rasputin-jobgate: refused reason=$reason event=$ev"
+		if [ "$running" = false ] && [ "$exit" = 137 ] && [ "$took" -le 5 ] && grep -Fxq "$line" "$tmp/hook.log"; then
+			pass "linux/$a hook refuses $ev $(basename "$file"): exit 137 in ${took}s with '$line'"
+		else
+			fail "linux/$a hook on $ev $(basename "$file"): running $running, exit $exit after ${took}s, log: $(cat "$tmp/hook.log")"
+		fi
+	done
+done
 
 # ── #1222 fetch retries: the runner stage's apt configuration ──────────────
 # The fetch stage's, and the retries themselves, are checked with the negative

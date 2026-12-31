@@ -59,23 +59,44 @@ type Grants interface {
 type GitHubAPI interface {
 	ListInstallations(ctx context.Context, jwt secret.Value) ([]Installation, error)
 	CreateToken(ctx context.Context, jwt secret.Value, installationID int64, body MintBody) (Minted, error)
+	RunnerGroup(ctx context.Context, tok secret.Value, org string, id int64) (RunnerGroup, error)
+	RunnerGroupRepositories(ctx context.Context, tok secret.Value, org string, id int64) (RepositoryList, error)
+	InstallationRepositories(ctx context.Context, tok secret.Value) (RepositoryList, error)
 }
 
 // Deps is everything a Service needs. NewService refuses a nil field.
+//
+// PublicRepositories is the release switch for public groups
+// (geekdojo/geekdojo-brain#1224): while it is false, a public group that
+// passes every other check is still refused as repository_public. The
+// composition root sets it, and it ships false.
 type Deps struct {
-	Secrets CredentialStore
-	Apps    AppLookup
-	Grants  Grants
-	GitHub  GitHubAPI
-	Now     func() time.Time
-	Log     *slog.Logger
+	Secrets            CredentialStore
+	Apps               AppLookup
+	Grants             Grants
+	GitHub             GitHubAPI
+	Now                func() time.Time
+	Log                *slog.Logger
+	PublicRepositories bool
 }
 
-// issueBound bounds one issuance, its store read and its two GitHub calls,
+// issueBound bounds one issuance, its store read and its GitHub calls,
 // below the agent's 15 s bound on the whole relay call, so the api answers
-// before the agent gives up. An issuance that takes this long is far outside
-// normal bounds.
+// before the agent gives up. An organization issuance makes at most 19 calls
+// (the installation list, the mint, two groups, five pages of members each,
+// and five pages of the installation's repositories), and typical groups 7;
+// a repository issuance at most 7 (F-1224-08). A GitHub slow enough to pass
+// the bound fails the issuance closed, as unavailable, and nothing latches:
+// the next one tries again.
 const issueBound = 10 * time.Second
+
+// Issued is one issuance: Reply, the proto.GitHubToken as JSON with its
+// scope, which the caller destroys; and Scope, the same scope as a typed
+// value for an in-process caller (geekdojo/geekdojo-brain#1224, F-1224-02).
+type Issued struct {
+	Reply secret.Value
+	Scope proto.GitHubScope
+}
 
 // installationTokenLifetime is how long GitHub says an installation token
 // lasts. A token whose expires_at is further out than this (plus a minute
@@ -130,6 +151,11 @@ func (s *Service) Bind(ctx context.Context, user, appID string, req BindRequest)
 	if !req.AcknowledgeResidualPrivilege {
 		return Binding{}, ErrConsentRequired
 	}
+	// F-1224-16: the name is checked before any store read, key parse,
+	// GitHub call or write, so a mistyped one never suspends a binding.
+	if err := checkName(req.ScaleSetName, req.PublicRunnerGroupID); err != nil {
+		return Binding{}, err
+	}
 	ref, err := s.grantedRef(ctx, appID)
 	if err != nil {
 		return Binding{}, err
@@ -147,7 +173,10 @@ func (s *Service) Bind(ctx context.Context, user, appID string, req BindRequest)
 	if req.ClientID != stored.ClientID || req.InstallationID != stored.InstallationID {
 		return Binding{}, fmt.Errorf("%w: the client ID or the installation ID is not the bound one", ErrBindingMismatch)
 	}
-	if err := checkScope(req.Scope, req.RepositoryIDs); err != nil {
+	if req.ScaleSetName != stored.ScaleSetName {
+		return Binding{}, fmt.Errorf("%w: revoke the binding and bind again to rename it", ErrNameChanged)
+	}
+	if err := checkScope(req.Scope, req.RepositoryIDs, req.PrivateRunnerGroupID, req.PublicRunnerGroupID); err != nil {
 		return Binding{}, err
 	}
 	if err := checkAccountScope(stored.Account.Type, req.Scope); err != nil {
@@ -171,22 +200,21 @@ func (s *Service) importBinding(ctx context.Context, user, appID string, ref sec
 	if err != nil {
 		return Binding{}, err
 	}
-	inst, err := s.verify(ctx, req.ClientID, key, req.InstallationID, nil, req.Scope)
+	candidate := document{Version: documentVersion, ClientID: req.ClientID, InstallationID: req.InstallationID,
+		ScaleSetName: req.ScaleSetName, Generation: 1}.withScope(req, proto.GitHubScope{})
+	inst, sc, err := s.verifyScope(ctx, key, nil, candidate)
 	if err != nil {
 		return Binding{}, err
 	}
-	if err := checkAccountScope(inst.Account.Type, req.Scope); err != nil {
-		return Binding{}, err
-	}
-	d := document{Version: documentVersion, ClientID: req.ClientID, GitHubAppID: inst.AppID, InstallationID: inst.ID,
-		Account: inst.Account, Scope: req.Scope, RepositoryIDs: req.RepositoryIDs, Generation: 1,
-		PrivateKey: append([]byte(nil), req.PrivateKey.Reveal()...)}
+	d := candidate.withScope(req, sc)
+	d.GitHubAppID, d.InstallationID, d.Account = inst.AppID, inst.ID, inst.Account
+	d.PrivateKey = append([]byte(nil), req.PrivateKey.Reveal()...)
 	defer d.destroy()
 	if err := s.write(ctx, user, ref, d, true); err != nil {
 		return Binding{}, err
 	}
-	s.done(ctx, "ghapp.imported", "GitHub App credential imported", appID, user, d)
-	return d.binding(), nil
+	s.done(ctx, "ghapp.imported", "GitHub App credential imported", appID, user, d, sc)
+	return d.binding(sc), nil
 }
 
 // rotate is Bind with a binding and a new key.
@@ -200,19 +228,19 @@ func (s *Service) rotate(ctx context.Context, user, appID string, ref secrets.Re
 	if err := s.write(ctx, user, ref, suspended, false); err != nil {
 		return Binding{}, err
 	}
-	if _, err := s.verify(ctx, stored.ClientID, key, stored.InstallationID, &stored, req.Scope); err != nil {
+	_, sc, err := s.verifyScope(ctx, key, &stored, stored.withScope(req, proto.GitHubScope{}))
+	if err != nil {
 		return Binding{}, err
 	}
-	next := stored
+	next := stored.withScope(req, sc)
 	next.Generation, next.Suspended = stored.Generation+1, false
-	next.Scope, next.RepositoryIDs = req.Scope, req.RepositoryIDs
 	next.PrivateKey = append([]byte(nil), req.PrivateKey.Reveal()...)
 	defer next.destroy()
 	if err := s.write(ctx, user, ref, next, false); err != nil {
 		return Binding{}, err
 	}
-	s.done(ctx, "ghapp.rotated", "GitHub App credential rotated", appID, user, next)
-	return next.binding(), nil
+	s.done(ctx, "ghapp.rotated", "GitHub App credential rotated", appID, user, next, sc)
+	return next.binding(sc), nil
 }
 
 // updateScope is Bind with a binding and no key.
@@ -221,17 +249,17 @@ func (s *Service) updateScope(ctx context.Context, user, appID string, ref secre
 	if err != nil {
 		return Binding{}, fmt.Errorf("%w: %w", ErrStoredInvalid, err)
 	}
-	if _, err := s.verify(ctx, stored.ClientID, key, stored.InstallationID, &stored, req.Scope); err != nil {
+	_, sc, err := s.verifyScope(ctx, key, &stored, stored.withScope(req, proto.GitHubScope{}))
+	if err != nil {
 		return Binding{}, err
 	}
-	next := stored
+	next := stored.withScope(req, sc)
 	next.Generation = stored.Generation + 1
-	next.Scope, next.RepositoryIDs = req.Scope, req.RepositoryIDs
 	if err := s.write(ctx, user, ref, next, false); err != nil {
 		return Binding{}, err
 	}
-	s.done(ctx, "ghapp.scope_updated", "GitHub App binding scope updated", appID, user, next)
-	return next.binding(), nil
+	s.done(ctx, "ghapp.scope_updated", "GitHub App binding scope updated", appID, user, next, sc)
+	return next.binding(sc), nil
 }
 
 // Revoke deletes appID's credential with every version. It looks up neither
@@ -254,71 +282,137 @@ func (s *Service) Revoke(ctx context.Context, user, appID string) error {
 }
 
 // Issue mints one installation token for app, granted and bound, within
-// issueBound. It refuses a suspended binding, and anything verify refuses,
-// before the mint. The answer is a proto.GitHubToken as JSON; the caller
-// destroys it.
-func (s *Service) Issue(ctx context.Context, app *apps.App) (secret.Value, error) {
+// issueBound. It refuses a suspended binding, and anything check refuses,
+// before the mint; then it checks the runner scope with the minted token
+// (resolveScope) and refuses, destroying the token, if the policy does. The
+// reply is a proto.GitHubToken as JSON carrying the checked scope, and
+// Issued.Scope is the same scope typed; the caller destroys the reply. A
+// refusal returns an empty Issued.
+func (s *Service) Issue(ctx context.Context, app *apps.App) (Issued, error) {
 	ctx, cancel := context.WithTimeout(ctx, issueBound)
 	defer cancel()
 	if !s.d.Grants.Granted(app) {
-		return secret.Value{}, ErrNotGranted
+		return Issued{}, ErrNotGranted
 	}
 	ref, err := secrets.AppGitHubCredential(app.ID)
 	if err != nil {
-		return secret.Value{}, fmt.Errorf("%w: %w", ErrNoApp, err)
+		return Issued{}, fmt.Errorf("%w: %w", ErrNoApp, err)
 	}
 	d, found, err := s.load(ctx, ref)
 	if err != nil {
-		return secret.Value{}, err
+		return Issued{}, err
 	}
 	if !found {
-		return secret.Value{}, ErrNotBound
+		return Issued{}, ErrNotBound
 	}
 	defer d.destroy()
 	if d.Suspended {
-		return secret.Value{}, ErrSuspended
+		return Issued{}, ErrSuspended
 	}
 	key, err := parseKey(d.PrivateKey)
 	if err != nil {
-		return secret.Value{}, fmt.Errorf("%w: %w", ErrStoredInvalid, err)
+		return Issued{}, fmt.Errorf("%w: %w", ErrStoredInvalid, err)
 	}
 	jwt, err := sign(d.ClientID, key, s.d.Now())
 	if err != nil {
-		return secret.Value{}, err
+		return Issued{}, err
 	}
 	defer jwt.Destroy()
-	if _, err := s.check(ctx, jwt, d.InstallationID, &d, d.Scope); err != nil {
-		return secret.Value{}, err
-	}
-	body := MintBody{Permissions: requiredPermissions(d.Scope)}
-	if d.Scope == ScopeRepository {
-		body.RepositoryIDs = d.RepositoryIDs
-	}
-	m, err := s.d.GitHub.CreateToken(ctx, jwt, d.InstallationID, body)
+	inst, err := s.check(ctx, jwt, d.InstallationID, &d, d.Scope)
 	if err != nil {
-		return secret.Value{}, err
+		return Issued{}, err
+	}
+	m, err := s.d.GitHub.CreateToken(ctx, jwt, d.InstallationID, mintBody(d))
+	if err != nil {
+		return Issued{}, err
 	}
 	defer m.Token.Destroy()
 	now := s.d.Now()
 	switch {
 	case m.Token.Len() == 0:
-		return secret.Value{}, &GitHubError{Op: "create_token", Status: 201, Kind: ErrUnavailable, Err: errors.New("the answer holds no token")}
+		return Issued{}, errNoToken
 	case !m.ExpiresAt.After(now) || m.ExpiresAt.After(now.Add(installationTokenLifetime+time.Minute)):
-		return secret.Value{}, &GitHubError{Op: "create_token", Status: 201, Kind: ErrUnavailable,
+		return Issued{}, &GitHubError{Op: "create_token", Status: 201, Kind: ErrUnavailable,
 			Err: errors.New("the token's expires_at is not within the hour GitHub documents")}
 	}
-	out, err := json.Marshal(proto.GitHubToken{Token: string(m.Token.Reveal()), ExpiresAt: m.ExpiresAt,
-		InstallationID: d.InstallationID, Generation: d.Generation})
+	sc, err := s.resolveScope(ctx, m.Token, inst, d, false)
 	if err != nil {
-		return secret.Value{}, fmt.Errorf("ghapp: encode the token reply: %w", err)
+		return Issued{}, err
+	}
+	out, err := json.Marshal(proto.GitHubToken{Token: string(m.Token.Reveal()), ExpiresAt: m.ExpiresAt,
+		InstallationID: d.InstallationID, Generation: d.Generation, Scope: sc})
+	if err != nil {
+		return Issued{}, fmt.Errorf("ghapp: encode the token reply: %w", err)
 	}
 	v := secret.New(out)
 	clear(out)
 	s.d.Log.LogAttrs(ctx, slog.LevelInfo, "GitHub installation token issued",
-		slog.String("component", "ghapp"), slog.String("event", "ghapp.token_issued"),
-		slog.String("app_id", app.ID), slog.Int64("installation_id", d.InstallationID), slog.Int("generation", d.Generation),
-		slog.Time("expires_at", m.ExpiresAt), slog.Int("repositories", len(body.RepositoryIDs)))
-	return v, nil
+		append([]slog.Attr{slog.String("component", "ghapp"), slog.String("event", "ghapp.token_issued"),
+			slog.String("app_id", app.ID), slog.Int64("installation_id", d.InstallationID), slog.Int("generation", d.Generation),
+			slog.Time("expires_at", m.ExpiresAt)}, scopeAttrs(d, sc)...)...)
+	return Issued{Reply: v, Scope: sc}, nil
+}
+
+// errNoToken is a mint answer that holds no token.
+var errNoToken = &GitHubError{Op: "create_token", Status: 201, Kind: ErrUnavailable, Err: errors.New("the answer holds no token")}
+
+// mintBody is the token request for d: the scope's permissions, and for
+// repository scope its repositories.
+func mintBody(d document) MintBody {
+	body := MintBody{Permissions: requiredPermissions(d.Scope)}
+	if d.Scope == ScopeRepository {
+		body.RepositoryIDs = d.RepositoryIDs
+	}
+	return body
+}
+
+// verifyScope is a Bind's GitHub check of d: it signs a JWT with key, checks
+// the installation (check; bound is nil on an import), refuses organization
+// scope on a personal account, mints a token for d and checks d's runner
+// scope with it, confirming each group's current members. The token is
+// destroyed before it returns.
+func (s *Service) verifyScope(ctx context.Context, key *rsa.PrivateKey, bound *document, d document) (Installation, proto.GitHubScope, error) {
+	jwt, err := sign(d.ClientID, key, s.d.Now())
+	if err != nil {
+		return Installation{}, proto.GitHubScope{}, err
+	}
+	defer jwt.Destroy()
+	inst, err := s.check(ctx, jwt, d.InstallationID, bound, d.Scope)
+	if err != nil {
+		return Installation{}, proto.GitHubScope{}, err
+	}
+	if err := checkAccountScope(inst.Account.Type, d.Scope); err != nil {
+		return Installation{}, proto.GitHubScope{}, err
+	}
+	m, err := s.d.GitHub.CreateToken(ctx, jwt, inst.ID, mintBody(d))
+	if err != nil {
+		return Installation{}, proto.GitHubScope{}, err
+	}
+	defer m.Token.Destroy()
+	if m.Token.Len() == 0 {
+		return Installation{}, proto.GitHubScope{}, errNoToken
+	}
+	sc, err := s.resolveScope(ctx, m.Token, inst, d, true)
+	if err != nil {
+		return Installation{}, proto.GitHubScope{}, err
+	}
+	return inst, sc, nil
+}
+
+// scopeAttrs are the scope fields of the ghapp INFO records.
+func scopeAttrs(d document, sc proto.GitHubScope) []slog.Attr {
+	public, restricted := 0, false
+	for _, r := range sc.Repositories {
+		if !r.Private {
+			public++
+		}
+	}
+	for _, g := range sc.RunnerGroups {
+		restricted = restricted || g.WorkflowsRestricted
+	}
+	return []slog.Attr{slog.Int64("private_group_id", d.PrivateGroupID), slog.Int64("public_group_id", d.PublicGroupID),
+		slog.String("scale_set_name", d.ScaleSetName), slog.Int("repositories", len(sc.Repositories)),
+		slog.Int("public_repositories", public), slog.Bool("workflows_restricted", restricted)}
 }
 
 // grantedRef is appID's credential reference, for an app that exists and is
@@ -376,17 +470,6 @@ func (s *Service) write(ctx context.Context, user string, ref secrets.Ref, d doc
 	return err
 }
 
-// verify signs a JWT for clientID with key and checks the installation with
-// it (check).
-func (s *Service) verify(ctx context.Context, clientID string, key *rsa.PrivateKey, installationID int64, bound *document, sc Scope) (Installation, error) {
-	jwt, err := sign(clientID, key, s.d.Now())
-	if err != nil {
-		return Installation{}, err
-	}
-	defer jwt.Destroy()
-	return s.check(ctx, jwt, installationID, bound, sc)
-}
-
 // check lists the App's installations with jwt and requires exactly one,
 // installationID; for a binding, its account ID and App ID; an account of
 // type Organization or User; and granted permissions exactly scope sc's set
@@ -419,10 +502,11 @@ func (s *Service) check(ctx context.Context, jwt secret.Value, installationID in
 }
 
 // done writes the one INFO record of a binding change.
-func (s *Service) done(ctx context.Context, event, msg, appID, user string, d document) {
+func (s *Service) done(ctx context.Context, event, msg, appID, user string, d document, sc proto.GitHubScope) {
 	s.d.Log.LogAttrs(ctx, slog.LevelInfo, msg,
-		slog.String("component", "ghapp"), slog.String("event", event),
-		slog.String("app_id", appID), slog.String("user", user), slog.String("client_id", d.ClientID),
-		slog.Int64("installation_id", d.InstallationID), slog.Int64("account_id", d.Account.ID),
-		slog.String("account_type", d.Account.Type), slog.String("scope", string(d.Scope)), slog.Int("generation", d.Generation))
+		append([]slog.Attr{slog.String("component", "ghapp"), slog.String("event", event),
+			slog.String("app_id", appID), slog.String("user", user), slog.String("client_id", d.ClientID),
+			slog.Int64("installation_id", d.InstallationID), slog.Int64("account_id", d.Account.ID),
+			slog.String("account_type", d.Account.Type), slog.String("scope", string(d.Scope)), slog.Int("generation", d.Generation)},
+			scopeAttrs(d, sc)...)...)
 }
