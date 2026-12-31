@@ -1,0 +1,93 @@
+{
+  "name": "rrp-7",
+  "services": {
+    "proxy": {
+      "image": "ubuntu/squid:7.2-26.04_stable@sha256:0000000000000000000000000000000000000000000000000000000000000001",
+      "container_name": "rrp-7-proxy",
+      "entrypoint": [
+        "/usr/sbin/squid-gnutls",
+        "-N",
+        "-f",
+        "/etc/squid/rrp.conf"
+      ],
+      "user": "proxy",
+      "read_only": true,
+      "cap_drop": [
+        "ALL"
+      ],
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "mem_limit": "96m",
+      "memswap_limit": "96m",
+      "pids_limit": 64,
+      "ulimits": {
+        "core": 0
+      },
+      "sysctls": {
+        "net.ipv6.conf.all.disable_ipv6": "1"
+      },
+      "tmpfs": [
+        "/tmp:size=8m"
+      ],
+      "volumes": [
+        {
+          "type": "bind",
+          "source": "/run/rrp-7/squid.conf",
+          "target": "/etc/squid/rrp.conf",
+          "read_only": true
+        }
+      ],
+      "networks": {
+        "rrpe7": {},
+        "rrpi7": {
+          "aliases": [
+            "rrp-proxy"
+          ]
+        }
+      },
+      "labels": {
+        "rasputin.runnernet": "7"
+      },
+      "pull_policy": "missing"
+    }
+  },
+  "networks": {
+    "rrpe7": {
+      "name": "rrpe7",
+      "driver": "bridge",
+      "internal": false,
+      "enable_ipv6": false,
+      "driver_opts": {
+        "com.docker.network.bridge.name": "rrpe7"
+      },
+      "labels": {
+        "rasputin.runnernet": "7"
+      }
+    },
+    "rrpi7": {
+      "name": "rrpi7",
+      "driver": "bridge",
+      "internal": true,
+      "enable_ipv6": false,
+      "driver_opts": {
+        "com.docker.network.bridge.name": "rrpi7"
+      },
+      "labels": {
+        "rasputin.runnernet": "7"
+      }
+    },
+    "rrps7": {
+      "name": "rrps7",
+      "driver": "bridge",
+      "internal": false,
+      "enable_ipv6": false,
+      "driver_opts": {
+        "com.docker.network.bridge.name": "rrps7"
+      },
+      "labels": {
+        "rasputin.runnernet": "7"
+      }
+    }
+  }
+}

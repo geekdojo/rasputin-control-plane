@@ -545,6 +545,24 @@ jobs:
             RASPUTIN_MESH_FUNCTIONAL=required \
             "$RUNNER_TEMP/mesh.test" -test.v -test.count=1 -test.timeout=20m -test.run '^TestMeshUpgrade_'
 
+      # The runner pool's worker network (geekdojo/geekdojo-brain#1218): a
+      # unit's rules, proxy and teardown against the runner's real Docker,
+      # Compose, Squid and iptables, with a network namespace standing in for
+      # a LAN device. It installs netfilter rules and network namespaces, so
+      # the binary is built as the runner user and only RUN under sudo; the
+      # remaining-modules step runs the same package unprivileged, where it
+      # skips. RASPUTIN_RUNNERNET_FUNCTIONAL=required turns a missing tool or
+      # root into a failure. The whole package runs, so the unit tests run as
+      # root too. What it proves is in functional_linux_test.go.
+      - name: test (runner network policy, root)
+        run: |
+          go test -c -race -o "$RUNNER_TEMP/runnernet.test" ./agent/internal/runnernet
+          cd agent/internal/runnernet
+          sudo env \
+            PATH="$PATH" \
+            RASPUTIN_RUNNERNET_FUNCTIONAL=required \
+            "$RUNNER_TEMP/runnernet.test" -test.v -test.count=1 -test.timeout=20m
+
       - name: test (remaining modules)
         env:
           # The agent's Compose test for secret values carried beside the
