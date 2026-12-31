@@ -114,6 +114,14 @@ const hostedLabel = "ubuntu-latest"
 // expression routes to the pool and the board check refuses: the board
 // check is the stricter, never the looser. A label ValidScaleSetName refuses
 // renders as the hosted label alone, so nothing routes to the pool.
+//
+// CodeQL flags the return below as go/unsafe-quoting (json.Marshal output in
+// a single-quoted string). It is a false positive, recorded with its
+// reasoning in .github/codeql-register.tsv: the marshalled list and every
+// other piece are constants with no quote, and label passed
+// ValidScaleSetName, whose character class admits no quote. TRIP-WIRE: that
+// verdict is void if the guard goes, the regex admits a quote, or refEvents
+// stops being a constant.
 func PoolRunsOn(label string) string {
 	if !ValidScaleSetName(label) {
 		return hostedLabel

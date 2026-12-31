@@ -47,8 +47,12 @@
 #
 # What it does not prove: that GitHub accepts the runner or runs a job on it
 # (the rasputin-runner-pool-test bench skill in geekdojo-brain), that GitHub
-# copies DisableUpdate into JIT runners (#1225), or anything about the
-# network the pool runs on (#1218).
+# copies DisableUpdate into JIT runners (#1225), anything about the
+# network the pool runs on (#1218), or that the image's real CMD (the
+# runner itself, not the stand-in PID 1) fires the job-started hook and is
+# ended by a refusal: TC-1224-50 asserts only the hook variables and CMD in
+# the image config, and RPT-12 S6 in the rasputin-runner-pool-test bench
+# skill is the real-CMD proof.
 #
 # Run it after build.sh, against the same registry:
 #   runnerpool/scripts/build.sh --registry localhost:5000/geekdojo --version 0.0.0-local

@@ -231,6 +231,11 @@ func TestConnect_GroupCrossCheck_TC1224_29(t *testing.T) {
 		if _, err := p.r.Connect(t.Context()); !errors.Is(err, ErrScopeMismatch) {
 			t.Errorf("Connect = %v, want ErrScopeMismatch", err)
 		}
+		// F-1224-48: the record names both accounts and the remedy.
+		wantRecord(t, p.rec, slog.LevelWarn, "poolscope.scope_mismatch", map[string]string{
+			"recorded_account_id": "5", "account_id": "777",
+			"remedy": "the ledger secret runner-pool-scale-sets records scale sets of another account; " +
+				"revoke that account's runner pool and clear the ledger secret before binding a different account"})
 	})
 }
 

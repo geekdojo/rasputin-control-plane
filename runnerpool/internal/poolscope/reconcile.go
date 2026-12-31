@@ -146,7 +146,10 @@ func (r *Reconciler) Connect(ctx context.Context) (*Connection, error) {
 		return nil, err
 	}
 	if len(owned.Sets) > 0 && owned.AccountID != sc.Account.ID {
-		r.mismatch(ctx, "", "the ledger records another account's sets")
+		r.mismatch(ctx, "", "the ledger records another account's sets",
+			slog.Int64("recorded_account_id", owned.AccountID), slog.Int64("account_id", sc.Account.ID),
+			slog.String("remedy", "the ledger secret "+LedgerName+" records scale sets of another account; "+
+				"revoke that account's runner pool and clear the ledger secret before binding a different account"))
 		return nil, fmt.Errorf("%w: the ledger records sets of account %d", ErrScopeMismatch, owned.AccountID)
 	}
 	owned.AccountID, owned.InstallationID = sc.Account.ID, tok.InstallationID
@@ -263,9 +266,10 @@ func (r *Reconciler) create(ctx context.Context, cl ScaleSetAPI, t proto.ScaleSe
 }
 
 // mismatch logs one scope_mismatch record.
-func (r *Reconciler) mismatch(ctx context.Context, key, why string) {
-	r.d.Log.LogAttrs(ctx, slog.LevelWarn, "the Actions service does not agree with the checked runner scope; nothing was created",
-		slog.String("component", "poolscope"), slog.String("event", "poolscope.scope_mismatch"), slog.String("key", key), slog.String("why", why))
+func (r *Reconciler) mismatch(ctx context.Context, key, why string, extra ...slog.Attr) {
+	attrs := append([]slog.Attr{slog.String("component", "poolscope"), slog.String("event", "poolscope.scope_mismatch"),
+		slog.String("key", key), slog.String("why", why)}, extra...)
+	r.d.Log.LogAttrs(ctx, slog.LevelWarn, "the Actions service does not agree with the checked runner scope; nothing was created", attrs...)
 }
 
 // Admit is the seam before each new admission: it gets the api's current
