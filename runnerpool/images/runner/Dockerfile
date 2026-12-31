@@ -98,11 +98,28 @@ RUN apt-snapshot.sh "$UBUNTU_SNAPSHOT" \
  && [ "${#pkgs[@]}" -gt 0 ] \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${pkgs[@]}" \
  && rm -rf /var/lib/apt/lists/* \
- && useradd --uid 1001 --user-group --create-home --home-dir /home/runner --shell /bin/bash runner
+ && useradd --uid 1001 --user-group --no-create-home --home-dir /home/runner --shell /bin/bash runner
 
 COPY --from=fetch /out/gh/bin/gh /usr/local/bin/gh
-COPY --from=fetch --chown=1001:1001 /out/runner /home/runner
 COPY --from=fetch /out/licenses /usr/share/licenses
+
+# The runner (geekdojo/geekdojo-brain#1219) lives in /opt/runner, owned by
+# root and not writable by the job: the worker runs it with a read-only root
+# filesystem, so nothing it writes outlives the job. run.sh and its helper are
+# removed: rrp-shim is PID 1 and runs the listener itself. The registration's
+# three files are root-owned links into /rrp/cred, a tmpfs the shim fills from
+# stdin; _work and _diag, /home/runner (an empty HOME) and /tmp are tmpfs
+# mounts too (agent/internal/runnerworker/spec.go).
+COPY --from=fetch /out/runner /opt/runner
+COPY --chmod=0555 rrp-shim /usr/local/bin/rrp-shim
+RUN rm -f /opt/runner/run.sh /opt/runner/run-helper.sh /opt/runner/run-helper.sh.template \
+ && chown -R root:root /opt/runner \
+ && chmod -R go-w /opt/runner \
+ && chmod 0755 /opt/runner \
+ && install -d -m 0755 -o 1001 -g 1001 /opt/runner/_work /opt/runner/_diag \
+ && for f in .runner .credentials .credentials_rsaparams; do ln -s "/rrp/cred/$f" "/opt/runner/$f"; done \
+ && install -d -m 0700 -o 1001 -g 1001 /rrp/cred \
+ && install -d -m 0755 -o 1001 -g 1001 /home/runner
 
 # The board check (geekdojo/geekdojo-brain#1224): the runner runs the
 # job-started hook before any step or action code, and jobgate ends the
@@ -122,6 +139,7 @@ LABEL org.opencontainers.image.title="rasputin-runner-pool-runner" \
 ENV ImageOS=ubuntu24 \
     RUNNER_MANUALLY_TRAP_SIG=1 \
     ACTIONS_RUNNER_PRINT_LOG_TO_STDOUT=1
+ENV HOME=/home/runner
 USER runner
-WORKDIR /home/runner
-CMD ["/home/runner/run.sh"]
+WORKDIR /opt/runner
+CMD ["/usr/local/bin/rrp-shim"]

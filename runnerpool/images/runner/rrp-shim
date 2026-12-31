@@ -1,0 +1,56 @@
+#!/bin/bash
+# rrp-shim: PID 1 of a runner pool worker (geekdojo/geekdojo-brain#1219).
+#
+# The agent starts the worker with `docker start --attach --interactive` and
+# writes the runner's single-use registration (GitHub's encodedJITConfig) as
+# one line on stdin, then closes it. The shim decodes the registration's three
+# files into /rrp/cred (a tmpfs; /opt/runner's .runner, .credentials and
+# .credentials_rsaparams are root-owned links into it), prints the ready line
+# the agent waits for, and runs the runner's listener as its child.
+#
+# The registration never reaches an argument list or the environment: it
+# moves through builtins and pipes, sits in shell variables that are never
+# exported, and is unset once the files are written.
+#
+# It supervises the listener directly (no run.sh, no run-helper.sh, whose
+# restart loop and exit-code mapping would hide the listener's own code): it
+# forwards INT and TERM to the listener as INT, waits until the listener has
+# really exited, and exits with the listener's exact code. It never restarts
+# it. stderr stays the container's, so jobgate's line reaches docker logs.
+set -u
+umask 077
+
+say() { printf 'rasputin-runner-pool: rrp-shim: %s\n' "$1" >&2; }
+refuse() {
+	say "$1"
+	exit 65
+}
+
+IFS= read -r line || refuse "no registration on stdin"
+exec 0</dev/null
+case "$line" in '' | *[!A-Za-z0-9+/=]*) refuse "the registration is not base64" ;; esac
+json="$(printf '%s' "$line" | base64 -d 2>/dev/null)" || refuse "the registration is not base64"
+unset line
+for f in .runner .credentials .credentials_rsaparams; do
+	v="$(printf '%s' "$json" | jq -er --arg k "$f" '.[$k] | strings' 2>/dev/null)" || refuse "the registration has no $f"
+	printf '%s' "$v" | base64 -d >"/rrp/cred/$f" 2>/dev/null || refuse "the registration's $f is not base64"
+done
+unset json v
+printf '%s\n' "rasputin-runner-pool: rrp-shim: registration received"
+
+pid=
+trap '[ -n "$pid" ] && kill -INT "$pid" 2>/dev/null' INT TERM
+/opt/runner/bin/Runner.Listener run &
+pid=$!
+# A trapped signal interrupts wait with 128+n while the listener still runs;
+# wait again until it has gone, then read its own status.
+rc=0
+while :; do
+	wait "$pid"
+	rc=$?
+	kill -0 "$pid" 2>/dev/null || break
+done
+wait "$pid" 2>/dev/null
+last=$?
+[ "$last" -eq 127 ] || rc=$last
+exit "$rc"

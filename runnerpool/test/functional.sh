@@ -30,14 +30,27 @@
 #   TC-1224-50  the board check in the runner image, on every platform:
 #               (a) Config.Env holds ACTIONS_RUNNER_HOOK_JOB_STARTED,
 #               RASPUTIN_JOBGATE_CONTAINER=1 and RUNNER_MANUALLY_TRAP_SIG=1,
-#               with no Entrypoint and the Dockerfile's CMD; (b) the hook,
-#               run as uid 1001 against a stand-in PID 1, leaves the
-#               container running for a public push on the default branch, a
-#               public schedule, and private pull_request and fork PR
-#               payloads; (c) it ends the container (137) within 5 s for a
-#               public pull_request, an issue_comment and an unreadable event
-#               file, with the exact refusal line in docker logs; (d) the hook
-#               and jobgate are root-owned, mode 0555.
+#               with no Entrypoint and the Dockerfile's CMD; (d) the hook
+#               and jobgate are root-owned, mode 0555. Its (b) and (c), the
+#               hook's admissions and refusals, run as TC-1219-51 below.
+#   TC-1219-41  the image's contract with the agent, on every platform, by
+#   TC-1219-51  the Go harness agent/internal/runnerworker/
+#               image_functional_test.go: the worker the agent creates
+#               (buildSpec, createArgs, --read-only, the real CMD) passes
+#               verify, rrp-shim takes a synthetic registration on stdin
+#               and is PID 1 over the listener, /opt/runner is root's, the
+#               registration is only in /rrp/cred, docker stop ends it with
+#               the listener's code; and #1224's hook admits the private PR,
+#               fork PR, push and schedule fixtures and ends the container
+#               (137, the exact jobgate line) for the public PR, the
+#               issue_comment and an unreadable event file.
+#   TC-1219-44  the runner notice check at /opt/runner passes, and fails
+#               closed with 0 packages at /home/runner and with no
+#               externals directory.
+#   TC-1219-48  rrp-shim exits with the listener's exact code (a stub
+#               bind-mounted read-only over Runner.Listener, the real CMD,
+#               --read-only), 137 when it is killed, 1 not 143 on a
+#               docker stop it handles, and never restarts it.
 #   #1222 fetch retries (the 2026-12-30 publish failure): every apt in
 #               both build stages retries a transient failure, bounded
 #               (apt-config dump in the runner image on every platform, and
@@ -48,17 +61,17 @@
 # What it does not prove: that GitHub accepts the runner or runs a job on it
 # (the rasputin-runner-pool-test bench skill in geekdojo-brain), that GitHub
 # copies DisableUpdate into JIT runners (#1225), anything about the
-# network the pool runs on (#1218), or that the image's real CMD (the
-# runner itself, not the stand-in PID 1) fires the job-started hook and is
-# ended by a refusal: TC-1224-50 asserts only the hook variables and CMD in
-# the image config, and RPT-12 S6 in the rasputin-runner-pool-test bench
-# skill is the real-CMD proof.
+# network the pool runs on (#1218), or that the runner itself fires the
+# job-started hook on a real job: TC-1219-51 runs the hook through docker
+# exec against the real CMD, and RPT-12 S6 and RPT-13 in the
+# rasputin-runner-pool-test bench skill are the real-job proof.
 #
 # Run it after build.sh, against the same registry:
 #   runnerpool/scripts/build.sh --registry localhost:5000/geekdojo --version 0.0.0-local
 #   runnerpool/test/functional.sh runnerpool/dist/runner-pool-images.json
 # It needs docker with buildx (and binfmt for the foreign platform), go and
-# python3. TC-1222-24 and TC-1222-25 rebuild the runner (from cache) under
+# python3; go from the workspace's go.work for the TC-1219-41 harness.
+# TC-1222-24 and TC-1222-25 rebuild the runner (from cache) under
 # extra tags of the same version.
 set -uo pipefail
 
@@ -120,52 +133,12 @@ else
 fi
 
 # ── TC-1224-50: the board check (job-started hook) ───────────────────────────
-# The stand-in PID 1 is the runner's own shape: bash waiting on a child. The
-# runner is not started; the hook runs through docker exec as the runner
-# does, with the event payload a fixture copy of GitHub's. The case runs
-# without --read-only until #1219's runner root lands (the image's runner
-# writes under /home/runner).
+# The image's hook configuration and modes. The hook's admissions and
+# refusals run against the real CMD under --read-only, as TC-1219-51, in the
+# harness below.
 gate=/usr/local/lib/rasputin-runner-pool
 events="$rp/../proto/testdata/events"
 want_cmd="$(sed -n -E 's/^CMD (.*)$/\1/p' "$rp/images/runner/Dockerfile")"
-private_copy() { # FIXTURE OUT — the fixture with every repository private
-	python3 -c 'import json,sys
-d=json.load(open(sys.argv[1]))
-def walk(o):
-    if isinstance(o, dict):
-        if "private" in o: o["private"] = True
-        for v in o.values(): walk(v)
-    elif isinstance(o, list):
-        for v in o: walk(v)
-walk(d); json.dump(d, open(sys.argv[2], "w"))' "$1" "$2"
-}
-private_copy "$events/pull_request.json" "$tmp/pr-private.json"
-private_copy "$events/pull_request-fork.json" "$tmp/fork-private.json"
-printf 'not json' >"$tmp/unreadable.json"
-echo "functional: TC-1224-50 runs without --read-only (#1219's runner root has not landed)"
-# hook_run IMAGE PLATFORM EVENT REF FILE — start the stand-in, run the hook,
-# and print "<hook exit> <running after> <container exit> <seconds>".
-hook_run() {
-	local c="rp-func-hook-$$-$RANDOM" code start running exit
-	containers+=("$c")
-	docker run -d --name "$c" --platform "$2" --tmpfs /tmp "$1" \
-		bash -c 'sleep infinity & wait $!; exit $?' >/dev/null || { echo "start-failed"; return; }
-	docker exec -i "$c" sh -c 'cat > /tmp/e.json' <"$5"
-	docker exec -u 1001 -e GITHUB_EVENT_NAME="$3" -e GITHUB_REF="$4" -e GITHUB_EVENT_PATH=/tmp/e.json \
-		"$c" "$gate/job-started.sh" >"$tmp/hook.out" 2>&1
-	code=$?
-	start=$SECONDS
-	running=true
-	while [ $((SECONDS - start)) -lt 5 ]; do
-		running="$(docker inspect -f '{{.State.Running}}' "$c")"
-		[ "$running" = true ] || break
-		sleep 0.2
-	done
-	[ "$running" = true ] && sleep 1 && running="$(docker inspect -f '{{.State.Running}}' "$c")"
-	exit="$(docker inspect -f '{{.State.ExitCode}}' "$c")"
-	docker logs "$c" >"$tmp/hook.log" 2>&1
-	echo "$code $running $exit $((SECONDS - start))"
-}
 for a in "${arches[@]}"; do
 	img="$runner_repo@$(rec images.runner.platforms."$a")"
 	docker pull --quiet --platform "linux/$a" "$img" >/dev/null 2>&1
@@ -187,29 +160,102 @@ for a in "${arches[@]}"; do
 	else
 		fail "linux/$a hook and jobgate modes: $modes"
 	fi
-	for c in "push refs/heads/develop $events/push.json" "schedule refs/heads/develop $events/schedule.json" \
-		"pull_request refs/pull/4/merge $tmp/pr-private.json" "pull_request refs/pull/5/merge $tmp/fork-private.json"; do
-		read -r ev ref file <<<"$c"
-		read -r code running exit took <<<"$(hook_run "$img" "linux/$a" "$ev" "$ref" "$file")"
-		if [ "$code" = 0 ] && [ "$running" = true ] && ! grep -q 'rasputin-jobgate' "$tmp/hook.log"; then
-			pass "linux/$a hook admits $ev $(basename "$file") and the container keeps running"
-		else
-			fail "linux/$a hook on $ev $(basename "$file"): hook exit $code, running $running, log: $(cat "$tmp/hook.log" "$tmp/hook.out")"
-		fi
-	done
-	for c in "pull_request refs/pull/4/merge $events/pull_request.json event_refused" \
-		"issue_comment refs/heads/develop $events/issue_comment.json event_refused" \
-		"push refs/heads/develop $tmp/unreadable.json event_unreadable"; do
-		read -r ev ref file reason <<<"$c"
-		read -r code running exit took <<<"$(hook_run "$img" "linux/$a" "$ev" "$ref" "$file")"
-		line="rasputin-jobgate: refused reason=$reason event=$ev"
-		if [ "$running" = false ] && [ "$exit" = 137 ] && [ "$took" -le 5 ] && grep -Fxq "$line" "$tmp/hook.log"; then
-			pass "linux/$a hook refuses $ev $(basename "$file"): exit 137 in ${took}s with '$line'"
-		else
-			fail "linux/$a hook on $ev $(basename "$file"): running $running, exit $exit after ${took}s, log: $(cat "$tmp/hook.log")"
-		fi
-	done
 done
+
+# ── TC-1219-41 and TC-1219-51: the image's contract, through the harness ────
+# The Go test builds the worker with the agent's own buildSpec and
+# createArgs, so no flag is restated here. It runs on the host's docker, once
+# per platform, against the per-arch digest in the record.
+if (cd "$rp/.." && go test -c -o "$tmp/runnerworker.test" ./agent/internal/runnerworker); then
+	for a in "${arches[@]}"; do
+		img="$runner_repo@$(rec images.runner.platforms."$a")"
+		if (cd "$rp/../agent/internal/runnerworker" &&
+			RASPUTIN_RUNNER_IMAGE_FUNCTIONAL=required RASPUTIN_RUNNER_IMAGE="$img" RASPUTIN_RUNNER_ARCH="$a" \
+				RASPUTIN_RUNNER_EVENTS="$events" "$tmp/runnerworker.test" -test.run '^TestRunnerImageContract$' \
+				-test.v -test.count=1 -test.timeout=40m); then
+			pass "linux/$a the image's contract with the agent and the board check under the real CMD with --read-only"
+		else
+			fail "linux/$a the image's contract harness (TC-1219-41, TC-1219-51; its output is above)"
+		fi
+	done
+else
+	fail "could not build the TC-1219-41 harness"
+fi
+
+# ── TC-1219-48: rrp-shim's exit codes and no restart ────────────────────────
+# A stub over Runner.Listener, bind-mounted read-only, logs each invocation
+# to stderr and exits as STUB told it. The real CMD runs under --read-only
+# with the mounts the shim needs; the registration is synthetic.
+cat >"$tmp/stub" <<'STUB'
+#!/bin/bash
+echo "rrp-stub: invoked" >&2
+case "$STUB" in
+kill) kill -9 $$ ;;
+trap1) trap 'echo "rrp-stub: SIGINT" >&2; sleep 1; exit 1' INT; echo "rrp-stub: ready" >&2; while :; do sleep 0.1; done ;;
+trap0) trap 'exit 0' INT; echo "rrp-stub: ready" >&2; while :; do sleep 0.1; done ;;
+*) exit "$STUB" ;;
+esac
+STUB
+chmod 0755 "$tmp/stub"
+stub_jit="$(python3 -c 'import base64,json
+f={k: base64.b64encode(b"{\"Synthetic\":true}").decode() for k in (".runner",".credentials",".credentials_rsaparams")}
+print(base64.b64encode(json.dumps(f).encode()).decode())')"
+a="${arches[0]}"
+img="$runner_repo@$(rec images.runner.platforms."$a")"
+stub_create() { # NAME STUB
+	containers+=("$1")
+	docker create -i --name "$1" --platform "linux/$a" --read-only --tmpfs /tmp --tmpfs /home/runner:uid=1001 \
+		--tmpfs /rrp/cred:mode=0700,uid=1001 --tmpfs /opt/runner/_diag --tmpfs /opt/runner/_work \
+		-v "$tmp/stub:/opt/runner/bin/Runner.Listener:ro" -e STUB="$2" "$img" >/dev/null
+}
+stub_state() { docker inspect -f '{{.State.ExitCode}} {{.RestartCount}}' "$1"; }
+for want in 0 1 2 3 4 5 7 kill; do
+	c="rp-func-shim-$$-$want"
+	stub_create "$c" "$want"
+	printf '%s\n' "$stub_jit" | docker start -a -i "$c" >/dev/null 2>&1
+	read -r code restarts <<<"$(stub_state "$c")"
+	n="$(docker logs "$c" 2>&1 | grep -c '^rrp-stub: invoked$')"
+	expect=$want
+	[ "$want" = kill ] && expect=137
+	if [ "$code" = "$expect" ] && [ "$n" = 1 ] && [ "$restarts" = 0 ]; then
+		pass "rrp-shim exits $code for a listener exit of $want, one invocation, no restart"
+	else
+		fail "rrp-shim for a listener exit of $want: container exit $code, $n invocation(s), $restarts restart(s)"
+	fi
+done
+shim_stop() { # NAME — start detached, wait for the stub, docker stop; print exit, invocations, restarts, SIGINT lines
+	printf '%s\n' "$stub_jit" | docker start -a -i "$1" >/dev/null 2>&1 &
+	local start=$SECONDS
+	until docker logs "$1" 2>&1 | grep -q '^rrp-stub: ready$'; do
+		[ $((SECONDS - start)) -lt 120 ] || break
+		sleep 0.2
+	done
+	docker stop -t 30 "$1" >/dev/null
+	wait
+	read -r code restarts <<<"$(stub_state "$1")"
+	echo "$code $(docker logs "$1" 2>&1 | grep -c '^rrp-stub: invoked$') $restarts $(docker logs "$1" 2>&1 | grep -c '^rrp-stub: SIGINT$')"
+}
+c="rp-func-shim-$$-trap1"
+stub_create "$c" trap1
+read -r code n restarts sigint <<<"$(shim_stop "$c")"
+if [ "$code" = 1 ] && [ "$n" = 1 ] && [ "$restarts" = 0 ] && [ "$sigint" = 1 ]; then
+	pass "docker stop reaches the listener as SIGINT and the container exits 1, not 143"
+else
+	fail "docker stop with a listener that exits 1 on SIGINT: exit $code, $n invocation(s), $restarts restart(s), $sigint SIGINT line(s)"
+fi
+bad=0
+for i in $(seq 1 20); do
+	c="rp-func-shim-$$-trap0-$i"
+	stub_create "$c" trap0
+	read -r code n restarts _ <<<"$(shim_stop "$c")"
+	{ [ "$code" = 0 ] && [ "$n" = 1 ] && [ "$restarts" = 0 ]; } || { bad=$((bad + 1)); echo "functional: run $i: exit $code, $n invocation(s), $restarts restart(s)"; }
+	docker rm -f "$c" >/dev/null 2>&1
+done
+if [ "$bad" = 0 ]; then
+	pass "20 docker stops of a listener that exits 0 at once on SIGINT all exit 0"
+else
+	fail "$bad of 20 docker stops of a listener that exits 0 on SIGINT did not exit 0"
+fi
 
 # ── #1222 fetch retries: the runner stage's apt configuration ──────────────
 # The fetch stage's, and the retries themselves, are checked with the negative
@@ -325,27 +371,49 @@ fi
 # Runner: one notice per deps.json package, and the rest, per platform.
 for a in "${arches[@]}"; do
 	img="$runner_repo@$(rec images.runner.platforms."$a")"
-	out="$(docker run --rm --platform "linux/$a" --user 1001 "$img" python3 -c '
-import glob, json, os
+	notice_probe() { # ROOT [EXTERNALS]
+		docker run --rm --platform "linux/$a" --user 1001 "$img" python3 -c '
+import glob, json, os, sys
+root, externals = sys.argv[1], sys.argv[2]
 pk = set()
-for f in glob.glob("/home/runner/bin/*.deps.json"):
+for f in glob.glob(f"{root}/bin/*.deps.json"):
     for k, v in json.load(open(f, encoding="utf-8-sig"))["libraries"].items():
         if v.get("type") == "package":
             pk.add(k)
 have = {f"{i}/{v}" for i in os.listdir("/usr/share/licenses/nuget") for v in os.listdir(f"/usr/share/licenses/nuget/{i}")
         if os.listdir(f"/usr/share/licenses/nuget/{i}/{v}")}
-ext = [d for d in os.listdir("/home/runner/externals") if os.path.isdir(f"/home/runner/externals/{d}")]
+ext = [d for d in os.listdir(externals) if os.path.isdir(f"{externals}/{d}")]
 miss = sorted(pk - have) + [f"externals/{d}" for d in ext if not os.listdir(f"/usr/share/licenses/runner-externals/{d}")]
 miss += [p for p in glob.glob("/usr/share/licenses/dotnet-runtime-*/*") if not os.path.getsize(p)]
 if not glob.glob("/usr/share/licenses/dotnet-runtime-*/THIRD-PARTY-NOTICES.TXT"): miss.append("dotnet runtime")
 if len(glob.glob("/usr/share/doc/*/copyright")) < 20: miss.append("ubuntu copyright files")
 print(len(pk), len(have & pk), " ".join(miss))
-' 2>&1)"
+' "$1" "${2:-$1/externals}" 2>&1
+	}
+	notices_pass() { # OUT — the pass condition, unchanged from 5be4e99c
+		local want got rest
+		read -r want got rest <<<"$1"
+		[ -n "$want" ] && [ "$want" = "$got" ] && [ -z "$rest" ] && [ "$want" -gt 0 ]
+	}
+	out="$(notice_probe /opt/runner)"
 	read -r want got rest <<<"$out"
-	if [ -n "$want" ] && [ "$want" = "$got" ] && [ -z "$rest" ] && [ "$want" -gt 0 ]; then
+	if notices_pass "$out"; then
 		pass "linux/$a runner: $got package notices for $want deps.json packages, runtime, externals and Ubuntu"
 	else
 		fail "linux/$a runner notices: $out"
+	fi
+	# TC-1219-44: the check fails closed where no runner is.
+	out="$(notice_probe /home/runner)"
+	if notices_pass "$out"; then
+		fail "linux/$a the notice check passed at /home/runner, which holds no runner: $out"
+	else
+		pass "linux/$a the notice check fails at /home/runner with $(cut -d' ' -f1 <<<"$out") packages"
+	fi
+	out="$(notice_probe /opt/runner /opt/runner/no-externals)"
+	if notices_pass "$out"; then
+		fail "linux/$a the notice check passed with no externals directory: $out"
+	else
+		pass "linux/$a the notice check fails with no externals directory"
 	fi
 done
 

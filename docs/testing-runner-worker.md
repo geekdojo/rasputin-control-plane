@@ -1,8 +1,10 @@
-# Testing runner-worker admission against a real Docker daemon
+# Testing runner-worker admission and start against a real Docker daemon
 
-`TestRunnerWorkerFunctional`, in `agent/internal/runnerworker/admit_functional_test.go`,
-drives the agent's runner-worker verbs
-([geekdojo-brain#1217](https://github.com/geekdojo/geekdojo-brain/issues/1217)) against a real
+`TestRunnerWorkerFunctional`, in `agent/internal/runnerworker/admit_functional_test.go` and
+`start_functional_test.go`, drives the agent's runner-worker verbs
+([geekdojo-brain#1217](https://github.com/geekdojo/geekdojo-brain/issues/1217) for preload and
+admit, [geekdojo-brain#1219](https://github.com/geekdojo/geekdojo-brain/issues/1219) for start)
+against a real
 Docker daemon of the version Rasputin OS ships, 28.5.2. It uses the real `Service`, the real
 `docker.WorkerRuntime`, the real `ComposeBackend.Pull` and the real `FileGenerationStore`.
 Commands go in as handler bytes, exactly as they arrive on the bus.
@@ -29,8 +31,11 @@ present, the test always runs.
 
 ## What it proves
 
-Against Docker 28.5.2, with busybox 1.36.1 by its per-architecture digest standing in for the
-runner image:
+Against Docker 28.5.2. The preload pulls busybox 1.36.1 by its per-architecture digest. Every
+later command names a worker image the test derives from it: busybox with the runner image's
+hook environment, which `verify` requires, and a small shell script standing in for `rrp-shim`
+as its command. The test pushes that image to a registry inside the fixture, so it has a
+repository digest, and then removes the registry.
 
 - A preload whose disk floor is above the free space refuses `insufficient_disk` and pulls
   nothing. A valid preload pulls the image, and a repeat preload changes nothing
@@ -54,14 +59,35 @@ runner image:
 - A repository other than the pinned one, or a tagged one, refuses and neither creates a
   container nor pulls (TC-1217-32).
 - The fixture's server version is 28.5.2 (TC-1217-33).
+- A start delivers the registration on the worker's stdin. The stand-in shim decodes its
+  `.runner` into `/rrp/cred`, and `docker exec` reads it back. The worker is still running
+  after the agent kills its `docker start` child (TC-1219-33).
+- When the network policy's `Verify` fails, the start refuses `network_policy_unavailable`.
+  The worker stays `created`, and the registration is not on the daemon's disk (TC-1219-34).
+- A worker is started once. A second start, also from a new `Service` over the same state
+  directory, answers `already_started`, and the daemon records one start event (TC-1219-35).
+- The registration's marker appears nowhere this side of the bus. The test checks for it
+  plain, in base64 at three alignments, and in base64 of each of those. It searches:
+  - every container's `docker inspect` and `docker logs`;
+  - the daemon's process list and every `/proc/*/cmdline` and `environ`;
+  - the daemon's files under `/var/lib/docker` and containerd's;
+  - on Linux, the test process's and the `docker start` child's `/proc` entries, sampled
+    during the start;
+  - the agent's log, every ack, and the agent's state directory.
+
+  It searches while the worker runs, after it exits, and after `docker rm`. Two positive
+  controls run first: the marker is found in `/rrp/cred`, and in a decoy container labelled
+  with it (TC-1219-36).
+- A worker that exits before its ready line, or never prints one within the start's bound,
+  is `start_failed`. The `docker start` child is gone, and no needle is in the logs or the
+  ack (TC-1219-37).
 
 ## What it does not prove
 
 - Network isolation, the egress proxy and its memory and environment. The network policy is
-  a fake that answers `none`; the real one is
-  [geekdojo-brain#1218](https://github.com/geekdojo/geekdojo-brain/issues/1218).
-- The runner image's layout, the JIT on stdin and the start
-  ([geekdojo-brain#1219](https://github.com/geekdojo/geekdojo-brain/issues/1219)).
+  a fake that answers `none`. The real one runs as root in `agent/internal/runnernet`'s
+  functional test, which CI's `test (runner network policy, root)` step runs.
+- The real runner image and `rrp-shim`. `TestRunnerImageContract`, below, covers them.
 - `limit_not_enforced` from a real daemon: Docker applies every flag, so only the unit tests
   reach that path.
 - Free space on the fixture's real Docker root: `DiskFree` reads the test's temp dir.
@@ -81,7 +107,7 @@ RASPUTIN_RUNNERWORKER_FUNCTIONAL=required go test -count=1 -v -run TestRunnerWor
 ```
 
 Expect `--- PASS: TestRunnerWorkerFunctional` with a `PASS` line for each of TC-1217-25 to
--32, and exit status 0. The first run pulls the dind image, up to three attempts. The test
+-32 and TC-1219-33 to -37, and exit status 0. The first run pulls the dind image, up to three attempts. The test
 stops its own fixture container by name when it ends, and `--rm` removes it with everything
 inside it.
 
@@ -105,3 +131,56 @@ DOCKER_HOST=tcp://127.0.0.1:1 go test -count=1 -v -run TestRunnerWorkerFunctiona
 ```
 
 Expect exit status 0 and `--- SKIP: TestRunnerWorkerFunctional`.
+
+## The real runner image
+
+`TestRunnerImageContract`, in `agent/internal/runnerworker/image_functional_test.go`, runs the
+real runner image ([geekdojo-brain#1219](https://github.com/geekdojo/geekdojo-brain/issues/1219),
+TC-1219-41 and TC-1219-51). It creates the worker with the agent's own `buildSpec` and
+`createArgs`, so no flag is written out twice. The worker gets a read-only root and the image's
+real command, on an `--internal` network.
+
+It proves that:
+
+- the worker passes `verify`;
+- `rrp-shim` reads a synthetic registration from stdin and prints the ready line. The
+  registration's server is under `.invalid`, so the listener stays in its connect-retry loop;
+- `rrp-shim` is PID 1, with the listener as its child;
+- `/opt/runner` belongs to root, has mode 755, and uid 1001 cannot write to it. It holds no
+  `run.sh`;
+- the registration's three files are root-owned links into `/rrp/cred`, holding the decoded
+  values;
+- `docker diff` is empty;
+- `docker stop` ends the worker with the listener's own exit code;
+- the marker is not in `docker inspect` or `docker logs`;
+- the job-started hook from
+  [geekdojo-brain#1224](https://github.com/geekdojo/geekdojo-brain/issues/1224), run through
+  `docker exec`, admits and refuses that issue's event fixtures.
+
+It does not prove that GitHub accepts the runner or runs a job on it. The bench checks that.
+
+It needs the image built from the branch. `runnerpool/test/functional.sh` runs it once for
+each platform in the image record, after `build.sh`, in the runner-pool images job. The
+variables:
+
+| Variable | Value |
+|---|---|
+| `RASPUTIN_RUNNER_IMAGE` | One platform's image, as `repo@sha256:...` |
+| `RASPUTIN_RUNNER_ARCH` | That platform's architecture, `amd64` or `arm64` |
+| `RASPUTIN_RUNNER_EVENTS` | The `proto/testdata/events` directory |
+| `RASPUTIN_RUNNER_IMAGE_FUNCTIONAL` | `required` makes a missing image fail rather than skip |
+
+Without the image variables, the test skips:
+
+```sh
+go test -count=1 -v -run TestRunnerImageContract ./agent/internal/runnerworker
+```
+
+Expect `--- SKIP: TestRunnerImageContract`. With the switch set and no image, it fails:
+
+```sh
+RASPUTIN_RUNNER_IMAGE_FUNCTIONAL=required go test -count=1 -v -run TestRunnerImageContract ./agent/internal/runnerworker
+```
+
+Expect exit status 1 and the line
+`RASPUTIN_RUNNER_IMAGE_FUNCTIONAL=required, but RASPUTIN_RUNNER_IMAGE or RASPUTIN_RUNNER_ARCH is not set`.

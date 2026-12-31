@@ -47,7 +47,7 @@ done <"$list"
 command -v sudo >/dev/null 2>&1 && bad "sudo is present" || ok "no sudo"
 command -v docker >/dev/null 2>&1 && bad "docker is present" || ok "no docker"
 
-if v="$(env -u ACTIONS_RUNNER_PRINT_LOG_TO_STDOUT /home/runner/config.sh --version 2>/dev/null)" && [ "$v" = "$RUNNER_VERSION" ]; then
+if v="$(env -u ACTIONS_RUNNER_PRINT_LOG_TO_STDOUT /opt/runner/config.sh --version 2>/dev/null)" && [ "$v" = "$RUNNER_VERSION" ]; then
 	ok "runner $v"
 else
 	bad "config.sh --version printed '${v:-nothing}', want $RUNNER_VERSION"
@@ -59,13 +59,13 @@ else
 fi
 dpkg-query -W gh >/dev/null 2>&1 && bad "an apt gh package is installed" || ok "no apt gh package"
 
-node=/home/runner/externals/node24/bin/node
+node=/opt/runner/externals/node24/bin/node
 if nv="$("$node" -e 'process.stdout.write(process.version)' 2>/dev/null)" && [ -n "$nv" ]; then
 	ok "bundled node $nv runs"
 else
 	bad "$node does not run"
 fi
-left="$(find /home/runner/externals /usr/share/licenses/runner-externals \( -iname npm -o -iname 'npm.*' \
+left="$(find /opt/runner/externals /usr/share/licenses/runner-externals \( -iname npm -o -iname 'npm.*' \
 	-o -iname npx -o -iname 'npx.*' -o -iname corepack -o -iname 'corepack.*' -o -name node_modules \) -print 2>/dev/null)"
 [ -z "$left" ] && ok "no npm, npx or corepack in externals/" || bad "npm, npx or corepack in externals/: $(tr '\n' ' ' <<<"$left")"
 
@@ -74,7 +74,7 @@ for f in /usr/share/licenses/actions-runner/LICENSE /usr/share/licenses/gh/LICEN
 	/usr/share/licenses/runner-externals/node24/LICENSE /usr/share/doc/git/copyright; do
 	[ -s "$f" ] && ok "notice $f" || bad "notice missing: $f"
 done
-for d in /home/runner/externals/*/; do
+for d in /opt/runner/externals/*/; do
 	d="$(basename "$d")"
 	[ -n "$(ls -A "/usr/share/licenses/runner-externals/$d" 2>/dev/null)" ] && ok "notice externals/$d" ||
 		bad "notice missing for externals/$d"
