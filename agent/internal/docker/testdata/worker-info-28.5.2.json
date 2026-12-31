@@ -1,0 +1,1 @@
+{"NCPU":2,"MemTotal":6210420736,"DockerRootDir":"/var/lib/docker","CgroupVersion":"2","CgroupDriver":"cgroupfs","SecurityOptions":["name=seccomp,profile=builtin","name=cgroupns"],"ServerVersion":"28.5.2","Architecture":"aarch64","OSType":"linux"}

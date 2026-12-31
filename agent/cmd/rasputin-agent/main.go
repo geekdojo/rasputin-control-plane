@@ -354,10 +354,14 @@ func main() {
 	// below, and before the first dial; every registration reads them.
 	var rosterHandler *roster.Handler
 	var hostAddrs *roster.HostAddrs
+	// runnerWorkerOn is set below, before the first dial, when this node
+	// answers the runner-worker verbs (geekdojo/geekdojo-brain#1217).
+	var runnerWorkerOn bool
 	reregister := func(c *nats.Conn) {
 		facts := registrationFacts{
 			TrustFingerprint: trustFingerprint,
 			NodeKeys:         nodeKeySet.Hashes(),
+			RunnerWorker:     runnerWorkerOn,
 		}
 		if rosterHandler != nil {
 			facts.Roster = rosterHandler.Report
@@ -570,6 +574,7 @@ func main() {
 				}
 				return nil
 			})
+			runnerWorkerOn = wireRunnerWorker(role, backendChoice, runnerWorkerPolicy(), dockerBackend, stateDir, nodeID, subscribe, logger)
 
 			// The app-volume staging verbs (design/storage.md §4.3 / §4.7)
 			// go wherever apps are hosted, on the SAME staging root the
@@ -1182,6 +1187,9 @@ type registrationFacts struct {
 	Roster func() (clusterRoster, sshGuard string)
 	// HostAddrs reports this node's interface addresses, or nil.
 	HostAddrs func() []string
+	// RunnerWorker is whether this node answers the runner-worker verbs
+	// (wireRunnerWorker), and so advertises proto.CapabilityRunnerWorker.
+	RunnerWorker bool
 }
 
 func publishRegistered(nc *nats.Conn, nodeID string, role proto.NodeRole, storage *proto.StorageInfo, bmcAdv *bmc.Advertisement, faults *configfault.Set, lanAddr func() (ip, cidr string), facts registrationFacts) {
@@ -1245,6 +1253,9 @@ func publishRegistered(nc *nats.Conn, nodeID string, role proto.NodeRole, storag
 	// listener, and refuses a node without the capability by name
 	// (storage.TransferRouter).
 	caps := []string{proto.CapabilityKeyBoundTransfer}
+	if facts.RunnerWorker {
+		caps = append(caps, proto.CapabilityRunnerWorker)
+	}
 	if bmcAdv != nil {
 		// This node hosts an active BMC backend: advertise the reachable
 		// targets so the api/UI gate power + console per-node (bmc.md

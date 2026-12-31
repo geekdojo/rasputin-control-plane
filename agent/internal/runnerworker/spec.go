@@ -1,0 +1,123 @@
+package runnerworker
+
+import (
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+
+	"github.com/geekdojo/rasputin-control-plane/agent/internal/docker"
+	"github.com/geekdojo/rasputin-control-plane/proto"
+)
+
+// The worker's fixed settings, from the #1213 spike's measured flag set
+// (TC-1213-03 and its writable set). The tmpfs layout and uid 1001 are the
+// image contract geekdojo/geekdojo-brain#1219 must meet: the runner in
+// /opt/runner, its home, work, temp and diagnostic directories and the
+// credential directory on these five mounts.
+const (
+	workerUser       = "1001:1001"
+	workerSysctlKey  = "net.ipv6.conf.all.disable_ipv6"
+	workerSysctlVal  = "1"
+	workerLogMaxSize = "10m"
+	// memoryHeadroom is what the host keeps beside a worker.
+	memoryHeadroom = 256 << 20
+)
+
+// workerName is the worker's deterministic container name.
+func workerName(s proto.RunnerWorkerScope) string {
+	return fmt.Sprintf("rasputin-runner-%s-%d", strings.ToLower(s.PoolID), s.Generation)
+}
+
+// workerLabels are the worker label and the scope labels.
+func workerLabels(nodeID string, s proto.RunnerWorkerScope) map[string]string {
+	l := proto.RunnerWorkerScopeLabels(nodeID, s)
+	l[proto.RunnerWorkerLabel] = proto.RunnerWorkerLabelValue
+	return l
+}
+
+// workerRef is the policy's name for the command's worker.
+func workerRef(nodeID string, cmd proto.RunnerWorkerAdmitCmd) WorkerRef {
+	return WorkerRef{Scope: cmd.Scope, Name: workerName(cmd.Scope), Labels: workerLabels(nodeID, cmd.Scope)}
+}
+
+// buildSpec is the one spec a command produces, on network: every value from
+// the command's validated budget and image, or from the constants above. A
+// replay and a recheck rebuild it from the same command, so what they verify
+// is what the admission asked for, never what the container says.
+func buildSpec(nodeID string, cmd proto.RunnerWorkerAdmitCmd, network string) docker.WorkerSpec {
+	b, sc := cmd.Budget, cmd.Budget.Scratch
+	return docker.WorkerSpec{
+		Name:        workerName(cmd.Scope),
+		Image:       cmd.Image.Ref(),
+		User:        workerUser,
+		Labels:      workerLabels(nodeID, cmd.Scope),
+		Network:     network,
+		MemoryBytes: b.MemoryBytes,
+		NanoCPUs:    b.CPUMillis * 1_000_000,
+		PidsLimit:   b.Pids,
+		Tmpfs: []docker.WorkerTmpfs{
+			{Path: "/home/runner", Options: fmt.Sprintf("exec,size=%d,uid=1001", sc.HomeBytes)},
+			{Path: "/opt/runner/_work", Options: fmt.Sprintf("exec,size=%d", sc.WorkBytes)},
+			{Path: "/tmp", Options: fmt.Sprintf("exec,size=%d", sc.TmpBytes)},
+			{Path: "/opt/runner/_diag", Options: fmt.Sprintf("noexec,size=%d", sc.DiagBytes)},
+			{Path: "/rrp/cred", Options: fmt.Sprintf("noexec,size=%d,mode=0700,uid=1001", sc.CredBytes)},
+		},
+		Sysctl:     workerSysctlKey + "=" + workerSysctlVal,
+		Ulimit:     docker.WorkerUlimit{Name: "core", Soft: 0, Hard: 0},
+		LogMaxSize: workerLogMaxSize,
+	}
+}
+
+// verify compares what Docker reports against the spec and returns the name
+// of every field that differs, or that must be empty or off and is not. An
+// empty result is a worker whose limits are enforced.
+func verify(spec docker.WorkerSpec, o docker.ObservedWorker) []string {
+	var bad []string
+	check := func(ok bool, field string) {
+		if !ok {
+			bad = append(bad, field)
+		}
+	}
+	check(o.Name == spec.Name, "Name")
+	check(o.Image == spec.Image, "Config.Image")
+	check(o.User == spec.User, "Config.User")
+	check(o.OpenStdin, "Config.OpenStdin")
+	for k, v := range spec.Labels {
+		if o.Labels[k] != v {
+			bad = append(bad, "Config.Labels["+k+"]")
+		}
+	}
+	check(o.PidsLimit != nil && *o.PidsLimit == int64(spec.PidsLimit), "PidsLimit")
+	check(o.Memory > 0 && o.Memory == int64(spec.MemoryBytes), "Memory")
+	check(o.MemorySwap == int64(spec.MemoryBytes), "MemorySwap")
+	check(o.NanoCPUs == int64(spec.NanoCPUs), "NanoCpus")
+	check(len(o.Binds) == 0, "Binds")
+	check(len(o.HostMounts) == 0, "HostConfig.Mounts")
+	check(len(o.Mounts) == 0, "Mounts")
+	check(len(o.Devices) == 0, "Devices")
+	check(len(o.VolumesFrom) == 0, "VolumesFrom")
+	check(len(o.PortBindings) == 0, "PortBindings")
+	check(!o.Privileged, "Privileged")
+	check(len(o.CapAdd) == 0, "CapAdd")
+	check(slices.Equal(o.CapDrop, []string{docker.WorkerCapDrop}), "CapDrop")
+	check(slices.Equal(o.SecurityOpt, []string{docker.WorkerSecurityOpt}), "SecurityOpt")
+	check(o.ReadonlyRootfs, "ReadonlyRootfs")
+	want := map[string]string{}
+	for _, t := range spec.Tmpfs {
+		want[t.Path] = t.Options
+	}
+	check(maps.Equal(o.Tmpfs, want), "Tmpfs")
+	check(o.PidMode == "", "PidMode")
+	check(o.UTSMode == "", "UTSMode")
+	check(o.UsernsMode == "", "UsernsMode")
+	check(o.IpcMode == "private" || o.IpcMode == "shareable" || o.IpcMode == "none", "IpcMode")
+	check(o.CgroupnsMode == "private", "CgroupnsMode")
+	check(o.NetworkMode == spec.Network && spec.Network != "", "NetworkMode")
+	check(maps.Equal(o.LogConfig, map[string]string{"max-size": spec.LogMaxSize}), "LogConfig")
+	check(o.RestartPolicy == docker.WorkerRestart, "RestartPolicy")
+	check(slices.Equal(o.Ulimits, []docker.WorkerUlimit{spec.Ulimit}), "Ulimits")
+	k, v, _ := strings.Cut(spec.Sysctl, "=")
+	check(maps.Equal(o.Sysctls, map[string]string{k: v}), "Sysctls")
+	return bad
+}

@@ -553,6 +553,7 @@ jobs:
           # (docs/testing-appsecret-compose.md); so must the app relay's mount
           # test (docs/testing-app-relay.md).
           RASPUTIN_APPSECRET_FUNCTIONAL: required
+          RASPUTIN_RUNNERWORKER_FUNCTIONAL: required
         run: |
           modules="$(./scripts/workspace-modules.sh)"
           # `if ... then continue; fi`, not `[ ... ] && continue`: the latter

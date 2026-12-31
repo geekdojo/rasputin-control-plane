@@ -1,0 +1,748 @@
+package runnerworker
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"regexp"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/geekdojo/rasputin-control-plane/agent/internal/docker"
+	"github.com/geekdojo/rasputin-control-plane/proto"
+)
+
+var ctx = context.Background()
+
+func wantRefusal(t *testing.T, ack proto.RunnerWorkerAdmitAck, code proto.RunnerWorkerRefusal) {
+	t.Helper()
+	if ack.OK || ack.Refusal != code {
+		t.Fatalf("ack = %+v, want refusal %s", ack, code)
+	}
+}
+
+func TestNewServiceRequiresEveryOption(t *testing.T) {
+	if _, err := NewService(Options{}); err == nil {
+		t.Fatal("NewService accepted no options")
+	}
+}
+
+// A clean admission: the order of the calls, and the spec Create gets.
+func TestAdmitCleanNode(t *testing.T) {
+	h := newHarness(t)
+	ack := h.svc.Admit(ctx, testCmd(1))
+	if !ack.OK || ack.ContainerID != tWorker || ack.Replayed {
+		t.Fatalf("ack = %+v", ack)
+	}
+	want := []string{"Load", "Save(1)", "Info", "Containers", "MemAvailable", "DiskFree(" + tRoot + ")",
+		"ImagePresent(" + testCmd(1).Image.Ref() + ")", "Prepare", "Create", "Inspect(" + tWorker + ")", "Containers"}
+	if got := h.log.snapshot(); !slices.Equal(got, want) {
+		t.Fatalf("calls\n got %v\nwant %v", got, want)
+	}
+	if got := h.rt.created[0]; got.Network != tNet || got.Name != "rasputin-runner-01arz3ndektsv4rrffq69g5fav-1" ||
+		got.Image != proto.RunnerWorkerRepository+"@"+tDigest || got.NanoCPUs != 2e9 {
+		t.Errorf("spec %+v", got)
+	}
+}
+
+// TC-1217-07: node, repository and arch refusals read and touch nothing.
+func TestAdmitScopeRefusals(t *testing.T) {
+	rows := []struct {
+		name string
+		mod  func(*proto.RunnerWorkerAdmitCmd)
+		want proto.RunnerWorkerRefusal
+	}{
+		{"another node", func(c *proto.RunnerWorkerAdmitCmd) { c.NodeID = "n2" }, proto.RunnerWorkerWrongNode},
+		{"another repository", func(c *proto.RunnerWorkerAdmitCmd) { c.Image.Repository = "docker.io/library/busybox" }, proto.RunnerWorkerImageNotAllowed},
+		{"another arch", func(c *proto.RunnerWorkerAdmitCmd) { c.Image.Arch = "amd64" }, proto.RunnerWorkerArchMismatch},
+		{"malformed", func(c *proto.RunnerWorkerAdmitCmd) { c.Scope.Generation = 0 }, proto.RunnerWorkerMalformed},
+		{"version", func(c *proto.RunnerWorkerAdmitCmd) { c.Version = 2 }, proto.RunnerWorkerUnsupportedVersion},
+	}
+	for _, r := range rows {
+		t.Run(r.name, func(t *testing.T) {
+			h := newHarness(t)
+			c := testCmd(1)
+			r.mod(&c)
+			wantRefusal(t, h.svc.Admit(ctx, c), r.want)
+			if calls := h.log.snapshot(); len(calls) != 0 {
+				t.Fatalf("calls %v, want none", calls)
+			}
+		})
+	}
+}
+
+// TC-1217-08: the generation fence.
+func TestAdmitGenerationFence(t *testing.T) {
+	stale := []struct {
+		name string
+		cmd  func() proto.RunnerWorkerAdmitCmd
+	}{
+		{"lower generation", func() proto.RunnerWorkerAdmitCmd { return testCmd(4) }},
+		{"same generation, other attempt", func() proto.RunnerWorkerAdmitCmd { c := testCmd(5); c.Scope.AttemptID = tOther; return c }},
+		{"same generation, other pool", func() proto.RunnerWorkerAdmitCmd { c := testCmd(5); c.Scope.PoolID = tOther; return c }},
+		{"same reservation, no worker", func() proto.RunnerWorkerAdmitCmd { return testCmd(5) }},
+	}
+	for _, r := range stale {
+		t.Run(r.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.store.rec = Reservation{PoolID: tPool, Generation: 5, AttemptID: tAttempt}
+			ack := h.svc.Admit(ctx, r.cmd())
+			wantRefusal(t, ack, proto.RunnerWorkerStaleGeneration)
+			if ack.CurrentGeneration != 5 || h.log.has("Create") || h.log.has("Prepare") || h.log.has("Save") {
+				t.Fatalf("ack %+v, calls %v", ack, h.log.snapshot())
+			}
+		})
+	}
+	t.Run("higher generation is saved first and stays saved", func(t *testing.T) {
+		h := newHarness(t)
+		h.store.rec = Reservation{PoolID: tPool, Generation: 5, AttemptID: tAttempt}
+		h.mem = 100 << 20
+		wantRefusal(t, h.svc.Admit(ctx, testCmd(6)), proto.RunnerWorkerInsufficientCapacity)
+		save := h.log.index("Save(6)")
+		for _, later := range []string{"Info", "Containers"} {
+			if i := h.log.index(later); save < 0 || i < save {
+				t.Errorf("Save(6) at %d, %s at %d: %v", save, later, i, h.log.snapshot())
+			}
+		}
+		if h.log.has("Prepare") {
+			t.Error("Prepare was called")
+		}
+		if got := h.store.get(); got.Generation != 6 {
+			t.Fatalf("persisted %+v, want generation 6", got)
+		}
+		ack := h.svc.Admit(ctx, testCmd(5))
+		wantRefusal(t, ack, proto.RunnerWorkerStaleGeneration)
+		if ack.CurrentGeneration != 6 {
+			t.Errorf("CurrentGeneration %d, want 6", ack.CurrentGeneration)
+		}
+	})
+	t.Run("a failed save refuses before Info", func(t *testing.T) {
+		h := newHarness(t)
+		h.store.saveErr = errors.New("disk full")
+		wantRefusal(t, h.svc.Admit(ctx, testCmd(6)), proto.RunnerWorkerRuntimeError)
+		if h.log.has("Info") || h.log.has("Create") {
+			t.Fatalf("calls %v", h.log.snapshot())
+		}
+	})
+}
+
+// TC-1217-09: an unreadable fence refuses every admission, at ERROR, until
+// it can be read.
+func TestAdmitUnreadableFence(t *testing.T) {
+	h := newHarness(t)
+	h.store.loadErr = errors.New("parse reservation record: unexpected end of JSON input")
+	for _, g := range []uint64{6, 7, 8} {
+		wantRefusal(t, h.svc.Admit(ctx, testCmd(g)), proto.RunnerWorkerGenerationRecordUnreadable)
+	}
+	if h.log.has("Save") || h.log.has("Create") || h.log.has("Prepare") {
+		t.Fatalf("calls %v", h.log.snapshot())
+	}
+	recs := h.records("runnerworker.refused")
+	if len(recs) != 3 {
+		t.Fatalf("%d refusal records", len(recs))
+	}
+	for _, r := range recs {
+		if r.level != slog.LevelError {
+			t.Errorf("level %s, want ERROR", r.level)
+		}
+	}
+	h.store.loadErr = nil
+	if ack := h.svc.Admit(ctx, testCmd(9)); !ack.OK {
+		t.Fatalf("after the record reads again: %+v", ack)
+	}
+}
+
+// TC-1217-10: a replay hands back the existing worker only after it passes
+// again, and a failed replay removes nothing.
+func TestAdmitReplay(t *testing.T) {
+	t.Run("passes", func(t *testing.T) {
+		h := newHarness(t)
+		cmd := h.persistWorker(5)
+		ack := h.svc.Admit(ctx, cmd)
+		if !ack.OK || !ack.Replayed || ack.ContainerID != tWorker {
+			t.Fatalf("ack %+v", ack)
+		}
+		if h.log.has("Create") || h.log.has("Save") || h.log.has("Prepare") || !h.log.has("Lookup") {
+			t.Fatalf("calls %v", h.log.snapshot())
+		}
+		if recs := h.records("runnerworker.replayed"); len(recs) != 1 || recs[0].level != slog.LevelInfo {
+			t.Fatalf("replayed records %v", recs)
+		}
+	})
+	fails := []struct {
+		name string
+		mod  func(*harness)
+		want proto.RunnerWorkerRefusal
+	}{
+		{"verify fails", func(h *harness) {
+			h.rt.mutate = func(o *docker.ObservedWorker) { o.PidsLimit = nil }
+		}, proto.RunnerWorkerLimitNotEnforced},
+		{"network differs from the policy's", func(h *harness) { h.net.lookup = NetworkAttachment{Network: "other"} },
+			proto.RunnerWorkerLimitNotEnforced},
+		{"policy lookup fails", func(h *harness) { h.net.lookupErr = errors.New("no") }, proto.RunnerWorkerNetworkPolicyUnavailable},
+		{"another workload", func(h *harness) { h.rt.lists[0] = append(h.rt.lists[0], appContainer("app1")) },
+			proto.RunnerWorkerConflict},
+		{"cgroup v1", func(h *harness) { h.rt.info.CgroupVersion = "1" }, proto.RunnerWorkerIsolationUnavailable},
+		{"listing fails", func(h *harness) { h.rt.listErr = errors.New("daemon gone") }, proto.RunnerWorkerRuntimeError},
+		{"two workers", func(h *harness) { h.rt.lists[0] = append(h.rt.lists[0], h.rt.lists[0][0]) }, proto.RunnerWorkerConflict},
+	}
+	for _, f := range fails {
+		t.Run(f.name, func(t *testing.T) {
+			h := newHarness(t)
+			cmd := h.persistWorker(5)
+			f.mod(h)
+			wantRefusal(t, h.svc.Admit(ctx, cmd), f.want)
+			if h.log.has("Create") || h.log.has("Save") || h.log.has("Remove") {
+				t.Fatalf("calls %v", h.log.snapshot())
+			}
+		})
+	}
+}
+
+// TC-1217-11: a runtime that cannot isolate a worker.
+func TestAdmitIsolation(t *testing.T) {
+	rows := []struct {
+		name string
+		mod  func(*docker.WorkerInfo)
+		err  error
+		want proto.RunnerWorkerRefusal
+	}{
+		{"cgroup v1", func(i *docker.WorkerInfo) { i.CgroupVersion = "1" }, nil, proto.RunnerWorkerIsolationUnavailable},
+		{"no seccomp", func(i *docker.WorkerInfo) { i.SecurityOptions = []string{"name=cgroupns"} }, nil, proto.RunnerWorkerIsolationUnavailable},
+		{"seccomp unconfined", func(i *docker.WorkerInfo) { i.SecurityOptions = []string{"name=seccomp,profile=unconfined"} }, nil, proto.RunnerWorkerIsolationUnavailable},
+		{"info error", func(*docker.WorkerInfo) {}, errors.New("cannot connect"), proto.RunnerWorkerRuntimeError},
+	}
+	for _, r := range rows {
+		t.Run(r.name, func(t *testing.T) {
+			h := newHarness(t)
+			r.mod(&h.rt.info)
+			h.rt.infoErr = r.err
+			wantRefusal(t, h.svc.Admit(ctx, testCmd(1)), r.want)
+			if h.log.has("Prepare") || h.log.has("Create") {
+				t.Fatalf("calls %v", h.log.snapshot())
+			}
+		})
+	}
+}
+
+// TC-1217-12: every other workload blocks, before and after create; the
+// worker's own scope and the platform allowlist do not.
+func TestAdmitExclusivity(t *testing.T) {
+	otherScope := workerLabels(tNode, proto.RunnerWorkerScope{PoolID: tPool, Generation: 3, AttemptID: tOther})
+	rows := []struct {
+		name string
+		c    docker.WorkerContainer
+	}{
+		{"another worker", docker.WorkerContainer{ID: "w-old", Labels: otherScope}},
+		{"an app project", appContainer("app1")},
+		{"an app project with a lowercase ULID", docker.WorkerContainer{ID: "app2", Labels: map[string]string{composeProjectLabel: "rasp_01arz3ndektsv4rrffq69g5fav"}}},
+		{"no labels", docker.WorkerContainer{ID: "bare"}},
+		{"project foo", docker.WorkerContainer{ID: "foo", Labels: map[string]string{composeProjectLabel: "foo"}}},
+		{"a rasp_ project off the allowlist", docker.WorkerContainer{ID: "plat", Labels: map[string]string{composeProjectLabel: "rasp_other-platform"}}},
+	}
+	for _, r := range rows {
+		t.Run(r.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.rt.lists = [][]docker.WorkerContainer{{r.c}}
+			ack := h.svc.Admit(ctx, testCmd(5))
+			wantRefusal(t, ack, proto.RunnerWorkerConflict)
+			if h.log.has("Create") || h.log.has("Prepare") {
+				t.Fatalf("calls %v", h.log.snapshot())
+			}
+			if strings.Contains(ack.Message, r.c.ID) {
+				t.Errorf("the ack names the container: %q", ack.Message)
+			}
+			recs := h.records("runnerworker.refused")
+			if len(recs) != 1 || recs[0].level != slog.LevelWarn || !slices.Contains(recs[0].attrs["conflicts"].([]string), r.c.ID) {
+				t.Errorf("WARN record %v", recs)
+			}
+		})
+	}
+	t.Run("the platform collector alone proceeds", func(t *testing.T) {
+		h := newHarness(t)
+		h.rt.lists = [][]docker.WorkerContainer{{{ID: "obs", Labels: map[string]string{composeProjectLabel: "rasp_obs-collector"}}}}
+		if ack := h.svc.Admit(ctx, testCmd(5)); !ack.OK {
+			t.Fatalf("ack %+v", ack)
+		}
+	})
+	t.Run("the worker's own proxy after create proceeds", func(t *testing.T) {
+		h := newHarness(t)
+		proxy := docker.WorkerContainer{ID: "proxy", Labels: proto.RunnerWorkerScopeLabels(tNode, testCmd(5).Scope)}
+		h.rt.lists = [][]docker.WorkerContainer{{}, {proxy}}
+		if ack := h.svc.Admit(ctx, testCmd(5)); !ack.OK {
+			t.Fatalf("ack %+v", ack)
+		}
+	})
+	t.Run("a failed listing refuses", func(t *testing.T) {
+		h := newHarness(t)
+		h.rt.listErr = errors.New("docker container inspect: Error: No such container: gone")
+		wantRefusal(t, h.svc.Admit(ctx, testCmd(5)), proto.RunnerWorkerRuntimeError)
+		if h.log.has("Create") {
+			t.Fatal("Create was called")
+		}
+	})
+}
+
+// TC-1217-13: CPU, memory and disk.
+func TestAdmitCapacity(t *testing.T) {
+	const m = 4 * gib
+	cmdMem := uint64(512 << 20)
+	rows := []struct {
+		name string
+		mod  func(*harness, *proto.RunnerWorkerAdmitCmd)
+		ok   bool
+		want proto.RunnerWorkerRefusal
+	}{
+		{"cpu above NCPU", func(_ *harness, c *proto.RunnerWorkerAdmitCmd) { c.Budget.CPUMillis = 4001 }, false, proto.RunnerWorkerInsufficientCapacity},
+		{"memory one byte over", func(h *harness, _ *proto.RunnerWorkerAdmitCmd) { h.mem = cmdMem + 256<<20 - 1 }, false, proto.RunnerWorkerInsufficientCapacity},
+		{"memory more than available", func(h *harness, _ *proto.RunnerWorkerAdmitCmd) { h.mem = cmdMem - 1 }, false, proto.RunnerWorkerInsufficientCapacity},
+		{"memory exactly fits", func(h *harness, _ *proto.RunnerWorkerAdmitCmd) { h.mem = cmdMem + 256<<20 }, true, ""},
+		{"cpu exactly fits", func(_ *harness, c *proto.RunnerWorkerAdmitCmd) { c.Budget.CPUMillis = 4000 }, true, ""},
+		{"disk one byte short", func(h *harness, c *proto.RunnerWorkerAdmitCmd) { h.disk = c.Budget.MinFreeDiskBytes - 1 }, false, proto.RunnerWorkerInsufficientDisk},
+		{"memory reading fails", func(h *harness, _ *proto.RunnerWorkerAdmitCmd) { h.memErr = errors.New("no /proc") }, false, proto.RunnerWorkerRuntimeError},
+		{"disk reading fails", func(h *harness, _ *proto.RunnerWorkerAdmitCmd) { h.diskErr = errors.New("statfs") }, false, proto.RunnerWorkerRuntimeError},
+		{"no docker root", func(h *harness, _ *proto.RunnerWorkerAdmitCmd) { h.rt.info.DockerRootDir = "" }, false, proto.RunnerWorkerRuntimeError},
+	}
+	for _, r := range rows {
+		t.Run(r.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.mem = m
+			c := testCmd(1)
+			r.mod(h, &c)
+			ack := h.svc.Admit(ctx, c)
+			if r.ok {
+				if !ack.OK {
+					t.Fatalf("ack %+v", ack)
+				}
+				return
+			}
+			wantRefusal(t, ack, r.want)
+			if h.log.has("Create") {
+				t.Fatal("Create was called")
+			}
+		})
+	}
+	h := newHarness(t)
+	h.svc.Admit(ctx, testCmd(1))
+	if h.diskArg != tRoot {
+		t.Errorf("DiskFree(%q), want Docker's root %q", h.diskArg, tRoot)
+	}
+}
+
+// TC-1217-14: the image must be present and really built for linux/<arch>.
+func TestAdmitImage(t *testing.T) {
+	rows := []struct {
+		name    string
+		present bool
+		arch    string
+		os      string
+		err     error
+		want    proto.RunnerWorkerRefusal
+	}{
+		{"absent", false, "", "", nil, proto.RunnerWorkerImageNotPresent},
+		{"other arch", true, "amd64", "linux", nil, proto.RunnerWorkerArchMismatch},
+		{"windows", true, tArch, "windows", nil, proto.RunnerWorkerArchMismatch},
+		{"error", false, "", "", errors.New("daemon"), proto.RunnerWorkerRuntimeError},
+	}
+	for _, r := range rows {
+		t.Run(r.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.rt.present, h.rt.imgArch, h.rt.imgOS, h.rt.imgErr = r.present, r.arch, r.os, r.err
+			wantRefusal(t, h.svc.Admit(ctx, testCmd(1)), r.want)
+			if h.log.has("Prepare") || h.log.has("Create") {
+				t.Fatalf("calls %v", h.log.snapshot())
+			}
+		})
+	}
+}
+
+// TC-1217-15: the network seam gates creation.
+func TestAdmitNetworkSeam(t *testing.T) {
+	h := newHarness(t)
+	h.net.prepareErr = errors.New("no network")
+	wantRefusal(t, h.svc.Admit(ctx, testCmd(1)), proto.RunnerWorkerNetworkPolicyUnavailable)
+	if h.log.has("Create") {
+		t.Fatal("Create was called")
+	}
+
+	h = newHarness(t)
+	h.svc.o.Network = Unavailable{}
+	wantRefusal(t, h.svc.Admit(ctx, testCmd(1)), proto.RunnerWorkerNetworkPolicyUnavailable)
+	if h.log.has("Create") {
+		t.Fatal("Create was called under Unavailable")
+	}
+
+	h = newHarness(t)
+	h.net.att = NetworkAttachment{Network: "n1"}
+	h.rt.mutate = func(o *docker.ObservedWorker) { o.NetworkMode = "bridge" }
+	wantRefusal(t, h.svc.Admit(ctx, testCmd(1)), proto.RunnerWorkerLimitNotEnforced)
+	if h.rt.created[0].Network != "n1" {
+		t.Errorf("Create got network %q", h.rt.created[0].Network)
+	}
+}
+
+func TestUnavailablePolicy(t *testing.T) {
+	var u Unavailable
+	if _, err := u.Prepare(ctx, WorkerRef{}); err == nil {
+		t.Error("Prepare succeeded")
+	}
+	if _, err := u.Lookup(ctx, WorkerRef{}); err == nil {
+		t.Error("Lookup succeeded")
+	}
+	if err := u.Release(ctx, WorkerRef{}); err != nil {
+		t.Error(err)
+	}
+}
+
+// TC-1217-17: every wrong read-back value rolls the worker back.
+func TestAdmitVerifyRollback(t *testing.T) {
+	ref := testCmd(1).Image.Ref()
+	rows := map[string]func(o *docker.ObservedWorker){
+		"PidsLimit nil":        func(o *docker.ObservedWorker) { o.PidsLimit = nil },
+		"PidsLimit other":      func(o *docker.ObservedWorker) { v := int64(1); o.PidsLimit = &v },
+		"Memory 0":             func(o *docker.ObservedWorker) { o.Memory = 0 },
+		"MemorySwap differs":   func(o *docker.ObservedWorker) { o.MemorySwap = -1 },
+		"NanoCpus differs":     func(o *docker.ObservedWorker) { o.NanoCPUs++ },
+		"Binds":                func(o *docker.ObservedWorker) { o.Binds = []string{"/:/host"} },
+		"HostConfig.Mounts":    func(o *docker.ObservedWorker) { o.HostMounts = []json.RawMessage{json.RawMessage(`{}`)} },
+		"Mounts":               func(o *docker.ObservedWorker) { o.Mounts = []json.RawMessage{json.RawMessage(`{}`)} },
+		"Devices":              func(o *docker.ObservedWorker) { o.Devices = []json.RawMessage{json.RawMessage(`{}`)} },
+		"VolumesFrom":          func(o *docker.ObservedWorker) { o.VolumesFrom = []string{"x"} },
+		"PortBindings":         func(o *docker.ObservedWorker) { o.PortBindings = map[string]json.RawMessage{"80/tcp": nil} },
+		"Privileged":           func(o *docker.ObservedWorker) { o.Privileged = true },
+		"CapAdd":               func(o *docker.ObservedWorker) { o.CapAdd = []string{"NET_ADMIN"} },
+		"CapDrop without ALL":  func(o *docker.ObservedWorker) { o.CapDrop = []string{"NET_RAW"} },
+		"SecurityOpt without":  func(o *docker.ObservedWorker) { o.SecurityOpt = []string{"seccomp=unconfined"} },
+		"ReadonlyRootfs false": func(o *docker.ObservedWorker) { o.ReadonlyRootfs = false },
+		"tmpfs size":           func(o *docker.ObservedWorker) { o.Tmpfs["/tmp"] = "exec,size=1" },
+		"tmpfs option":         func(o *docker.ObservedWorker) { o.Tmpfs["/rrp/cred"] = "exec,size=1048576,mode=0700,uid=1001" },
+		"tmpfs missing":        func(o *docker.ObservedWorker) { delete(o.Tmpfs, "/opt/runner/_diag") },
+		"PidMode host":         func(o *docker.ObservedWorker) { o.PidMode = "host" },
+		"IpcMode host":         func(o *docker.ObservedWorker) { o.IpcMode = "host" },
+		"UTSMode host":         func(o *docker.ObservedWorker) { o.UTSMode = "host" },
+		"UsernsMode host":      func(o *docker.ObservedWorker) { o.UsernsMode = "host" },
+		"CgroupnsMode host":    func(o *docker.ObservedWorker) { o.CgroupnsMode = "host" },
+		"NetworkMode wrong":    func(o *docker.ObservedWorker) { o.NetworkMode = "host" },
+		"LogConfig wrong":      func(o *docker.ObservedWorker) { o.LogConfig = map[string]string{"max-size": "1g"} },
+		"restart always":       func(o *docker.ObservedWorker) { o.RestartPolicy = "always" },
+		"core ulimit missing":  func(o *docker.ObservedWorker) { o.Ulimits = nil },
+		"ipv6 sysctl missing":  func(o *docker.ObservedWorker) { o.Sysctls = nil },
+		"user empty":           func(o *docker.ObservedWorker) { o.User = "" },
+		"user 0":               func(o *docker.ObservedWorker) { o.User = "0" },
+		"user root":            func(o *docker.ObservedWorker) { o.User = "root" },
+		"image differs":        func(o *docker.ObservedWorker) { o.Image = strings.Replace(ref, "0123", "3210", 1) },
+		"stdin closed":         func(o *docker.ObservedWorker) { o.OpenStdin = false },
+		"scope label differs":  func(o *docker.ObservedWorker) { o.Labels[proto.RunnerWorkerAttemptLabel] = tOther },
+		"name differs":         func(o *docker.ObservedWorker) { o.Name = "x" },
+	}
+	for name, mod := range rows {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			h.rt.mutate = mod
+			wantRefusal(t, h.svc.Admit(ctx, testCmd(1)), proto.RunnerWorkerLimitNotEnforced)
+			calls := h.log.snapshot()
+			n := len(calls)
+			if n < 2 || calls[n-2] != "Remove("+tWorker+")" || calls[n-1] != "Release" {
+				t.Fatalf("calls %v, want Remove then Release last", calls)
+			}
+			recs := h.records("runnerworker.refused")
+			if len(recs) != 1 || recs[0].level != slog.LevelError || recs[0].attrs["container_id"] != tWorker {
+				t.Fatalf("records %v", recs)
+			}
+		})
+	}
+	t.Run("a failed remove still refuses and is logged", func(t *testing.T) {
+		h := newHarness(t)
+		h.rt.mutate = rows["Privileged"]
+		h.rt.removeErr = errors.New("busy")
+		wantRefusal(t, h.svc.Admit(ctx, testCmd(1)), proto.RunnerWorkerLimitNotEnforced)
+		recs := h.records("runnerworker.rollback_failed")
+		if len(recs) != 1 || recs[0].level != slog.LevelError || recs[0].attrs["container_id"] != tWorker {
+			t.Fatalf("rollback records %v", recs)
+		}
+	})
+	t.Run("a failed release is logged", func(t *testing.T) {
+		h := newHarness(t)
+		h.rt.mutate = rows["Privileged"]
+		h.net.releaseErr = errors.New("busy")
+		wantRefusal(t, h.svc.Admit(ctx, testCmd(1)), proto.RunnerWorkerLimitNotEnforced)
+		if recs := h.records("runnerworker.rollback_failed"); len(recs) != 1 {
+			t.Fatalf("rollback records %v", recs)
+		}
+	})
+	t.Run("an inspect error rolls back", func(t *testing.T) {
+		h := newHarness(t)
+		h.rt.inspect = func(string) (docker.ObservedWorker, error) { return docker.ObservedWorker{}, errors.New("gone") }
+		wantRefusal(t, h.svc.Admit(ctx, testCmd(1)), proto.RunnerWorkerLimitNotEnforced)
+		if !h.log.has("Remove(" + tWorker + ")") {
+			t.Fatal("no Remove")
+		}
+	})
+}
+
+// TC-1217-18: a failed create removes by name; a post-create conflict
+// removes the worker.
+func TestAdmitCreateFailureAndLateConflict(t *testing.T) {
+	name := "rasputin-runner-01arz3ndektsv4rrffq69g5fav-1"
+	// Remove by name answers nil whether the named container was there or
+	// not (the adapter maps "No such container" to success, TC-1217-23), so
+	// this one case is both rows at this layer.
+	{
+		h := newHarness(t)
+		h.rt.createErr = errors.New("Conflict. The container name is already in use")
+		wantRefusal(t, h.svc.Admit(ctx, testCmd(1)), proto.RunnerWorkerRuntimeError)
+		calls := h.log.snapshot()
+		n := len(calls)
+		if calls[n-2] != "Remove("+name+")" || calls[n-1] != "Release" {
+			t.Fatalf("calls %v", calls)
+		}
+		if recs := h.records("runnerworker.rollback_failed"); len(recs) != 0 {
+			t.Errorf("rollback_failed logged %v", recs)
+		}
+	}
+	h := newHarness(t)
+	h.rt.lists = [][]docker.WorkerContainer{{}, {appContainer("late")}}
+	ack := h.svc.Admit(ctx, testCmd(1))
+	wantRefusal(t, ack, proto.RunnerWorkerConflict)
+	calls := h.log.snapshot()
+	n := len(calls)
+	if calls[n-2] != "Remove("+tWorker+")" || calls[n-1] != "Release" {
+		t.Fatalf("calls %v", calls)
+	}
+	h = newHarness(t)
+	h.rt.lists = [][]docker.WorkerContainer{{}}
+	h.rt.mutate = nil
+	// A listing that fails after create also rolls back.
+	h.rt.inspect = func(id string) (docker.ObservedWorker, error) {
+		h.rt.listErr = errors.New("daemon gone")
+		return goodObserved(h.rt.created[0], id), nil
+	}
+	wantRefusal(t, h.svc.Admit(ctx, testCmd(1)), proto.RunnerWorkerRuntimeError)
+	if !h.log.has("Remove(" + tWorker + ")") {
+		t.Fatal("no Remove")
+	}
+}
+
+// TC-1217-19: two racing admissions create one worker.
+func TestAdmitSerialised(t *testing.T) {
+	for _, first := range []uint64{6, 7} {
+		h := newHarness(t)
+		gate := make(chan struct{})
+		h.rt.createGate = gate
+		second := uint64(13) - first
+		var wg sync.WaitGroup
+		var firstAck, secondAck proto.RunnerWorkerAdmitAck
+		wg.Add(1)
+		go func() { defer wg.Done(); firstAck = h.svc.Admit(ctx, testCmd(first)) }()
+		for h.log.count("Create") == 0 { // the first admission is inside Create
+			runtime.Gosched()
+		}
+		wg.Add(1)
+		go func() { defer wg.Done(); secondAck = h.svc.Admit(ctx, testCmd(second)) }()
+		close(gate)
+		wg.Wait()
+		if !firstAck.OK {
+			t.Fatalf("first %+v", firstAck)
+		}
+		if h.log.count("Create") != 1 || h.log.overlap {
+			t.Fatalf("Create %d times, overlap %v", h.log.count("Create"), h.log.overlap)
+		}
+		want := proto.RunnerWorkerConflict
+		if second == 6 {
+			want = proto.RunnerWorkerStaleGeneration
+		}
+		wantRefusal(t, secondAck, want)
+	}
+}
+
+// TC-1217-20: preload checks free space on Docker's root before it pulls.
+func TestPreload(t *testing.T) {
+	h := newHarness(t)
+	if ack := h.svc.Preload(ctx, testPreload()); !ack.OK {
+		t.Fatalf("ack %+v", ack)
+	}
+	want := []string{"Info", "DiskFree(" + tRoot + ")", "Pull"}
+	if got := h.log.snapshot(); !slices.Equal(got, want) {
+		t.Fatalf("calls %v", got)
+	}
+	wantCompose := "services:\n  runner-worker:\n    image: \"" + proto.RunnerWorkerRepository + "@" + tDigest + "\"\n"
+	if h.puller.appID != "runner-worker" || h.puller.compose != wantCompose {
+		t.Fatalf("Pull(%q, %q)", h.puller.appID, h.puller.compose)
+	}
+	if recs := h.records("runnerworker.preloaded"); len(recs) != 1 || recs[0].level != slog.LevelInfo {
+		t.Fatalf("records %v", recs)
+	}
+	rows := []struct {
+		name string
+		mod  func(*harness, *proto.RunnerWorkerPreloadCmd)
+		want proto.RunnerWorkerRefusal
+	}{
+		{"version", func(_ *harness, c *proto.RunnerWorkerPreloadCmd) { c.Version = 2 }, proto.RunnerWorkerUnsupportedVersion},
+		{"node", func(_ *harness, c *proto.RunnerWorkerPreloadCmd) { c.NodeID = "n2" }, proto.RunnerWorkerWrongNode},
+		{"repository", func(_ *harness, c *proto.RunnerWorkerPreloadCmd) { c.Image.Repository = "docker.io/library/busybox" }, proto.RunnerWorkerImageNotAllowed},
+		{"arch", func(_ *harness, c *proto.RunnerWorkerPreloadCmd) { c.Image.Arch = "amd64" }, proto.RunnerWorkerArchMismatch},
+		{"low disk", func(h *harness, c *proto.RunnerWorkerPreloadCmd) { h.disk = c.MinFreeDiskBytes - 1 }, proto.RunnerWorkerInsufficientDisk},
+		{"zero floor", func(_ *harness, c *proto.RunnerWorkerPreloadCmd) { c.MinFreeDiskBytes = 0 }, proto.RunnerWorkerMalformed},
+		{"disk error", func(h *harness, _ *proto.RunnerWorkerPreloadCmd) { h.diskErr = errors.New("statfs") }, proto.RunnerWorkerRuntimeError},
+		{"info error", func(h *harness, _ *proto.RunnerWorkerPreloadCmd) { h.rt.infoErr = errors.New("daemon") }, proto.RunnerWorkerRuntimeError},
+	}
+	for _, r := range rows {
+		t.Run(r.name, func(t *testing.T) {
+			h := newHarness(t)
+			c := testPreload()
+			r.mod(h, &c)
+			ack := h.svc.Preload(ctx, c)
+			if ack.OK || ack.Refusal != r.want {
+				t.Fatalf("ack %+v, want %s", ack, r.want)
+			}
+			if h.log.has("Pull") {
+				t.Fatal("Pull was called")
+			}
+			if r.want == proto.RunnerWorkerUnsupportedVersion && !slices.Equal(ack.SupportedVersions, []int{1}) {
+				t.Errorf("SupportedVersions %v", ack.SupportedVersions)
+			}
+		})
+	}
+	t.Run("a failed pull hides Docker's output", func(t *testing.T) {
+		h := newHarness(t)
+		h.puller.detail, h.puller.err = "docker compose pull: exit status 1 — manifest unknown", errors.New("exit status 1")
+		ack := h.svc.Preload(ctx, testPreload())
+		if ack.OK || ack.Refusal != proto.RunnerWorkerRuntimeError || ack.Message != pullFailedMessage {
+			t.Fatalf("ack %+v", ack)
+		}
+		if strings.Contains(ack.Message, "manifest") {
+			t.Error("Docker's output reached the ack")
+		}
+		if recs := h.records("runnerworker.refused"); len(recs) != 1 || !strings.Contains(recs[0].attrs["detail"].(string), "manifest") {
+			t.Errorf("the log lacks the pull detail: %v", recs)
+		}
+	})
+}
+
+var sentence = regexp.MustCompile(`^[A-Z][^\n]*\.$`)
+
+// TC-1217-21: logging and safe messages.
+func TestLoggingAndMessages(t *testing.T) {
+	for code, msg := range messages {
+		if !sentence.MatchString(msg) {
+			t.Errorf("%s: %q is not a sentence", code, msg)
+		}
+	}
+	if len(messages) != 15 {
+		t.Errorf("%d messages for 15 refusals", len(messages))
+	}
+	if !sentence.MatchString(pullFailedMessage) {
+		t.Errorf("%q is not a sentence", pullFailedMessage)
+	}
+	h := newHarness(t)
+	h.rt.mutate = func(o *docker.ObservedWorker) { o.Privileged = true }
+	ack := h.svc.Admit(ctx, testCmd(1))
+	if strings.Contains(ack.Message, tWorker) || !sentence.MatchString(ack.Message) {
+		t.Errorf("message %q", ack.Message)
+	}
+	h.rt.mutate = nil
+	h.svc.Admit(ctx, testCmd(2))
+	for _, event := range []string{"runnerworker.refused", "runnerworker.admitted"} {
+		recs := h.records(event)
+		if len(recs) != 1 {
+			t.Fatalf("%s: %d records", event, len(recs))
+		}
+		for _, k := range []string{"event", "node_id", "pool_id", "generation", "attempt_id", "correlation_id", "reason", "container_id"} {
+			if _, ok := recs[0].attrs[k]; !ok {
+				t.Errorf("%s lacks %s: %v", event, k, recs[0].attrs)
+			}
+		}
+	}
+	if recs := h.records("runnerworker.admitted"); recs[0].level != slog.LevelInfo {
+		t.Errorf("admitted at %s", recs[0].level)
+	}
+	for code, want := range map[proto.RunnerWorkerRefusal]bool{
+		proto.RunnerWorkerConflict: false, proto.RunnerWorkerInsufficientDisk: false, proto.RunnerWorkerStaleGeneration: false,
+		proto.RunnerWorkerLimitNotEnforced: true, proto.RunnerWorkerGenerationRecordUnreadable: true, proto.RunnerWorkerRuntimeError: true,
+	} {
+		if errorLevel(code) != want {
+			t.Errorf("errorLevel(%s) = %v", code, !want)
+		}
+	}
+	if (&Refusal{Code: proto.RunnerWorkerConflict, Detail: "d"}).Error() != "runner_worker.conflict: d" {
+		t.Error("Refusal.Error")
+	}
+}
+
+// TC-1217-36: Recheck before start.
+func TestRecheck(t *testing.T) {
+	t.Run("clean node", func(t *testing.T) {
+		h := newHarness(t)
+		cmd := h.persistWorker(5)
+		proxy := docker.WorkerContainer{ID: "proxy", Labels: proto.RunnerWorkerScopeLabels(tNode, cmd.Scope)}
+		h.rt.lists[0] = append(h.rt.lists[0], proxy)
+		if err := h.svc.Recheck(ctx, cmd); err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range []string{"Save", "Create", "Prepare", "Remove"} {
+			if h.log.has(c) {
+				t.Errorf("%s was called: %v", c, h.log.snapshot())
+			}
+		}
+		if !h.log.has("Lookup") || !h.log.has("MemAvailable") || !h.log.has("Inspect("+tWorker+")") {
+			t.Errorf("calls %v", h.log.snapshot())
+		}
+	})
+	rows := []struct {
+		name string
+		mod  func(*harness, *proto.RunnerWorkerAdmitCmd)
+		want proto.RunnerWorkerRefusal
+	}{
+		{"another workload", func(h *harness, _ *proto.RunnerWorkerAdmitCmd) {
+			h.rt.lists[0] = append(h.rt.lists[0], appContainer("app1"))
+		}, proto.RunnerWorkerConflict},
+		{"memory drops", func(h *harness, c *proto.RunnerWorkerAdmitCmd) { h.mem = c.Budget.MemoryBytes + 256<<20 - 1 }, proto.RunnerWorkerInsufficientCapacity},
+		{"disk drops", func(h *harness, c *proto.RunnerWorkerAdmitCmd) { h.disk = c.Budget.MinFreeDiskBytes - 1 }, proto.RunnerWorkerInsufficientDisk},
+		{"memory reading fails", func(h *harness, _ *proto.RunnerWorkerAdmitCmd) { h.memErr = errors.New("x") }, proto.RunnerWorkerRuntimeError},
+		{"disk reading fails", func(h *harness, _ *proto.RunnerWorkerAdmitCmd) { h.diskErr = errors.New("x") }, proto.RunnerWorkerRuntimeError},
+		{"cgroup v1", func(h *harness, _ *proto.RunnerWorkerAdmitCmd) { h.rt.info.CgroupVersion = "1" }, proto.RunnerWorkerIsolationUnavailable},
+		{"pids drift", func(h *harness, _ *proto.RunnerWorkerAdmitCmd) {
+			h.rt.mutate = func(o *docker.ObservedWorker) { o.PidsLimit = nil }
+		}, proto.RunnerWorkerLimitNotEnforced},
+		{"network other than the policy's", func(h *harness, _ *proto.RunnerWorkerAdmitCmd) { h.net.lookup = NetworkAttachment{Network: "other"} }, proto.RunnerWorkerLimitNotEnforced},
+		{"worker gone", func(h *harness, _ *proto.RunnerWorkerAdmitCmd) { h.rt.lists = nil }, proto.RunnerWorkerRuntimeError},
+		{"store at generation 6", func(h *harness, _ *proto.RunnerWorkerAdmitCmd) { h.store.rec.Generation = 6 }, proto.RunnerWorkerStaleGeneration},
+		{"store for another attempt", func(h *harness, _ *proto.RunnerWorkerAdmitCmd) { h.store.rec.AttemptID = tOther }, proto.RunnerWorkerStaleGeneration},
+		{"store unreadable", func(h *harness, _ *proto.RunnerWorkerAdmitCmd) { h.store.loadErr = errors.New("x") }, proto.RunnerWorkerGenerationRecordUnreadable},
+		{"command budget larger than the worker", func(_ *harness, c *proto.RunnerWorkerAdmitCmd) { c.Budget.MemoryBytes += 1 << 20 }, proto.RunnerWorkerLimitNotEnforced},
+		{"command for another node", func(_ *harness, c *proto.RunnerWorkerAdmitCmd) { c.NodeID = "n2" }, proto.RunnerWorkerWrongNode},
+	}
+	for _, r := range rows {
+		t.Run(r.name, func(t *testing.T) {
+			h := newHarness(t)
+			cmd := h.persistWorker(5)
+			r.mod(h, &cmd)
+			err := h.svc.Recheck(ctx, cmd)
+			var ref *Refusal
+			if !errors.As(err, &ref) || ref.Code != r.want {
+				t.Fatalf("Recheck = %v, want %s", err, r.want)
+			}
+			if h.log.has("Remove") || h.log.has("Save") || h.log.has("Create") {
+				t.Fatalf("calls %v", h.log.snapshot())
+			}
+		})
+	}
+	t.Run("serialised with an admission", func(t *testing.T) {
+		h := newHarness(t)
+		cmd := h.persistWorker(5)
+		var wg sync.WaitGroup
+		for i := 0; i < 20; i++ {
+			wg.Add(2)
+			go func() { defer wg.Done(); _ = h.svc.Recheck(ctx, cmd) }()
+			go func() { defer wg.Done(); h.svc.Admit(ctx, testCmd(4)) }()
+		}
+		wg.Wait()
+		if h.log.overlap {
+			t.Fatal("calls overlapped")
+		}
+	})
+}
