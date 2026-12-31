@@ -38,21 +38,57 @@ func workerLabels(nodeID string, s proto.RunnerWorkerScope) map[string]string {
 
 // workerRef is the policy's name for the command's worker.
 func workerRef(nodeID string, cmd proto.RunnerWorkerAdmitCmd) WorkerRef {
-	return WorkerRef{Scope: cmd.Scope, Name: workerName(cmd.Scope), Labels: workerLabels(nodeID, cmd.Scope)}
+	return WorkerRef{Scope: cmd.Scope, Name: workerName(cmd.Scope), Labels: workerLabels(nodeID, cmd.Scope), Reach: cmd.Reach}
 }
 
-// buildSpec is the one spec a command produces, on network: every value from
-// the command's validated budget and image, or from the constants above. A
-// replay and a recheck rebuild it from the same command, so what they verify
-// is what the admission asked for, never what the container says.
-func buildSpec(nodeID string, cmd proto.RunnerWorkerAdmitCmd, network string) docker.WorkerSpec {
+// allowedAttachmentEnv is every key an attachment's Env may hold: the six
+// proxy variables, matched exactly. Every other key, any ACTIONS_RUNNER_* or
+// RASPUTIN_* one included, is refused before a spec is built, so no worker
+// environment can override the image's job-started hook (#1224 condition 2).
+var allowedAttachmentEnv = map[string]bool{
+	"HTTP_PROXY": true, "HTTPS_PROXY": true, "http_proxy": true, "https_proxy": true,
+	"NO_PROXY": true, "no_proxy": true,
+}
+
+// imageHookEnv is the board check's environment, exactly as #1224's runner
+// Dockerfile sets it with ENV. They are twin literals of that line: verify
+// requires both on every worker, so an image without the hook is refused,
+// and TC-1219-41 runs verify against the image CI builds, so the two cannot
+// drift apart unseen.
+var imageHookEnv = map[string]string{
+	"ACTIONS_RUNNER_HOOK_JOB_STARTED": "/usr/local/lib/rasputin-runner-pool/job-started.sh",
+	"RASPUTIN_JOBGATE_CONTAINER":      "1",
+}
+
+// specFor is the one spec a command produces on att, after refusing an
+// attachment environment key outside allowedAttachmentEnv or an attachment
+// with no network. It is the only way the Service builds a spec.
+func specFor(nodeID string, cmd proto.RunnerWorkerAdmitCmd, att NetworkAttachment) (docker.WorkerSpec, *Refusal) {
+	if len(att.Networks) == 0 {
+		return docker.WorkerSpec{}, refuse(proto.RunnerWorkerNetworkPolicyUnavailable, "the attachment names no network")
+	}
+	for k := range att.Env {
+		if !allowedAttachmentEnv[k] {
+			return docker.WorkerSpec{}, refuse(proto.RunnerWorkerNetworkPolicyUnavailable, "the attachment sets %q, which is not a proxy variable", k)
+		}
+	}
+	return buildSpec(nodeID, cmd, att), nil
+}
+
+// buildSpec is the spec a command produces on att: every value from the
+// command's validated budget and image, the attachment, or the constants
+// above. A replay, a recheck and a start rebuild it from the same command,
+// so what they verify is what the admission asked for, never what the
+// container says. Call it through specFor.
+func buildSpec(nodeID string, cmd proto.RunnerWorkerAdmitCmd, att NetworkAttachment) docker.WorkerSpec {
 	b, sc := cmd.Budget, cmd.Budget.Scratch
 	return docker.WorkerSpec{
 		Name:        workerName(cmd.Scope),
 		Image:       cmd.Image.Ref(),
 		User:        workerUser,
 		Labels:      workerLabels(nodeID, cmd.Scope),
-		Network:     network,
+		Networks:    slices.Clone(att.Networks),
+		Env:         maps.Clone(att.Env),
 		MemoryBytes: b.MemoryBytes,
 		NanoCPUs:    b.CPUMillis * 1_000_000,
 		PidsLimit:   b.Pids,
@@ -113,13 +149,38 @@ func verify(spec docker.WorkerSpec, o docker.ObservedWorker) []string {
 	check(o.UsernsMode == "", "UsernsMode")
 	check(o.IpcMode == "private" || o.IpcMode == "shareable" || o.IpcMode == "none", "IpcMode")
 	check(o.CgroupnsMode == "private", "CgroupnsMode")
-	check(o.NetworkMode == spec.Network && spec.Network != "", "NetworkMode")
+	check(len(spec.Networks) > 0 && o.NetworkMode == spec.Networks[0], "NetworkMode")
+	wantNets := slices.Sorted(slices.Values(spec.Networks))
+	check(slices.Equal(o.Networks, wantNets), "Networks")
+	for _, k := range slices.Sorted(maps.Keys(spec.Env)) {
+		if v, ok := envValue(o.Env, k); !ok || v != spec.Env[k] {
+			bad = append(bad, "Config.Env["+k+"]")
+		}
+	}
+	for _, k := range slices.Sorted(maps.Keys(imageHookEnv)) {
+		if v, ok := envValue(o.Env, k); !ok || v != imageHookEnv[k] {
+			bad = append(bad, "Config.Env["+k+"]")
+		}
+	}
 	check(maps.Equal(o.LogConfig, map[string]string{"max-size": spec.LogMaxSize}), "LogConfig")
 	check(o.RestartPolicy == docker.WorkerRestart, "RestartPolicy")
 	check(slices.Equal(o.Ulimits, []docker.WorkerUlimit{spec.Ulimit}), "Ulimits")
 	k, v, _ := strings.Cut(spec.Sysctl, "=")
 	check(maps.Equal(o.Sysctls, map[string]string{k: v}), "Sysctls")
 	return bad
+}
+
+// envValue is key's value in a Config.Env list: the last entry for it, as
+// the process sees it.
+func envValue(env []string, key string) (string, bool) {
+	var v string
+	var found bool
+	for _, e := range env {
+		if k, val, ok := strings.Cut(e, "="); ok && k == key {
+			v, found = val, true
+		}
+	}
+	return v, found
 }
 
 // sameCount reports whether Docker's signed reading equals the spec's

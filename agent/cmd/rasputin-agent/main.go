@@ -574,7 +574,7 @@ func main() {
 				}
 				return nil
 			})
-			runnerWorkerOn = wireRunnerWorker(role, backendChoice, runnerWorkerPolicy(), dockerBackend, stateDir, nodeID, subscribe, logger)
+			runnerWorkerOn = wireRunnerWorker(role, backendChoice, runnerWorkerPolicy(ctx, role, backendChoice, stateDir, nodeID, logger), dockerBackend, stateDir, nodeID, subscribe, logger)
 
 			// The app-volume staging verbs (design/storage.md §4.3 / §4.7)
 			// go wherever apps are hosted, on the SAME staging root the

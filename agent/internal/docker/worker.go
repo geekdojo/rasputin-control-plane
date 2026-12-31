@@ -1,13 +1,19 @@
 package docker
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"os"
+	"os/exec"
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 // The runner-pool worker's container-runtime adapter
@@ -44,14 +50,18 @@ type WorkerUlimit struct {
 }
 
 // WorkerSpec is everything a worker is created with beyond the fixed
-// hardening. It has no bind, mount, device, privilege, port or environment
-// field.
+// hardening. It has no bind, mount, device, privilege or port field. Env is
+// only ever the worker network's proxy variables: the caller refuses every
+// other key before it builds a spec (geekdojo/geekdojo-brain#1219).
 type WorkerSpec struct {
-	Name        string
-	Image       string
-	User        string
-	Labels      map[string]string
-	Network     string
+	Name   string
+	Image  string
+	User   string
+	Labels map[string]string
+	// Networks are the worker's networks, in order: the first is its
+	// NetworkMode.
+	Networks    []string
+	Env         map[string]string
 	MemoryBytes uint64
 	NanoCPUs    uint64
 	PidsLimit   uint64
@@ -104,6 +114,10 @@ type ObservedWorker struct {
 	RestartPolicy  string
 	LogConfig      map[string]string
 	NetworkMode    string
+	// Networks are NetworkSettings.Networks' names, sorted; Env is
+	// Config.Env as Docker reports it (the image's and the spec's).
+	Networks []string
+	Env      []string
 
 	Binds        []string
 	HostMounts   []json.RawMessage
@@ -120,11 +134,14 @@ type ObservedWorker struct {
 
 // WorkerRuntime is the Docker CLI as the runner worker uses it.
 type WorkerRuntime struct {
-	exec dockerExec
+	exec   dockerExec
+	attach attachExec
 }
 
 // NewWorkerRuntime is the runtime over the real docker CLI.
-func NewWorkerRuntime() *WorkerRuntime { return &WorkerRuntime{exec: runDocker} }
+func NewWorkerRuntime() *WorkerRuntime {
+	return &WorkerRuntime{exec: runDocker, attach: runDockerAttached}
+}
 
 // Info reads the daemon's CPU count, root directory, cgroup version and
 // security options.
@@ -217,15 +234,26 @@ func createArgs(s WorkerSpec) []string {
 	for _, t := range s.Tmpfs {
 		args = append(args, "--tmpfs", t.Path+":"+t.Options)
 	}
-	keys := make([]string, 0, len(s.Labels))
-	for k := range s.Labels {
+	for _, k := range sortedKeys(s.Labels) {
+		args = append(args, "--label", k+"="+s.Labels[k])
+	}
+	for _, k := range sortedKeys(s.Env) {
+		args = append(args, "--env", k+"="+s.Env[k])
+	}
+	args = append(args, "--name", s.Name)
+	for _, n := range s.Networks {
+		args = append(args, "--network", n)
+	}
+	return append(args, "--", s.Image)
+}
+
+func sortedKeys(m map[string]string) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-	for _, k := range keys {
-		args = append(args, "--label", k+"="+s.Labels[k])
-	}
-	return append(args, "--name", s.Name, "--network", s.Network, "--", s.Image)
+	return keys
 }
 
 // formatCPUs renders nano-CPUs as the decimal `--cpus` takes, exactly: Docker
@@ -286,7 +314,11 @@ func parseObservedWorker(b []byte) (ObservedWorker, error) {
 			User      string            `json:"User"`
 			Labels    map[string]string `json:"Labels"`
 			OpenStdin bool              `json:"OpenStdin"`
+			Env       []string          `json:"Env"`
 		} `json:"Config"`
+		NetworkSettings struct {
+			Networks map[string]json.RawMessage `json:"Networks"`
+		} `json:"NetworkSettings"`
 		HostConfig struct {
 			Privileged     bool              `json:"Privileged"`
 			ReadonlyRootfs bool              `json:"ReadonlyRootfs"`
@@ -324,7 +356,13 @@ func parseObservedWorker(b []byte) (ObservedWorker, error) {
 		return ObservedWorker{}, fmt.Errorf("parse docker container inspect: %w", err)
 	}
 	h := ci.HostConfig
+	nets := make([]string, 0, len(ci.NetworkSettings.Networks))
+	for n := range ci.NetworkSettings.Networks {
+		nets = append(nets, n)
+	}
+	sort.Strings(nets)
 	return ObservedWorker{
+		Networks: nets, Env: ci.Config.Env,
 		ID: ci.ID, Name: strings.TrimPrefix(ci.Name, "/"), State: ci.State.Status,
 		Image: ci.Config.Image, User: ci.Config.User, Labels: ci.Config.Labels, OpenStdin: ci.Config.OpenStdin,
 		Privileged: h.Privileged, ReadonlyRootfs: h.ReadonlyRootfs, CapAdd: h.CapAdd, CapDrop: h.CapDrop,
@@ -358,4 +396,105 @@ func lastLine(out []byte) []byte {
 		return nil
 	}
 	return []byte(lines[len(lines)-1])
+}
+
+// attachedProc is one running `docker start --attach` child: its stdout,
+// and a way to signal it, and only it, and wait for it.
+type attachedProc struct {
+	Stdout io.Reader
+	Signal func(os.Signal) error
+	Wait   func() error
+}
+
+// attachExec starts docker with args, stdin written then closed.
+type attachExec func(ctx context.Context, stdin []byte, args ...string) (*attachedProc, error)
+
+// runDockerAttached is the production attachExec: argv exec of the docker
+// CLI, no shell. Its stderr is discarded, never read or logged.
+func runDockerAttached(_ context.Context, stdin []byte, args ...string) (*attachedProc, error) {
+	cmd := exec.Command("docker", args...)
+	cmd.Stdin = bytes.NewReader(stdin)
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, fmt.Errorf("docker start: stdout pipe: %w", err)
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("docker start: %w", err)
+	}
+	return &attachedProc{Stdout: out, Signal: cmd.Process.Signal, Wait: cmd.Wait}, nil
+}
+
+// maxStartLine bounds one line of the worker's stdout while the start waits
+// for the ready line.
+const maxStartLine = 64 << 10
+
+// ErrWorkerNotReady is every StartWithStdin failure after the docker CLI
+// started: the worker exited, said too much, or never printed the ready
+// line within ctx's bound. It never carries the worker's output.
+var ErrWorkerNotReady = errors.New("docker: the worker did not report it was ready")
+
+// startArgs is the one docker start a worker gets.
+func startArgs(id string) []string { return []string{"start", "--attach", "--interactive", "--", id} }
+
+// StartWithStdin starts the created worker id attached, writes line and a
+// newline on its stdin and closes it, then reads its stdout until a line
+// equal to ready. It then kills the docker CLI child, and only that process:
+// the container keeps running, and its stdin, already closed, is never
+// logged. line is cleared once the child is gone. The worker's output is
+// never returned or logged.
+func (w *WorkerRuntime) StartWithStdin(ctx context.Context, id string, line []byte, ready string) error {
+	buf := make([]byte, 0, len(line)+1)
+	buf = append(append(buf, line...), '\n')
+	defer clear(buf)
+	p, err := w.attach(ctx, buf, startArgs(id)...)
+	if err != nil {
+		return fmt.Errorf("docker start %s: the CLI did not start", id)
+	}
+	type result struct {
+		ready bool
+		err   error
+	}
+	got := make(chan result, 1)
+	go func() {
+		sc := bufio.NewScanner(p.Stdout)
+		sc.Buffer(make([]byte, 0, 4096), maxStartLine)
+		for sc.Scan() {
+			if sc.Text() == ready {
+				got <- result{ready: true}
+				return
+			}
+		}
+		if sc.Err() != nil {
+			got <- result{err: errors.New("a stdout line is longer than its bound")}
+			return
+		}
+		got <- result{err: errors.New("the worker exited first")}
+	}()
+	var r result
+	select {
+	case r = <-got:
+	case <-ctx.Done():
+		r = result{err: errors.New("no ready line within the start's bound")}
+	}
+	// The child is killed whatever happened: on success it has done its job,
+	// and the container runs on without it.
+	_ = p.Signal(syscall.SIGKILL) // an already-exited child refuses the signal; Wait below reaps it either way
+	_ = p.Wait()                  // the exit status of a child we killed carries nothing
+	if !r.ready {
+		return fmt.Errorf("%w: docker start %s: %s", ErrWorkerNotReady, id, r.err)
+	}
+	return nil
+}
+
+// Kill sends the worker id SIGKILL. A container that does not exist is
+// success. A failure is returned without the CLI's output.
+func (w *WorkerRuntime) Kill(ctx context.Context, id string) error {
+	out, err := w.exec(ctx, "kill", "--", id)
+	if err != nil {
+		if strings.Contains(string(out), "No such container") {
+			return nil
+		}
+		return fmt.Errorf("docker kill %s: %v", id, err)
+	}
+	return nil
 }

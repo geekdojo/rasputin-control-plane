@@ -9,15 +9,25 @@ import (
 	"path/filepath"
 
 	"github.com/geekdojo/rasputin-control-plane/agent/internal/atrest"
+	"github.com/geekdojo/rasputin-control-plane/proto"
 )
 
 // Reservation is the highest reservation this node has seen: the
-// generation, and the pool and attempt it was issued for. The zero value is
-// a node that has seen none.
+// generation, the pool and attempt it was issued for, and whether its worker
+// was started (geekdojo/geekdojo-brain#1219). The zero value is a node that
+// has seen none. A record from the release before Started existed reads as
+// not started, and the previous release reads a record that has it: its
+// decode ignores the field.
 type Reservation struct {
 	PoolID     string `json:"poolId"`
 	Generation uint64 `json:"generation"`
 	AttemptID  string `json:"attemptId"`
+	Started    bool   `json:"started,omitempty"`
+}
+
+// holds reports whether the record is s's reservation.
+func (r Reservation) holds(s proto.RunnerWorkerScope) bool {
+	return r.Generation == s.Generation && r.PoolID == s.PoolID && r.AttemptID == s.AttemptID
 }
 
 // reservationFile is the record's name in the store's directory.

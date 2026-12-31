@@ -34,6 +34,9 @@ const (
 	ReasonResidue Reason = "worker_network.residue"
 	// ReasonUnknownUnit: the unit ID is invalid or not known.
 	ReasonUnknownUnit Reason = "worker_network.unknown_unit"
+	// ReasonInvalidLabels: Prepare's proxy labels hold a key outside
+	// io.rasputin.runner., the worker label, or the unit label.
+	ReasonInvalidLabels Reason = "worker_network.invalid_labels"
 )
 
 // Refusal is the error every refusing call returns. Err carries the detail;

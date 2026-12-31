@@ -57,7 +57,7 @@ func TestTC1218_07_MissingPolicyBlocksStartup(t *testing.T) {
 			if c.name == "invalid unit" {
 				id = "Bad-1"
 			}
-			a, err := r.s.Prepare(context.Background(), id, c.spec)
+			a, err := r.s.Prepare(context.Background(), id, c.spec, testScopeLabels)
 			if ReasonOf(err) != c.reason {
 				t.Fatalf("Prepare = %v, want %s", err, c.reason)
 			}
@@ -217,6 +217,18 @@ func TestTC1218_09_PrepareOrderAndAttachment(t *testing.T) {
 				t.Errorf("WaitReady is not right after Up: %v", calls)
 			}
 			after := calls[ready+1:]
+			// TC-1219-08: with a switch on, the switch network is created
+			// after the proxy is ready and before the final Verify.
+			switchOn := c.spec.Home || c.spec.Mesh || c.spec.Console
+			if n := r.log.count("create network "); n != map[bool]int{false: 0, true: 1}[switchOn] {
+				t.Errorf("%d switch networks created, switch on %v", n, switchOn)
+			}
+			if switchOn {
+				if len(after) == 0 || after[0] != "create network rrps7 "+LabelUnit+"=7" {
+					t.Errorf("the switch network is not created right after WaitReady: %v", after)
+				}
+				after = after[1:]
+			}
 			if len(after) == 0 || !strings.HasPrefix(after[0], "check ") || after[len(after)-1] != "save6" {
 				t.Errorf("Verify does not follow WaitReady: %v", after)
 			}
@@ -375,7 +387,9 @@ func TestTC1218_12_RecheckNeverWidens(t *testing.T) {
 		methods = append(methods, ty.Method(i).Name)
 	}
 	sort.Strings(methods)
-	if want := []string{"Prepare", "Recheck", "Run", "Teardown", "Verify"}; !reflect.DeepEqual(methods, want) {
+	// Attachment (geekdojo/geekdojo-brain#1219) only reads what Prepare
+	// returned.
+	if want := []string{"Attachment", "Prepare", "Recheck", "Run", "Teardown", "Verify"}; !reflect.DeepEqual(methods, want) {
 		t.Errorf("Service methods %v, want %v: nothing may change a live unit's Policy", methods, want)
 	}
 }
@@ -405,8 +419,8 @@ func TestTC1218_13_TeardownSafety(t *testing.T) {
 				t.Fatalf("Teardown = %v", err)
 			}
 			got := r.log.all()[mark:]
-			if !reflect.DeepEqual(got, []string{"down rrp-7", "leftovers 7"}) {
-				t.Errorf("calls %v, want Down and Leftovers only", got)
+			if !reflect.DeepEqual(got, []string{"down rrp-7", "remove network rrps7", "leftovers 7"}) {
+				t.Errorf("calls %v, want Down, the switch network's remove and Leftovers only", got)
 			}
 			if r.nf.ruleCount() != rules {
 				t.Errorf("rules changed")
@@ -432,8 +446,8 @@ func TestTC1218_13_TeardownSafety(t *testing.T) {
 		t.Fatalf("Teardown: %v", err)
 	}
 	got := r.log.all()[mark:]
-	if got[0] != "down rrp-7" || got[1] != "leftovers 7" {
-		t.Errorf("Teardown does not start with Down and Leftovers: %v", got[:2])
+	if got[0] != "down rrp-7" || got[1] != "remove network rrps7" || got[2] != "leftovers 7" {
+		t.Errorf("Teardown does not start with Down, the network's remove and Leftovers: %v", got[:3])
 	}
 	own := names("7")
 	for _, c := range got {
@@ -611,7 +625,7 @@ func TestTC1218_14_StateReload(t *testing.T) {
 		if err := b.s.Verify(context.Background(), id); ReasonOf(err) != ReasonNotConfirmed {
 			t.Errorf("Verify %s = %v", id, err)
 		}
-		if _, err := b.s.Prepare(context.Background(), id, &specAllOff); ReasonOf(err) != ReasonExists {
+		if _, err := b.s.Prepare(context.Background(), id, &specAllOff, testScopeLabels); ReasonOf(err) != ReasonExists {
 			t.Errorf("Prepare %s = %v", id, err)
 		}
 	}

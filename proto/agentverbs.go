@@ -167,6 +167,22 @@ var verbMinAgentVersion = map[string]string{
 	// a send, in event and refresh passes alike, and ExplainNoResponder reads
 	// its silence as an agent too old for the verb.
 	RosterInstallVerb: "2026.12.2-dev.254",
+	// runner.worker.preload, admit and start (geekdojo/geekdojo-brain#1219):
+	// entered when start was authored, before its release existed, as the
+	// NEXT release run after v2026.12.2-dev.254 (the newest published
+	// control-plane release at the time; `gh release list`). That release
+	// already carries preload and admit (#1217) but never subscribes them, so
+	// all three share the first release that does. If a release was cut
+	// between this entry and the one that ships the subscription, confirm
+	// with `git tag --contains` once the release exists and correct the
+	// floor.
+	//
+	// Load-bearing: a start to an older agent draws no responder, and the
+	// api's runnerstart turns that silence into "update the node" through
+	// inventory's ExplainNoResponder.
+	RunnerWorkerPreloadVerb: "2026.12.2-dev.255",
+	RunnerWorkerAdmitVerb:   "2026.12.2-dev.255",
+	RunnerWorkerStartVerb:   "2026.12.2-dev.255",
 }
 
 // RestoreReplayMinAgentVersion is the first agent release whose

@@ -43,7 +43,7 @@ func TestAdmitCleanNode(t *testing.T) {
 	if got := h.log.snapshot(); !slices.Equal(got, want) {
 		t.Fatalf("calls\n got %v\nwant %v", got, want)
 	}
-	if got := h.rt.created[0]; got.Network != tNet || got.Name != "rasputin-runner-01arz3ndektsv4rrffq69g5fav-1" ||
+	if got := h.rt.created[0]; !slices.Equal(got.Networks, []string{tNet}) || got.Name != "rasputin-runner-01arz3ndektsv4rrffq69g5fav-1" ||
 		got.Image != proto.RunnerWorkerRepository+"@"+tDigest || got.NanoCPUs != 2e9 {
 		t.Errorf("spec %+v", got)
 	}
@@ -193,7 +193,7 @@ func TestAdmitReplay(t *testing.T) {
 		{"verify fails", func(h *harness) {
 			h.rt.mutate = func(o *docker.ObservedWorker) { o.PidsLimit = nil }
 		}, proto.RunnerWorkerLimitNotEnforced},
-		{"network differs from the policy's", func(h *harness) { h.net.lookup = NetworkAttachment{Network: "other"} },
+		{"network differs from the policy's", func(h *harness) { h.net.lookup = NetworkAttachment{Networks: []string{"other"}, Env: testAtt().Env} },
 			proto.RunnerWorkerLimitNotEnforced},
 		{"policy lookup fails", func(h *harness) { h.net.lookupErr = errors.New("no") }, proto.RunnerWorkerNetworkPolicyUnavailable},
 		{"another workload", func(h *harness) { h.rt.lists[0] = append(h.rt.lists[0], appContainer("app1")) },
@@ -313,7 +313,10 @@ func TestAdmitCapacity(t *testing.T) {
 		{"cpu above NCPU", func(_ *harness, c *proto.RunnerWorkerAdmitCmd) { c.Budget.CPUMillis = 4001 }, false, proto.RunnerWorkerInsufficientCapacity, ""},
 		{"memory one byte over", func(h *harness, _ *proto.RunnerWorkerAdmitCmd) { h.mem = cmdMem + 256<<20 - 1 }, false, proto.RunnerWorkerInsufficientCapacity, ""},
 		{"memory more than available", func(h *harness, _ *proto.RunnerWorkerAdmitCmd) { h.mem = cmdMem - 1 }, false, proto.RunnerWorkerInsufficientCapacity, ""},
-		{"memory exactly fits", func(h *harness, _ *proto.RunnerWorkerAdmitCmd) { h.mem = cmdMem + 256<<20 }, true, "", ""},
+		// TC-1219-17: the worker network's memory counts at admission.
+		{"memory exactly fits", func(h *harness, _ *proto.RunnerWorkerAdmitCmd) { h.mem = cmdMem + 256<<20 + tNetMem }, true, "", ""},
+		{"memory one byte short of the network's share", func(h *harness, _ *proto.RunnerWorkerAdmitCmd) { h.mem = cmdMem + 256<<20 + tNetMem - 1 },
+			false, proto.RunnerWorkerInsufficientCapacity, ""},
 		{"cpu exactly fits", func(_ *harness, c *proto.RunnerWorkerAdmitCmd) { c.Budget.CPUMillis = 4000 }, true, "", ""},
 		{"disk one byte short", func(h *harness, c *proto.RunnerWorkerAdmitCmd) { h.disk = c.Budget.MinFreeDiskBytes - 1 }, false, proto.RunnerWorkerInsufficientDisk, ""},
 		{"memory reading fails", func(h *harness, _ *proto.RunnerWorkerAdmitCmd) { h.memErr = errors.New("no /proc") }, false, proto.RunnerWorkerRuntimeError,
@@ -400,11 +403,11 @@ func TestAdmitNetworkSeam(t *testing.T) {
 	}
 
 	h = newHarness(t)
-	h.net.att = NetworkAttachment{Network: "n1"}
+	h.net.att = NetworkAttachment{Networks: []string{"n1"}}
 	h.rt.mutate = func(o *docker.ObservedWorker) { o.NetworkMode = "bridge" }
 	wantRefusal(t, h.svc.Admit(ctx, testCmd(1)), proto.RunnerWorkerLimitNotEnforced)
-	if h.rt.created[0].Network != "n1" {
-		t.Errorf("Create got network %q", h.rt.created[0].Network)
+	if !slices.Equal(h.rt.created[0].Networks, []string{"n1"}) {
+		t.Errorf("Create got networks %q", h.rt.created[0].Networks)
 	}
 }
 
@@ -656,8 +659,8 @@ func TestLoggingAndMessages(t *testing.T) {
 			t.Errorf("%s: %q is not a sentence", code, msg)
 		}
 	}
-	if len(messages) != 15 {
-		t.Errorf("%d messages for 15 refusals", len(messages))
+	if len(messages) != 17 {
+		t.Errorf("%d messages for 17 refusals", len(messages))
 	}
 	if !sentence.MatchString(pullFailedMessage) {
 		t.Errorf("%q is not a sentence", pullFailedMessage)
@@ -732,7 +735,9 @@ func TestRecheck(t *testing.T) {
 		{"pids drift", func(h *harness, _ *proto.RunnerWorkerAdmitCmd) {
 			h.rt.mutate = func(o *docker.ObservedWorker) { o.PidsLimit = nil }
 		}, proto.RunnerWorkerLimitNotEnforced},
-		{"network other than the policy's", func(h *harness, _ *proto.RunnerWorkerAdmitCmd) { h.net.lookup = NetworkAttachment{Network: "other"} }, proto.RunnerWorkerLimitNotEnforced},
+		{"network other than the policy's", func(h *harness, _ *proto.RunnerWorkerAdmitCmd) {
+			h.net.lookup = NetworkAttachment{Networks: []string{"other"}, Env: testAtt().Env}
+		}, proto.RunnerWorkerLimitNotEnforced},
 		{"worker gone", func(h *harness, _ *proto.RunnerWorkerAdmitCmd) { h.rt.lists = nil }, proto.RunnerWorkerRuntimeError},
 		// F-1217-16: an inspect that fails is a failed read, not an unenforced limit.
 		{"inspect fails", func(h *harness, _ *proto.RunnerWorkerAdmitCmd) {

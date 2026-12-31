@@ -47,6 +47,10 @@
         }
       },
       "labels": {
+        "io.rasputin.runner.attempt": "01BX5ZZKBKACTAV9WEVGEMMVRZ",
+        "io.rasputin.runner.generation": "7",
+        "io.rasputin.runner.node": "c-1",
+        "io.rasputin.runner.pool": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
         "rasputin.runnernet": "7"
       },
       "pull_policy": "missing"

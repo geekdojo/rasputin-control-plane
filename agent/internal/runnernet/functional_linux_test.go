@@ -442,7 +442,7 @@ func (e *fnEnv) prepare(id UnitID, spec Spec) Attachment {
 	e.t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*fnStep)
 	defer cancel()
-	a, err := e.svc.Prepare(ctx, id, &spec)
+	a, err := e.svc.Prepare(ctx, id, &spec, fnScopeLabels)
 	if err != nil {
 		e.t.Fatalf("Prepare %s: %v\n%s", id, err, e.rec.Text())
 	}
@@ -450,38 +450,51 @@ func (e *fnEnv) prepare(id UnitID, spec Spec) Attachment {
 	return a
 }
 
+// teardown removes the unit's worker, as the agent does before it releases
+// the network (geekdojo/geekdojo-brain#1219), then tears the unit down.
 func (e *fnEnv) teardown(id UnitID) error {
+	_, _ = fnRun(e.t, "docker", "rm", "-f", "rrp-"+string(id)+"-worker") // absent when the case started none
 	ctx, cancel := context.WithTimeout(context.Background(), 5*fnStep)
 	defer cancel()
 	return e.svc.Teardown(ctx, id)
 }
 
-// startWorker joins a worker to the unit's project, as #1219 does: a service
-// of an override file listing the Attachment's networks, env and sysctls.
+// fnScopeLabels are a worker's scope labels, which the agent passes to
+// Prepare for the proxy (geekdojo/geekdojo-brain#1219).
+var fnScopeLabels = map[string]string{
+	"io.rasputin.runner.pool": "01ARZ3NDEKTSV4RRFFQ69G5FAV", "io.rasputin.runner.generation": "7",
+	"io.rasputin.runner.attempt": "01BX5ZZKBKACTAV9WEVGEMMVRZ", "io.rasputin.runner.node": "c-1",
+}
+
+// startWorker starts a worker on the unit as #1219's agent does: a plain
+// container, not a Compose service, created on the Attachment's networks in
+// order with its env and sysctls.
 func (e *fnEnv) startWorker(id UnitID, a Attachment, image string, cmd []string) string {
 	e.t.Helper()
 	name := "rrp-" + string(id) + "-worker"
-	nets := map[string]any{}
+	args := []string{"create", "--name", name}
 	for _, n := range a.Networks {
-		nets[n] = map[string]any{}
+		args = append(args, "--network", n)
 	}
-	svc := map[string]any{
-		"image": image, "container_name": name, "networks": nets,
-		"environment": a.Env, "sysctls": a.Sysctls, "pull_policy": "missing",
+	for _, k := range sortedKeys(a.Env) {
+		args = append(args, "--env", k+"="+a.Env[k])
 	}
-	if cmd != nil {
-		svc["command"] = cmd
+	for _, k := range sortedKeys(a.Sysctls) {
+		args = append(args, "--sysctl", k+"="+a.Sysctls[k])
 	}
-	b, err := json.Marshal(map[string]any{"services": map[string]any{"worker": svc}})
-	if err != nil {
-		e.t.Fatal(err)
-	}
-	path := filepath.Join(e.dir, "worker-"+string(id)+".json")
-	if err := os.WriteFile(path, b, 0o600); err != nil {
-		e.t.Fatal(err)
-	}
-	fnMust(e.t, "docker", "compose", "-p", a.Project, "-f", a.ComposePath, "-f", path, "up", "-d", "worker")
+	args = append(append(args, "--", image), cmd...)
+	fnMust(e.t, "docker", args...)
+	fnMust(e.t, "docker", "start", name)
 	return name
+}
+
+func sortedKeys(m map[string]string) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 // probe runs curl in a container and returns its output and exit code.
@@ -745,7 +758,7 @@ func TestRunnernetFunctional(t *testing.T) {
 		e.t = t
 		e.assertBaseline(base, "before")
 		ctx := context.Background()
-		if _, err := e.svc.Prepare(ctx, "t24", nil); ReasonOf(err) != ReasonNoPolicy {
+		if _, err := e.svc.Prepare(ctx, "t24", nil, fnScopeLabels); ReasonOf(err) != ReasonNoPolicy {
 			t.Errorf("nil spec: %v", err)
 		}
 		e.assertBaseline(base, "nil spec")
@@ -753,18 +766,18 @@ func TestRunnernetFunctional(t *testing.T) {
 		if err := os.Remove(e.rosterPath); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := e.svc.Prepare(ctx, "t24", &specAllOff); ReasonOf(err) != ReasonNoInventory {
+		if _, err := e.svc.Prepare(ctx, "t24", &specAllOff, fnScopeLabels); ReasonOf(err) != ReasonNoInventory {
 			t.Errorf("missing roster: %v", err)
 		}
 		e.assertBaseline(base, "missing roster")
 		e.writeRoster([]byte("rasputin-cluster-nodes 1\nnot a line\n"))
-		if _, err := e.svc.Prepare(ctx, "t24", &specAllOff); ReasonOf(err) != ReasonNoInventory {
+		if _, err := e.svc.Prepare(ctx, "t24", &specAllOff, fnScopeLabels); ReasonOf(err) != ReasonNoInventory {
 			t.Errorf("malformed roster: %v", err)
 		}
 		e.assertBaseline(base, "malformed roster")
 		e.writeRoster(good)
 		e.setLAN("")
-		if _, err := e.svc.Prepare(ctx, "t24", &specHome); ReasonOf(err) != ReasonNoLAN {
+		if _, err := e.svc.Prepare(ctx, "t24", &specHome, fnScopeLabels); ReasonOf(err) != ReasonNoLAN {
 			t.Errorf("no LAN: %v", err)
 		}
 		e.setLAN(fnLAN)
@@ -892,7 +905,7 @@ func TestRunnernetFunctional(t *testing.T) {
 		}
 		e.eng.mu.Unlock()
 		defer func() { e.eng.mu.Lock(); e.eng.beforeUp = nil; e.eng.mu.Unlock() }()
-		_, err := e.svc.Prepare(context.Background(), "t27", &specAllOff)
+		_, err := e.svc.Prepare(context.Background(), "t27", &specAllOff, fnScopeLabels)
 		if ReasonOf(err) != ReasonProxy {
 			t.Fatalf("Prepare = %v, want proxy", err)
 		}
@@ -1061,5 +1074,76 @@ func TestRunnernetFunctional(t *testing.T) {
 		}
 		e.writeRoster(fnRoster(t))
 		e.assertBaseline(base, "after TC-1218-29")
+	})
+
+	// TC-1219-39: the proxy carries the scope labels, rrps is the agent's
+	// network (not Compose's), a plain worker on rrpi and rrps reaches the
+	// LAN stand-in directly and the internet only through the proxy, and
+	// Teardown removes rrps, keeping every rule while a container is on it.
+	t.Run("TC-1219-39 proxy labels and the switch network", func(t *testing.T) {
+		e.t = t
+		a := e.prepare("t39", specHome)
+		var labels map[string]string
+		if err := json.Unmarshal([]byte(fnMust(t, "docker", "inspect", "-f", "{{json .Config.Labels}}", "rrp-t39-proxy")), &labels); err != nil {
+			t.Fatal(err)
+		}
+		for k, v := range fnScopeLabels {
+			if labels[k] != v {
+				t.Errorf("proxy label %s = %q, want %q", k, labels[k], v)
+			}
+		}
+		for k := range labels {
+			if strings.HasPrefix(k, "io.rasputin.") && fnScopeLabels[k] == "" {
+				t.Errorf("the proxy carries %s", k)
+			}
+		}
+		if labels[LabelUnit] != "t39" {
+			t.Errorf("proxy %s = %q", LabelUnit, labels[LabelUnit])
+		}
+		var netLabels map[string]string
+		if err := json.Unmarshal([]byte(fnMust(t, "docker", "network", "inspect", "-f", "{{json .Labels}}", "rrpst39")), &netLabels); err != nil {
+			t.Fatal(err)
+		}
+		if netLabels[LabelUnit] != "t39" || netLabels["com.docker.compose.project"] != "" {
+			t.Errorf("rrpst39 labels %v", netLabels)
+		}
+		if a.Networks[0] != "rrpit39" || len(a.Networks) != 2 || a.Networks[1] != "rrpst39" {
+			t.Fatalf("Networks %v", a.Networks)
+		}
+		w := e.startWorker("t39", a, fnCurlImage, []string{"sleep", "3600"})
+		if code, rc := probe(t, w, "-o", "/dev/null", "-w", "%{http_code}", "--connect-timeout", "3", "-m", "10", "http://"+fnStandIn+":443/"); rc != 0 || code != "200" {
+			t.Errorf("LAN stand-in through NO_PROXY: exit %d code %s", rc, code)
+		}
+		if code, rc := probe(t, w, "-o", "/dev/null", "-w", "%{http_code}", "-m", "30", "https://api.github.com/"); rc != 0 || code == "000" {
+			t.Errorf("api.github.com through the proxy: exit %d code %s", rc, code)
+		}
+		if _, rc := probe(t, w, "--noproxy", "*", "--connect-timeout", "5", "https://1.1.1.1/"); rc == 0 {
+			t.Errorf("the internet was reachable without the proxy")
+		}
+		// A container left on rrps is residue, and every rule stays.
+		const outsider = "rnf-outsider-39"
+		_, _ = fnRun(t, "docker", "rm", "-f", outsider) // a previous run's, if any
+		fnMust(t, "docker", "run", "-d", "--name", outsider, "--network", "rrpst39", fnCurlImage, "sleep", "3600")
+		err := e.teardown("t39")
+		if ReasonOf(err) != ReasonResidue || !strings.Contains(err.Error(), "rrpst39") {
+			t.Fatalf("Teardown with a container on rrps = %v", err)
+		}
+		inv, ierr := NewInventory(fnRoster(t), "c-1")
+		if ierr != nil {
+			t.Fatal(ierr)
+		}
+		for _, r := range RenderRules("t39", mustPolicy(t, specHome), inv).Checks {
+			if ok, cerr := e.ipt.Check(context.Background(), r); !ok || cerr != nil {
+				t.Errorf("rule %s %s not kept: %v", r.Table, r.saveLine(), cerr)
+			}
+		}
+		fnMust(t, "docker", "rm", "-f", outsider)
+		if err := e.teardown("t39"); err != nil {
+			t.Fatalf("Teardown: %v", err)
+		}
+		if _, err := fnRun(t, "docker", "network", "inspect", "rrpst39"); err == nil {
+			t.Errorf("rrpst39 survived Teardown")
+		}
+		e.assertBaseline(base, "after TC-1219-39")
 	})
 }

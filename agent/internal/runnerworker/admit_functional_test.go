@@ -52,6 +52,92 @@ var fnDigests = map[string]string{
 	"amd64": "sha256:b7f3d86d6e84fc17718c48bcde1450807faa2d56704205c697b4bd5df7b9e29f",
 }
 
+// registryImage is the registry the fixture pushes its worker image to, so
+// the image has a repository digest: registry 3.0.0's index, by digest.
+const registryImage = "registry:3.0.0@sha256:6c5666b861f3505b116bb9aa9b25175e71210414bd010d92035ff64018f9457e"
+
+// fnWorkerRepo is the fixture's worker image repository: busybox with the
+// runner image's hook environment (verify requires it,
+// geekdojo/geekdojo-brain#1219) and fnShim as its CMD.
+const fnWorkerRepo = "localhost:5000/rrp-fn-worker"
+
+// fnShim stands in for rrp-shim: it reads one line from stdin, refuses one
+// that is not base64, decodes the registration's .runner into /rrp/cred,
+// prints the ready line and waits. A registration carrying "noready" is
+// decoded but never reported, for the start's bound. Every value moves
+// through builtins and stdin, never argv.
+const fnShim = `IFS= read -r line || exit 3
+case "$line" in ''|*[!A-Za-z0-9+/=]*) exit 4 ;; esac
+json="$(printf '%s' "$line" | base64 -d)" || exit 5
+r="$(printf '%s' "$json" | sed -n 's/.*"\.runner":"\([^"]*\)".*/\1/p')"
+[ -n "$r" ] || exit 6
+printf '%s' "$r" | base64 -d >/rrp/cred/.runner || exit 7
+case "$json" in *noready*) unset line json r; exec sleep 86400 ;; esac
+unset line json r
+echo "` + proto.RunnerWorkerShimReadyLine + `"
+exec sleep 86400`
+
+// fnImage is the image the fixture's commands name: busybox until
+// buildWorkerImage has pushed the worker image, then that image.
+var fnImage = proto.RunnerWorkerImage{Repository: fnRepo, Arch: runtime.GOARCH, Digest: fnDigests[runtime.GOARCH]}
+
+// buildWorkerImage derives the worker image from the busybox the preload
+// pulled, pushes it to a registry inside the fixture so it has a repository
+// digest, removes the registry and the build container, and returns the
+// image. The images stay; no container is left.
+func buildWorkerImage(t *testing.T) proto.RunnerWorkerImage {
+	t.Helper()
+	b := make([]byte, 4)
+	if _, err := rand.Read(b); err != nil {
+		t.Fatal(err)
+	}
+	reg := "rrp-fn-registry-" + hex.EncodeToString(b)
+	var pulled bool
+	for attempt := 1; attempt <= 3 && !pulled; attempt++ {
+		if out, err := exec.Command("docker", "pull", "--quiet", registryImage).CombinedOutput(); err == nil {
+			pulled = true
+		} else {
+			t.Logf("pull %s (attempt %d of 3): %v %s", registryImage, attempt, err, out)
+		}
+	}
+	if !pulled {
+		t.Fatalf("docker pull %s failed 3 times", registryImage)
+	}
+	dind(t, "run", "-d", "--name", reg, "-p", "127.0.0.1:5000:5000", registryImage)
+	defer dind(t, "rm", "-f", "--", reg)
+	// The registry answers /v2/ once it serves; the bound only marks one that
+	// never does as dead.
+	deadline := time.Now().Add(time.Minute)
+	for {
+		if exec.Command("docker", "exec", reg, "wget", "-q", "-O-", "http://127.0.0.1:5000/v2/").Run() == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the fixture's registry never served /v2/")
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	src := dind(t, "create", fnRepo+"@"+fnDigests[runtime.GOARCH])
+	defer dind(t, "rm", "-f", "--", src)
+	cmd, err := json.Marshal([]string{"/bin/sh", "-c", fnShim})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tag := fnWorkerRepo + ":1"
+	dind(t, "commit",
+		"--change", "ENV ACTIONS_RUNNER_HOOK_JOB_STARTED=/usr/local/lib/rasputin-runner-pool/job-started.sh",
+		"--change", "ENV RASPUTIN_JOBGATE_CONTAINER=1",
+		"--change", "CMD "+string(cmd),
+		src, tag)
+	dind(t, "push", "--quiet", tag)
+	repoDigest := dind(t, "image", "inspect", "--format", "{{index .RepoDigests 0}}", "--", tag)
+	_, digest, ok := strings.Cut(repoDigest, "@")
+	if !ok {
+		t.Fatalf("the pushed image has no repository digest: %q", repoDigest)
+	}
+	return proto.RunnerWorkerImage{Repository: fnWorkerRepo, Arch: runtime.GOARCH, Digest: digest}
+}
+
 // fixture is the dind daemon: hostEnv reaches the host's daemon, and the
 // process environment (set by startDind) reaches the fixture.
 type fixture struct {
@@ -209,7 +295,7 @@ type nonePolicy struct {
 }
 
 func (p *nonePolicy) Prepare(context.Context, WorkerRef) (NetworkAttachment, error) {
-	return NetworkAttachment{Network: "none"}, nil
+	return NetworkAttachment{Networks: []string{"none"}}, nil
 }
 
 func (p *nonePolicy) Lookup(context.Context, WorkerRef) (NetworkAttachment, error) {
@@ -217,14 +303,18 @@ func (p *nonePolicy) Lookup(context.Context, WorkerRef) (NetworkAttachment, erro
 	defer p.mu.Unlock()
 	p.lookups++
 	if p.network != "" {
-		return NetworkAttachment{Network: p.network}, nil
+		return NetworkAttachment{Networks: []string{p.network}}, nil
 	}
-	return NetworkAttachment{Network: "none"}, nil
+	return NetworkAttachment{Networks: []string{"none"}}, nil
 }
+
+func (p *nonePolicy) Verify(context.Context, WorkerRef) error { return nil }
 
 func (p *nonePolicy) Release(context.Context, WorkerRef) error { return nil }
 
 type fnEnv struct {
+	// repo is the repository the Service accepts.
+	repo     string
 	storeDir string
 	tmpDir   string
 	policy   *nonePolicy
@@ -235,9 +325,9 @@ type fnEnv struct {
 func (e *fnEnv) service(t *testing.T) *Service {
 	t.Helper()
 	svc, err := NewService(Options{
-		NodeID: tNode, Arch: runtime.GOARCH, Repository: fnRepo,
+		NodeID: tNode, Arch: runtime.GOARCH, Repository: e.repo,
 		Runtime: docker.NewWorkerRuntime(), Puller: e.puller, Store: NewFileGenerationStore(e.storeDir),
-		Network: e.policy,
+		Network: e.policy, NetworkMemoryBytes: 96 << 20,
 		MemAvailable: func() (uint64, error) {
 			v, err := mem.VirtualMemory()
 			if err != nil {
@@ -264,11 +354,12 @@ func fnCmd(gen uint64, attempt string) proto.RunnerWorkerAdmitCmd {
 	return proto.RunnerWorkerAdmitCmd{
 		Version: 1, NodeID: tNode, CorrelationID: fmt.Sprintf("fn-%d", gen),
 		Scope: proto.RunnerWorkerScope{PoolID: tPool, Generation: gen, AttemptID: attempt},
-		Image: proto.RunnerWorkerImage{Repository: fnRepo, Arch: runtime.GOARCH, Digest: fnDigests[runtime.GOARCH]},
+		Image: fnImage,
 		Budget: proto.RunnerWorkerBudget{
 			CPUMillis: 1000, MemoryBytes: 256 << 20, Pids: 256, MinFreeDiskBytes: 1 << 20,
 			Scratch: proto.RunnerWorkerScratch{HomeBytes: 16 << 20, WorkBytes: 32 << 20, TmpBytes: 16 << 20, DiagBytes: 4 << 20, CredBytes: 1 << 20},
 		},
+		Reach: proto.RunnerWorkerReach{EgressMode: "github"},
 	}
 }
 
@@ -317,9 +408,12 @@ func TestRunnerWorkerFunctional(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := &fnEnv{storeDir: filepath.Join(t.TempDir(), "runner-worker"), tmpDir: t.TempDir(), policy: &nonePolicy{}, puller: cb, ncpu: ncpu}
+	e := &fnEnv{repo: fnRepo, storeDir: filepath.Join(t.TempDir(), "runner-worker"), tmpDir: t.TempDir(), policy: &nonePolicy{}, puller: cb, ncpu: ncpu}
 	svc := e.service(t)
 	ref := fnRepo + "@" + fnDigests[runtime.GOARCH]
+	t.Cleanup(func() {
+		fnImage = proto.RunnerWorkerImage{Repository: fnRepo, Arch: runtime.GOARCH, Digest: fnDigests[runtime.GOARCH]}
+	})
 	pre := func(c proto.RunnerWorkerPreloadCmd) proto.RunnerWorkerPreloadAck {
 		b, _ := json.Marshal(c)
 		return handlePreload(context.Background(), tNode, svc, slog.New(slog.DiscardHandler), b)
@@ -350,6 +444,12 @@ func TestRunnerWorkerFunctional(t *testing.T) {
 			t.Fatal("the repeat preload changed the image store")
 		}
 	})
+
+	// From here the commands name the worker image, which carries the hook
+	// environment verify requires.
+	fnImage = buildWorkerImage(t)
+	e.repo = fnImage.Repository
+	svc = e.service(t)
 
 	var worker string
 	// TC-1217-26: a worker within enforced limits.
@@ -394,7 +494,7 @@ func TestRunnerWorkerFunctional(t *testing.T) {
 		eq("State.Status", "created")
 		eq("State.Running", false)
 		eq("Config.User", "1001:1001")
-		eq("Config.Image", ref)
+		eq("Config.Image", fnImage.Ref())
 		eq("Config.OpenStdin", true)
 		eq("HostConfig.Memory", c.Budget.MemoryBytes)
 		eq("HostConfig.MemorySwap", c.Budget.MemoryBytes)
@@ -550,7 +650,7 @@ func TestRunnerWorkerFunctional(t *testing.T) {
 		alpine.Image.Repository = "docker.io/library/alpine"
 		refusedLeavingNothing(t, admitCmd(t, svc, alpine), proto.RunnerWorkerImageNotAllowed, before)
 		tagged := fnCmd(41, tAttempt)
-		tagged.Image.Repository = fnRepo + ":1.36.1"
+		tagged.Image.Repository = fnImage.Repository + ":1"
 		refusedLeavingNothing(t, admitCmd(t, svc, tagged), proto.RunnerWorkerMalformed, before)
 		if imageList(t) != images {
 			t.Fatal("the image store changed")
