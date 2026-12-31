@@ -121,6 +121,13 @@ var messages = map[proto.RunnerWorkerRefusal]string{
 	proto.RunnerWorkerRuntimeError:               "The node's container runtime failed.",
 }
 
+// Sentences for refusals whose code's own sentence would mislead.
+const (
+	heldByAnother = "Another reservation already holds this generation on this node; reissue it at a new generation."
+	noWorker      = "No worker on this node carries this reservation."
+	notLinux      = "The image is not built for Linux."
+)
+
 // said sets the ack sentence for a refusal whose code's sentence would
 // describe a different failure.
 func (r *Refusal) said(message string) *Refusal {
@@ -229,7 +236,8 @@ func (s *Service) admit(ctx context.Context, cmd proto.RunnerWorkerAdmitCmd, att
 		id, r := s.replay(ctx, cmd, rec)
 		return id, true, r
 	case g == rec.Generation:
-		return "", false, s.stale(rec, "generation %d is held by another reservation", g)
+		return "", false, s.stale(rec, "generation %d is held by another reservation", g).
+			said(heldByAnother)
 	}
 	// A higher generation fences every older command from here on, even if a
 	// later check refuses this one.
@@ -521,7 +529,8 @@ func (s *Service) ownWorker(cs []docker.WorkerContainer, cmd proto.RunnerWorkerA
 	}
 	switch len(found) {
 	case 0:
-		return docker.WorkerContainer{}, refuse(proto.RunnerWorkerRuntimeError, "no worker carries this reservation")
+		return docker.WorkerContainer{}, refuse(proto.RunnerWorkerRuntimeError, "no worker carries this reservation").
+			said(noWorker)
 	case 1:
 		return found[0], nil
 	}
@@ -578,7 +587,10 @@ func (s *Service) image(ctx context.Context, img proto.RunnerWorkerImage) *Refus
 		return refuse(proto.RunnerWorkerRuntimeError, "image inspect: %s", err.Error())
 	case !present:
 		return refuse(proto.RunnerWorkerImageNotPresent, "image %s is absent", img.Ref())
-	case arch != s.o.Arch || os != "linux":
+	case os != "linux":
+		return refuse(proto.RunnerWorkerArchMismatch, "image is %s/%s", os, arch).
+			said(notLinux)
+	case arch != s.o.Arch:
 		return refuse(proto.RunnerWorkerArchMismatch, "image is %s/%s", os, arch)
 	}
 	return nil

@@ -84,8 +84,8 @@ func TestAdmitGenerationFence(t *testing.T) {
 		msg  string
 	}{
 		{"lower generation", func() proto.RunnerWorkerAdmitCmd { return testCmd(4) }, notCurrent},
-		{"same generation, other attempt", func() proto.RunnerWorkerAdmitCmd { c := testCmd(5); c.Scope.AttemptID = tOther; return c }, notCurrent},
-		{"same generation, other pool", func() proto.RunnerWorkerAdmitCmd { c := testCmd(5); c.Scope.PoolID = tOther; return c }, notCurrent},
+		{"same generation, other attempt", func() proto.RunnerWorkerAdmitCmd { c := testCmd(5); c.Scope.AttemptID = tOther; return c }, "Another reservation already holds this generation on this node; reissue it at a new generation."},
+		{"same generation, other pool", func() proto.RunnerWorkerAdmitCmd { c := testCmd(5); c.Scope.PoolID = tOther; return c }, "Another reservation already holds this generation on this node; reissue it at a new generation."},
 		// F-1217-17: the generation is current here; the attempt has no worker.
 		{"same reservation, no worker", func() proto.RunnerWorkerAdmitCmd { return testCmd(5) },
 			"No worker on this node carries this reservation's attempt; reissue it at a new generation."},
@@ -360,17 +360,22 @@ func TestAdmitImage(t *testing.T) {
 		os      string
 		err     error
 		want    proto.RunnerWorkerRefusal
+		msg     string
 	}{
-		{"absent", false, "", "", nil, proto.RunnerWorkerImageNotPresent},
-		{"other arch", true, "amd64", "linux", nil, proto.RunnerWorkerArchMismatch},
-		{"windows", true, tArch, "windows", nil, proto.RunnerWorkerArchMismatch},
-		{"error", false, "", "", errors.New("daemon"), proto.RunnerWorkerRuntimeError},
+		{"absent", false, "", "", nil, proto.RunnerWorkerImageNotPresent, messages[proto.RunnerWorkerImageNotPresent]},
+		{"other arch", true, "amd64", "linux", nil, proto.RunnerWorkerArchMismatch, messages[proto.RunnerWorkerArchMismatch]},
+		{"windows", true, tArch, "windows", nil, proto.RunnerWorkerArchMismatch, "The image is not built for Linux."},
+		{"error", false, "", "", errors.New("daemon"), proto.RunnerWorkerRuntimeError, messages[proto.RunnerWorkerRuntimeError]},
 	}
 	for _, r := range rows {
 		t.Run(r.name, func(t *testing.T) {
 			h := newHarness(t)
 			h.rt.present, h.rt.imgArch, h.rt.imgOS, h.rt.imgErr = r.present, r.arch, r.os, r.err
-			wantRefusal(t, h.svc.Admit(ctx, testCmd(1)), r.want)
+			ack := h.svc.Admit(ctx, testCmd(1))
+			wantRefusal(t, ack, r.want)
+			if ack.Message != r.msg {
+				t.Errorf("message %q, want %q", ack.Message, r.msg)
+			}
 			if h.log.has("Prepare") || h.log.has("Create") {
 				t.Fatalf("calls %v", h.log.snapshot())
 			}
@@ -739,6 +744,8 @@ func TestRecheck(t *testing.T) {
 		{"command budget larger than the worker", func(_ *harness, c *proto.RunnerWorkerAdmitCmd) { c.Budget.MemoryBytes += 1 << 20 }, proto.RunnerWorkerLimitNotEnforced},
 		{"command for another node", func(_ *harness, c *proto.RunnerWorkerAdmitCmd) { c.NodeID = "n2" }, proto.RunnerWorkerWrongNode},
 	}
+	// Rows whose refusal carries its own sentence, not the code's.
+	recheckSentences := map[string]string{"worker gone": "No worker on this node carries this reservation."}
 	for _, r := range rows {
 		t.Run(r.name, func(t *testing.T) {
 			h := newHarness(t)
@@ -748,6 +755,9 @@ func TestRecheck(t *testing.T) {
 			var ref *Refusal
 			if !errors.As(err, &ref) || ref.Code != r.want {
 				t.Fatalf("Recheck = %v, want %s", err, r.want)
+			}
+			if want, ok := recheckSentences[r.name]; ok && ref.message() != want {
+				t.Errorf("message %q, want %q", ref.message(), want)
 			}
 			if h.log.has("Remove") || h.log.has("Save") || h.log.has("Create") {
 				t.Fatalf("calls %v", h.log.snapshot())
