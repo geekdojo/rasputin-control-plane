@@ -8,18 +8,21 @@ that arrives on it, and carries the call over the bus to the api. The api author
 and calls the store with its own login. The same socket carries the app's own Transit keys
 ([geekdojo-brain#1084](https://github.com/geekdojo/geekdojo-brain/issues/1084)): it creates,
 encrypts and decrypts under, and destroys keys named `app-<its id>-<name>`, which the api
-reaches with a second store identity, `rasputin-app-keys`. Four functional tests cover the parts
-that unit tests cannot show.
+reaches with a second store identity, `rasputin-app-keys`. A runner pool coordinator also asks it
+for a GitHub installation token, which the api mints from the owner's GitHub App binding
+([geekdojo-brain#1223](https://github.com/geekdojo/geekdojo-brain/issues/1223)). Five functional
+tests cover the parts that unit tests cannot show.
 
 | Test | File | Real dependencies |
 |---|---|---|
 | `TestAppRelay_ScopeRuleAgainstTheRealStore` | `api/internal/apprelay/functional_test.go` | OpenBao, NATS with the auth callout enforcing, the delete saga |
 | `TestAppRelay_KeysOnAPreviousReleaseStore` | `api/internal/apprelay/functional_test.go` | OpenBao, NATS with the auth callout enforcing |
+| `TestAppRelay_GitHubTokenAgainstTheRealStore` | `api/internal/apprelay/github_functional_test.go` | OpenBao, NATS with the auth callout enforcing, a fake GitHub |
 | `TestRelaySocket_Functional` | `agent/internal/apprelay/functional_test.go` | Unix socket, TLS 1.3, NATS |
 | `TestRelayOverrideFunctional_MountStatusAndRemoval` | `agent/internal/docker/relayoverride_functional_test.go` | Docker Compose and the Docker daemon |
 
-All four run in the required `backend (vet + test + build)` CI job on every PR into `main`.
-The api tests run in the `test (api with coverage)` step, which sets
+All five run in the required `backend (vet + test + build)` CI job on every PR into `main`.
+The three api tests run in the `test (api with coverage)` step, which sets
 `RASPUTIN_SECRETSTORE_BIN` and `RASPUTIN_SECRETSTORE_FUNCTIONAL=required`. The two agent tests
 run in the `test (remaining modules)` step, which sets `RASPUTIN_APPSECRET_FUNCTIONAL=required`.
 None of them can pass by skipping.
@@ -84,6 +87,28 @@ mount and no `rasputin-app-keys` role, so the api's key login is refused.
   still reads ready, and it raises no `secret-store:` alert: the key session reports to no
   readiness observer.
 
+**`TestAppRelay_GitHubTokenAgainstTheRealStore`** (TC-1223-27 to -32 and -41) runs the same
+wiring with the GitHub token service over a fake GitHub that checks each App JWT by RS256 under
+the fixture App's public key. A's tile is granted GitHub tokens; C's tile has a relay identity
+only.
+
+- An import stores the binding at generation 1, and A's `github.token` call answers the token,
+  after exactly one installation list and one mint whose body names A's repository and the
+  scope's permissions.
+- B (granted, not bound) answers `not_found`; C and N acting as B answer `forbidden`; a call that
+  carries claims answers `invalid`.
+- No runtime read reaches `_github-app`, and neither the operator nor a deploy actor can read
+  it.
+- A widened permission on the installation answers `unavailable` naming the extra key, with no
+  mint; restoring it answers the token again.
+- A rotation with a key GitHub refuses leaves the binding suspended, and a token call answers
+  `unavailable`; a rotation with the App's new key writes generation 2, and the old key's JWT is
+  refused.
+- Revoking deletes every version (the metadata read answers not found), a token call answers
+  `not_found`, and a new import succeeds.
+- With the store sealed, a token call answers `unavailable` and an import is a store refusal.
+  No slice of either key, no JWT and no token appears in the api log or any refusal.
+
 **`TestRelaySocket_Functional`** opens a real socket under the agent's `Manager`, with a
 certificate from a test CA over the key the Manager generated. A real NATS server and a stub
 api answer on the relay subject.
@@ -110,7 +135,7 @@ a relay directory that holds `ca.pem` and a listening socket.
 
 ## What they do not prove
 
-- **Hardware, and the image's dockerd.** None of the four proves that a non-root container
+- **Hardware, and the image's dockerd.** None of the five proves that a non-root container
   user can reach the socket under the OS image's daemon, or that a real first-party app
   completes a round trip. That is the bench case,
   [geekdojo-brain#1082](https://github.com/geekdojo/geekdojo-brain/issues/1082).

@@ -121,7 +121,7 @@ func TestNewAppIdentity_ShippedWiringGrantsNothing(t *testing.T) {
 			if len(w.Steps) != 5 {
 				t.Errorf("the delete saga has %d steps, want its five", len(w.Steps))
 			}
-			sub, err := wireAppRelay(nc, store, identity, noRuntimeSecrets{}, log, func() string { return "cid" })
+			sub, err := wireAppRelay(nc, store, identity, noRuntimeSecrets{}, noTokens{}, log, func() string { return "cid" })
 			if err != nil {
 				t.Fatalf("wireAppRelay: %v", err)
 			}
@@ -129,6 +129,11 @@ func TestNewAppIdentity_ShippedWiringGrantsNothing(t *testing.T) {
 		})
 	}
 }
+
+// noTokens is an apprelay.TokenIssuer this test never reaches.
+type noTokens struct{}
+
+func (noTokens) Issue(context.Context, *apps.App) (secret.Value, error) { return secret.Value{}, nil }
 
 // noRuntimeSecrets is an apprelay.RuntimeSecrets this test never reaches.
 type noRuntimeSecrets struct{}

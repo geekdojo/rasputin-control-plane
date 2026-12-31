@@ -77,8 +77,9 @@ func TestRollForward_CarriesDeviceSecrets_TC1189_47(t *testing.T) {
 			if len(recs) != 1 {
 				t.Fatalf("want one migrate_started record:\n%s", f.rec.Text())
 			}
-			// Three app secrets and one gone; two device secrets and one gone.
-			for k, v := range map[string]string{"candidates": "7", "found": "5", "not_found": "2"} {
+			// Three app secrets and one gone; two device secrets and one gone;
+			// and each app's GitHub credential, both absent (#1223).
+			for k, v := range map[string]string{"candidates": "9", "found": "5", "not_found": "4"} {
 				if got, _ := logkittest.Attr(recs[0], k); got != v {
 					t.Errorf("%s = %q, want %s", k, got, v)
 				}

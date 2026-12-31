@@ -41,6 +41,16 @@ const (
 	refAppKey
 )
 
+// refAppGitHub is a coordinator app's GitHub App credential
+// (geekdojo/geekdojo-brain#1223): apps/<ID>/_github-app. Its value is assigned,
+// never positional (ARCH-ID), as every kind added from here on is.
+const refAppGitHub refKind = 5
+
+// appGitHubSegment is the GitHub credential's segment under its app. It is
+// not a DNS-1123 label, so no pushed secret's name can equal it, and it is
+// not under appRuntimeSegment, so no runtime name can reach it.
+const appGitHubSegment = "_github-app"
+
 // appRuntimeSegment is the path segment the entries an app writes at runtime
 // sit under. It is not a DNS-1123 label, so no pushed secret's name can ever
 // equal it, and the two trees never meet.
@@ -96,6 +106,17 @@ func AppKey(appID, name string) (Ref, error) {
 	return r, nil
 }
 
+// AppGitHubCredential is the reference to app appID's GitHub App credential
+// (geekdojo/geekdojo-brain#1223): apps/<ID>/_github-app. appID follows
+// AppSecret's rule. An operator creates, replaces and deletes it, the GitHub
+// signer alone reads it, and nobody else reaches it.
+func AppGitHubCredential(appID string) (Ref, error) {
+	if !proto.ValidAppID(appID) || strings.ToUpper(appID) != appID {
+		return Ref{}, fmt.Errorf("%w: the app ID is not a canonical upper-case ULID", ErrInvalidRef)
+	}
+	return Ref{kind: refAppGitHub, owner: appID}, nil
+}
+
 // DeviceSecret is the reference to device secret name of kind. Both must be
 // DNS-1123 labels. Only that kind's device registry reaches it: RADIUS's,
 // DeviceActor("radius"), for devices/radius/<device id>
@@ -124,6 +145,8 @@ func (r Ref) String() string {
 		return "devices/" + r.owner + "/" + r.name
 	case refAppKey:
 		return "transit:" + r.keyName()
+	case refAppGitHub:
+		return "apps/" + r.owner + "/" + appGitHubSegment
 	}
 	return ""
 }

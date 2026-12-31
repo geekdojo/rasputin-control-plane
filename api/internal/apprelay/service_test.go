@@ -34,6 +34,17 @@ type spy struct {
 	noKey bool
 	// forgetKey, when set, is ForgetTransitKey's answer instead of index.
 	forgetKey error
+	// issueErr and token are the GitHub token issuer's answer.
+	issueErr error
+	token    string
+}
+
+func (s *spy) Issue(_ context.Context, app *apps.App) (secret.Value, error) {
+	s.note("issue " + app.ID)
+	if s.issueErr != nil {
+		return secret.Value{}, s.issueErr
+	}
+	return secret.New([]byte(s.token)), nil
 }
 
 func (s *spy) note(c string) {
@@ -118,7 +129,7 @@ func (s *spy) seen() []string {
 
 func newSpyService(t *testing.T, s *spy) *Service {
 	t.Helper()
-	svc, err := NewService(ServiceDeps{Apps: s, Grants: s, Index: s, Secrets: s})
+	svc, err := NewService(ServiceDeps{Apps: s, Grants: s, Index: s, Secrets: s, GitHub: s})
 	if err != nil {
 		t.Fatal(err)
 	}

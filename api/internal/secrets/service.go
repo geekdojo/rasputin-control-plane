@@ -338,6 +338,8 @@ func (s *Service) authorize(ctx context.Context, op string, a Actor, r Ref) erro
 		return fmt.Errorf("%w: the zero reference", ErrInvalidRef)
 	case a.kind == actorNone:
 		return s.forbid(ctx, op, a, r, "no actor")
+	case r.kind == refAppGitHub || a.kind == actorGitHubSigner:
+		return s.authorizeGitHub(ctx, op, a, r)
 	case r.kind == refDevice && a.kind == actorDevice:
 		return s.authorizeDevice(ctx, op, a, r)
 	case r.kind == refDevice:
@@ -392,6 +394,41 @@ func (s *Service) authorize(ctx context.Context, op string, a Actor, r Ref) erro
 		return nil
 	}
 	return s.forbid(ctx, op, a, r, "unknown actor")
+}
+
+// authorizeGitHub is authorize for a GitHub App credential and for the
+// GitHub signer (geekdojo/geekdojo-brain#1223). The signer only reads a
+// credential, and reaches no other reference. An operator creates and
+// replaces an existing app's credential, deletes any app's (the row may be
+// gone, or its tile no longer granted: revoking never strands the key), and
+// never reads it. Every other actor, and every key operation, is refused.
+func (s *Service) authorizeGitHub(ctx context.Context, op string, a Actor, r Ref) error {
+	switch {
+	case r.kind != refAppGitHub:
+		return s.forbid(ctx, op, a, r, "the GitHub signer reaches only a GitHub App credential")
+	case isKeyOp(op):
+		return s.forbid(ctx, op, a, r, "a GitHub App credential is not a key")
+	case a.kind == actorGitHubSigner && op == opRead:
+		return nil
+	case a.kind == actorGitHubSigner:
+		return s.forbid(ctx, op, a, r, "the GitHub signer only reads")
+	case a.kind != actorOperator:
+		return s.forbid(ctx, op, a, r, "a GitHub App credential belongs to the operator and the signer alone")
+	}
+	switch op {
+	case opDelete:
+		return nil
+	case opCreate, opReplace:
+		_, found, err := s.apps.TargetNode(ctx, r.owner)
+		if err != nil {
+			return fmt.Errorf("secrets: %s %s: looking up the app: %w", op, r, err)
+		}
+		if !found {
+			return fmt.Errorf("%w: %s", ErrNoSuchApp, r.owner)
+		}
+		return nil
+	}
+	return s.forbid(ctx, op, a, r, "a GitHub App credential is write-only for operators")
 }
 
 // deviceRegistryKinds are the device kinds with a registry: RADIUS's

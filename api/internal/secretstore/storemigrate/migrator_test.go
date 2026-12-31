@@ -71,8 +71,9 @@ func TestMigrate_Commits(t *testing.T) {
 	if len(started) != 1 {
 		t.Fatal("no migrate_started record")
 	}
-	if got, _ := logkittest.Attr(started[0], "not_found"); got != "1" {
-		t.Errorf("not_found = %q, want 1 (TC-1132-15: skipped and counted)", got)
+	// One app secret gone, and neither app holds a GitHub credential (#1223).
+	if got, _ := logkittest.Attr(started[0], "not_found"); got != "3" {
+		t.Errorf("not_found = %q, want 3 (TC-1132-15: skipped and counted)", got)
 	}
 	// The store's next start finishes it: the old tree is deleted.
 	f.rootStep()

@@ -212,12 +212,27 @@ func (s *Server) writeCodedError(w http.ResponseWriter, r *http.Request, status 
 // attribute can forge a record. The verdict holds while every logger passed
 // here is logkit.New's.
 func logRefusal(ctx context.Context, log *slog.Logger, id, route, code string, cause ...slog.Attr) {
+	logCoded(ctx, log, slog.LevelWarn, "api: request refused", id, route, code, cause...)
+}
+
+// writeCodedFailure is writeCodedError for a failure the caller cannot fix
+// (a dependency down, a wiring fault): the same body, logged at ERROR
+// (geekdojo/geekdojo-brain#1223).
+func (s *Server) writeCodedFailure(w http.ResponseWriter, r *http.Request, status int, code, msg string, cause ...slog.Attr) {
+	id := s.correlationID(r)
+	logCoded(r.Context(), s.log, slog.LevelError, "api: request failed", id, r.Pattern, code, cause...)
+	writeCodedBody(w, status, code, msg, id)
+}
+
+// logCoded is the record writeCodedError and writeCodedFailure write, at
+// level, under the correlation id, carrying the route, the code and cause.
+func logCoded(ctx context.Context, log *slog.Logger, level slog.Level, msg, id, route, code string, cause ...slog.Attr) {
 	attrs := append([]slog.Attr{
 		slog.String("correlation_id", id),
 		slog.String("route", route),
 		slog.String("code", code),
 	}, cause...)
-	log.LogAttrs(ctx, slog.LevelWarn, "api: request refused", attrs...)
+	log.LogAttrs(ctx, level, msg, attrs...)
 }
 
 // writeCodedBody writes the coded error body with status.
