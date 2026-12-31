@@ -202,15 +202,7 @@ func (s *Server) writeCodedError(w http.ResponseWriter, r *http.Request, status 
 
 // logRefusal is the one refusal record: a WARN under the correlation id,
 // carrying the route, the code and cause. writeCodedError and the :443 site
-// dispatcher (sites.go) both write it.
-//
-// CodeQL reports go/log-injection at the LogAttrs call below; the register
-// (.github/codeql-register.tsv) records it as a false positive. Every value a
-// caller passes in cause is written through log, which the composition root
-// builds with logkit.New for both NewServer and NewSites: its slog.TextHandler
-// quotes any value that needs it and escapes control characters, so no
-// attribute can forge a record. The verdict holds while every logger passed
-// here is logkit.New's.
+// dispatcher (sites.go) both write it, through logCoded.
 func logRefusal(ctx context.Context, log *slog.Logger, id, route, code string, cause ...slog.Attr) {
 	logCoded(ctx, log, slog.LevelWarn, "api: request refused", id, route, code, cause...)
 }
@@ -226,6 +218,15 @@ func (s *Server) writeCodedFailure(w http.ResponseWriter, r *http.Request, statu
 
 // logCoded is the record writeCodedError and writeCodedFailure write, at
 // level, under the correlation id, carrying the route, the code and cause.
+//
+// CodeQL reports go/log-injection at the LogAttrs call below; the register
+// (.github/codeql-register.tsv) records it as a false positive. It is the one
+// sink for both ways in: logRefusal (WARN) and writeCodedFailure (ERROR).
+// Every value a caller passes in cause is written through log, which the
+// composition root builds with logkit.New for both NewServer and NewSites: its
+// slog.TextHandler quotes any value that needs it and escapes control
+// characters, so no attribute can forge a record. The verdict holds while
+// every logger passed here is logkit.New's.
 func logCoded(ctx context.Context, log *slog.Logger, level slog.Level, msg, id, route, code string, cause ...slog.Attr) {
 	attrs := append([]slog.Attr{
 		slog.String("correlation_id", id),

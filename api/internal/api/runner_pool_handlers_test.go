@@ -134,7 +134,7 @@ func TestRunnerPoolGitHubAppRoutes_TC1223_23(t *testing.T) {
 		{"consent", ghapp.ErrConsentRequired, 400, codeGitHubAppConsentRequired, ghapp.NewResidualPrivilege(ghapp.ScopeRepository).Message, slog.LevelWarn},
 		{"key", ghapp.ErrKeyInvalid, 400, codeGitHubAppKeyInvalid, msgGitHubAppKeyInvalid, slog.LevelWarn},
 		{"scope", ghapp.ErrScopeInvalid, 400, codeGitHubAppScopeInvalid, msgGitHubAppScopeInvalid, slog.LevelWarn},
-		{"request", ghapp.ErrRequestInvalid, 400, codeInvalidRequest, msgGitHubAppRequestInvalid, slog.LevelWarn},
+		{"request", ghapp.ErrRequestInvalid, 400, codeInvalidRequest, msgGitHubAppIDsInvalid, slog.LevelWarn},
 		{"no app", ghapp.ErrNoApp, 404, codeAppNotFound, msgAppNotFound, slog.LevelWarn},
 		{"not granted", ghapp.ErrNotGranted, 404, codeAppNotFound, msgAppNotFound, slog.LevelWarn},
 		{"mismatch", ghapp.ErrBindingMismatch, 409, codeGitHubAppBindingMismatch, msgGitHubAppBindingMismatch, slog.LevelWarn},
@@ -158,6 +158,45 @@ func TestRunnerPoolGitHubAppRoutes_TC1223_23(t *testing.T) {
 			}
 		})
 	}
+	// F-1223-19 (TC-1223-23): a client ID or installation ID the service
+	// refuses gets its own sentence, naming both fields and their rules, not
+	// the malformed-body one.
+	t.Run("ids invalid", func(t *testing.T) {
+		for _, err := range []error{
+			fmt.Errorf("%w: the client ID is not a GitHub App client ID", ghapp.ErrRequestInvalid),
+			fmt.Errorf("%w: the installation ID is not a positive number", ghapp.ErrRequestInvalid),
+		} {
+			pc.bindErr = err
+			code, b := do(http.MethodPut, poolPath, poolBody(""))
+			ce := decodeCoded(t, []byte(b))
+			if code != http.StatusBadRequest || ce.Code != codeInvalidRequest || ce.Error != msgGitHubAppIDsInvalid {
+				t.Errorf("%v = %d %+v, want 400 invalid_request %q", err, code, ce, msgGitHubAppIDsInvalid)
+			}
+			for _, want := range []string{"clientId", "installationId", "client ID", "1 to 64 letters, digits or dots", "positive whole number"} {
+				if !strings.Contains(ce.Error, want) {
+					t.Errorf("message %q does not name %q", ce.Error, want)
+				}
+			}
+			for _, not := range []string{"16 KiB", "JSON object"} {
+				if strings.Contains(ce.Error, not) {
+					t.Errorf("message %q describes a malformed body (%q)", ce.Error, not)
+				}
+			}
+			recs := f.logs.withAttr("correlation_id", ce.CorrelationID)
+			cause := ""
+			if len(recs) == 1 {
+				recs[0].Attrs(func(a slog.Attr) bool {
+					if a.Key == "cause" {
+						cause = a.Value.String()
+					}
+					return true
+				})
+			}
+			if len(recs) != 1 || recs[0].Level != slog.LevelWarn || cause != "ids_invalid" {
+				t.Errorf("want one WARN record with cause=ids_invalid, got %d records, cause %q", len(recs), cause)
+			}
+		}
+	})
 	pc.bindErr = nil
 	if !strings.Contains(pe.Sentence(), "administration: write, metadata: read") || !strings.Contains(pe.Sentence(), "contents: read") {
 		t.Errorf("the 422 sentence %q does not name the required set and the differing key", pe.Sentence())

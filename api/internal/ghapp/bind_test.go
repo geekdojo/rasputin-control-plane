@@ -107,6 +107,7 @@ func TestImport_FailuresStoreNothing_TC1223_08(t *testing.T) {
 		{"organization with IDs", nil, req(ScopeOrganization, key, 11), ErrScopeInvalid},
 		{"unknown scope", nil, req("enterprise", key), ErrScopeInvalid},
 		{"duplicate ID", nil, req(ScopeRepository, key, 11, 11), ErrScopeInvalid},
+		{"repository ID 0", nil, req(ScopeRepository, key, 11, 0), ErrScopeInvalid},
 		{"bad client ID", nil, func() BindRequest { b := req(ScopeRepository, key, 11); b.ClientID = "a b"; return b }(), ErrRequestInvalid},
 		{"bad installation ID", nil, func() BindRequest { b := req(ScopeRepository, key, 11); b.InstallationID = 0; return b }(), ErrRequestInvalid},
 		{"ungranted app", func(r *rig) { r.apps.rows[appA].SourceTile = "other" }, req(ScopeRepository, key, 11), ErrNotGranted},
@@ -509,4 +510,41 @@ func TestConsent_TC1223_38(t *testing.T) {
 
 func sentence(s string) bool {
 	return s != "" && s[0] >= 'A' && s[0] <= 'Z' && strings.HasSuffix(s, ".")
+}
+
+// F-1223-22 (TC-1223-08): repository scope accepts exactly maxRepositories
+// distinct positive IDs, refuses one more, and refuses an ID of 0 or below.
+func TestCheckScope_Boundaries_F1223_22(t *testing.T) {
+	ids := func(n int) []int64 {
+		out := make([]int64, n)
+		for i := range out {
+			out[i] = int64(i + 1)
+		}
+		return out
+	}
+	if maxRepositories != 500 {
+		t.Fatalf("maxRepositories = %d, want 500", maxRepositories)
+	}
+	for _, c := range []struct {
+		name string
+		ids  []int64
+		ok   bool
+	}{
+		{"1 repository", ids(1), true},
+		{"500 repositories", ids(500), true},
+		{"501 repositories", ids(501), false},
+		{"repository ID 0", []int64{0}, false},
+		{"repository ID 0 after a good one", []int64{7, 0}, false},
+		{"negative repository ID", []int64{-1}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			err := checkScope(ScopeRepository, c.ids)
+			switch {
+			case c.ok && err != nil:
+				t.Errorf("checkScope = %v, want accepted", err)
+			case !c.ok && !errors.Is(err, ErrScopeInvalid):
+				t.Errorf("checkScope = %v, want ErrScopeInvalid", err)
+			}
+		})
+	}
 }

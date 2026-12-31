@@ -34,6 +34,7 @@ const (
 // The sentences each code carries. None names the key, a JWT or a token.
 const (
 	msgGitHubAppRequestInvalid   = "The request body must be a JSON object with clientId, installationId, scope, repositoryIds, acknowledgeResidualPrivilege and, to import or rotate, privateKey, and be no larger than 16 KiB."
+	msgGitHubAppIDsInvalid       = "The clientId or installationId was refused. clientId must be the GitHub App's client ID (it starts Iv23li or Iv1.) or its numeric App ID, not its name or slug: 1 to 64 letters, digits or dots. installationId must be a positive whole number."
 	msgGitHubAppKeyInvalid       = "The private key was refused. It must be the GitHub App's own RSA private key, of at least 2048 bits, in one unencrypted PEM block; a first binding needs one."
 	msgGitHubAppScopeInvalid     = "The scope was refused. Repository scope names 1 to 500 distinct repository IDs; organization scope names none and needs an organization account."
 	msgGitHubAppBindingMismatch  = "The request names another GitHub App or installation than the one bound to this app, or GitHub reports another account or App. Revoke the binding first to bind another."
@@ -178,7 +179,7 @@ func (s *Server) writeGitHubAppError(w http.ResponseWriter, r *http.Request, id 
 	case errors.Is(err, ghapp.ErrNoApp), errors.Is(err, ghapp.ErrNotGranted), errors.Is(err, apps.ErrAppNotFound), errors.Is(err, secrets.ErrNoSuchApp):
 		s.writeCodedError(w, r, http.StatusNotFound, codeAppNotFound, msgAppNotFound, append(at, slog.String("cause", gitHubAppCause(err)))...)
 	case errors.Is(err, ghapp.ErrRequestInvalid):
-		s.writeCodedError(w, r, http.StatusBadRequest, codeInvalidRequest, msgGitHubAppRequestInvalid, append(at, slog.String("cause", "request_invalid"))...)
+		s.writeCodedError(w, r, http.StatusBadRequest, codeInvalidRequest, msgGitHubAppIDsInvalid, append(at, slog.String("cause", "ids_invalid"))...)
 	case errors.Is(err, ghapp.ErrKeyInvalid):
 		s.writeCodedError(w, r, http.StatusBadRequest, codeGitHubAppKeyInvalid, msgGitHubAppKeyInvalid, at...)
 	case errors.Is(err, ghapp.ErrScopeInvalid):
