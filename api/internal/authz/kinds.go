@@ -280,6 +280,9 @@ var kindTable = func() map[string]rule {
 	// The private network's sign-in converge, submitted by its trigger on
 	// facts (geekdojo/geekdojo-brain#1035).
 	add(sysOnly, "mesh.signin_converge")
+	// The SSH guard's cluster roster delivery, submitted by its inventory
+	// trigger and the scheduler's refresh (geekdojo/geekdojo-brain#1299).
+	add(sysOnly, "roster.converge")
 	// The app drawer's sign-in switch, under the app's tier like the other
 	// app sagas (geekdojo/geekdojo-brain#1027).
 	add(appTier, "app.sso")

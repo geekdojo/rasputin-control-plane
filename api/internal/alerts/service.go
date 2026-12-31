@@ -187,6 +187,9 @@ type Service struct {
 	// that are not confirmed signed out of the private network
 	// (mesh.Service.OwedExpiryAlerts). Nil means no such alert.
 	meshOwedAlerts func(ctx context.Context, now time.Time) []proto.Alert
+	// sshGuardAlerts, when set, reports computes whose SSH guard failed or
+	// is closed (roster.Service.Alerts). Nil means no such alert.
+	sshGuardAlerts func(ctx context.Context, now time.Time) []proto.Alert
 	// radiusAlerts, when set, reports RADIUS enabled but not running
 	// (radius.Converger.Alerts). Nil means no such alert.
 	radiusAlerts func(ctx context.Context, now time.Time) []proto.Alert
@@ -335,6 +338,9 @@ func (s *Service) List(ctx context.Context) ([]proto.Alert, error) {
 	}
 	if s.meshOwedAlerts != nil {
 		out = append(out, s.meshOwedAlerts(ctx, now)...)
+	}
+	if s.sshGuardAlerts != nil {
+		out = append(out, s.sshGuardAlerts(ctx, now)...)
 	}
 	if s.radiusAlerts != nil {
 		out = append(out, s.radiusAlerts(ctx, now)...)
