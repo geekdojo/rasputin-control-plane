@@ -1,6 +1,7 @@
 package apprelay
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -10,6 +11,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/geekdojo/rasputin-control-plane/api/internal/ghapp"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/secrets"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/secretstore"
 	"github.com/geekdojo/rasputin-control-plane/proto"
@@ -88,6 +90,7 @@ var okMessage = map[string]string{
 	proto.AppKeyEncrypt:    "The value was encrypted.",
 	proto.AppKeyDecrypt:    "The value was decrypted.",
 	proto.AppKeyDestroy:    "The key was destroyed.",
+	proto.AppGitHubTokenOp: "The GitHub token was issued.",
 }
 
 // Handle answers one call that arrived on subject, asking for a reply on
@@ -122,7 +125,7 @@ func (h *Handler) Handle(ctx context.Context, pub Publisher, subject, reply stri
 	}
 	r := proto.AppSecretReply{Code: proto.AppSecretOK, Message: okMessage[call.Op], CorrelationID: cid}
 	switch call.Op {
-	case proto.AppSecretRead, proto.AppKeyEncrypt, proto.AppKeyDecrypt:
+	case proto.AppSecretRead, proto.AppKeyEncrypt, proto.AppKeyDecrypt, proto.AppGitHubTokenOp:
 		r.Value = string(value.Reveal())
 	}
 	h.reply(ctx, pub, reply, r)
@@ -152,8 +155,10 @@ func parseCall(node string, data []byte) (Call, string) {
 	case proto.AppSecretRead, proto.AppSecretCreate, proto.AppSecretReplace, proto.AppSecretDelete:
 	case proto.AppKeyCreate, proto.AppKeyEncrypt, proto.AppKeyDecrypt, proto.AppKeyDestroy:
 		return parseKeyCall(c, w)
+	case proto.AppGitHubTokenOp:
+		return parseTokenCall(c, data)
 	default:
-		return c, "the operation is not read, create, replace or delete, or a key's create, encrypt, decrypt or destroy"
+		return c, "the operation is not read, create, replace or delete, a key's create, encrypt, decrypt or destroy, or github.token"
 	}
 	ref, err := secrets.AppRuntimeSecret(w.AppID, w.Name)
 	if err != nil {
@@ -165,6 +170,27 @@ func parseCall(node string, data []byte) (Call, string) {
 	c.Ref = ref
 	if w.Op == proto.AppSecretCreate || w.Op == proto.AppSecretReplace {
 		c.Value = secret.New([]byte(w.Value))
+	}
+	return c, ""
+}
+
+// parseTokenCall is parseCall for github.token
+// (geekdojo/geekdojo-brain#1223), decoded again strictly: a canonical app id,
+// the op, and nothing else. A field the call does not define (claims, a
+// lifetime, a payload) is refused, and so is a name or a value: the api
+// builds and signs the JWT itself, from nothing the caller sends.
+func parseTokenCall(c Call, data []byte) (Call, string) {
+	var w proto.AppSecretCall
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&w); err != nil {
+		return c, "a github.token call carries only the app id and the operation"
+	}
+	if w.Name != "" || w.Value != "" {
+		return c, "a github.token call carries no name and no value"
+	}
+	if !proto.ValidAppID(w.AppID) || strings.ToUpper(w.AppID) != w.AppID {
+		return c, "the app id is not valid"
 	}
 	return c, ""
 }
@@ -220,6 +246,9 @@ func isKeyOp(op string) bool {
 // under the correlation id: a refusal at WARN, a store failure at ERROR.
 func (h *Handler) errorReply(ctx context.Context, c Call, cid string, err error) proto.AppSecretReply {
 	r := proto.AppSecretReply{CorrelationID: cid}
+	if c.Op == proto.AppGitHubTokenOp {
+		return h.tokenErrorReply(ctx, c, cid, err)
+	}
 	switch {
 	case errors.Is(err, ErrNoKey), isKeyOp(c.Op) && errors.Is(err, secretstore.ErrNotFound):
 		// A key op's not-found is the app naming a key it never created (or
@@ -246,6 +275,68 @@ func (h *Handler) errorReply(ctx context.Context, c Call, cid string, err error)
 		h.d.Log.LogAttrs(ctx, slog.LevelError, "app relay call failed at the secret store",
 			append(h.attrs(c, cid, "apprelay.store_failed"), slog.String("err", err.Error()))...)
 	}
+	return r
+}
+
+// The github.token refusals' sentences (geekdojo/geekdojo-brain#1223). None
+// names a token, a key or GitHub's own text.
+const (
+	msgGitHubForbidden   = "The call was refused: this app is not granted GitHub tokens."
+	msgGitHubNotBound    = "This app has no GitHub App binding; its owner binds one first."
+	msgGitHubSuspended   = "The GitHub App binding is suspended because a key rotation did not finish; its owner rotates the key again."
+	msgGitHubRefused     = "GitHub refused the App, or did not list exactly the bound installation; the api log names the cause."
+	msgGitHubUnreachable = "GitHub could not be reached; try again later."
+	msgGitHubDeadline    = "GitHub did not answer in time; try again later."
+	msgGitHubStore       = "The secret store could not read the GitHub App binding; try again later."
+	msgGitHubMismatch    = "GitHub no longer reports the bound installation, account or App; its owner checks the App's installation."
+)
+
+// tokenErrorReply is errorReply for github.token: a refusal before any
+// GitHub call (not granted, not bound) at WARN; everything else unavailable
+// at ERROR, each with its own sentence, a permissions mismatch naming the
+// required set and the differing keys.
+func (h *Handler) tokenErrorReply(ctx context.Context, c Call, cid string, err error) proto.AppSecretReply {
+	r := proto.AppSecretReply{CorrelationID: cid, Code: proto.AppSecretUnavailable}
+	attrs := append(h.attrs(c, cid, "apprelay.github_failed"), slog.String("err", err.Error()))
+	var pe *ghapp.PermissionsError
+	var ge *ghapp.GitHubError
+	var se *secretstore.Error
+	switch {
+	case errors.Is(err, ErrNoApp), errors.Is(err, ErrNotGranted), errors.Is(err, ErrWrongNode), errors.Is(err, ghapp.ErrNotGranted):
+		r.Code, r.Message = proto.AppSecretForbidden, msgGitHubForbidden
+		h.refused(ctx, c, cid, err.Error())
+		return r
+	case errors.Is(err, ghapp.ErrNotBound):
+		r.Code, r.Message = proto.AppSecretNotFound, msgGitHubNotBound
+		h.refused(ctx, c, cid, err.Error())
+		return r
+	case errors.As(err, &pe):
+		r.Message = pe.Sentence()
+		attrs = append(attrs, pe.LogAttrs()...)
+	case errors.Is(err, ghapp.ErrSuspended):
+		r.Message = msgGitHubSuspended
+	case errors.Is(err, ghapp.ErrBindingMismatch):
+		r.Message = msgGitHubMismatch
+	case errors.Is(err, context.DeadlineExceeded):
+		r.Message = msgGitHubDeadline
+	case errors.Is(err, ghapp.ErrRefused):
+		r.Message = msgGitHubRefused
+	case errors.Is(err, ghapp.ErrUnavailable):
+		r.Message = msgGitHubUnreachable
+	case errors.As(err, &se), errors.Is(err, ghapp.ErrStoredInvalid):
+		r.Message = msgGitHubStore
+		attrs = append(h.attrs(c, cid, "apprelay.store_failed"), slog.String("err", err.Error()))
+		if se != nil {
+			attrs = append(attrs, se.LogAttrs()...)
+		}
+	default:
+		r.Message = msgGitHubStore
+		attrs = append(h.attrs(c, cid, "apprelay.store_failed"), slog.String("err", err.Error()))
+	}
+	if errors.As(err, &ge) {
+		attrs = append(attrs, ge.LogAttrs()...)
+	}
+	h.d.Log.LogAttrs(ctx, slog.LevelError, "app relay GitHub token call failed", attrs...)
 	return r
 }
 

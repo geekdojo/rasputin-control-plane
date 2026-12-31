@@ -48,6 +48,13 @@ type RuntimeSecrets interface {
 	DestroyKey(ctx context.Context, a secrets.Actor, r secrets.Ref) error
 }
 
+// TokenIssuer mints a GitHub installation token for a coordinator app
+// (geekdojo/geekdojo-brain#1223): *ghapp.Service satisfies it. The value is a
+// proto.GitHubToken as JSON; the caller destroys it.
+type TokenIssuer interface {
+	Issue(ctx context.Context, app *apps.App) (secret.Value, error)
+}
+
 // The service's own refusals, before the secrets service is called.
 var (
 	// ErrNoApp: no app has the id the call names.
@@ -81,6 +88,8 @@ type ServiceDeps struct {
 	Grants  Grants
 	Index   RuntimeIndex
 	Secrets RuntimeSecrets
+	// GitHub answers the github.token operation.
+	GitHub TokenIssuer
 }
 
 // Service is the business layer for an app's calls on its relay socket.
@@ -99,12 +108,15 @@ func NewService(d ServiceDeps) (*Service, error) {
 		return nil, errors.New("apprelay: NewService: ServiceDeps.Index is nil")
 	case d.Secrets == nil:
 		return nil, errors.New("apprelay: NewService: ServiceDeps.Secrets is nil")
+	case d.GitHub == nil:
+		return nil, errors.New("apprelay: NewService: ServiceDeps.GitHub is nil")
 	}
 	return &Service{d: d}, nil
 }
 
-// Do performs c as its app, and returns the value on a read; the caller owns
-// and destroys it. An app that does not exist, is not granted, or is not on
+// Do performs c as its app, and returns the value on a read, and the token
+// reply on github.token (geekdojo/geekdojo-brain#1223); the caller owns and
+// destroys it. An app that does not exist, is not granted, or is not on
 // the calling node is refused before any index or store call. The secrets service authorizes the rest:
 // the app's own runtime entries, from the node it is deployed to.
 //
@@ -129,6 +141,10 @@ func (s *Service) Do(ctx context.Context, c Call) (secret.Value, error) {
 	// refused.
 	if app.TargetNode != c.Node {
 		return secret.Value{}, fmt.Errorf("%w: %s is on %s, the call came from %s", ErrWrongNode, c.AppID, app.TargetNode, c.Node)
+	}
+	if c.Op == proto.AppGitHubTokenOp {
+		// The GitHub token service checks its own grant and the binding.
+		return s.d.GitHub.Issue(ctx, app)
 	}
 	actor := secrets.RuntimeActor(c.AppID, c.Node)
 	switch c.Op {

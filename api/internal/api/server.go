@@ -41,6 +41,10 @@ type Server struct {
 	// operatorSecrets serves GET/PUT /api/apps/{id}/secrets
 	// (geekdojo/geekdojo-brain#604).
 	operatorSecrets operatorSecretsService
+	// poolCredentials serves PUT/DELETE /api/apps/{id}/runner-pool/github-app
+	// (geekdojo/geekdojo-brain#1223); nil answers 503. Set by
+	// SetPoolCredentials.
+	poolCredentials poolCredentials
 	// nodeApps removes a removed node's apps and their secrets
 	// (geekdojo/geekdojo-brain#783).
 	nodeApps nodeAppRemover
@@ -588,6 +592,10 @@ func (s *Server) routes() *routeMux {
 	// write-only. GET reports which are set; PUT sets one.
 	gate("GET /api/apps/{id}/secrets", needs("apps.read"), s.handleListOperatorSecrets)
 	gate("PUT /api/apps/{id}/secrets/{name}", needs("app.set_secret"), s.handlePutOperatorSecret)
+	// geekdojo/geekdojo-brain#1223: the runner pool coordinator's GitHub App
+	// binding, write-only.
+	gate("PUT /api/apps/{id}/runner-pool/github-app", needs("app.set_secret"), s.handlePutRunnerPoolGitHubApp)
+	gate("DELETE /api/apps/{id}/runner-pool/github-app", needs("app.set_secret"), s.handleDeleteRunnerPoolGitHubApp)
 	// geekdojo/geekdojo-brain#1027: the app's sign-in, read and switched.
 	gate("GET /api/apps/{id}/sso", needs("apps.read"), s.handleGetAppSSO)
 	gate("POST /api/apps/{id}/sso", job(apps.SSOSwitchKind), s.handlePostAppSSO)

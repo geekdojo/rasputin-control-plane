@@ -190,6 +190,11 @@ var frozenConsoleLabels = map[string]string{
 	"PATCH /api/identity/clients/{id}":          "job:identity.clients.edit",
 	"DELETE /api/identity/clients/{id}":         "job:identity.clients.remove",
 	"POST /api/identity/signing-key/reimported": "job:identity.acknowledge_reimport",
+
+	// Not at 496f2170: geekdojo/geekdojo-brain#1223's runner pool GitHub App
+	// binding, deciding as its 496f2170 neighbour PUT .../secrets/{name}.
+	"PUT /api/apps/{id}/runner-pool/github-app":    "control:secrets",
+	"DELETE /api/apps/{id}/runner-pool/github-app": "control:secrets",
 }
 
 // frozenAccountLabels is every rule the account mux recorded at 496f2170.
@@ -397,6 +402,11 @@ var frozenConsoleAudit = []frozenAuditRow{
 	{"PATCH /api/identity/clients/{id}", "PATCH", false, "", false},
 	{"DELETE /api/identity/clients/{id}", "DELETE", false, "", false},
 	{"POST /api/identity/signing-key/reimported", "POST", false, "", false},
+
+	// Not at 496f2170: geekdojo/geekdojo-brain#1223's two GitHub App routes,
+	// recorded as PUT .../secrets/{name} is.
+	{"PUT /api/apps/{id}/runner-pool/github-app", "PUT", true, "actions", false},
+	{"DELETE /api/apps/{id}/runner-pool/github-app", "DELETE", true, "actions", false},
 }
 
 var frozenAccountAudit = []frozenAuditRow{

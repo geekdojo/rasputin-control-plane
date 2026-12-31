@@ -719,6 +719,13 @@ func main() {
 		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: secrets service", "err", err.Error())
 		os.Exit(1)
 	}
+	// The runner pool's GitHub App binding (geekdojo/geekdojo-brain#1223):
+	// the console routes and the relay's github.token both use it.
+	poolCreds, err := newPoolCredentials(secretsSvc, appsStore, logger)
+	if err != nil {
+		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: runner pool credentials", "err", err.Error())
+		os.Exit(1)
+	}
 	// What every path that destroys an app's secrets needs of the store
 	// (geekdojo/geekdojo-brain#783): app delete, the release step of upgrade
 	// and edit, and node removal.
@@ -1205,7 +1212,7 @@ func main() {
 	// here, before admitAgents below, like every subscriber of agent
 	// subjects (geekdojo/geekdojo-brain#623). The correlation id a reply
 	// carries is crypto/rand's Text, as the HTTP server's.
-	if _, err := wireAppRelay(busSrv.Conn(), appsStore, appIdentity, secretsSvc, logger, cryptorand.Text); err != nil {
+	if _, err := wireAppRelay(busSrv.Conn(), appsStore, appIdentity, secretsSvc, poolCreds, logger, cryptorand.Text); err != nil {
 		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: app relay", "err", err.Error())
 		os.Exit(1)
 	}
@@ -2257,6 +2264,7 @@ func main() {
 	// sweep. One rotator, two callers — a second one would differ in exactly
 	// the case that matters, an offline node.
 	srv.SetAppLeafRotator(rotateAppLeaf)
+	srv.SetPoolCredentials(poolCreds)
 	// GET /api/roles reads the role table (geekdojo/geekdojo-brain#1286).
 	srv.SetRoles(rolesW.roles)
 	// The issuer the app drawer shows a manual sign-in app's owner (#1027):

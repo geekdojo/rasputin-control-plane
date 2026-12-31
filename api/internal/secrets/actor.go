@@ -14,6 +14,11 @@ const (
 	actorDevice
 )
 
+// actorGitHubSigner is the GitHub App signer (geekdojo/geekdojo-brain#1223):
+// the api's own pool credential service, which alone reads a GitHub App
+// credential, to sign with it. Assigned, never positional (ARCH-ID).
+const actorGitHubSigner actorKind = 6
+
 // Actor is the identity the endpoint or job passes to the Service, which
 // authorizes it (SEC-AUTHZ). The zero Actor is refused on every operation.
 type Actor struct {
@@ -66,6 +71,13 @@ func DeviceActor(kind string) Actor {
 	return Actor{kind: actorDevice, device: kind}
 }
 
+// GitHubSignerActor is the GitHub App signer
+// (geekdojo/geekdojo-brain#1223): it may only read a GitHub App credential,
+// and reaches nothing else.
+func GitHubSignerActor() Actor {
+	return Actor{kind: actorGitHubSigner}
+}
+
 // kindName is the actor kind as its log records name it.
 func (a Actor) kindName() string {
 	switch a.kind {
@@ -79,6 +91,8 @@ func (a Actor) kindName() string {
 		return "runtime"
 	case actorDevice:
 		return "device"
+	case actorGitHubSigner:
+		return "github_signer"
 	}
 	return "none"
 }

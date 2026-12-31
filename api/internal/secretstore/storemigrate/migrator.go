@@ -403,8 +403,8 @@ func (m *Migrator) read(sc *jobs.StepCtx) (json.RawMessage, error) {
 	return nil, nil
 }
 
-// references lists every entry the store may hold: the apps' and the
-// devices'. On an error, at names the entry that made no reference, if one
+// references lists every entry the store may hold: the apps' pushed and
+// runtime entries and their GitHub App credentials, and the devices'. On an error, at names the entry that made no reference, if one
 // did.
 func (m *Migrator) references(ctx context.Context) (refs []secrets.Ref, at string, err error) {
 	inv, err := m.d.Inventory.SecretInventory(ctx)
@@ -424,6 +424,13 @@ func (m *Migrator) references(ctx context.Context) (refs []secrets.Ref, at strin
 				refs = append(refs, ref)
 			}
 		}
+		// The app's GitHub App credential (geekdojo/geekdojo-brain#1223), for
+		// every app with a row: one that has none counts as not found.
+		gh, err := secrets.AppGitHubCredential(app.AppID)
+		if err != nil {
+			return nil, app.AppID, err
+		}
+		refs = append(refs, gh)
 	}
 	devices, err := m.d.Devices.DeviceSecrets(ctx)
 	if err != nil {

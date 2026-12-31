@@ -25,6 +25,7 @@ import (
 	"github.com/geekdojo/rasputin-control-plane/api/internal/busauth"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/bustls/bustlstest"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/functest"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/ghapp"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/inventory"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/jobs"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/secrets"
@@ -54,6 +55,9 @@ const (
 	fnNodeN = "nodea"
 	fnNodeM = "nodeb"
 	fnTile  = "relay-tile"
+	// fnTileRelayOnly is granted a relay identity and no GitHub tokens
+	// (geekdojo/geekdojo-brain#1223).
+	fnTileRelayOnly = "relay-only-tile"
 	// The values the test writes; the log and job scans search for each.
 	fnValue1 = "sentinel-relay-value-one-1081"
 	fnValue2 = "sentinel-relay-value-two-1081"
@@ -130,6 +134,11 @@ type relayRig struct {
 	identity apps.AppIdentity
 	ncN, ncM *nats.Conn
 	permErrs map[string]chan error
+	// gh is the fake GitHub the pool credential service calls, and pool
+	// that service (geekdojo/geekdojo-brain#1223): A and B's tile is granted
+	// GitHub tokens, fnTileRelayOnly only a relay identity.
+	gh   *fnGitHub
+	pool *ghapp.Service
 }
 
 // newRelayRig starts the store with b, then runs provision (nil for none)
@@ -251,11 +260,23 @@ func newRelayRig(t *testing.T, b secretstoretest.Bootstrap, provision func(*secr
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.identity, err = apps.NewAppIdentity([]string{fnTile}, iss)
+	r.identity, err = apps.NewAppIdentity([]string{fnTile, fnTileRelayOnly}, iss)
 	if err != nil {
 		t.Fatal(err)
 	}
-	relaySvc, err := apprelay.NewService(apprelay.ServiceDeps{Apps: r.appStore, Grants: r.identity, Index: r.appStore, Secrets: r.svc})
+	r.gh = newFnGitHub(t)
+	ghURL, _ := url.Parse(r.gh.srv.URL)
+	ghClient, err := ghapp.NewGitHub(r.gh.srv.Client(), ghURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.pool, err = ghapp.NewService(ghapp.Deps{Secrets: r.svc, Apps: r.appStore, Grants: ghapp.NewTileGrants([]string{fnTile}),
+		GitHub: ghClient, Now: time.Now, Log: log})
+	if err != nil {
+		t.Fatal(err)
+	}
+	relaySvc, err := apprelay.NewService(apprelay.ServiceDeps{Apps: r.appStore, Grants: r.identity, Index: r.appStore, Secrets: r.svc,
+		GitHub: r.pool})
 	if err != nil {
 		t.Fatal(err)
 	}

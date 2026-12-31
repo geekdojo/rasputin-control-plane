@@ -106,9 +106,10 @@ func newAppIdentity(cpCA *tlsca.CA, conn *nats.Conn, inv *inventory.Store) (apps
 
 // wireAppRelay builds the relay service and its bus endpoint over identity,
 // and subscribes it on conn. main calls it before agents are admitted to the
-// bus (geekdojo/geekdojo-brain#623). ids is the correlation id source.
-func wireAppRelay(conn *nats.Conn, appsStore *apps.Store, identity apps.AppIdentity, secretsSvc apprelay.RuntimeSecrets, logger *slog.Logger, ids func() string) (*nats.Subscription, error) {
-	svc, err := apprelay.NewService(apprelay.ServiceDeps{Apps: appsStore, Grants: identity, Index: appsStore, Secrets: secretsSvc})
+// bus (geekdojo/geekdojo-brain#623). ids is the correlation id source;
+// github answers github.token (geekdojo/geekdojo-brain#1223).
+func wireAppRelay(conn *nats.Conn, appsStore *apps.Store, identity apps.AppIdentity, secretsSvc apprelay.RuntimeSecrets, github apprelay.TokenIssuer, logger *slog.Logger, ids func() string) (*nats.Subscription, error) {
+	svc, err := apprelay.NewService(apprelay.ServiceDeps{Apps: appsStore, Grants: identity, Index: appsStore, Secrets: secretsSvc, GitHub: github})
 	if err != nil {
 		return nil, err
 	}

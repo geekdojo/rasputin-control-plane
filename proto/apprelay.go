@@ -130,7 +130,8 @@ func AppKeyPlaintextFits(b64 string) bool {
 }
 
 // AppSecretCall is one call an app made on its relay socket, as the agent
-// carries it to the api. AppID is the app the socket belongs to, stamped by
+// carries it to the api; AppGitHubTokenOp (githubtoken.go) rides it too, with
+// no name and no value. AppID is the app the socket belongs to, stamped by
 // the agent and never read from the app's request.
 type AppSecretCall struct {
 	AppID string `json:"appId"`

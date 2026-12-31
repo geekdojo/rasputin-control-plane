@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -133,8 +134,9 @@ func routes(appID string, fwd Forwarder, ids func() string) http.Handler {
 		answer(w, op, fwd.Forward(appID, call, ids()))
 	})
 	keyRoutes(mux, appID, fwd, ids)
+	githubRoute(mux, appID, fwd, ids)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		writeError(w, http.StatusNotFound, proto.AppSecretNotFound, "The path is not one the relay answers; use /v1/secrets/{name} or /v1/keys/{name}.", ids())
+		writeError(w, http.StatusNotFound, proto.AppSecretNotFound, "The path is not one the relay answers; use /v1/secrets/{name}, /v1/keys/{name} or /v1/github/token.", ids())
 	})
 	return mux
 }
@@ -200,6 +202,30 @@ func keyRoutes(mux *http.ServeMux, appID string, fwd Forwarder, ids func() strin
 	}
 }
 
+// githubRoute is the relay's route for a GitHub installation token
+// (geekdojo/geekdojo-brain#1223):
+//
+//	POST /v1/github/token  200 proto.GitHubToken as JSON, the api's bytes
+//
+// The call carries the socket's own app ID and nothing else: a request with
+// any body is refused, so nothing the app sends reaches the token the api
+// signs and mints.
+func githubRoute(mux *http.ServeMux, appID string, fwd Forwarder, ids func() string) {
+	mux.HandleFunc("/v1/github/token", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.Header().Set("Allow", "POST")
+			writeError(w, http.StatusMethodNotAllowed, proto.AppSecretMethodNotAllowed, "The method is not one the relay answers for a GitHub token; use POST.", ids())
+			return
+		}
+		if n, _ := io.ReadFull(http.MaxBytesReader(w, r.Body, 1), make([]byte, 1)); n != 0 {
+			writeError(w, http.StatusBadRequest, proto.AppSecretInvalid, "A GitHub token request carries no body.", ids())
+			return
+		}
+		call := proto.AppSecretCall{AppID: appID, Op: proto.AppGitHubTokenOp}
+		answer(w, proto.AppGitHubTokenOp, fwd.Forward(appID, call, ids()))
+	})
+}
+
 // answer writes the api's reply to op as its HTTP status and body.
 func answer(w http.ResponseWriter, op string, rep proto.AppSecretReply) {
 	if rep.Code == proto.AppSecretOK {
@@ -216,6 +242,11 @@ func answer(w http.ResponseWriter, op string, rep proto.AppSecretReply) {
 			writeJSON(w, http.StatusOK, map[string]string{"ciphertext": rep.Value})
 		case proto.AppKeyDecrypt:
 			writeJSON(w, http.StatusOK, map[string]string{"plaintext": rep.Value})
+		case proto.AppGitHubTokenOp:
+			// The api's value is the token reply's JSON; it goes out as is.
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, rep.Value)
 		default:
 			w.WriteHeader(http.StatusNoContent)
 		}

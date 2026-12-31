@@ -31,7 +31,9 @@ on:
     paths: &paths
       - "runnerpool/**"
       - "logkit/**"
+      - "proto/**"
       - "secret/**"
+      - "tileschema/**"
       - "go.work"
       - "scripts/go-toolchain.sh"
       - "scripts/raise-alarm.sh"
