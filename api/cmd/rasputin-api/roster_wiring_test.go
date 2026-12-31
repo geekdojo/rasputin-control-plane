@@ -2,12 +2,14 @@ package main
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/nodetrust"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/roster"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/scheduler"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/setup"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/tlsca"
 )
 
@@ -50,5 +52,32 @@ func TestReconcileEntries_RosterRefresh_TC1299_25(t *testing.T) {
 	}
 	if len(entries) != len(want)+1 {
 		t.Errorf("%d entries, want %d", len(entries), len(want)+1)
+	}
+}
+
+// TC-1300-29 (the adapter): bmcHostSetting returns ("", nil) for an unset
+// bmc.host_node_id, the stored id for a set one, and a non-nil error (never
+// "" with nil) when the setup store cannot be read.
+func TestBMCHostSetting_TC1300_29(t *testing.T) {
+	ctx := t.Context()
+	st, err := setup.OpenStore(ctx, filepath.Join(t.TempDir(), "settings.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := bmcHostSetting{store: st}
+	if id, err := a.Host(ctx); id != "" || err != nil {
+		t.Errorf("unset: (%q, %v), want (\"\", nil)", id, err)
+	}
+	if err := st.Set(ctx, setup.KeyBMCHostNode, "tp-host"); err != nil {
+		t.Fatal(err)
+	}
+	if id, err := a.Host(ctx); id != "tp-host" || err != nil {
+		t.Errorf("set: (%q, %v)", id, err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if id, err := a.Host(ctx); err == nil {
+		t.Errorf("closed store: (%q, nil), want an error", id)
 	}
 }

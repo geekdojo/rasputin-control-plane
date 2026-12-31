@@ -36,7 +36,7 @@ func TestAtRestModes(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if _, err := NewHost("node-1", dir, "", Config{}); err != nil {
+			if _, err := NewHost("node-1", dir, "", Config{}, discardLog); err != nil {
 				t.Fatal(err)
 			}
 			if err := persistSelection(dir, proto.BMCConfigureCmd{Kind: "mock", Config: []byte(`{"user":"admin","password":"s3cret"}`)}); err != nil {

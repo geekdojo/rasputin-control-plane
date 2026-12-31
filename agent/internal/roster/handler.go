@@ -193,7 +193,7 @@ func (h *Handler) install(ctx context.Context, nodeID string, data []byte) proto
 	var cmd proto.RosterInstallCmd
 	err := json.Unmarshal(data, &cmd)
 	if err == nil {
-		_, err = proto.ParseRosterFile(cmd.File)
+		_, err = proto.ParseRosterFileBMC(cmd.File)
 	}
 	if err != nil {
 		h.log.WarnContext(ctx, "roster: roster.install refused; the file is left as it was", "path", h.path, "err", err.Error())

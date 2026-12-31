@@ -97,6 +97,26 @@ type fakeDevices struct {
 
 func (f *fakeDevices) ListDevices(context.Context) ([]*mesh.Device, error) { return f.devs, f.err }
 
+// fakeBMCHost is the configured BMC host setting: id, or err on a failed
+// read.
+type fakeBMCHost struct {
+	mu  sync.Mutex
+	id  string
+	err error
+}
+
+func (f *fakeBMCHost) Host(context.Context) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.id, f.err
+}
+
+func (f *fakeBMCHost) set(id string, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.id, f.err = id, err
+}
+
 // fakeRequester answers roster.install per node and records each send.
 type fakeRequester struct {
 	mu     sync.Mutex
@@ -207,7 +227,7 @@ func mustService(t *testing.T, nodes *fakeNodes, m *fakeMesh, d *fakeDevices, su
 	if d == nil {
 		d = &fakeDevices{}
 	}
-	s, err := New(Options{Nodes: nodes, Mesh: m, Devices: d, Jobs: sub, Log: log})
+	s, err := New(Options{Nodes: nodes, Mesh: m, Devices: d, BMC: &fakeBMCHost{}, Jobs: sub, Log: log})
 	if err != nil {
 		t.Fatal(err)
 	}

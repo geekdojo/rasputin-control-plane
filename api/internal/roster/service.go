@@ -72,6 +72,9 @@ type Options struct {
 	Nodes   Nodes
 	Mesh    MeshNodes
 	Devices Devices
+	// BMC reads the configured BMC host, the one node trusted for the
+	// BMC's roster line.
+	BMC BMCHost
 	// Jobs submits the event passes.
 	Jobs Submitter
 	Log  *slog.Logger
@@ -93,10 +96,10 @@ type Service struct {
 
 // New builds the service. Every option is required.
 func New(o Options) (*Service, error) {
-	if o.Nodes == nil || o.Mesh == nil || o.Devices == nil || o.Jobs == nil || o.Log == nil {
-		return nil, errors.New("roster: Options needs Nodes, Mesh, Devices, Jobs and Log")
+	if o.Nodes == nil || o.Mesh == nil || o.Devices == nil || o.BMC == nil || o.Jobs == nil || o.Log == nil {
+		return nil, errors.New("roster: Options needs Nodes, Mesh, Devices, BMC, Jobs and Log")
 	}
-	return &Service{b: builder{nodes: o.Nodes, mesh: o.Mesh, devices: o.Devices, log: o.Log}, jobs: o.Jobs, log: o.Log}, nil
+	return &Service{b: builder{nodes: o.Nodes, mesh: o.Mesh, devices: o.Devices, bmc: o.BMC, log: o.Log}, jobs: o.Jobs, log: o.Log}, nil
 }
 
 // Result is what one pass found and did.

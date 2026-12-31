@@ -1253,7 +1253,7 @@ func main() {
 	// The SSH guard's cluster roster (geekdojo/geekdojo-brain#1299): an event
 	// pass on each inventory change that alters it, and the refresh entry in
 	// reconcileEntries.
-	rosterSvc, err := wireRoster(ctx, invStore, meshSvc, meshStore, runner, busSrv.Conn(), logger)
+	rosterSvc, err := wireRoster(ctx, invStore, meshSvc, meshStore, setupStore, runner, busSrv.Conn(), logger)
 	if err != nil {
 		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: cluster roster", "err", err.Error())
 		os.Exit(1)

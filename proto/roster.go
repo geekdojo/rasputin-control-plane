@@ -23,7 +23,9 @@ import (
 // an address must meet, and its fingerprint. The shell guard checks the same
 // format on its own, because it is the last boundary before root netfilter
 // input; a reader on the node (the runner pool, #1213/#1218) reads the file
-// through ParseRosterFile and builds no second list.
+// through ParseRosterFileBMC and builds no second list. The file also lists
+// each network BMC's address under its host's id with the role RosterRoleBMC
+// (#1300), so a runner pool worker is denied the BMC like a node.
 
 // RosterInstallVerb is the agent command that installs the roster on a
 // compute: rasputin.node.<id>.cmd.roster.install.
@@ -42,6 +44,15 @@ const RosterFilePath = "/var/lib/rasputin/agent-state/cluster-nodes"
 // RosterHeader is the roster's first line, exactly.
 const RosterHeader = "rasputin-cluster-nodes 1"
 
+// RosterRoleBMC marks a roster line as a network BMC's address, listed under
+// the node id of the BMC's host (geekdojo/geekdojo-brain#1300). It is a roster
+// role only, never a node role: it is not in AllRoles, so ValidRole refuses it
+// and no node can register with it. ParseRosterFile refuses a file that
+// carries it, so a reader that does not know the mark refuses the whole file
+// rather than reading the BMC as an ordinary node; a reader that applies it
+// opts in through ParseRosterFileBMC.
+const RosterRoleBMC NodeRole = "bmc"
+
 // The registration-metadata keys the roster adds.
 const (
 	// MetadataClusterRoster is the fingerprint (RosterFingerprint) of the
@@ -57,6 +68,11 @@ const (
 	// canonical strings. Every role reports it; the api trusts it only from
 	// a controlplane or a firewall.
 	MetadataHostAddrs = "hostAddrs"
+	// MetadataBMCEndpointAddrs is the addresses the BMC host's agent last
+	// resolved its network BMC's endpoint to, as canonical strings. Only the
+	// configured BMC host that advertises CapabilityBMCTargets is trusted
+	// for it; the api lists them as that node's RosterRoleBMC lines.
+	MetadataBMCEndpointAddrs = "bmcEndpointAddrs"
 )
 
 // The SSH guard's states, as its outcome record and the agent report them.
@@ -183,7 +199,8 @@ func ParseRosterAddr(s string) (netip.Addr, error) {
 // "<node-id> <role> <address>" per address, sorted, each ending in a newline.
 // A duplicate line is written once. It refuses an entry the roster cannot
 // carry and a roster with no controlplane address, so what it renders always
-// passes ParseRosterFile.
+// passes ParseRosterFileBMC, and passes ParseRosterFile when no entry has the
+// RosterRoleBMC role.
 func RenderRosterFile(entries []RosterEntry) ([]byte, error) {
 	seen := map[string]bool{}
 	var lines []string
@@ -192,7 +209,7 @@ func RenderRosterFile(entries []RosterEntry) ([]byte, error) {
 		if !ValidRosterNodeID(e.NodeID) {
 			return nil, fmt.Errorf("roster: node id %q is not [a-z0-9-]+", e.NodeID)
 		}
-		if !ValidRole(e.Role) {
+		if !ValidRole(e.Role) && e.Role != RosterRoleBMC {
 			return nil, fmt.Errorf("roster: node %s has unknown role %q", e.NodeID, e.Role)
 		}
 		for _, a := range e.Addrs {
@@ -226,9 +243,28 @@ func RenderRosterFile(entries []RosterEntry) ([]byte, error) {
 // on a file with no controlplane line. Errors name the line number, never the
 // line's text, because the text is untrusted input.
 //
+// A RosterRoleBMC line is refused as an unknown role: a reader that does not
+// apply BMC lines must not read one as a node. ParseRosterFileBMC accepts
+// them.
+//
 // Entries come back sorted by node id, each node's addresses in the order
 // their lines sort.
 func ParseRosterFile(data []byte) ([]RosterEntry, error) {
+	return parseRoster(data, false)
+}
+
+// ParseRosterFileBMC parses a roster as ParseRosterFile does and also accepts
+// RosterRoleBMC lines. A node id may be listed under one node role and also
+// under RosterRoleBMC (it is the BMC's host), or under RosterRoleBMC alone;
+// two node roles for one id are still refused.
+//
+// Each id's RosterRoleBMC addresses come back as their own entry, after that
+// id's node-role entry. Entries are sorted by node id.
+func ParseRosterFileBMC(data []byte) ([]RosterEntry, error) {
+	return parseRoster(data, true)
+}
+
+func parseRoster(data []byte, acceptBMC bool) ([]RosterEntry, error) {
 	if len(data) == 0 {
 		return nil, errors.New("roster: the file is empty")
 	}
@@ -242,6 +278,7 @@ func ParseRosterFile(data []byte) ([]RosterEntry, error) {
 		return nil, errors.New("roster: line 1 is not the header " + RosterHeader)
 	}
 	byID := map[string]*RosterEntry{}
+	bmcByID := map[string]*RosterEntry{}
 	hasCP := false
 	for i, l := range lines[1:] {
 		n := i + 2
@@ -253,17 +290,22 @@ func ParseRosterFile(data []byte) ([]RosterEntry, error) {
 			return nil, fmt.Errorf("roster: line %d has an invalid node id", n)
 		}
 		role := NodeRole(f[1])
-		if !ValidRole(role) {
+		isBMC := role == RosterRoleBMC
+		if (isBMC && !acceptBMC) || (!isBMC && !ValidRole(role)) {
 			return nil, fmt.Errorf("roster: line %d has an unknown role", n)
 		}
 		a, err := ParseRosterAddr(f[2])
 		if err != nil {
 			return nil, fmt.Errorf("roster: line %d address %w", n, err)
 		}
-		e, ok := byID[f[0]]
+		m := byID
+		if isBMC {
+			m = bmcByID
+		}
+		e, ok := m[f[0]]
 		if !ok {
 			e = &RosterEntry{NodeID: f[0], Role: role}
-			byID[f[0]] = e
+			m[f[0]] = e
 		} else if e.Role != role {
 			return nil, fmt.Errorf("roster: line %d lists a node under a second role", n)
 		}
@@ -275,12 +317,21 @@ func ParseRosterFile(data []byte) ([]RosterEntry, error) {
 	if !hasCP {
 		return nil, errors.New("roster: no controlplane line")
 	}
-	out := make([]RosterEntry, 0, len(byID))
-	for _, e := range byID {
-		sort.Slice(e.Addrs, func(i, j int) bool { return e.Addrs[i].String() < e.Addrs[j].String() })
-		out = append(out, *e)
+	out := make([]RosterEntry, 0, len(byID)+len(bmcByID))
+	for _, m := range []map[string]*RosterEntry{byID, bmcByID} {
+		for _, e := range m {
+			sort.Slice(e.Addrs, func(i, j int) bool { return e.Addrs[i].String() < e.Addrs[j].String() })
+			out = append(out, *e)
+		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].NodeID < out[j].NodeID })
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].NodeID != out[j].NodeID {
+			return out[i].NodeID < out[j].NodeID
+		}
+		// One id has at most one node-role entry and one BMC entry; the
+		// node role sorts first.
+		return out[j].Role == RosterRoleBMC && out[i].Role != RosterRoleBMC
+	})
 	return out, nil
 }
 
