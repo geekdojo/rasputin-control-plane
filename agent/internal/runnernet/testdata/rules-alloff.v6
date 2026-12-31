@@ -1,0 +1,4 @@
+*mangle
+-I PREROUTING 1 -i rrpi7 -j DROP
+-I PREROUTING 1 -i rrpe7 -j DROP
+COMMIT

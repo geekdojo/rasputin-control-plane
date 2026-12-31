@@ -1,0 +1,59 @@
+*raw
+-I PREROUTING 1 -i rrpi7 -m addrtype --dst-type LOCAL -j DROP
+-I PREROUTING 1 -i rrpe7 -m addrtype --dst-type LOCAL -j DROP
+-I PREROUTING 1 -i rrps7 -m addrtype --dst-type LOCAL -j DROP
+COMMIT
+*mangle
+:RRP-e7 - [0:0]
+:RRP-w7 - [0:0]
+-A RRP-e7 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+-A RRP-e7 -d 100.64.0.1/32 -j DROP
+-A RRP-e7 -d 100.64.0.2/32 -j DROP
+-A RRP-e7 -d 100.64.0.21/32 -j DROP
+-A RRP-e7 -d 100.64.0.22/32 -j DROP
+-A RRP-e7 -d 192.168.1.1/32 -j DROP
+-A RRP-e7 -d 192.168.1.10/32 -j DROP
+-A RRP-e7 -d 192.168.1.21/32 -j DROP
+-A RRP-e7 -d 192.168.1.22/32 -j DROP
+-A RRP-e7 -o docker0 -j DROP
+-A RRP-e7 -o br-+ -j DROP
+-A RRP-e7 -o rrp+ -j DROP
+-A RRP-e7 -d 169.254.0.0/16 -j DROP
+-A RRP-e7 -d 127.0.0.0/8 -j DROP
+-A RRP-e7 -d 224.0.0.0/4 -j DROP
+-A RRP-e7 -d 0.0.0.0/8 -j DROP
+-A RRP-e7 -d 100.100.100.100/32 -j DROP
+-A RRP-e7 -d 10.0.0.0/8 -j DROP
+-A RRP-e7 -d 172.16.0.0/12 -j DROP
+-A RRP-e7 -d 192.168.0.0/16 -j DROP
+-A RRP-e7 -d 100.64.0.0/10 -j DROP
+-A RRP-e7 -o tailscale0 -j DROP
+-A RRP-w7 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+-A RRP-w7 -o docker0 -j DROP
+-A RRP-w7 -o br-+ -j DROP
+-A RRP-w7 -o rrp+ -j DROP
+-A RRP-w7 -d 169.254.0.0/16 -j DROP
+-A RRP-w7 -d 127.0.0.0/8 -j DROP
+-A RRP-w7 -d 224.0.0.0/4 -j DROP
+-A RRP-w7 -d 0.0.0.0/8 -j DROP
+-A RRP-w7 -d 100.100.100.100/32 -j DROP
+-A RRP-w7 -d 100.64.0.1/32 -p tcp -m tcp --dport 443 -j ACCEPT
+-A RRP-w7 -d 192.168.1.10/32 -p tcp -m tcp --dport 443 -j ACCEPT
+-A RRP-w7 -d 192.168.1.1/32 -p tcp -m tcp --dport 443 -j ACCEPT
+-A RRP-w7 -d 192.168.1.22/32 -p tcp -m tcp --dport 443 -j ACCEPT
+-A RRP-w7 -d 100.64.0.2/32 -o tailscale0 -p tcp -m tcp --dport 443 -j ACCEPT
+-A RRP-w7 -d 100.64.0.22/32 -o tailscale0 -p tcp -m tcp --dport 443 -j ACCEPT
+-A RRP-w7 -d 100.64.0.1/32 -j DROP
+-A RRP-w7 -d 100.64.0.2/32 -j DROP
+-A RRP-w7 -d 100.64.0.21/32 -j DROP
+-A RRP-w7 -d 100.64.0.22/32 -j DROP
+-A RRP-w7 -d 192.168.1.1/32 -j DROP
+-A RRP-w7 -d 192.168.1.10/32 -j DROP
+-A RRP-w7 -d 192.168.1.21/32 -j DROP
+-A RRP-w7 -d 192.168.1.22/32 -j DROP
+-A RRP-w7 -d 192.168.1.0/24 -j ACCEPT
+-A RRP-w7 -d 100.64.0.0/10 -o tailscale0 -j ACCEPT
+-A RRP-w7 -j DROP
+-I FORWARD 1 -i rrpe7 -j RRP-e7
+-I FORWARD 1 -i rrps7 -j RRP-w7
+COMMIT
