@@ -1,0 +1,459 @@
+// Package runnerstart starts one disposable runner on one compute node
+// (geekdojo/geekdojo-brain#1219, Option B): the api mints the runner's
+// single-use registration itself and delivers it, once, to the agent that
+// admitted the worker.
+//
+// For one admitted worker Start checks the request, issues the App's
+// installation token, checks the target scale set is one of the scope's
+// own, claims the attempt in the ledger, mints a registration on that set
+// through the Actions service, checks it names that runner and is
+// ephemeral, records the runner, and sends it to the node on
+// runner.worker.start. The claim comes before the mint and is never
+// released: every refusal after it spends the attempt, so a repeated
+// attempt never mints twice. From the mint on, a failure removes the runner
+// it minted.
+//
+// The registration and every token stay in memory only. Nothing here logs
+// them, puts them in an error or a Result, or writes them to the database.
+// runnerstart writes no job, step, event or audit row. Nothing calls Start
+// yet: geekdojo/geekdojo-brain#1228 wires the caller.
+package runnerstart
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/geekdojo/rasputin-control-plane/api/internal/apps"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/ghapp"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/inventory"
+	"github.com/geekdojo/rasputin-control-plane/proto"
+	"github.com/geekdojo/rasputin-control-plane/secret"
+	"github.com/nats-io/nats.go"
+)
+
+// Tokens issues an App's installation token (*ghapp.Service).
+type Tokens interface {
+	Issue(ctx context.Context, app *apps.App) (ghapp.Issued, error)
+}
+
+// Apps reads an App (*apps.Store).
+type Apps interface {
+	Get(ctx context.Context, id string) (*apps.App, error)
+}
+
+// Requester is the bus request (*nats.Conn).
+type Requester interface {
+	RequestWithContext(ctx context.Context, subj string, data []byte) (*nats.Msg, error)
+}
+
+// SilenceExplainer says why a node did not answer.
+type SilenceExplainer interface {
+	ExplainNoResponder(ctx context.Context, subject string) inventory.NoResponder
+}
+
+// RegistrationLedger is the attempt ledger (*Ledger).
+type RegistrationLedger interface {
+	ClaimAttempt(ctx context.Context, attemptID, poolID string) error
+	SetRunner(ctx context.Context, attemptID string, runnerID int64) error
+}
+
+// Deps are Start's collaborators; every one is required.
+type Deps struct {
+	Tokens Tokens
+	Apps   Apps
+	// GitHub sends the GitHub and Actions-service requests.
+	GitHub HTTPDoer
+	// GitHubBase is GitHub's web base, https://github.com in production.
+	GitHubBase *url.URL
+	Bus        Requester
+	Explain    SilenceExplainer
+	Ledger     RegistrationLedger
+	Now        func() time.Time
+	Log        *slog.Logger
+}
+
+// Service is Start.
+type Service struct {
+	d  Deps
+	gh *actions
+}
+
+// New builds the Service.
+func New(d Deps) (*Service, error) {
+	if d.Tokens == nil || d.Apps == nil || d.GitHub == nil || d.GitHubBase == nil || d.Bus == nil || d.Explain == nil ||
+		d.Ledger == nil || d.Now == nil || d.Log == nil {
+		return nil, errors.New("runnerstart: New: every dependency is required")
+	}
+	return &Service{d: d, gh: &actions{doer: d.GitHub}}, nil
+}
+
+// Request is one start. AppID, PoolID, NodeID and Admission come only from
+// the api's reservation record; AttemptID is the reservation's attempt.
+// TargetKey may come from the coordinator and is checked against the
+// scope's targets. Nothing else comes from the coordinator.
+type Request struct {
+	AppID     string
+	PoolID    string
+	NodeID    string
+	Admission proto.RunnerWorkerAdmitCmd
+	AttemptID string
+	TargetKey string
+}
+
+// Result is what a start did. It never holds the registration. RunnerID is
+// set from the mint on, so a caller can retry the removal after
+// cleanup_failed.
+type Result struct {
+	TargetKey  string
+	ScaleSetID int64
+	RunnerID   int64
+	RunnerName string
+	Ack        proto.RunnerWorkerStartAck
+}
+
+// Code is a refusal's reason.
+type Code string
+
+// The refusals.
+const (
+	CodeMalformed         Code = "malformed"
+	CodeOtherScope        Code = "other_scope"
+	CodeDuplicate         Code = "duplicate"
+	CodeUnbound           Code = "unbound"
+	CodeGitHubUnavailable Code = "github_unavailable"
+	CodeNotEphemeral      Code = "not_ephemeral"
+	CodeAgentUnavailable  Code = "agent_unavailable"
+	CodeNodeRefused       Code = "node_refused"
+	CodeCleanupFailed     Code = "cleanup_failed"
+)
+
+// sentences is each code's fixed sentence. None holds a value from GitHub.
+var sentences = map[Code]string{
+	CodeMalformed:         "The start request is malformed.",
+	CodeOtherScope:        "The runner scale set is not one of this pool's.",
+	CodeDuplicate:         "This attempt has already been started.",
+	CodeUnbound:           "The pool's runner scale set was not found on GitHub.",
+	CodeGitHubUnavailable: "GitHub could not register the runner.",
+	CodeNotEphemeral:      "GitHub registered a runner that is not single-use.",
+	CodeAgentUnavailable:  "The node's agent did not answer the start.",
+	CodeNodeRefused:       "The node refused the start.",
+	CodeCleanupFailed:     "The runner GitHub registered could not be removed.",
+}
+
+// spentSentence ends every refusal after the claim.
+const spentSentence = " This attempt is spent; admit again with a new attempt."
+
+// Refusal is a refused start: its code and a fixed sentence. Cause is the
+// internal detail for the log; it never holds a token or the registration.
+type Refusal struct {
+	Code    Code
+	Message string
+	// Spent is whether the attempt was claimed before the refusal.
+	Spent bool
+	Cause error
+}
+
+func (r *Refusal) Error() string { return "runnerstart: " + string(r.Code) + ": " + r.Message }
+
+func (r *Refusal) Unwrap() error { return r.Cause }
+
+func refusal(code Code, spent bool, cause error) *Refusal {
+	m := sentences[code]
+	if spent || code == CodeDuplicate {
+		m += spentSentence
+	}
+	return &Refusal{Code: code, Message: m, Spent: spent || code == CodeDuplicate, Cause: cause}
+}
+
+// startBound bounds a whole start: the GitHub calls and the delivery.
+const startBound = proto.RunnerWorkerStartWork + time.Minute
+
+// cleanupBound bounds the removal of a minted runner, on its own context so
+// a start that ran out of time still removes it.
+const cleanupBound = 30 * time.Second
+
+// run is one start's state, for its log records.
+type run struct {
+	s      *Service
+	req    Request
+	attrs  []slog.Attr
+	admin  *url.URL
+	tok    secret.Value // the admin token, destroyed at the end
+	minted int64
+}
+
+func (r *run) with(a ...slog.Attr) { r.attrs = append(r.attrs, a...) }
+
+func (r *run) log(ctx context.Context, level slog.Level, msg string, a ...slog.Attr) {
+	r.s.d.Log.LogAttrs(ctx, level, msg, append(append([]slog.Attr{slog.String("component", "runnerstart")}, r.attrs...), a...)...)
+}
+
+// Start starts the runner for req. A refusal is a *Refusal; Result carries
+// what was done up to it.
+func (s *Service) Start(ctx context.Context, req Request) (Result, error) {
+	ctx, cancel := context.WithTimeout(ctx, startBound)
+	defer cancel()
+	r := &run{s: s, req: req, attrs: []slog.Attr{
+		slog.String("app_id", req.AppID), slog.String("pool_id", req.PoolID), slog.String("attempt_id", req.AttemptID),
+		slog.String("node_id", req.NodeID), slog.String("correlation_id", req.Admission.CorrelationID), slog.String("target_key", req.TargetKey),
+	}}
+	defer func() { r.tok.Destroy() }() // r.tok is set mid-start
+	res := Result{TargetKey: req.TargetKey}
+	err := r.start(ctx, &res)
+	if err == nil {
+		r.log(ctx, slog.LevelInfo, "runner started", slog.String("event", "runnerstart.started"))
+		return res, nil
+	}
+	var ref *Refusal
+	if !errors.As(err, &ref) {
+		ref = refusal(CodeGitHubUnavailable, false, err)
+		err = ref
+	}
+	if r.minted != 0 {
+		if cerr := r.cleanup(); cerr != nil {
+			r.log(ctx, slog.LevelError, "runner start failed and its runner could not be removed", slog.String("event", "runnerstart.cleanup_failed"),
+				slog.String("reason", string(ref.Code)), slog.String("err", ref.Error()), slog.Any("cause", causeText(ref.Cause)), slog.String("cleanup_err", cerr.Error()))
+			return res, refusal(CodeCleanupFailed, true, errors.Join(ref, cerr))
+		}
+	}
+	level := slog.LevelWarn
+	switch ref.Code {
+	case CodeGitHubUnavailable, CodeAgentUnavailable, CodeNodeRefused:
+		level = slog.LevelError
+	}
+	r.log(ctx, level, "runner start refused", slog.String("event", "runnerstart.refused"), slog.String("reason", string(ref.Code)),
+		slog.Bool("spent", ref.Spent), slog.Any("cause", causeText(ref.Cause)))
+	return res, err
+}
+
+func causeText(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}
+
+// cleanup removes the runner the start minted.
+func (r *run) cleanup() error {
+	ctx, cancel := context.WithTimeout(context.Background(), cleanupBound)
+	defer cancel()
+	if err := r.s.gh.removeRunner(ctx, r.admin, r.tok, r.minted); err != nil {
+		return err
+	}
+	r.log(ctx, slog.LevelInfo, "minted runner removed", slog.String("event", "runnerstart.runner_removed"))
+	return nil
+}
+
+// runnerName is the runner's name: rrp- and the attempt, lower case.
+func runnerName(attemptID string) string { return "rrp-" + strings.ToLower(attemptID) }
+
+func (r *run) start(ctx context.Context, res *Result) error {
+	req := r.req
+	// 1. Shape.
+	a := req.Admission
+	if req.AppID == "" || req.PoolID == "" || req.NodeID == "" || req.AttemptID == "" || req.TargetKey == "" ||
+		a.NodeID != req.NodeID || a.Scope.PoolID != req.PoolID || a.Scope.AttemptID != req.AttemptID {
+		return refusal(CodeMalformed, false, errors.New("the request and its admission disagree, or a field is empty"))
+	}
+	if err := a.Validate(); err != nil {
+		return refusal(CodeMalformed, false, fmt.Errorf("admission: %w", err))
+	}
+
+	// 2. Issue.
+	app, err := r.s.d.Apps.Get(ctx, req.AppID)
+	if err != nil {
+		return refusal(CodeGitHubUnavailable, false, fmt.Errorf("read the app: %w", err))
+	}
+	issued, err := r.s.d.Tokens.Issue(ctx, app)
+	if err != nil {
+		return refusal(CodeGitHubUnavailable, false, fmt.Errorf("issue the installation token: %w", err))
+	}
+	inst, err := installationToken(issued.Reply)
+	issued.Reply.Destroy()
+	if err != nil {
+		return refusal(CodeGitHubUnavailable, false, err)
+	}
+	defer inst.Destroy()
+
+	// 3. Target.
+	targets, err := issued.Scope.Targets(r.s.d.GitHubBase)
+	if err != nil {
+		return refusal(CodeOtherScope, false, fmt.Errorf("the scope's targets: %w", err))
+	}
+	var target *proto.ScaleSetTarget
+	for i := range targets {
+		if targets[i].Key == req.TargetKey {
+			target = &targets[i]
+		}
+	}
+	if target == nil {
+		return refusal(CodeOtherScope, false, errors.New("the target key is not one of the scope's"))
+	}
+	r.with(slog.String("set_kind", target.Kind))
+
+	// 4. Claim, before anything is minted; never released.
+	if err := r.s.d.Ledger.ClaimAttempt(ctx, req.AttemptID, req.PoolID); err != nil {
+		if errors.Is(err, ErrDuplicate) {
+			return refusal(CodeDuplicate, true, err)
+		}
+		return refusal(CodeGitHubUnavailable, false, fmt.Errorf("claim the attempt: %w", err))
+	}
+
+	// 5. Registration token, 6. admin connection.
+	reg, err := r.s.gh.registrationToken(ctx, r.s.d.GitHubBase, target.ConfigURL, inst)
+	if err != nil {
+		return r.githubFailure(err)
+	}
+	admin, tok, err := r.s.gh.adminConnection(ctx, r.s.d.GitHubBase, target.ConfigURL, reg)
+	reg.Destroy()
+	if err != nil {
+		return r.githubFailure(err)
+	}
+	r.admin, r.tok = admin, tok
+
+	// 7. Scale set lookup.
+	sets, err := r.s.gh.scaleSets(ctx, admin, tok, target.RunnerGroupID, target.Name)
+	if err != nil {
+		return r.githubFailure(err)
+	}
+	if len(sets) != 1 || sets[0].ID <= 0 || sets[0].Name != target.Name || sets[0].RunnerGroupID != target.RunnerGroupID {
+		return refusal(CodeUnbound, true, fmt.Errorf("%d scale sets answered for the target's group and name", len(sets)))
+	}
+	set := sets[0].ID
+	res.ScaleSetID = set
+	r.with(slog.Int64("scale_set_id", set))
+
+	// 8. Mint.
+	name := runnerName(req.AttemptID)
+	m, err := r.s.gh.generateJIT(ctx, admin, tok, set, name)
+	if err != nil {
+		return r.githubFailure(err)
+	}
+	jit := m.JIT
+	if m.RunnerID > 0 {
+		r.minted = m.RunnerID
+		res.RunnerID = m.RunnerID
+		r.with(slog.Int64("runner_id", m.RunnerID))
+	}
+	if m.RunnerID <= 0 || m.RunnerName != name || m.ScaleSetID != set {
+		return refusal(CodeGitHubUnavailable, true, errors.New("the registration names another runner or scale set"))
+	}
+	res.RunnerName = m.RunnerName
+	settings, err := decodeRunner(jit)
+	if err != nil {
+		return refusal(CodeGitHubUnavailable, true, err)
+	}
+	if settings.AgentID != m.RunnerID {
+		return refusal(CodeGitHubUnavailable, true, errors.New("the registration's .runner names another runner"))
+	}
+	// 9. Ephemeral.
+	if !settings.Ephemeral {
+		return refusal(CodeNotEphemeral, true, errors.New("the registration's .runner is not ephemeral"))
+	}
+	// 10. Record.
+	if err := r.s.d.Ledger.SetRunner(ctx, req.AttemptID, m.RunnerID); err != nil {
+		return refusal(CodeGitHubUnavailable, true, err)
+	}
+	// 11. Deliver.
+	ack, err := r.deliver(ctx, jit)
+	res.Ack = ack
+	return err
+}
+
+// githubFailure is a failed GitHub or Actions-service call after the claim,
+// logged with its status and request ID.
+func (r *run) githubFailure(err error) error {
+	var le *LookupError
+	if errors.As(err, &le) {
+		r.with(slog.Int("status", le.Status), slog.String("request_id", le.RequestID))
+	}
+	return refusal(CodeGitHubUnavailable, true, err)
+}
+
+// installationToken is the token in an issuance's reply.
+func installationToken(reply secret.Value) (secret.Value, error) {
+	b := reply.Reveal()
+	var w struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(b, &w); err != nil || w.Token == "" {
+		return secret.Value{}, errors.New("the installation token reply holds no token")
+	}
+	return newSecret([]byte(w.Token)), nil
+}
+
+// runnerSettings is what Start reads of a registration's .runner.
+type runnerSettings struct {
+	AgentID   int64 `json:"AgentId"`
+	Ephemeral bool  `json:"Ephemeral"`
+}
+
+// errRegistration is every malformed registration: one fixed sentence that
+// holds nothing of it.
+var errRegistration = errors.New("the registration is not a runner configuration")
+
+// decodeRunner reads the registration's .runner: a base64 JSON map whose
+// .runner entry is base64 JSON.
+func decodeRunner(jit proto.RunnerJIT) (runnerSettings, error) {
+	if err := jit.Validate(); err != nil {
+		return runnerSettings{}, errRegistration
+	}
+	raw, err := base64.StdEncoding.Strict().DecodeString(jit.Reveal())
+	if err != nil {
+		return runnerSettings{}, errRegistration
+	}
+	defer clear(raw)
+	var files map[string]string
+	if err := json.Unmarshal(raw, &files); err != nil {
+		return runnerSettings{}, errRegistration
+	}
+	enc, ok := files[".runner"]
+	if !ok {
+		return runnerSettings{}, errRegistration
+	}
+	rb, err := base64.StdEncoding.DecodeString(enc)
+	if err != nil {
+		return runnerSettings{}, errRegistration
+	}
+	defer clear(rb)
+	var st runnerSettings
+	if err := json.Unmarshal(rb, &st); err != nil {
+		return runnerSettings{}, errRegistration
+	}
+	return st, nil
+}
+
+// deliver sends the registration to the node, once.
+func (r *run) deliver(ctx context.Context, jit proto.RunnerJIT) (proto.RunnerWorkerStartAck, error) {
+	body, err := json.Marshal(proto.RunnerWorkerStartCmd{Version: 1, Admission: r.req.Admission, EncodedJITConfig: jit})
+	if err != nil {
+		return proto.RunnerWorkerStartAck{}, refusal(CodeGitHubUnavailable, true, errors.New("the start command could not be encoded"))
+	}
+	subject := proto.RunnerWorkerStartSubject(r.req.NodeID)
+	msg, err := r.s.d.Bus.RequestWithContext(ctx, subject, body)
+	clear(body)
+	if err != nil {
+		if errors.Is(err, nats.ErrNoResponders) {
+			nr := r.s.d.Explain.ExplainNoResponder(ctx, subject)
+			ref := refusal(CodeAgentUnavailable, true, err)
+			ref.Message = nr.String() + spentSentence
+			return proto.RunnerWorkerStartAck{}, ref
+		}
+		return proto.RunnerWorkerStartAck{}, refusal(CodeAgentUnavailable, true, fmt.Errorf("the start request: %w", err))
+	}
+	var ack proto.RunnerWorkerStartAck
+	if err := json.Unmarshal(msg.Data, &ack); err != nil {
+		return proto.RunnerWorkerStartAck{}, refusal(CodeNodeRefused, true, errors.New("the node's answer is not a start ack"))
+	}
+	if !ack.OK {
+		return ack, refusal(CodeNodeRefused, true, fmt.Errorf("the node refused: %s", ack.Refusal))
+	}
+	return ack, nil
+}
