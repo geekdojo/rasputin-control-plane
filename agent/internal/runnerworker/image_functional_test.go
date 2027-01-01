@@ -161,6 +161,24 @@ func startImageWorker(t *testing.T, img proto.RunnerWorkerImage, net string, gen
 	return imageWorker{id: id, needle: needle, runner: runner}
 }
 
+// awaitLog waits for line in the worker's docker logs, for at most bound.
+func awaitLog(t *testing.T, id, line string, bound time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(bound)
+	for {
+		logs, _ := dk(t, "logs", id)
+		if strings.Contains(logs, line) {
+			return
+		}
+		if time.Now().After(deadline) {
+			state, _ := dk(t, "inspect", "-f", "{{.State.Status}} {{.State.ExitCode}}", id)
+			tail, _ := dk(t, "logs", "--tail", "60", id)
+			t.Fatalf("the worker never logged %q within %v; state %s, its last log lines:\n%s", line, bound, state, tail)
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+}
+
 // noNeedle fails if the needle is in the container's inspect or logs.
 func (w imageWorker) noNeedle(t *testing.T) {
 	t.Helper()
@@ -229,6 +247,13 @@ func TestRunnerImageContract(t *testing.T) {
 	// current connect retries before it exits: measured 196 s on Docker
 	// 29.9.2 (arm64), its own code 0. The stop bound is well past that, so a
 	// 137 here means the INT never arrived, not a slow exit.
+	//
+	// The INT must find the listener running: until its Runner has hooked
+	// CtrlCHandler and left its config stage, .NET's default action ends it
+	// with 130 (seen on the emulated arm64 leg, 112 ms after the stop). The
+	// image sets ACTIONS_RUNNER_PRINT_LOG_TO_STDOUT, and the listener traces
+	// RunAsync once both are done, so the stop waits for that line.
+	awaitLog(t, w.id, "INFO Runner] RunAsync", 5*time.Minute)
 	const stopBound = 540 * time.Second
 	start := time.Now()
 	dkMust(t, "stop", "-t", fmt.Sprint(int(stopBound/time.Second)), w.id)
