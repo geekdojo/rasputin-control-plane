@@ -28,9 +28,15 @@ type AppIdentityIssuer interface {
 //
 // The fields are unexported. NewAppIdentity is the only way to grant a tile,
 // and it refuses a grant with no issuer to honour it.
+//
+// WithGrant adds a second grant, the runner pool's
+// (geekdojo/geekdojo-brain#1228): an app the predicate grants is granted as
+// if its tile were listed. The grant is read only; nothing here writes one.
 type AppIdentity struct {
-	tiles  map[string]bool
-	issuer AppIdentityIssuer
+	tiles        map[string]bool
+	issuer       AppIdentityIssuer
+	granted      func(*App) bool
+	retryPending func(ctx context.Context, tileID string)
 }
 
 // NewAppIdentity grants tiles an identity issued through issuer. It refuses a
@@ -50,9 +56,29 @@ func NewAppIdentity(tiles []string, issuer AppIdentityIssuer) (AppIdentity, erro
 	return a, nil
 }
 
-// Granted reports whether app is granted an identity.
+// WithGrant returns a with granted as a second grant and retryPending as the
+// deploy fact that saves a pending runner-pool record. issue calls
+// retryPending for a catalog app before it decides, so a deploy of a tile
+// whose record is pending tries the save again (ARCH-FACTS). It refuses a nil
+// function, and a switch with no issuer to honour the grant.
+func (a AppIdentity) WithGrant(granted func(*App) bool, retryPending func(ctx context.Context, tileID string)) (AppIdentity, error) {
+	if granted == nil || retryPending == nil {
+		return AppIdentity{}, errors.New("apps: WithGrant: the grant predicate and the pending retry are required")
+	}
+	if a.issuer == nil {
+		return AppIdentity{}, errors.New("apps: WithGrant: apps are granted an identity, but there is no issuer to issue it")
+	}
+	a.granted, a.retryPending = granted, retryPending
+	return a, nil
+}
+
+// Granted reports whether app is granted an identity: its tile is listed, or
+// the second grant grants it.
 func (a AppIdentity) Granted(app *App) bool {
-	return app != nil && app.SourceTile != "" && a.tiles[app.SourceTile]
+	if app == nil || app.SourceTile == "" {
+		return false
+	}
+	return a.tiles[app.SourceTile] || (a.granted != nil && a.granted(app))
 }
 
 // Any reports whether any tile is granted. The delete saga carries its
@@ -66,6 +92,9 @@ func (a AppIdentity) Any() bool {
 // otherwise. granted says which; the push step sets the deploy command's
 // Relay from it.
 func (a AppIdentity) issue(ctx context.Context, app *App) (granted bool, err error) {
+	if a.retryPending != nil && app != nil && app.SourceTile != "" {
+		a.retryPending(ctx, app.SourceTile)
+	}
 	if !a.Granted(app) {
 		return false, nil
 	}

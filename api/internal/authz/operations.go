@@ -14,7 +14,7 @@ type Operation uint16
 
 // lastOperation is the largest number assigned. A new operation takes the
 // next number never used and raises it.
-const lastOperation Operation = 141
+const lastOperation Operation = 144
 
 // operationInfo is one line of the operation table: its number, name, the
 // sentence the screens show, its task and its flags (§1.2). A retired line
@@ -179,6 +179,10 @@ var operationTable = []operationInfo{
 	{No: 139, Name: "accounts.read_roles", Task: TaskIAM, Sentence: "read the roles, what each carries, and the list of operations they are made from", Privileged: true, Assignable: true},
 	{No: 140, Name: "identity.clients.read", Task: TaskIdentity, Sentence: "read the outside apps and devices, the addresses they need and the signing certificate", Privileged: true, Assignable: true},
 	{No: 141, Name: "identity.acknowledge_reimport", Task: TaskIdentity, Sentence: "mark a device as having the new signing certificate", Privileged: true, Assignable: true},
+	// The runner pool's owner settings (geekdojo/geekdojo-brain#1228).
+	{No: 142, Name: "runner_pool.set_members", Task: TaskNodes, Sentence: "choose a runner pool's architecture and the boards its jobs run on", Privileged: true, Assignable: true},
+	{No: 143, Name: "runner_pool.set_network", Task: TaskNodes, Sentence: "change what a runner pool's jobs can reach on the network", Privileged: true, Assignable: true},
+	{No: 144, Name: "runner_pool.set_limit", Task: TaskNodes, Sentence: "set or pause a runner pool's running-job limit", Privileged: true, Assignable: true},
 }
 
 // operations is operationTable indexed by number, checked at init.

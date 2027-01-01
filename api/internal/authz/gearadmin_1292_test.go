@@ -71,7 +71,7 @@ func TestTC1292_23_RetiredOpResolvesToNothing(t *testing.T) {
 		}
 	}
 	ops := OperationList()
-	if len(ops) != 139 || slices.ContainsFunc(ops, func(o OperationView) bool { return o.No == 136 }) {
+	if len(ops) != 142 || slices.ContainsFunc(ops, func(o OperationView) bool { return o.No == 136 }) {
 		t.Errorf("OperationList has %d entries or lists 136", len(ops))
 	}
 }

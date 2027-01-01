@@ -117,8 +117,11 @@ func TestAppIdentity_ExposesNothingThatCouldGrant(t *testing.T) {
 		for i := range ty.NumMethod() {
 			names = append(names, ty.Method(i).Name)
 		}
-		if !reflect.DeepEqual(names, []string{"Any", "Granted"}) {
-			t.Errorf("%s exports methods %v, want only the readers [Any Granted]", ty, names)
+		// WithGrant (geekdojo/geekdojo-brain#1228) adds a read-only grant
+		// predicate and refuses a switch with no issuer
+		// (TestAppIdentity_TC1228_03_WithGrant).
+		if !reflect.DeepEqual(names, []string{"Any", "Granted", "WithGrant"}) {
+			t.Errorf("%s exports methods %v, want only the readers [Any Granted] and WithGrant", ty, names)
 		}
 	}
 }

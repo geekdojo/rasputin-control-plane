@@ -286,6 +286,10 @@ var kindTable = func() map[string]rule {
 	// The app drawer's sign-in switch, under the app's tier like the other
 	// app sagas (geekdojo/geekdojo-brain#1027).
 	add(appTier, "app.sso")
+	// The runner pool's owner settings, and the start job the relay's pool
+	// handler submits (geekdojo/geekdojo-brain#1228).
+	add(control, "runner_pool.set_members", "runner_pool.set_network", "runner_pool.set_limit")
+	add(sysOnly, "runner_pool.start")
 	// The OS outcome kinds: recorded from what the OS reports.
 	add(never, "os.seal_key", "os.store_init", "os.store_provision", "os.store_rollback", "os.store_migrate")
 	return t

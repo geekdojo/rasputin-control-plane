@@ -8,6 +8,7 @@ package main
 // tables.
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"os"
@@ -28,11 +29,19 @@ func catalogStoreOn(t *testing.T, v catalogsync.Verifier) (*catalogsync.Store, i
 	if err != nil {
 		t.Fatalf("floor.Load: %v", err)
 	}
-	s, err := catalogsync.New(t.TempDir(), v, fl)
+	s, err := catalogsync.New(t.TempDir(), v, fl, recordNothing{})
 	if err != nil {
 		t.Fatalf("catalogsync.New: %v", err)
 	}
 	return s, fl.Version
+}
+
+// recordNothing is the runner-pool recorder catalogsync.New requires; these
+// tests are about the verifier, and record nothing.
+type recordNothing struct{}
+
+func (recordNothing) RecordRunnerPoolVersions(context.Context, []catalogsync.RunnerPoolVersion) error {
+	return nil
 }
 
 // trustDirHolding returns a trust dir with the named fixture root copied to

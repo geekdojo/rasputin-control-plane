@@ -143,6 +143,9 @@ export const OPERATIONS = {
   'accounts.read_roles': { no: 139, read: false },
   'identity.clients.read': { no: 140, read: false },
   'identity.acknowledge_reimport': { no: 141, read: false },
+  'runner_pool.set_members': { no: 142, read: false },
+  'runner_pool.set_network': { no: 143, read: false },
+  'runner_pool.set_limit': { no: 144, read: false },
 } as const;
 
 export type OperationName = keyof typeof OPERATIONS;
