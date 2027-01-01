@@ -286,9 +286,13 @@ func psAll(t *testing.T) []string {
 	return ids
 }
 
+// imageList is the fixture's images by repository, tag, digest, ID and
+// size. Never the default table: its CREATED column is an age ("5 seconds
+// ago"), so two listings of an unchanged store differ once a second passes
+// after buildWorkerImage commits a fresh image.
 func imageList(t *testing.T) string {
 	t.Helper()
-	return dind(t, "image", "ls", "--digests", "--no-trunc")
+	return dind(t, "image", "ls", "--digests", "--no-trunc", "--format", "{{.Repository}} {{.Tag}} {{.Digest}} {{.ID}} {{.Size}}")
 }
 
 // nonePolicy is the fake network policy: every worker is on "none". It
