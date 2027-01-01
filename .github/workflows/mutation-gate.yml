@@ -141,6 +141,9 @@ jobs:
       - name: test the gremlins result check
         run: ./scripts/test-mutation-gremlins-result.sh
 
+      - name: test the scoping self-check and the survivors section
+        run: ./scripts/test-mutation-scope-selfcheck.sh
+
       - name: mutation test (diff-scoped, advisory)
         env:
           GH_TOKEN: ${{ github.token }}
@@ -322,15 +325,9 @@ jobs:
               echo "gremlins did not mutate these modules, so their changed code has **no mutation result**: it errored, could not gather coverage (a test failed under gremlins' coverage run), or ended without its results summary. The job log's \`gremlins <module>\` group has its output. Fix the cause and re-run; a zero here is not a pass."
               echo
             fi
-            if [ -n "$survivors" ]; then
-              echo "Surviving mutants — either a change the tests still passed on (\`LIVED\`) or a line no test executes (\`NOT COVERED\`). Consider adding a case that fails when this line is mutated:"
-              echo
-              echo '```'
-              echo "$survivors"
-              echo '```'
-            elif [ "$total" -gt 0 ]; then
-              echo "✅ No surviving mutants the tests should catch in the changed code."
-            fi
+            # Survivors, or the all-clear only when every in-scope module was
+            # mutated (geekdojo/geekdojo-brain#1219).
+            printf '%s' "$survivors" | ./scripts/mutation-survivors-section.sh "$total" "$not_mutated"
             if [ -n "$artifacts" ]; then
               echo
               echo "> **These \`NOT COVERED\` labels are false positives — the line *is* covered.** gremlins looks up coverage at the mutant's exact column, but Go opens the coverage block for a \`switch { case <expr>: }\` at the case *body* column, not the case *expression* column. No test is needed for these. ([#59](https://github.com/${GITHUB_REPOSITORY}/issues/59))"
@@ -344,34 +341,14 @@ jobs:
           } > /tmp/mutation-report.md
 
           # SCOPING SELF-CHECK: the comment must name every go.work module, and
-          # the set it reports as mutated must equal the set with changed
-          # non-test Go code as derived at the repo root above. This reads the
-          # report TEXT — the artifact people see — not the loop's variables, so
-          # a label edit, a parsing slip, or a module the loop skipped all trip
-          # it. The gate is advisory about MUTATION RESULTS; a comment that
-          # misdescribes its own scope is a CI bug and fails the job outright.
-          listed_all=$(sed -n 's/^- \*\*\([^*]*\)\*\* — .*$/\1/p' /tmp/mutation-report.md | sort)
-          listed_mutated=$(sed -n 's/^- \*\*\([^*]*\)\*\* — mutated: .*$/\1/p' /tmp/mutation-report.md | sort)
-          want_all=$(printf '%s\n' $modules | sort)
-          want_mutated=$(printf '%s\n' $in_scope | sort)
+          # give every module with changed non-test Go code (derived at the repo
+          # root above) exactly one result, mutated or NOT MUTATED. It reads the
+          # report TEXT, not the loop's variables; see the script. A NOT MUTATED
+          # module fails the job below on its own path, not here. The gate is
+          # advisory about MUTATION RESULTS; a comment that misdescribes its own
+          # scope is a CI bug and fails the job outright.
           selfcheck=ok
-          if [ "$listed_all" != "$want_all" ] || [ "$listed_mutated" != "$want_mutated" ]; then
-            selfcheck=failed
-            {
-              echo
-              echo "### ⚠️ Scoping self-check FAILED — treat the results above as incomplete"
-              echo
-              echo "The modules this comment reports as mutated do not match the modules with changed non-test Go code. This is a bug in the gate, not in the PR."
-              echo
-              echo "- go.work modules: \`$(echo $want_all)\`"
-              echo "- modules named above: \`$(echo $listed_all)\`"
-              echo "- modules with changed non-test Go code: \`$(echo ${want_mutated:-none})\`"
-              echo "- modules reported as mutated: \`$(echo ${listed_mutated:-none})\`"
-            } >> /tmp/mutation-report.md
-            echo "::error::mutation-gate scoping self-check failed — want mutated [$(echo $want_mutated)], comment reports [$(echo $listed_mutated)]"
-          else
-            echo "scoping self-check ok — mutated: [$(echo ${listed_mutated:-none})]"
-          fi
+          ./scripts/mutation-scope-selfcheck.sh /tmp/mutation-report.md "$modules" "$in_scope" || selfcheck=failed
 
           cat /tmp/mutation-report.md >> "$GITHUB_STEP_SUMMARY"
 
