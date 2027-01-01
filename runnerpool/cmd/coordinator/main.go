@@ -1,8 +1,10 @@
-// Command coordinator is the runner pool coordinator. In this release it loads
-// the worker image policy baked into its image and then waits in "setup
-// required": there is no GitHub App binding yet, so no runner can register.
-// The scale set and JIT paths arrive with geekdojo/geekdojo-brain#1224 and
-// #1225.
+// Command coordinator is the runner pool coordinator. It loads the worker
+// image policy baked into its image, then connects to its scale sets through
+// the app relay and runs one message session per set under the pool's one
+// running-job limit (geekdojo/geekdojo-brain#1224, #1225). With no relay
+// mounted it waits in "setup required". Until #1230's adapter lands, the pool
+// operations are demand.Unavailable: it listens, advertises 0 and launches
+// nothing.
 //
 // It reads /etc/rasputin-runner-pool/worker-images.json. A missing or
 // unreadable policy, or one workerimage.Parse refuses, is FATAL and the
@@ -34,21 +36,22 @@ const (
 )
 
 // main is the composition root: it builds the logger, the signal context,
-// the policy file system and the build information, and hands them to run.
+// the policy file system, the build information and the production deps
+// (wiring.go), and hands them to run.
 func main() {
 	log := logkit.New(os.Stderr, logkit.RedactSecrets())
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	// ReadBuildInfo returns nil when the binary carries no build information,
 	// and run reports that as version "unknown"; there is nothing else to do.
 	bi, _ := debug.ReadBuildInfo()
-	code := run(ctx, log, os.DirFS(policyDir), bi)
+	code := run(ctx, log, os.DirFS(policyDir), bi, productionDeps())
 	stop()
 	os.Exit(code)
 }
 
-// run loads the worker image policy from fsys, reports it and waits for ctx
-// to end. It returns the process exit code.
-func run(ctx context.Context, log *slog.Logger, fsys fs.FS, bi *debug.BuildInfo) int {
+// run loads the worker image policy from fsys, reports it, and serves over d
+// until ctx ends. It returns the process exit code.
+func run(ctx context.Context, log *slog.Logger, fsys fs.FS, bi *debug.BuildInfo, d deps) int {
 	where := path.Join(policyDir, policyName)
 	p, err := workerimage.Load(fsys, policyName)
 	if err != nil {
@@ -69,8 +72,5 @@ func run(ctx context.Context, log *slog.Logger, fsys fs.FS, bi *debug.BuildInfo)
 		"version", id.Version,
 		"revision", id.CommitSHA,
 	)
-	log.Info("setup required: no GitHub App binding, so no runner can register")
-	<-ctx.Done()
-	log.Info("coordinator stopping")
-	return 0
+	return serve(ctx, log, bi, d)
 }
