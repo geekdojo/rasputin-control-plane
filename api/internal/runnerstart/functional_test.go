@@ -129,7 +129,7 @@ func TestFunctionalStart(t *testing.T) {
 		got := rec.msgs[i]
 		rec.mu.Unlock()
 		// The positive control: the registration GitHub minted, marker and all.
-		if st, err := decodeRunner(got.EncodedJITConfig); err != nil || st.AgentID != res.RunnerID || !strings.Contains(decoded(t, got.EncodedJITConfig), tMarker) {
+		if st, err := decodeRunner(got.EncodedJITConfig); err != nil || int64(st.AgentID) != res.RunnerID || !strings.Contains(decoded(t, got.EncodedJITConfig), tMarker) {
 			t.Fatalf("%s: delivered registration %+v %v", key, st, err)
 		}
 		gh.locked(func() { gh.nextID++ })
@@ -156,14 +156,14 @@ func TestFunctionalStart(t *testing.T) {
 		{"another set", "01HZ0000000000000000000006", "group:11",
 			func() {
 				gh.minted = func(id int64, n string, set int64) string {
-					return mintAnswer(id, n, set+1, jitFor(map[string]any{"AgentId": id, "Ephemeral": true}))
+					return mintAnswer(id, n, set+1, jitFor(ghRunner(id, "rrp", "True")))
 				}
 			},
 			func() { gh.minted = nil }, CodeGitHubUnavailable},
 		{"not ephemeral", "01HZ0000000000000000000007", "group:11",
 			func() {
 				gh.jit = func(id int64, _ string) string {
-					return jitFor(map[string]any{"AgentId": id, "Ephemeral": false, "x": tMarker})
+					return jitFor(ghRunner(id, "rrp", "False"))
 				}
 			},
 			func() { gh.jit = nil }, CodeNotEphemeral},

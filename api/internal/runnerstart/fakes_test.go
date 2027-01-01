@@ -188,7 +188,7 @@ func (f *fakeGitHub) RoundTrip(r *http.Request) (*http.Response, error) {
 		if f.minted != nil {
 			return reply(200, f.minted(id, in.Name, set)), nil
 		}
-		jit := jitFor(map[string]any{"AgentId": id, "AgentName": in.Name, "Ephemeral": true, "ServerUrl": "https://pipelines.example.test/" + tMarker})
+		jit := jitFor(ghRunner(id, in.Name, "True"))
 		if f.jit != nil {
 			jit = f.jit(id, in.Name)
 		}
@@ -422,3 +422,15 @@ func attrs(rec slog.Record) map[string]string {
 }
 
 func base64Std(b []byte) string { return base64.StdEncoding.EncodeToString(b) }
+
+// ghRunner is a .runner in the form GitHub writes into a JIT registration:
+// every value a JSON string and PoolName null (the live run of F-1219-32
+// observed these types). ephemeral is the Ephemeral text, such as "True".
+func ghRunner(id int64, name, ephemeral string) map[string]any {
+	return map[string]any{
+		"AgentId": strconv.FormatInt(id, 10), "AgentName": name, "DisableUpdate": "True", "Ephemeral": ephemeral,
+		"PoolId": "1", "PoolName": nil, "RunnerScaleSetId": "501", "RunnerScaleSetName": "N",
+		"ServerUrl": "https://pipelines.example.test/" + tMarker, "ServerUrlV2": "https://broker.example.test/",
+		"UseV2Flow": "True", "WorkFolder": "_work",
+	}
+}

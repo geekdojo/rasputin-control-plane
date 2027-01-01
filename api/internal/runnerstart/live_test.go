@@ -326,7 +326,10 @@ func TestLiveStart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("admin connection: %v", err)
 	}
-	defer atok.Destroy()
+	// F-1219-33: destroyed in a cleanup registered before every cleanup that
+	// uses it, so it outlives them (cleanups run last-in, first-out, and a
+	// deferred call would run before any of them).
+	t.Cleanup(atok.Destroy)
 	actionsCall := func(op, method string, in []byte, want []int, path ...string) ([]byte, int, error) {
 		u, err := actionsURL(admin, nil, path...)
 		if err != nil {
@@ -395,7 +398,7 @@ func TestLiveStart(t *testing.T) {
 		t.Fatalf("%d deliveries, want 1", len(got))
 	}
 	st, err := decodeRunner(got[0].EncodedJITConfig)
-	if err != nil || st.AgentID != res.RunnerID || !st.Ephemeral {
+	if err != nil || int64(st.AgentID) != res.RunnerID || !st.Ephemeral {
 		t.Errorf("the delivered .runner: AgentId %d (want %d), Ephemeral %v, %v", st.AgentID, res.RunnerID, st.Ephemeral, err)
 	}
 	body, _, err = actionsCall("get_runner", http.MethodGet, nil, []int{http.StatusOK},

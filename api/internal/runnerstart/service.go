@@ -28,6 +28,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -158,6 +159,7 @@ const (
 	CodeScopeRefused        Code = "scope_refused"
 	CodeAppUnreadable       Code = "app_unreadable"
 	CodeBindingUnreadable   Code = "binding_unreadable"
+	CodeBindingMismatch     Code = "binding_mismatch"
 	CodeDatabaseUnavailable Code = "database_unavailable"
 	CodeNotRecorded         Code = "runner_not_recorded"
 	CodeEncodeFailed        Code = "encode_failed"
@@ -178,6 +180,7 @@ var sentences = map[Code]string{
 	CodeScopeRefused:        "GitHub reports a runner scope that this pool's policy refuses.",
 	CodeAppUnreadable:       "The pool's app record could not be read.",
 	CodeBindingUnreadable:   "The api could not read the pool's stored GitHub App binding.",
+	CodeBindingMismatch:     "The GitHub App on GitHub no longer matches the pool's binding: its permissions changed, or it was reinstalled. Fix it on GitHub, or bind the App again.",
 	CodeDatabaseUnavailable: "The api's database could not record the attempt.",
 	CodeNotRecorded:         "GitHub registered the runner, but the api could not record it.",
 	CodeEncodeFailed:        "The api could not encode the start command.",
@@ -192,8 +195,9 @@ var errorCodes = map[Code]bool{
 	CodeNotRecorded: true, CodeEncodeFailed: true,
 }
 
-// issueRefusal is the code for an Issue failure: a policy state, GitHub's
-// own failure, or the api's failure to read the stored binding.
+// issueRefusal is the code for an Issue failure: a policy state, the App on
+// GitHub no longer matching the binding (F-1219-21), GitHub's own failure,
+// or the api's failure to read the stored binding.
 func issueRefusal(err error) Code {
 	var ge *ghapp.GitHubError
 	switch {
@@ -201,6 +205,8 @@ func issueRefusal(err error) Code {
 		return CodeNotGranted
 	case errors.Is(err, ghapp.ErrScopeRefused):
 		return CodeScopeRefused
+	case errors.As(err, new(*ghapp.PermissionsError)), errors.Is(err, ghapp.ErrBindingMismatch):
+		return CodeBindingMismatch
 	case errors.Is(err, ghapp.ErrNoApp):
 		return CodeAppUnreadable
 	case errors.As(err, &ge), errors.Is(err, ghapp.ErrRefused), errors.Is(err, ghapp.ErrUnavailable):
@@ -411,7 +417,7 @@ func (r *run) start(ctx context.Context, res *Result) error {
 	if err != nil {
 		return refusal(CodeGitHubUnavailable, true, err)
 	}
-	if settings.AgentID != m.RunnerID {
+	if int64(settings.AgentID) != m.RunnerID {
 		return refusal(CodeGitHubUnavailable, true, errors.New("the registration's .runner names another runner"))
 	}
 	// 9. Ephemeral.
@@ -499,9 +505,69 @@ func installationToken(reply secret.Value) (secret.Value, error) {
 }
 
 // runnerSettings is what Start reads of a registration's .runner.
+//
+// GitHub writes every value of a JIT registration's .runner as a JSON
+// string ("AgentId": "29"), and the runner reads the file with Newtonsoft,
+// which converts a string to the declared ulong or bool (actions/runner
+// src/Runner.Common/ConfigurationStore.cs:21,39 and :288;
+// src/Runner.Sdk/Util/StringUtil.cs:35-38; Newtonsoft JsonReader.cs:744,
+// bool.TryParse). So each field takes either the string or the native
+// form, and anything else is refused as malformed (F-1219-32).
 type runnerSettings struct {
-	AgentID   int64 `json:"AgentId"`
-	Ephemeral bool  `json:"Ephemeral"`
+	AgentID   dotnetInt  `json:"AgentId"`
+	Ephemeral dotnetBool `json:"Ephemeral"`
+}
+
+// errDotnetValue is a .runner value in neither the string nor the native form.
+var errDotnetValue = errors.New("a .runner value is neither a string nor a native JSON value")
+
+// dotnetInt is a .runner integer: a JSON number, or a string of decimal
+// digits only.
+type dotnetInt int64
+
+func (v *dotnetInt) UnmarshalJSON(b []byte) error {
+	var n int64
+	if len(b) > 0 && b[0] == '"' {
+		var s string
+		if err := json.Unmarshal(b, &s); err != nil || strings.Trim(s, "0123456789") != "" {
+			return errDotnetValue
+		}
+		p, err := strconv.ParseInt(s, 10, 64)
+		if err != nil {
+			return errDotnetValue
+		}
+		n = p
+	} else if err := json.Unmarshal(b, &n); err != nil {
+		return errDotnetValue
+	}
+	*v = dotnetInt(n)
+	return nil
+}
+
+// dotnetBool is a .runner boolean: JSON true or false, or the string "true"
+// or "false" in any case (.NET writes "True"; bool.TryParse ignores case).
+// No other text is a boolean.
+type dotnetBool bool
+
+func (v *dotnetBool) UnmarshalJSON(b []byte) error {
+	var t bool
+	if len(b) > 0 && b[0] == '"' {
+		var s string
+		if err := json.Unmarshal(b, &s); err != nil {
+			return errDotnetValue
+		}
+		switch {
+		case strings.EqualFold(s, "true"):
+			t = true
+		case strings.EqualFold(s, "false"):
+		default:
+			return errDotnetValue
+		}
+	} else if err := json.Unmarshal(b, &t); err != nil {
+		return errDotnetValue
+	}
+	*v = dotnetBool(t)
+	return nil
 }
 
 // errRegistration is every malformed registration: one fixed sentence that

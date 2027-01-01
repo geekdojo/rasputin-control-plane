@@ -84,7 +84,7 @@ func TestStartDelivers(t *testing.T) {
 			if got.Version != 1 || !reflect.DeepEqual(got.Admission, testAdmission()) || got.Validate() != nil {
 				t.Errorf("delivered %+v", got)
 			}
-			if st, err := decodeRunner(got.EncodedJITConfig); err != nil || st.AgentID != 9001 || !st.Ephemeral {
+			if st, err := decodeRunner(got.EncodedJITConfig); err != nil || int64(st.AgentID) != 9001 || !st.Ephemeral {
 				t.Errorf("delivered registration .runner %+v, %v", st, err)
 			}
 			for _, b := range r.bus.data[0] {
@@ -143,17 +143,17 @@ func TestStartScaleSetAndMint(t *testing.T) {
 		{"a set of another name", func(f *fakeGitHub) { f.sets["11/N"] = []scaleSet{{ID: 501, Name: "M", RunnerGroupID: 11}} }, CodeUnbound, false},
 		{"another set id", func(f *fakeGitHub) {
 			f.minted = func(id int64, n string, set int64) string {
-				return mintAnswer(id, n, set+1, jitFor(map[string]any{"AgentId": id, "Ephemeral": true}))
+				return mintAnswer(id, n, set+1, jitFor(ghRunner(id, "rrp", "True")))
 			}
 		}, CodeGitHubUnavailable, true},
 		{"another name", func(f *fakeGitHub) {
 			f.minted = func(id int64, n string, set int64) string {
-				return mintAnswer(id, "rrp-other", set, jitFor(map[string]any{"AgentId": id, "Ephemeral": true}))
+				return mintAnswer(id, "rrp-other", set, jitFor(ghRunner(id, "rrp", "True")))
 			}
 		}, CodeGitHubUnavailable, true},
 		{"runner id 0", func(f *fakeGitHub) {
 			f.minted = func(_ int64, n string, set int64) string {
-				return mintAnswer(0, n, set, jitFor(map[string]any{"AgentId": 0, "Ephemeral": true}))
+				return mintAnswer(0, n, set, jitFor(ghRunner(0, "rrp", "True")))
 			}
 		}, CodeGitHubUnavailable, false},
 		{"registration token 500", func(f *fakeGitHub) { f.override[opRegistrationToken] = answer{500, ""} }, CodeGitHubUnavailable, false},
@@ -221,12 +221,12 @@ func TestStartRegistrationDecode(t *testing.T) {
 			return b64(m)
 		}, CodeGitHubUnavailable},
 		{".runner not JSON", func(int64) string { return notJSONRunner() }, CodeGitHubUnavailable},
-		{"another AgentId", func(id int64) string { return jitFor(map[string]any{"AgentId": id + 1, "Ephemeral": true}) }, CodeGitHubUnavailable},
+		{"another AgentId", func(id int64) string { return jitFor(ghRunner(id+1, "rrp", "True")) }, CodeGitHubUnavailable},
 		{"empty", func(int64) string { return "" }, CodeGitHubUnavailable},
 		{"over 64 KiB", func(int64) string { return b64([]byte(strings.Repeat("A", proto.RunnerJITMaxLen))) }, CodeGitHubUnavailable},
-		{"a newline", func(id int64) string { return jitFor(map[string]any{"AgentId": id, "Ephemeral": true}) + "\n" }, CodeGitHubUnavailable},
+		{"a newline", func(id int64) string { return jitFor(ghRunner(id, "rrp", "True")) + "\n" }, CodeGitHubUnavailable},
 		{"not ephemeral", func(id int64) string {
-			return jitFor(map[string]any{"AgentId": id, "Ephemeral": false, "Note": tMarker})
+			return jitFor(ghRunner(id, "rrp", "False"))
 		}, CodeNotEphemeral},
 	}
 	for _, c := range rows {
@@ -253,6 +253,66 @@ func TestStartRegistrationDecode(t *testing.T) {
 	}
 }
 
+// TC-1219-24, F-1219-32: the .runner forms. GitHub writes each value as a
+// string; the runner (Newtonsoft) also reads the native number and bool, so
+// Start accepts both forms and refuses every other value, failing closed.
+func TestStartRunnerForms(t *testing.T) {
+	with := func(k string, v any) func(id int64) string {
+		return func(id int64) string {
+			m := ghRunner(id, "rrp", "True")
+			if v == nil {
+				delete(m, k)
+			} else {
+				m[k] = v
+			}
+			return jitFor(m)
+		}
+	}
+	native := func(id int64) string { return jitFor(map[string]any{"AgentId": id, "Ephemeral": true}) }
+	rows := []struct {
+		name string
+		jit  func(id int64) string
+		want Code // "" is a delivered start
+	}{
+		{"GitHub's string form, True", with("Ephemeral", "True"), ""},
+		{"GitHub's string form, true", with("Ephemeral", "true"), ""},
+		{"the native number and bool", native, ""},
+		{"the string False", with("Ephemeral", "False"), CodeNotEphemeral},
+		{"the native false", with("Ephemeral", false), CodeNotEphemeral},
+		{"no Ephemeral", with("Ephemeral", nil), CodeNotEphemeral},
+		{"Ephemeral 1", with("Ephemeral", "1"), CodeGitHubUnavailable},
+		{"Ephemeral yes", with("Ephemeral", "yes"), CodeGitHubUnavailable},
+		{"Ephemeral padded", with("Ephemeral", " True"), CodeGitHubUnavailable},
+		{"Ephemeral a number", with("Ephemeral", 1), CodeGitHubUnavailable},
+		{"no AgentId", with("AgentId", nil), CodeGitHubUnavailable},
+		{"AgentId another", with("AgentId", "9002"), CodeGitHubUnavailable},
+		{"AgentId empty", with("AgentId", ""), CodeGitHubUnavailable},
+		{"AgentId signed", with("AgentId", "+9001"), CodeGitHubUnavailable},
+		{"AgentId padded", with("AgentId", " 9001"), CodeGitHubUnavailable},
+		{"AgentId a fraction", with("AgentId", "9001.0"), CodeGitHubUnavailable},
+		{"AgentId over int64", with("AgentId", "99999999999999999999"), CodeGitHubUnavailable},
+		{"AgentId a native fraction", with("AgentId", 9001.5), CodeGitHubUnavailable},
+		{"AgentId a bool", with("AgentId", true), CodeGitHubUnavailable},
+	}
+	for _, c := range rows {
+		t.Run(c.name, func(t *testing.T) {
+			r := newRig(t, orgScope())
+			r.gh.jit = func(id int64, _ string) string { return c.jit(id) }
+			res, err := r.start(testRequest("group:11"))
+			if c.want == "" {
+				if err != nil || res.RunnerID != 9001 || len(r.bus.subj) != 1 || r.gh.count(opRemoveRunner) != 0 {
+					t.Fatalf("not delivered: %v, %+v, removals %d", err, res, r.gh.count(opRemoveRunner))
+				}
+				return
+			}
+			wantCode(t, err, c.want)
+			if r.gh.count(opRemoveRunner) != 1 || len(r.bus.subj) != 0 {
+				t.Errorf("the minted runner was not removed, or a start was sent: %v", r.gh.ops())
+			}
+		})
+	}
+}
+
 func b64(b []byte) string { return base64Std(b) }
 
 // TC-1219-28: an issuance failure asks GitHub nothing; a GitHub 500 with
@@ -273,6 +333,8 @@ func TestStartTokens(t *testing.T) {
 		{ghapp.ErrNoApp, CodeAppUnreadable, slog.LevelError},
 		{ghapp.ErrUnavailable, CodeGitHubUnavailable, slog.LevelError},
 		{&ghapp.GitHubError{Op: "create_token", Status: 500, Kind: ghapp.ErrUnavailable}, CodeGitHubUnavailable, slog.LevelError},
+		{&ghapp.PermissionsError{Required: map[string]string{"administration": "write"}, Differing: map[string]string{"administration": "read"}}, CodeBindingMismatch, slog.LevelWarn},
+		{errors.Join(errors.New("issue"), ghapp.ErrBindingMismatch), CodeBindingMismatch, slog.LevelWarn},
 		{ghapp.ErrStoredInvalid, CodeBindingUnreadable, slog.LevelError},
 		{errors.New("secrets: the store is sealed"), CodeBindingUnreadable, slog.LevelError},
 	} {
@@ -519,7 +581,7 @@ func TestStartLogFields(t *testing.T) {
 	}{
 		{func(r *rig) { delete(r.gh.sets, "11/N") }, slog.LevelWarn},
 		{func(r *rig) {
-			r.gh.jit = func(id int64, _ string) string { return jitFor(map[string]any{"AgentId": id, "Ephemeral": false}) }
+			r.gh.jit = func(id int64, _ string) string { return jitFor(ghRunner(id, "rrp", "False")) }
 		}, slog.LevelWarn},
 	} {
 		r := newRig(t, orgScope())
