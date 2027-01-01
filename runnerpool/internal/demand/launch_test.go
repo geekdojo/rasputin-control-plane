@@ -510,36 +510,110 @@ func TestScheduler_LatchedRestartLine_TC1225_29(t *testing.T) {
 	}
 }
 
-// TC-1225-49: a different PoolID stops launching and logs one restart-wait
-// line with reason pool_changed; the sets keep publishing.
+// TC-1225-49, F-1225-29 (the Epic's ruling): only a usable Capacity read
+// that names another pool latches pool_changed. A changed limit, eligible
+// count or generation, a paused read (limit 0) or a read with no eligible
+// board naming another pool, a failed or refused read, and a read with no
+// PoolID never latch. Once latched: one WARN restart-wait line that says
+// the pool changed and to restart the runner pool app, naming no
+// repository or secret; every set advertises and publishes 0; nothing is
+// reserved or started; a running worker's exit is still released; and a
+// later read naming the first pool again leaves the latch set (it clears
+// only on restart).
 func TestScheduler_PoolChanged_TC1225_49(t *testing.T) {
-	h := newHarness(t, 2, 2, privSet)
-	h.assign(privSet.Key, 1)
+	h := newHarness(t, 2, 2, privSet, pubSet)
+	a, b := privSet.Key, pubSet.Key
+	h.assign(a, 1)
 	h.cycle()
+	h.startWorkers()
 	if !slices.Equal(h.watches, []string{"pool-1"}) {
 		t.Fatalf("watcher started for %v, want pool-1 once", h.watches)
 	}
-	h.pool.capc.PoolID = "pool-2"
-	h.assign(privSet.Key, 3)
-	mark := len(h.calls)
-	pubs := len(h.pub[privSet.Key])
-	for i := 0; i < 4; i++ {
+	first := h.pool.capc
+	for name, read := range map[string]func(p *fakePool){
+		"limit changed":           func(p *fakePool) { p.capc.Limit = 3 },
+		"eligible changed":        func(p *fakePool) { p.capc.Eligible = 1 },
+		"generation changed":      func(p *fakePool) { p.capc.Generation = 4 },
+		"paused, another pool":    func(p *fakePool) { p.capc.PoolID, p.capc.Limit = "pool-2", 0 },
+		"no eligible, another":    func(p *fakePool) { p.capc.PoolID, p.capc.Eligible = "pool-2", 0 },
+		"failed read":             func(p *fakePool) { p.capc.PoolID, p.capErr = "pool-2", errTransport },
+		"refused read":            func(p *fakePool) { p.capc.PoolID, p.capErr = "pool-2", refuse("capacity", CodeUnavailable) },
+		"partial read, no PoolID": func(p *fakePool) { p.capc.PoolID = "" },
+	} {
+		read(h.pool)
 		h.cycle()
+		h.pool.capc, h.pool.capErr = first, nil
+		h.cycle()
+		if n := len(h.events("coordinator.restart_required")); n != 0 {
+			t.Fatalf("%s: %d restart-wait records, want no latch", name, n)
+		}
+	}
+	h.assign(b, 1)
+	h.cycle()
+	if r := h.reserves(); len(r) != 2 || r[1] != b {
+		t.Fatalf("reserves %v: after the non-latching reads B's job should still launch", r)
+	}
+	h.startWorkers()
+
+	// A usable read naming another pool latches.
+	h.pool.capc.PoolID = "pool-2"
+	h.pool.capc.Generation = 1
+	h.assign(a, 3)
+	h.assign(b, 3)
+	mark := len(h.calls)
+	for i := 0; i < 3; i++ {
+		h.cycle()
+	}
+	recs := h.events("coordinator.restart_required")
+	if len(recs) != 1 || recs[0].Level != slog.LevelWarn {
+		t.Fatalf("%d restart-wait records, want 1 at WARN", len(recs))
+	}
+	if r, _ := logkittest.Attr(recs[0], "reason"); r != "pool_changed" {
+		t.Fatalf("reason %q", r)
+	}
+	msg := recs[0].Message
+	if !strings.Contains(msg, "the pool changed") || !strings.Contains(msg, "restart the runner pool app") {
+		t.Fatalf("message %q, want it to say the pool changed and to restart the runner pool app", msg)
+	}
+	line := msg
+	recs[0].Attrs(func(at slog.Attr) bool { line += " " + at.Value.String(); return true })
+	for _, needle := range []string{"acme", "github.com", "repo", "token", "ghs_", "CID"} {
+		if strings.Contains(line, needle) {
+			t.Fatalf("the restart line %q names %q", line, needle)
+		}
+	}
+	for _, k := range []string{a, b} {
+		if h.adv(k) != 0 || h.lastPub(k) != 0 {
+			t.Fatalf("%s advertises %d, published %d after pool_changed, want 0 and 0", k, h.adv(k), h.lastPub(k))
+		}
+	}
+	// A running worker finishes, and its board is released.
+	running := h.pool.ids(PhaseStarted)
+	if len(running) != 2 {
+		t.Fatalf("running %v, want two workers", running)
+	}
+	h.exit(running[0])
+	h.cycle()
+	if h.count("Release "+running[0]) != 1 {
+		t.Fatalf("calls %v: the exited worker was not released while latched", h.callsSince(mark))
+	}
+	// The first pool again: the latch holds until restart.
+	h.pool.capc = first
+	for i := 0; i < 3; i++ {
+		h.cycle()
+	}
+	for _, k := range []string{a, b} {
+		if h.adv(k) != 0 || h.lastPub(k) != 0 {
+			t.Fatalf("%s advertises %d after pool-1 again, want 0 until restart", k, h.adv(k))
+		}
 	}
 	for _, c := range h.callsSince(mark) {
 		if strings.HasPrefix(c, "Reserve") || strings.HasPrefix(c, "Start") {
 			t.Fatalf("after the pool changed: %q", c)
 		}
 	}
-	recs := h.events("coordinator.restart_required")
-	if len(recs) != 1 {
-		t.Fatalf("%d restart-wait records, want 1", len(recs))
-	}
-	if r, _ := logkittest.Attr(recs[0], "reason"); r != "pool_changed" {
-		t.Fatalf("reason %q", r)
-	}
-	if len(h.pub[privSet.Key]) <= pubs || len(h.watches) != 1 {
-		t.Fatal("publishing stopped, or a second watcher started")
+	if n := len(h.events("coordinator.restart_required")); n != 1 || len(h.watches) != 1 {
+		t.Fatalf("%d restart-wait records, %d watchers: want 1 and 1", n, len(h.watches))
 	}
 }
 

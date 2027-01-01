@@ -237,6 +237,10 @@ func (s *Scheduler) round(ctx context.Context) {
 
 // applyCapacityLocked takes one Capacity answer. Any refusal or error, a
 // Limit of 0 (paused) or no eligible board makes capacity 0 for the round.
+// Only a usable answer (none of those) whose PoolID is set and names
+// another pool latches poolChanged; a changed limit, eligible count or
+// generation never does, and the latch holds until the coordinator
+// restarts, even when a later answer names the first pool again.
 func (s *Scheduler) applyCapacityLocked(ctx context.Context, c Capacity, err error) {
 	reason, code, corr := "", "", ""
 	var rf *Refusal
@@ -255,7 +259,7 @@ func (s *Scheduler) applyCapacityLocked(ctx context.Context, c Capacity, err err
 		case s.poolID == "":
 			s.poolID = c.PoolID
 			s.startWatch(ctx, c.PoolID)
-		case c.PoolID != s.poolID && !s.poolChanged:
+		case reason == "" && c.PoolID != s.poolID && !s.poolChanged:
 			s.poolChanged = true
 			s.restartRequired(ctx, "pool_changed")
 		}
@@ -715,10 +719,23 @@ func (s *Scheduler) restartRequired(ctx context.Context, reason string) {
 	RestartRequired(ctx, s.d.Log, reason)
 }
 
+// restartCauses are the restart-wait line's words for each reason. They name
+// no repository, account or secret.
+var restartCauses = map[string]string{
+	"pool_changed":             "the pool changed (the api now answers for another pool); nothing new starts",
+	"scope_changed":            "the runner scope changed since the pool connected; nothing new starts",
+	"connect_refused":          "the api refused the runner pool's connection",
+	"reservations_unsupported": "the api does not support the reservations watch",
+}
+
 // RestartRequired is the one restart-wait line: the coordinator can move on
 // only after the owner restarts the app (until #1235's restart lands).
 func RestartRequired(ctx context.Context, log *slog.Logger, reason string) {
-	log.LogAttrs(ctx, slog.LevelWarn, "the runner pool is waiting for a restart",
+	msg := "the runner pool is waiting for a restart"
+	if c := restartCauses[reason]; c != "" {
+		msg += ": " + c + "; restart the runner pool app"
+	}
+	log.LogAttrs(ctx, slog.LevelWarn, msg,
 		slog.String("component", "coordinator"), slog.String("event", "coordinator.restart_required"),
 		slog.String("set_key", ""), slog.String("set_kind", ""),
 		slog.String("reason", reason), slog.String("remedy", "restart the runner pool app"))

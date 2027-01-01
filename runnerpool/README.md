@@ -8,6 +8,9 @@ module builds its two images:
   its scale sets and runs one message session per set under the pool's one running-job limit
   (geekdojo/geekdojo-brain#1224 and #1225); without it, it waits in "setup required". Until the
   pool adapter (geekdojo/geekdojo-brain#1230) lands it listens, advertises 0 and starts no worker.
+  If the api later answers for a different pool, it logs one warning that the pool changed, and
+  every set advertises 0 and starts nothing new until restart (restart the runner pool app);
+  workers already running finish and their boards are released.
 - **`rasputin-runner-pool-runner`**: the GitHub Actions runner and the job tool set
   ([`images/runner/TOOLS.md`](images/runner/TOOLS.md)).
 
