@@ -1,0 +1,36 @@
+Starting...
+Gathering files diff...
+Gathering coverage... done in 4m40.709659574s
+ NOT COVERED CONDITIONALS_BOUNDARY at internal/ghapp/github.go:249:24
+ NOT COVERED CONDITIONALS_BOUNDARY at internal/ghapp/github.go:249:50
+ NOT COVERED CONDITIONALS_NEGATION at internal/ghapp/github.go:249:24
+ NOT COVERED CONDITIONALS_NEGATION at internal/ghapp/github.go:255:24
+ NOT COVERED CONDITIONALS_NEGATION at internal/ghapp/github.go:249:50
+ NOT COVERED CONDITIONALS_NEGATION at internal/ghapp/github.go:256:20
+ NOT COVERED CONDITIONALS_NEGATION at internal/ghapp/github.go:255:68
+ NOT COVERED CONDITIONALS_NEGATION at internal/ghapp/github.go:256:60
+ NOT COVERED CONDITIONALS_NEGATION at internal/runnerstart/github.go:127:18
+ NOT COVERED CONDITIONALS_NEGATION at internal/runnerstart/github.go:127:35
+ NOT COVERED CONDITIONALS_NEGATION at internal/runnerstart/github.go:129:18
+ NOT COVERED CONDITIONALS_NEGATION at internal/runnerstart/github.go:129:35
+ NOT COVERED CONDITIONALS_NEGATION at internal/runnerstart/github.go:129:53
+       LIVED CONDITIONALS_NEGATION at internal/runnerstart/github.go:69:14
+       LIVED CONDITIONALS_NEGATION at internal/runnerstart/github.go:73:17
+       LIVED CONDITIONALS_NEGATION at internal/runnerstart/github.go:175:8
+       LIVED CONDITIONALS_BOUNDARY at internal/runnerstart/github.go:186:22
+       LIVED CONDITIONALS_BOUNDARY at internal/runnerstart/github.go:186:48
+       LIVED ARITHMETIC_BASE at internal/runnerstart/github.go:191:68
+       LIVED CONDITIONALS_BOUNDARY at internal/runnerstart/github.go:196:15
+ NOT COVERED ARITHMETIC_BASE at internal/runnerstart/service.go:244:48
+ NOT COVERED ARITHMETIC_BASE at internal/runnerstart/service.go:248:25
+       LIVED CONDITIONALS_BOUNDARY at internal/runnerstart/service.go:393:34
+       LIVED CONDITIONALS_BOUNDARY at internal/runnerstart/service.go:407:16
+ NOT COVERED ARITHMETIC_BASE at internal/runnerstart/service.go:447:20
+       LIVED CONDITIONALS_BOUNDARY at internal/runnerstart/service.go:530:12
+       LIVED CONDITIONALS_BOUNDARY at internal/runnerstart/service.go:554:12
+
+Mutation testing completed in 2 minutes 4 seconds
+Killed: 132, Lived: 11, Not covered: 16
+Timed out: 0, Not viable: 0, Skipped: 18237
+Test efficacy: 92.31%
+Mutator coverage: 89.94%

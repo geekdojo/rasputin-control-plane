@@ -1,0 +1,18 @@
+Starting...
+Gathering files diff...
+Gathering coverage... done in 3m6.216412124s
+ NOT COVERED ARITHMETIC_BASE at cmd/rasputin-agent/runnernet_wiring.go:120:22
+ NOT COVERED CONDITIONALS_NEGATION at internal/docker/worker.go:418:9
+ NOT COVERED CONDITIONALS_NEGATION at internal/docker/worker.go:421:29
+       LIVED CONDITIONALS_NEGATION at internal/docker/worker.go:467:15
+       LIVED ARITHMETIC_BASE at internal/docker/worker.go:446:34
+ NOT COVERED CONDITIONALS_NEGATION at internal/runnernet/service.go:276:10
+ NOT COVERED CONDITIONALS_NEGATION at internal/runnernet/service.go:278:10
+       LIVED CONDITIONALS_BOUNDARY at internal/runnerworker/service.go:589:34
+       LIVED CONDITIONALS_BOUNDARY at internal/runnerworker/spec.go:155:27
+
+Mutation testing completed in 14 minutes 22 seconds
+Killed: 87, Lived: 4, Not covered: 5
+Timed out: 0, Not viable: 0, Skipped: 3807
+Test efficacy: 95.60%
+Mutator coverage: 94.79%
