@@ -73,14 +73,43 @@ const (
 // logged at WARN.
 func (r *Relay) Forward(appID string, call proto.AppSecretCall, cid string) proto.AppSecretReply {
 	call.AppID = appID
+	var rep proto.AppSecretReply
+	if msg := r.roundTrip(proto.AppSecretCallSubject(r.node), call, cid, &rep,
+		"app_id", appID, "op", call.Op, "name", call.Name); msg != "" {
+		return proto.AppSecretReply{Code: proto.AppSecretUnavailable, Message: msg, CorrelationID: cid}
+	}
+	return rep
+}
+
+// ForwardPool is Forward for a runner pool operation
+// (geekdojo/geekdojo-brain#1228): call, stamped with appID, goes out on this
+// node's pool subject and comes back on the same reply lane, under the same
+// bound. An old api has no subscriber, so the call times out and is
+// answered unavailable.
+func (r *Relay) ForwardPool(appID string, call proto.RunnerPoolCall, cid string) proto.RunnerPoolReply {
+	call.AppID = appID
+	var rep proto.RunnerPoolReply
+	if msg := r.roundTrip(proto.RunnerPoolCallSubject(r.node), call, cid, &rep,
+		"app_id", appID, "op", call.Op); msg != "" {
+		return proto.RunnerPoolReply{Code: proto.RunnerPoolUnavailable, Message: msg, CorrelationID: cid}
+	}
+	return rep
+}
+
+// roundTrip publishes call on subject, asking for the reply on a subject of
+// this node's own under its command lane, and decodes the api's answer into
+// out. It returns "" on an answer, or the sentence of the agent's own
+// unavailable refusal, after logging the cause at WARN with logAttrs and the
+// correlation id.
+func (r *Relay) roundTrip(subject string, call any, cid string, out any, logAttrs ...any) string {
 	nc := r.conn()
 	if nc == nil {
-		return proto.AppSecretReply{Code: proto.AppSecretUnavailable, Message: msgNotConnected, CorrelationID: cid}
+		return msgNotConnected
 	}
-	unreachable := func(err error) proto.AppSecretReply {
-		r.log.Warn("app relay call did not reach the control plane", "component", "apprelay", "event", "apprelay.call_failed",
-			"app_id", appID, "op", call.Op, "name", call.Name, "correlation_id", cid, "err", err.Error())
-		return proto.AppSecretReply{Code: proto.AppSecretUnavailable, Message: msgNoAnswer, CorrelationID: cid}
+	unreachable := func(err error) string {
+		args := append([]any{"component", "apprelay", "event", "apprelay.call_failed"}, logAttrs...)
+		r.log.Warn("app relay call did not reach the control plane", append(args, "correlation_id", cid, "err", err.Error())...)
+		return msgNoAnswer
 	}
 	reply := proto.AppSecretReplyPrefix(r.node) + cid
 	sub, err := nc.SubscribeSync(reply)
@@ -92,7 +121,7 @@ func (r *Relay) Forward(appID string, call proto.AppSecretCall, cid string) prot
 	if err != nil {
 		return unreachable(err)
 	}
-	if err := nc.PublishRequest(proto.AppSecretCallSubject(r.node), reply, data); err != nil {
+	if err := nc.PublishRequest(subject, reply, data); err != nil {
 		return unreachable(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), r.bound)
@@ -101,9 +130,8 @@ func (r *Relay) Forward(appID string, call proto.AppSecretCall, cid string) prot
 	if err != nil {
 		return unreachable(err)
 	}
-	var rep proto.AppSecretReply
-	if err := json.Unmarshal(msg.Data, &rep); err != nil {
+	if err := json.Unmarshal(msg.Data, out); err != nil {
 		return unreachable(err)
 	}
-	return rep
+	return ""
 }
