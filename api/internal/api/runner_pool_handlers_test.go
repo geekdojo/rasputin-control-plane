@@ -15,6 +15,7 @@ import (
 	"github.com/geekdojo/rasputin-control-plane/api/internal/secrets"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/secretstore"
 	"github.com/geekdojo/rasputin-control-plane/proto"
+	"github.com/geekdojo/rasputin-control-plane/secret"
 )
 
 // fakePoolCredentials is the GitHub App service the routes call.
@@ -29,6 +30,16 @@ type fakePoolCredentials struct {
 	got       ghapp.BindRequest
 	key       string
 	user, app string
+
+	// The setup reads (geekdojo/geekdojo-brain#1233).
+	discovery   ghapp.Discovery
+	discoverErr error
+	discovers   int
+	gotDiscover ghapp.DiscoverRequest
+	// discoverKey is the key Discover was passed, to see it destroyed.
+	discoverKey secret.Value
+	status      ghapp.StatusView
+	statusErr   error
 }
 
 func (f *fakePoolCredentials) Bind(_ context.Context, user, appID string, req ghapp.BindRequest) (ghapp.Binding, error) {
@@ -42,6 +53,22 @@ func (f *fakePoolCredentials) Bind(_ context.Context, user, appID string, req gh
 	return ghapp.Binding{ClientID: req.ClientID, InstallationID: req.InstallationID, Scope: req.Scope, RepositoryIDs: req.RepositoryIDs,
 		PrivateRunnerGroupID: req.PrivateRunnerGroupID, PublicRunnerGroupID: req.PublicRunnerGroupID, ScaleSetName: req.ScaleSetName,
 		Generation: 1, EffectiveScope: f.scope, ResidualPrivilege: ghapp.NewResidualPrivilege(req.Scope)}, nil
+}
+
+func (f *fakePoolCredentials) Discover(_ context.Context, user, appID string, req ghapp.DiscoverRequest) (ghapp.Discovery, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.discovers++
+	f.gotDiscover, f.key, f.user, f.app = req, string(req.PrivateKey.Reveal()), user, appID
+	f.discoverKey = req.PrivateKey
+	return f.discovery, f.discoverErr
+}
+
+func (f *fakePoolCredentials) Status(_ context.Context, appID string) (ghapp.StatusView, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.app = appID
+	return f.status, f.statusErr
 }
 
 func (f *fakePoolCredentials) Revoke(_ context.Context, user, appID string) error {

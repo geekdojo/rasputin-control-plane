@@ -14,6 +14,14 @@ type fakeViewer struct {
 	v   runnerpools.View
 	err error
 	ids []string
+	// c and cErr answer Candidates (geekdojo/geekdojo-brain#1233).
+	c    runnerpools.CandidatesView
+	cErr error
+}
+
+func (f *fakeViewer) Candidates(_ context.Context, id string) (runnerpools.CandidatesView, error) {
+	f.ids = append(f.ids, id)
+	return f.c, f.cErr
 }
 
 func (f *fakeViewer) View(_ context.Context, id string) (runnerpools.View, error) {
@@ -49,7 +57,7 @@ func TestRunnerPoolView_TC1228_19(t *testing.T) {
 	want := `{"appId":"` + opAppID + `","poolId":"P1","arch":"arm64","generation":3,"maxRunning":2,` +
 		`"reach":{"home":false,"mesh":false,"console":false,"homeEntries":[],"meshEntries":[],"egressEntries":[],"egressMode":"github"},` +
 		`"members":[{"nodeId":"n1","hostname":"n1.test","architecture":"arm64"}],"grant":{"granted":true,"catalogVersion":5},` +
-		`"homeNetworkWarnings":["w1.","w2."],"switchExposures":[{"switch":"home","opens":"o.","dns":"d."}]}` + "\n"
+		`"homeNetworkWarnings":["w1.","w2."],"switchExposures":[{"switch":"home","opens":"o.","dns":"d."}],"egressModes":null}` + "\n"
 	if w.Code != http.StatusOK || w.Body.String() != want {
 		t.Errorf("TC-1228-19 viewer = %d\n got %s\nwant %s", w.Code, w.Body, want)
 	}

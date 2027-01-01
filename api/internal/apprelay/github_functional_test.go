@@ -10,6 +10,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -37,6 +39,20 @@ const (
 	fnToken    = "ghs_functionaltokenneedle1223abcdefghij"
 	fnAppC     = "01J9ZK3Q0M8X7Y6W5V4T3S2R1C"
 )
+
+// The App's answers, from ghapp's testdata (cited in its README.md).
+var (
+	fnAppExample   = fnTestdata("github-example-integration.json")
+	fnAnonymous404 = fnTestdata("github-app-anonymous-404.json")
+)
+
+func fnTestdata(name string) []byte {
+	b, err := os.ReadFile(filepath.Join("..", "ghapp", "testdata", name))
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
 
 // fnGitHub is GitHub's App API for the rig: RS256 under the registered
 // public keys, one installation with the repository set, and a minted token.
@@ -79,6 +95,19 @@ func (f *fnGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		f.serveScope(w, r, raw)
 		return
 	}
+	if strings.HasPrefix(r.URL.Path, "/apps/") {
+		// The anonymous App lookup (geekdojo/geekdojo-brain#1233): the
+		// fixture App is private, so it answers GitHub's captured 404 body
+		// for a private App (ghapp/testdata/README.md).
+		f.mu.Unlock()
+		if r.Header.Get("Authorization") != "" {
+			http.Error(w, "unexpected", http.StatusTeapot)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write(fnAnonymous404)
+		return
+	}
 	f.jwts = append(f.jwts, raw)
 	ok := false
 	for _, k := range f.keys {
@@ -100,6 +129,9 @@ func (f *fnGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
+	case r.Method == http.MethodGet && r.URL.Path == "/app":
+		// GitHub's published example for GET /app (ghapp/testdata/README.md).
+		_, _ = w.Write(fnAppExample)
 	case r.Method == http.MethodGet && r.URL.Path == "/app/installations":
 		_ = json.NewEncoder(w).Encode([]ghapp.Installation{{ID: fnInstall, AppID: fnGHApp,
 			Account: ghapp.Account{ID: fnAccount, Login: "acme", Type: "Organization"}, Permissions: perms}})

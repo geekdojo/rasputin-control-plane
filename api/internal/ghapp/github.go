@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"time"
 
@@ -82,7 +83,7 @@ type Minted struct {
 // are enough to tell exactly one from more than one.
 func (g *GitHub) ListInstallations(ctx context.Context, jwt secret.Value) ([]Installation, error) {
 	const op = "list_installations"
-	body, err := g.call(ctx, op, http.MethodGet, "/app/installations?per_page=2", jwt, nil, http.StatusOK)
+	body, err := g.call(ctx, op, http.MethodGet, "/app/installations?per_page=2", jwt, false, nil, http.StatusOK)
 	if err != nil {
 		return nil, err
 	}
@@ -102,7 +103,7 @@ func (g *GitHub) CreateToken(ctx context.Context, jwt secret.Value, installation
 		return Minted{}, fmt.Errorf("ghapp: encode the token request: %w", err)
 	}
 	out, err := g.call(ctx, op, http.MethodPost, "/app/installations/"+strconv.FormatInt(installationID, 10)+"/access_tokens",
-		jwt, in, http.StatusCreated)
+		jwt, false, in, http.StatusCreated)
 	if err != nil {
 		return Minted{}, err
 	}
@@ -162,7 +163,7 @@ const (
 func (g *GitHub) RunnerGroup(ctx context.Context, tok secret.Value, org string, id int64) (RunnerGroup, error) {
 	const op = "get_runner_group"
 	body, err := g.call(ctx, op, http.MethodGet, "/orgs/"+url.PathEscape(org)+"/actions/runner-groups/"+strconv.FormatInt(id, 10),
-		tok, nil, http.StatusOK)
+		tok, false, nil, http.StatusOK)
 	if err != nil {
 		return RunnerGroup{}, err
 	}
@@ -186,39 +187,110 @@ func (g *GitHub) InstallationRepositories(ctx context.Context, tok secret.Value)
 	return g.list(ctx, "list_installation_repositories", "/installation/repositories", tok)
 }
 
+// RunnerGroups is GET /orgs/{org}/actions/runner-groups as the
+// installation, paged by 100 up to maxPages: the organization's groups, for
+// discovery (geekdojo/geekdojo-brain#1233). A group past the fifth page is
+// not read, so it is not offered.
+func (g *GitHub) RunnerGroups(ctx context.Context, tok secret.Value, org string) ([]RunnerGroup, error) {
+	_, groups, err := listPages[RunnerGroup](ctx, g, "list_runner_groups", "/orgs/"+url.PathEscape(org)+"/actions/runner-groups",
+		"runner_groups", tok, false)
+	return groups, err
+}
+
 // list reads a {total_count, repositories} listing at per_page=100, up to
 // maxPages pages and no further than total_count. A total_count above
 // maxRepositories stops after the first page.
 func (g *GitHub) list(ctx context.Context, op, path string, tok secret.Value) (RepositoryList, error) {
-	var out RepositoryList
+	total, repos, err := listPages[Repository](ctx, g, op, path, "repositories", tok, true)
+	if err != nil {
+		return RepositoryList{}, err
+	}
+	return RepositoryList{Total: total, Repositories: repos}, nil
+}
+
+// listPages reads a {total_count, <key>} listing at per_page=100, up to
+// maxPages pages and no further than total_count. With stopOver, a
+// total_count above maxRepositories stops after the first page.
+func listPages[T any](ctx context.Context, g *GitHub, op, path, key string, tok secret.Value, stopOver bool) (int, []T, error) {
+	var total int
+	var out []T
 	for page := 1; page <= maxPages; page++ {
-		body, err := g.call(ctx, op, http.MethodGet, fmt.Sprintf("%s?per_page=%d&page=%d", path, pageSize, page), tok, nil, http.StatusOK)
+		body, err := g.call(ctx, op, http.MethodGet, fmt.Sprintf("%s?per_page=%d&page=%d", path, pageSize, page), tok, false, nil, http.StatusOK)
 		if err != nil {
-			return RepositoryList{}, err
+			return 0, nil, err
 		}
-		var w struct {
-			TotalCount   *int         `json:"total_count"`
-			Repositories []Repository `json:"repositories"`
+		var w map[string]json.RawMessage
+		var tc *int
+		var items []T
+		bad := json.Unmarshal(body, &w) != nil || json.Unmarshal(w["total_count"], &tc) != nil || tc == nil || *tc < 0
+		if raw, ok := w[key]; !bad && ok {
+			bad = json.Unmarshal(raw, &items) != nil
 		}
-		if err := json.Unmarshal(body, &w); err != nil || w.TotalCount == nil || *w.TotalCount < 0 {
-			return RepositoryList{}, &GitHubError{Op: op, Status: http.StatusOK, Kind: ErrUnavailable, Err: errors.New("the answer is not a repository listing")}
+		if bad {
+			return 0, nil, &GitHubError{Op: op, Status: http.StatusOK, Kind: ErrUnavailable, Err: errors.New("the answer is not a " + op + " listing")}
 		}
-		out.Total = *w.TotalCount
-		out.Repositories = append(out.Repositories, w.Repositories...)
-		if out.Total > maxRepositories || len(out.Repositories) >= out.Total || len(w.Repositories) == 0 {
+		total = *tc
+		out = append(out, items...)
+		if (stopOver && total > maxRepositories) || len(out) >= total || len(items) == 0 {
 			break
 		}
 	}
-	return out, nil
+	return total, out, nil
+}
+
+// AppInfo is the App as GET /app describes it, and whether it is public:
+// GitHub answers an anonymous GET /apps/{slug} for a public App only.
+type AppInfo struct {
+	ID          int64             `json:"id"`
+	Slug        string            `json:"slug"`
+	Name        string            `json:"name"`
+	HTMLURL     string            `json:"html_url"`
+	Permissions map[string]string `json:"permissions"`
+	Public      bool              `json:"-"`
+}
+
+// slugRE bounds an App slug before it goes into a URL.
+var slugRE = regexp.MustCompile(`^[A-Za-z0-9._-]{1,100}$`)
+
+// App is GET /app as the App, then GET /apps/{slug} with no credential:
+// 200 is a public App and 404 a private one (GitHub answers a private App
+// anonymously as it answers a missing slug, captured 2027-01-01). Any other
+// answer, and a transport failure, is ErrUnavailable as get_app_public, so
+// the check fails closed. A slug outside slugRE is never sent.
+func (g *GitHub) App(ctx context.Context, jwt secret.Value) (AppInfo, error) {
+	const op = "get_app"
+	body, err := g.call(ctx, op, http.MethodGet, "/app", jwt, false, nil, http.StatusOK)
+	if err != nil {
+		return AppInfo{}, err
+	}
+	var a AppInfo
+	if err := json.Unmarshal(body, &a); err != nil || !slugRE.MatchString(a.Slug) {
+		return AppInfo{}, &GitHubError{Op: op, Status: http.StatusOK, Kind: ErrUnavailable, Err: errors.New("the answer is not an App with a slug")}
+	}
+	const pop = "get_app_public"
+	_, err = g.call(ctx, pop, http.MethodGet, "/apps/"+a.Slug, secret.Value{}, true, nil, http.StatusOK)
+	var ge *GitHubError
+	switch {
+	case err == nil:
+		a.Public = true
+	case errors.As(err, &ge) && ge.Status == http.StatusNotFound:
+		a.Public = false
+	case errors.As(err, &ge):
+		ge.Kind = ErrUnavailable
+		return AppInfo{}, ge
+	default:
+		return AppInfo{}, err
+	}
+	return a, nil
 }
 
 // call sends one request, authorized with bearer (an App JWT or an
-// installation token), and returns the body of an answer with status want.
+// installation token) unless anonymous, and returns the body of an answer with status want.
 // Any other answer is a *GitHubError: ErrRefused for a redirect (errMoved),
 // 401, 403, 404 and 422, ErrUnavailable for everything else and for a
 // transport failure. Its
 // body is never kept.
-func (g *GitHub) call(ctx context.Context, op, method, path string, bearer secret.Value, in []byte, want int) ([]byte, error) {
+func (g *GitHub) call(ctx context.Context, op, method, path string, bearer secret.Value, anonymous bool, in []byte, want int) ([]byte, error) {
 	u, err := g.base.Parse(path)
 	if err != nil {
 		return nil, fmt.Errorf("ghapp: %s: build the URL: %w", op, err)
@@ -233,7 +305,9 @@ func (g *GitHub) call(ctx context.Context, op, method, path string, bearer secre
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
-	req.Header.Set("Authorization", "Bearer "+string(bearer.Reveal()))
+	if !anonymous {
+		req.Header.Set("Authorization", "Bearer "+string(bearer.Reveal()))
+	}
 	if in != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}

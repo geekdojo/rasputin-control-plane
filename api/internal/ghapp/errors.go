@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -56,7 +57,51 @@ var (
 	ErrNameChanged = errors.New("ghapp: the scale set name differs from the bound one")
 	// ErrStoredInvalid: the stored credential is not a version 1 document.
 	ErrStoredInvalid = errors.New("ghapp: the stored credential is not valid")
+	// ErrAppPublic: the GitHub App is public, so anyone could install it
+	// (geekdojo/geekdojo-brain#1233). The error is an *AppPublicError.
+	ErrAppPublic = errors.New("ghapp: the GitHub App is public")
 )
+
+// appNameRE bounds what of an App's name a sentence repeats: GitHub App
+// names are letters, digits, spaces and a few marks.
+var appNameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 ._()-]{0,99}$`)
+
+// AppPublicError is a GitHub App that GitHub answers anonymously, which only
+// a public App is. Name and Slug are bounded before they are kept. It
+// unwraps to ErrAppPublic.
+type AppPublicError struct {
+	Name string
+	Slug string
+}
+
+// newAppPublicError keeps a's name and slug only when they are plain.
+func newAppPublicError(a AppInfo) *AppPublicError {
+	e := &AppPublicError{Slug: plain(a.Slug)}
+	if appNameRE.MatchString(a.Name) {
+		e.Name = a.Name
+	}
+	return e
+}
+
+func (e *AppPublicError) Error() string { return "ghapp: the GitHub App " + e.Slug + " is public" }
+
+// Unwrap lets errors.Is match ErrAppPublic.
+func (e *AppPublicError) Unwrap() error { return ErrAppPublic }
+
+// Sentence is the message the owner reads: which App, why a public one stops
+// the pool, and how to make it private.
+func (e *AppPublicError) Sentence() string {
+	app := "The GitHub App"
+	switch {
+	case e.Name != "" && e.Slug != "":
+		app += " " + e.Name + " (" + e.Slug + ")"
+	case e.Slug != "":
+		app += " " + e.Slug
+	}
+	return app + " is public, so anyone on GitHub can install it. A second installation stops the pool, because Rasputin then refuses every token. " +
+		"On GitHub, open the App's settings, choose Advanced, then under Danger zone choose Make private, then try again. " +
+		"GitHub cannot make an App private while it is installed on another account, so uninstall it there first, or create a new private App."
+}
 
 // GitHubError is a failed GitHub call. It never holds a response body, a
 // JWT or a token: only the call, the status, GitHub's request ID and, for a

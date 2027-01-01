@@ -642,7 +642,9 @@ func TestBind_RefusalStoresNothing_TC1224_13(t *testing.T) {
 func TestScope_OnlyReads_TC1224_14(t *testing.T) {
 	allowed := func(c string) bool {
 		switch {
-		case c == "GET /app/installations", c == "POST /app/installations/4242/access_tokens", c == "GET /installation/repositories":
+		case c == "GET /app/installations", c == "POST /app/installations/4242/access_tokens", c == "GET /installation/repositories",
+			// A bind's public-App check (geekdojo/geekdojo-brain#1233).
+			c == "GET /app", c == "GET /apps/"+exampleSlug:
 			return true
 		}
 		for _, g := range []string{"7", "9"} {

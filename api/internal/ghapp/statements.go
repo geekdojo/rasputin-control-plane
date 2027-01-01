@@ -1,0 +1,50 @@
+package ghapp
+
+// SetupStatements are the boundaries the Connect step explains at the point
+// of choice (geekdojo/geekdojo-brain#1233; the Security ruling's condition
+// that the console explains each boundary). They live in the api so an agent
+// reads the same text the console shows (ARCH-PARITY).
+type SetupStatements struct {
+	// PrivateApp is why the App must be private.
+	PrivateApp string `json:"privateApp"`
+	// PrivateGroup are the private runner group's rules.
+	PrivateGroup []string `json:"privateGroup"`
+	// PublicGroup are the public runner group's rules.
+	PublicGroup []string `json:"publicGroup"`
+	// ForkPullRequests is the fork pull-request boundary, with GitHub's page.
+	ForkPullRequests    string  `json:"forkPullRequests"`
+	ForkPullRequestsDoc DocLink `json:"forkPullRequestsDoc"`
+	// PublicNotYet is what the public group says while this release keeps
+	// public repositories off.
+	PublicNotYet string `json:"publicNotYet"`
+}
+
+// docForkPrivate is GitHub's page on workflows from forks of private
+// repositories; the anchor resolved on 2027-01-01.
+const docForkPrivate = "https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/enabling-features-for-your-repository/managing-github-actions-settings-for-a-repository#enabling-workflows-for-forks-of-private-repositories"
+
+// msgPublicNotYet is the release statement, also a public group's fit
+// reason while the release switch is off.
+const msgPublicNotYet = "This release of Rasputin does not run public repositories yet, so a public runner group cannot be chosen."
+
+// Statements are the setup statements.
+func Statements() SetupStatements {
+	return SetupStatements{
+		PrivateApp: "The GitHub App must be private. A public App can be installed by anyone on GitHub, and a second installation stops the pool, because Rasputin refuses every token while the App has more than one installation.",
+		PrivateGroup: []string{
+			"The private runner group must be a group the organization owns, not the Default group and not inherited from an enterprise.",
+			"Its repository access must be set to selected repositories, and it must not allow public repositories.",
+			"Every repository in it must be private; its jobs get full use of a board, so add only repositories whose code you trust.",
+			"A repository added to the group later runs nothing until you confirm the group's members again.",
+		},
+		PublicGroup: []string{
+			"The public runner group must be restricted to selected workflows: files listed at refs/heads/<default branch> of its own repositories only.",
+			"GitHub accepts that restriction only after the listed files exist on each repository's default branch, so add them there first.",
+			"The GitHub App must reach every repository in the group.",
+			"Only push, schedule and workflow_dispatch runs on the default branch run on a board; no pull request, fork, tag or other branch does.",
+		},
+		ForkPullRequests:    "A pull request from a fork of a public repository never runs on a board. For a private repository, whether workflows from forks run is your repository's own GitHub setting; a fork's workflow then gets the same full use of a board.",
+		ForkPullRequestsDoc: DocLink{Title: "Enabling workflows for forks of private repositories", URL: docForkPrivate},
+		PublicNotYet:        msgPublicNotYet,
+	}
+}
