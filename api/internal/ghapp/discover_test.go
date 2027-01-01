@@ -672,7 +672,8 @@ func TestStatus_View_TC1233_17(t *testing.T) {
 	t.Run("(a) unbound", func(t *testing.T) {
 		r := orgRig(t, false, nil)
 		v, err := r.svc.Status(ctx, appA)
-		if err != nil || v.Bound || v.Binding != nil || v.PublicRepositoriesEnabled || v.Statements.PublicNotYet == "" || len(v.Statements.PrivateApp) == 0 {
+		if err != nil || v.Bound || v.Binding != nil || v.PublicRepositoriesEnabled || v.Statements.PublicNotYet == "" || len(v.Statements.PrivateApp) == 0 ||
+			v.Statements.Targeting != Statements().Targeting {
 			t.Errorf("%+v, %v", v, err)
 		}
 	})
@@ -831,5 +832,21 @@ func TestAppPublicError_Sentence_TC1233_42(t *testing.T) {
 	// A name or slug that is not plain is not repeated.
 	if m := newAppPublicError(AppInfo{Name: "<script>", Slug: "a b"}).Sentence(); strings.Contains(m, "<script>") || !strings.HasPrefix(m, "The GitHub App is public") {
 		t.Errorf("unbounded: %q", m)
+	}
+}
+
+// The targeting limitation (Bryce, 2027-01-01, via geekdojo/geekdojo-brain#1229):
+// the three statements the runs-on lines carry say a job matches only by
+// exact name, a public repository's job uses the -public name, and a pool
+// runs one architecture.
+func TestStatements_Targeting_TC1233(t *testing.T) {
+	g := Statements().Targeting
+	for _, c := range []struct{ text, want string }{
+		{g.ExactName, "only by the exact name"}, {g.ExactName, "self-hosted, linux, arm64 or amd64"},
+		{g.PublicName, "-public"}, {g.OneArchitecture, "one architecture"}, {g.OneArchitecture, "install the app again under another name"},
+	} {
+		if !strings.Contains(c.text, c.want) || !strings.HasSuffix(c.text, ".") {
+			t.Errorf("%q lacks %q or is not a sentence", c.text, c.want)
+		}
 	}
 }

@@ -17,6 +17,19 @@ type SetupStatements struct {
 	// PublicNotYet is what the public group says while this release keeps
 	// public repositories off.
 	PublicNotYet string `json:"publicNotYet"`
+	// Targeting is how a workflow reaches the pool, shown beside its runs-on
+	// lines.
+	Targeting TargetingStatements `json:"targeting"`
+}
+
+// TargetingStatements are the known limitation of targeting a pool: by
+// scale set name only (Bryce, 2027-01-01, geekdojo/geekdojo-brain#1229:
+// "name only is good enough for now - as long as the workflows can target
+// the architecture they need"). PublicName applies only with a public group.
+type TargetingStatements struct {
+	ExactName       string `json:"exactName"`
+	PublicName      string `json:"publicName"`
+	OneArchitecture string `json:"oneArchitecture"`
 }
 
 // docForkPrivate is GitHub's page on workflows from forks of private
@@ -46,5 +59,10 @@ func Statements() SetupStatements {
 		ForkPullRequests:    "A pull request from a fork of a public repository never runs on a board. For a private repository, whether workflows from forks run is your repository's own GitHub setting; a fork's workflow then gets the same full use of a board.",
 		ForkPullRequestsDoc: DocLink{Title: "Enabling workflows for forks of private repositories", URL: docForkPrivate},
 		PublicNotYet:        msgPublicNotYet,
+		Targeting: TargetingStatements{
+			ExactName:       "A job reaches this pool only by the exact name in its runs-on line. Labels such as self-hosted, linux, arm64 or amd64 do not match it.",
+			PublicName:      "A public repository's job must use the name that ends in -public; a job that uses the other name waits until it times out.",
+			OneArchitecture: "This pool runs one architecture. For the other one, install the app again under another name and set up its own pool.",
+		},
 	}
 }
