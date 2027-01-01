@@ -18,16 +18,69 @@ import (
 // has seen none. A record from the release before Started existed reads as
 // not started, and the previous release reads a record that has it: its
 // decode ignores the field.
+//
+// Owned is every attempt this node created, or was about to create, and has
+// not yet verified removed (geekdojo/geekdojo-brain#1220). Every save carries
+// it forward. The previous release reads a record that has it, and ignores
+// it.
 type Reservation struct {
-	PoolID     string `json:"poolId"`
-	Generation uint64 `json:"generation"`
-	AttemptID  string `json:"attemptId"`
-	Started    bool   `json:"started,omitempty"`
+	PoolID     string         `json:"poolId"`
+	Generation uint64         `json:"generation"`
+	AttemptID  string         `json:"attemptId"`
+	Started    bool           `json:"started,omitempty"`
+	Owned      []OwnedAttempt `json:"owned,omitempty"`
+}
+
+// OwnedAttempt is one attempt the node owns: saved before anything is
+// prepared for it, and dropped only once its removal is verified.
+// ContainerID is the worker Start started (F-1220-18), empty before then.
+// Exit is the facts read of the worker once it exited. Quarantined is a
+// rollback or removal that could not be verified; the node admits nothing
+// else until a later remove clears it.
+type OwnedAttempt struct {
+	Scope         proto.RunnerWorkerScope `json:"scope"`
+	CorrelationID string                  `json:"correlationId"`
+	ContainerID   string                  `json:"containerId,omitempty"`
+	Started       bool                    `json:"started,omitempty"`
+	Exit          *proto.RunnerWorkerExit `json:"exit,omitempty"`
+	Quarantined   bool                    `json:"quarantined,omitempty"`
 }
 
 // holds reports whether the record is s's reservation.
 func (r Reservation) holds(s proto.RunnerWorkerScope) bool {
 	return r.Generation == s.Generation && r.PoolID == s.PoolID && r.AttemptID == s.AttemptID
+}
+
+// owned is the index of s's entry in Owned, or -1.
+func (r Reservation) owned(s proto.RunnerWorkerScope) int {
+	for i, o := range r.Owned {
+		if o.Scope == s {
+			return i
+		}
+	}
+	return -1
+}
+
+// ownedOther reports whether Owned holds an entry for a scope other than s.
+func (r Reservation) ownedOther(s proto.RunnerWorkerScope) bool {
+	for _, o := range r.Owned {
+		if o.Scope != s {
+			return true
+		}
+	}
+	return false
+}
+
+// without is the record with s's entry dropped, on a copy of Owned.
+func (r Reservation) without(s proto.RunnerWorkerScope) Reservation {
+	out := r
+	out.Owned = nil
+	for _, o := range r.Owned {
+		if o.Scope != s {
+			out.Owned = append(out.Owned, o)
+		}
+	}
+	return out
 }
 
 // reservationFile is the record's name in the store's directory.

@@ -66,8 +66,10 @@ const fnWorkerRepo = "localhost:5000/rrp-fn-worker"
 // fnShim stands in for rrp-shim: it reads one line from stdin, refuses one
 // that is not base64, decodes the registration's .runner into /rrp/cred,
 // prints the ready line and waits. A registration carrying "noready" is
-// decoded but never reported, for the start's bound. Every value moves
-// through builtins and stdin, never argv.
+// decoded but never reported, for the start's bound. Once ready it waits on
+// the FIFO /rrp/cred/ctl and exits with the code written to it, so a test
+// ends a worker with the code it chooses (geekdojo/geekdojo-brain#1220).
+// Every value moves through builtins and stdin, never argv.
 const fnShim = `IFS= read -r line || exit 3
 case "$line" in ''|*[!A-Za-z0-9+/=]*) exit 4 ;; esac
 json="$(printf '%s' "$line" | base64 -d)" || exit 5
@@ -76,8 +78,10 @@ r="$(printf '%s' "$json" | sed -n 's/.*"\.runner":"\([^"]*\)".*/\1/p')"
 printf '%s' "$r" | base64 -d >/rrp/cred/.runner || exit 7
 case "$json" in *noready*) unset line json r; exec sleep 86400 ;; esac
 unset line json r
+mkfifo /rrp/cred/ctl || exit 8
 echo "` + proto.RunnerWorkerShimReadyLine + `"
-exec sleep 86400`
+IFS= read -r code </rrp/cred/ctl
+exit "$code"`
 
 // fnImage is the image the fixture's commands name: busybox until
 // buildWorkerImage has pushed the worker image, then that image.
@@ -336,6 +340,16 @@ type fnEnv struct {
 	ncpu     int
 	// log is where the Service logs: stderr, or FT-A's buffer.
 	log io.Writer
+	// pub records the exit events every Service publishes.
+	pub *fakePublisher
+}
+
+// publisher is the recording publisher every Service of the run shares.
+func (e *fnEnv) publisher() *fakePublisher {
+	if e.pub == nil {
+		e.pub = &fakePublisher{}
+	}
+	return e.pub
 }
 
 // lockedBuffer is a log sink the test reads while the Service writes.
@@ -361,7 +375,7 @@ func (e *fnEnv) service(t *testing.T) *Service {
 	svc, err := NewService(Options{
 		NodeID: tNode, Arch: runtime.GOARCH, Repository: e.repo,
 		Runtime: docker.NewWorkerRuntime(), Puller: e.puller, Store: NewFileGenerationStore(e.storeDir),
-		Network: e.policy, NetworkMemoryBytes: 96 << 20,
+		Network: e.policy, Publisher: e.publisher(), NetworkMemoryBytes: 96 << 20,
 		MemAvailable: func() (uint64, error) {
 			v, err := mem.VirtualMemory()
 			if err != nil {
@@ -599,7 +613,7 @@ func TestRunnerWorkerFunctional(t *testing.T) {
 		e.policy.network = "bridge"
 		refusedLeavingNothing(t, admitCmd(t, svc, fnCmd(1, tAttempt)), proto.RunnerWorkerLimitNotEnforced, before)
 		e.policy.network = ""
-		dind(t, "rm", "-f", "--", worker)
+		fnRemove(t, svc, fnCmd(1, tAttempt).Scope)
 	})
 
 	// TC-1217-28: a stale generation, including across a restart.
@@ -608,7 +622,7 @@ func TestRunnerWorkerFunctional(t *testing.T) {
 		if !ack.OK {
 			t.Fatalf("generation 7: %+v", ack)
 		}
-		dind(t, "rm", "-f", "--", ack.ContainerID)
+		fnRemove(t, svc, fnCmd(7, tAttempt).Scope)
 		before := psAll(t)
 		for _, c := range []proto.RunnerWorkerAdmitCmd{fnCmd(6, tAttempt), fnCmd(7, tOther)} {
 			a := admitCmd(t, svc, c)
@@ -681,7 +695,8 @@ func TestRunnerWorkerFunctional(t *testing.T) {
 		if !ack.OK {
 			t.Fatalf("beside the collector: %+v", ack)
 		}
-		dind(t, "rm", "-f", "--", ack.ContainerID, obs)
+		fnRemove(t, svc, fnCmd(gen, tAttempt).Scope)
+		dind(t, "rm", "-f", "--", obs)
 	})
 
 	// TC-1217-32: an arbitrary image is refused on a real daemon.
@@ -699,4 +714,5 @@ func TestRunnerWorkerFunctional(t *testing.T) {
 	})
 
 	startFT(t, fx, e)
+	teardownFT(t, fx, e)
 }

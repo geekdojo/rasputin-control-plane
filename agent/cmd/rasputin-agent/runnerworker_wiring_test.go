@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"slices"
 	"testing"
@@ -45,10 +46,10 @@ func TestWireRunnerWorker(t *testing.T) {
 	log := slog.New(slog.DiscardHandler)
 	var subs []func(*nats.Conn) error
 	subscribe := func(fn func(*nats.Conn) error) { subs = append(subs, fn) }
-	if wireRunnerWorker(proto.RoleCompute, "docker", runnerworker.Unavailable{}, nopPuller{}, t.TempDir(), "n1", subscribe, log) || len(subs) != 0 {
+	if wireRunnerWorker(context.Background(), proto.RoleCompute, "docker", runnerworker.Unavailable{}, nopPuller{}, t.TempDir(), "n1", subscribe, log) || len(subs) != 0 {
 		t.Fatalf("the Unavailable policy subscribed %d handlers", len(subs))
 	}
-	if !wireRunnerWorker(proto.RoleCompute, "docker", realPolicy{}, nopPuller{}, t.TempDir(), "n1", subscribe, log) || len(subs) != 1 {
+	if !wireRunnerWorker(context.Background(), proto.RoleCompute, "docker", realPolicy{}, nopPuller{}, t.TempDir(), "n1", subscribe, log) || len(subs) != 1 {
 		t.Fatalf("a real policy subscribed %d handlers", len(subs))
 	}
 	nc := testBus(t)
@@ -60,7 +61,7 @@ func TestWireRunnerWorker(t *testing.T) {
 		t.Fatal("subscribing on a closed connection succeeded")
 	}
 	// No puller: the service cannot be built, and the node stays off.
-	if wireRunnerWorker(proto.RoleCompute, "docker", realPolicy{}, nil, t.TempDir(), "n1", subscribe, log) {
+	if wireRunnerWorker(context.Background(), proto.RoleCompute, "docker", realPolicy{}, nil, t.TempDir(), "n1", subscribe, log) {
 		t.Fatal("wired with no puller")
 	}
 }
@@ -86,5 +87,72 @@ func TestMemAvailable(t *testing.T) {
 	}
 	if runnerWorkerStateDir("/s") != "/s/runner-worker" {
 		t.Error(runnerWorkerStateDir("/s"))
+	}
+}
+
+// orderService records Run and the verbs' subscription, in order.
+type orderService struct {
+	runnerworker.Verbs
+	calls *[]string
+}
+
+func (o orderService) Run(context.Context) { *o.calls = append(*o.calls, "Run") }
+
+// TC-1220-22: the wiring. NewService refuses a nil Publisher; Run comes
+// before subscribe; the publisher uses the connection stored last; a publish
+// before any connection sends nothing and returns the error the service logs.
+func TestRunnerWorkerWiring(t *testing.T) {
+	log := slog.New(slog.DiscardHandler)
+	opts := runnerWorkerOptions(realPolicy{}, nopPuller{}, t.TempDir(), "n1", nil, log)
+	if _, err := runnerworker.NewService(opts); err == nil {
+		t.Fatal("NewService accepted a nil Publisher")
+	}
+
+	var calls []string
+	var subs []func(*nats.Conn) error
+	pub := &connPublisher{}
+	startRunnerWorker(context.Background(), orderService{calls: &calls}, pub, "n1", func(fn func(*nats.Conn) error) {
+		calls = append(calls, "subscribe")
+		subs = append(subs, fn)
+	}, log)
+	if !slices.Equal(calls, []string{"Run", "subscribe"}) {
+		t.Fatalf("calls %v", calls)
+	}
+	if err := pub.Publish("evt.x", []byte("early")); !errors.Is(err, errNoBusConnection) {
+		t.Fatalf("a publish before any connection: %v", err)
+	}
+
+	first, second := testBus(t), testBus(t)
+	got := map[*nats.Conn]chan string{first: make(chan string, 2), second: make(chan string, 2)}
+	for c, ch := range got {
+		ch := ch
+		if _, err := c.Subscribe("evt.x", func(m *nats.Msg) { ch <- string(m.Data) }); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Flush(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, c := range []*nats.Conn{first, second} {
+		if err := subs[0](c); err != nil {
+			t.Fatal(err)
+		}
+		if err := pub.Publish("evt.x", []byte{'0' + byte(i)}); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Flush(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if m := <-got[first]; m != "0" {
+		t.Errorf("the first connection got %q", m)
+	}
+	if m := <-got[second]; m != "1" {
+		t.Errorf("the second connection got %q", m)
+	}
+	select {
+	case m := <-got[first]:
+		t.Errorf("the first connection got %q after the swap", m)
+	default:
 	}
 }

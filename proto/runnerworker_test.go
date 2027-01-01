@@ -428,3 +428,85 @@ func TestRunnerWorkerReachValidate(t *testing.T) {
 		t.Errorf("a valid reach was refused: %v", err)
 	}
 }
+
+// geekdojo/geekdojo-brain#1220: the teardown verbs' subjects, the exit
+// event's subject and its parse, the new refusals and owned states as
+// permanent literals (ARCH-ID), and the commands' shape checks.
+func TestRunnerWorkerTeardownLiterals(t *testing.T) {
+	if RunnerWorkerRemoveSubject("n1") != "rasputin.node.n1.cmd.runner.worker.remove" ||
+		RunnerWorkerListSubject("n1") != "rasputin.node.n1.cmd.runner.worker.list" {
+		t.Errorf("subjects %q %q", RunnerWorkerRemoveSubject("n1"), RunnerWorkerListSubject("n1"))
+	}
+	if RunnerWorkerExitedSubject("n1") != "rasputin.node.n1.evt.runner.worker.exited" ||
+		RunnerWorkerExitedFilter != "rasputin.node.*.evt.runner.worker.exited" {
+		t.Errorf("exited %q, filter %q", RunnerWorkerExitedSubject("n1"), RunnerWorkerExitedFilter)
+	}
+	if n, ok := RunnerWorkerExitedNode(RunnerWorkerExitedSubject("compute-1")); !ok || n != "compute-1" {
+		t.Errorf("RunnerWorkerExitedNode = %q, %v", n, ok)
+	}
+	for _, bad := range []string{"", "rasputin.node..evt.runner.worker.exited", "rasputin.node.evt.runner.worker.exited",
+		"rasputin.node.a.b.evt.runner.worker.exited", "rasputin.node.n1.evt.runner.worker.started",
+		RunnerWorkerRemoveSubject("n1"), "x.rasputin.node.n1.evt.runner.worker.exited"} {
+		if n, ok := RunnerWorkerExitedNode(bad); ok {
+			t.Errorf("%q parsed as node %q", bad, n)
+		}
+	}
+	for got, want := range map[RunnerWorkerRefusal]string{
+		RunnerWorkerCleanupUnresolved: "runner_worker.cleanup_unresolved",
+		RunnerWorkerRunning:           "runner_worker.running",
+	} {
+		if string(got) != want {
+			t.Errorf("refusal %q, want %q", got, want)
+		}
+	}
+	for got, want := range map[RunnerWorkerOwnedState]string{
+		RunnerWorkerOwnedCreated: "created", RunnerWorkerOwnedRunning: "running", RunnerWorkerOwnedExited: "exited",
+		RunnerWorkerOwnedAbsent: "absent", RunnerWorkerOwnedQuarantined: "quarantined",
+	} {
+		if string(got) != want {
+			t.Errorf("state %q, want %q", got, want)
+		}
+	}
+	if RunnerWorkerRemoveWork != 5*time.Minute || BusReplyGrantTTL <= RunnerWorkerRemoveWork {
+		t.Errorf("RunnerWorkerRemoveWork %s, BusReplyGrantTTL %s", RunnerWorkerRemoveWork, BusReplyGrantTTL)
+	}
+	remove := jsonFields(reflect.TypeOf(RunnerWorkerRemoveCmd{}), "")
+	if want := []string{"correlationId", "nodeId", "scope", "scope.attemptId", "scope.generation", "scope.poolId", "stopRunning", "version"}; !reflect.DeepEqual(remove, want) {
+		t.Errorf("remove fields %v", remove)
+	}
+	list := jsonFields(reflect.TypeOf(RunnerWorkerListCmd{}), "")
+	if want := []string{"correlationId", "nodeId", "version"}; !reflect.DeepEqual(list, want) {
+		t.Errorf("list fields %v", list)
+	}
+	b, _ := json.Marshal(RunnerWorkerExited{Version: 1, NodeID: "n1", Scope: RunnerWorkerScope{PoolID: "P", Generation: 3, AttemptID: "A"},
+		CorrelationID: "c", Exit: RunnerWorkerExit{ExitCode: 137, RefusalReason: JobEventRefused, RefusalEvent: "issue_comment"}})
+	if want := `{"version":1,"nodeId":"n1","scope":{"poolId":"P","generation":3,"attemptId":"A"},"correlationId":"c","exit":{"exitCode":137,"oomKilled":false,"refusalReason":"event_refused","refusalEvent":"issue_comment"}}`; string(b) != want {
+		t.Errorf("exited body %s", b)
+	}
+}
+
+func TestRunnerWorkerTeardownValidate(t *testing.T) {
+	good := RunnerWorkerRemoveCmd{Version: 1, CorrelationID: "corr-1", NodeID: "n1",
+		Scope: RunnerWorkerScope{PoolID: rwTestPool, Generation: 5, AttemptID: rwTestAttempt}}
+	if err := good.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for name, f := range map[string]func(*RunnerWorkerRemoveCmd){
+		"no correlation id":  func(c *RunnerWorkerRemoveCmd) { c.CorrelationID = "" },
+		"pool not a ULID":    func(c *RunnerWorkerRemoveCmd) { c.Scope.PoolID = "p" },
+		"attempt not a ULID": func(c *RunnerWorkerRemoveCmd) { c.Scope.AttemptID = "a" },
+		"generation 0":       func(c *RunnerWorkerRemoveCmd) { c.Scope.Generation = 0 },
+	} {
+		c := good
+		f(&c)
+		if c.Validate() == nil {
+			t.Errorf("%s: valid", name)
+		}
+	}
+	if err := (RunnerWorkerListCmd{Version: 1, CorrelationID: "corr-1", NodeID: "n1"}).Validate(); err != nil {
+		t.Error(err)
+	}
+	if (RunnerWorkerListCmd{Version: 1, CorrelationID: "bad id", NodeID: "n1"}).Validate() == nil {
+		t.Error("a list with a bad correlation id is valid")
+	}
+}

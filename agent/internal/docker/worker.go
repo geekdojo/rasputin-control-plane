@@ -93,7 +93,7 @@ type WorkerContainer struct {
 type ObservedWorker struct {
 	ID        string
 	Name      string
-	State     string
+	State     WorkerState
 	Image     string
 	User      string
 	Labels    map[string]string
@@ -130,6 +130,16 @@ type ObservedWorker struct {
 	UTSMode      string
 	UsernsMode   string
 	CgroupnsMode string
+}
+
+// WorkerState is a container's State as Docker reports it: its status
+// ("created", "running", "exited", ...), whether it runs, and the exit code
+// and OOM flag of its last run.
+type WorkerState struct {
+	Status    string `json:"Status"`
+	Running   bool   `json:"Running"`
+	ExitCode  int    `json:"ExitCode"`
+	OOMKilled bool   `json:"OOMKilled"`
 }
 
 // WorkerRuntime is the Docker CLI as the runner worker uses it.
@@ -304,11 +314,9 @@ func (w *WorkerRuntime) Inspect(ctx context.Context, id string) (ObservedWorker,
 
 func parseObservedWorker(b []byte) (ObservedWorker, error) {
 	var ci struct {
-		ID    string `json:"Id"`
-		Name  string `json:"Name"`
-		State struct {
-			Status string `json:"Status"`
-		} `json:"State"`
+		ID     string      `json:"Id"`
+		Name   string      `json:"Name"`
+		State  WorkerState `json:"State"`
 		Config struct {
 			Image     string            `json:"Image"`
 			User      string            `json:"User"`
@@ -363,7 +371,7 @@ func parseObservedWorker(b []byte) (ObservedWorker, error) {
 	sort.Strings(nets)
 	return ObservedWorker{
 		Networks: nets, Env: ci.Config.Env,
-		ID: ci.ID, Name: strings.TrimPrefix(ci.Name, "/"), State: ci.State.Status,
+		ID: ci.ID, Name: strings.TrimPrefix(ci.Name, "/"), State: ci.State,
 		Image: ci.Config.Image, User: ci.Config.User, Labels: ci.Config.Labels, OpenStdin: ci.Config.OpenStdin,
 		Privileged: h.Privileged, ReadonlyRootfs: h.ReadonlyRootfs, CapAdd: h.CapAdd, CapDrop: h.CapDrop,
 		SecurityOpt: h.SecurityOpt, PidsLimit: h.PidsLimit, NanoCPUs: h.NanoCpus, Memory: h.Memory,
@@ -497,4 +505,43 @@ func (w *WorkerRuntime) Kill(ctx context.Context, id string) error {
 		return fmt.Errorf("docker kill %s: %v", id, err)
 	}
 	return nil
+}
+
+// ErrNoSuchContainer is Wait's answer for a container Docker does not have.
+var ErrNoSuchContainer = errors.New("docker: no such container")
+
+// MaxWorkerLog bounds what Logs returns: the tail of the worker's combined
+// output, where the board check's line and the runner's last lines are.
+const MaxWorkerLog = 64 << 10
+
+// Logs is the last tail lines of the worker id's combined stdout and stderr,
+// at most MaxWorkerLog bytes of their end. A failure is returned without the
+// CLI's output, which could be the worker's own.
+func (w *WorkerRuntime) Logs(ctx context.Context, id string, tail int) ([]byte, error) {
+	out, err := w.exec(ctx, "logs", "--tail", strconv.Itoa(tail), "--", id)
+	if err != nil {
+		clear(out)
+		return nil, fmt.Errorf("docker logs %s: %v", id, err)
+	}
+	if len(out) > MaxWorkerLog {
+		out = out[len(out)-MaxWorkerLog:]
+	}
+	return out, nil
+}
+
+// Wait blocks until the worker id exits, or ctx ends, and returns its exit
+// code. A container Docker does not have is ErrNoSuchContainer.
+func (w *WorkerRuntime) Wait(ctx context.Context, id string) (int, error) {
+	out, err := w.exec(ctx, "wait", "--", id)
+	if err != nil {
+		if strings.Contains(string(out), "No such container") {
+			return 0, fmt.Errorf("docker wait %s: %w", id, ErrNoSuchContainer)
+		}
+		return 0, errors.New(formatCmdErr("docker wait", out, err))
+	}
+	code, err := strconv.Atoi(string(lastLine(out)))
+	if err != nil {
+		return 0, fmt.Errorf("docker wait %s: the output is not an exit code", id)
+	}
+	return code, nil
 }

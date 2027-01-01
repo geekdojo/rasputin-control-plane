@@ -227,7 +227,7 @@ func startFT(t *testing.T, fx *fixture, e *fnEnv) {
 
 	// TC-1219-34: no registration without the network's verify.
 	t.Run("TC-1219-34 no verify, no registration", func(t *testing.T) {
-		dind(t, "rm", "-f", "--", workerName(fnCmd(gen, tAttempt).Scope))
+		fnRemove(t, svc, fnCmd(gen, tAttempt).Scope)
 		cmd := admit(t)
 		e.policy.mu.Lock()
 		e.policy.verifyErr = errors.New("a rule is missing")
@@ -250,7 +250,7 @@ func startFT(t *testing.T, fx *fixture, e *fnEnv) {
 
 	// TC-1219-35: a started worker is started once, across a new Service.
 	t.Run("TC-1219-35 duplicate start", func(t *testing.T) {
-		dind(t, "rm", "-f", "--", workerName(fnCmd(gen, tAttempt).Scope))
+		fnRemove(t, svc, fnCmd(gen, tAttempt).Scope)
 		since := dind(t, "info", "--format", "{{.SystemTime}}")
 		cmd := admit(t)
 		jit, _ := ftRegistration(newMarker(t), "")
@@ -273,7 +273,7 @@ func startFT(t *testing.T, fx *fixture, e *fnEnv) {
 
 	// TC-1219-36: the marker sweep, with positive controls.
 	t.Run("TC-1219-36 marker absence", func(t *testing.T) {
-		dind(t, "rm", "-f", "--", workerName(fnCmd(gen, tAttempt).Scope))
+		fnRemove(t, svc, fnCmd(gen, tAttempt).Scope)
 		cmd := admit(t)
 		marker := newMarker(t)
 		ns := needles(marker)
@@ -337,7 +337,7 @@ func startFT(t *testing.T, fx *fixture, e *fnEnv) {
 		sweep("running")
 		dind(t, "kill", "--", name)
 		sweep("after exit")
-		dind(t, "rm", "-f", "--", name)
+		fnRemove(t, svc, cmd.Scope)
 		sweep("after docker rm")
 	})
 
@@ -356,7 +356,7 @@ func startFT(t *testing.T, fx *fixture, e *fnEnv) {
 			{"never ready", func(m string) proto.RunnerJIT { j, _ := ftRegistration(m, "noready"); return j }, 5 * time.Second},
 		} {
 			t.Run(c.name, func(t *testing.T) {
-				_, _ = exec.Command("docker", "rm", "-f", "--", workerName(fnCmd(gen, tAttempt).Scope)).CombinedOutput() // the previous case's
+				fnRemove(t, svc, fnCmd(gen, tAttempt).Scope) // the previous case's
 				cmd := admit(t)
 				marker := newMarker(t)
 				ack := startBytes(t, svc, logs, proto.RunnerWorkerStartCmd{Version: 1, Admission: cmd, EncodedJITConfig: c.jit(marker)}, c.bound)
