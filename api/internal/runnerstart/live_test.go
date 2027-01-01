@@ -226,10 +226,14 @@ type liveEnv struct {
 	nc          *nats.Conn
 	svc         *Service
 	logs        *logkittest.Recorder
-	admin       *url.URL
-	atok        secret.Value
-	set         scaleSet
-	name        string
+	// admin and atok are the admin connection; refreshAdmin replaces
+	// them under adminMu, because the admin token expires within a run
+	// as long as TC-1220-37's dead path (F-1220-29).
+	adminMu sync.Mutex
+	admin   *url.URL
+	atok    secret.Value
+	set     scaleSet
+	name    string
 	// setGone is set once the test deleted the set itself.
 	setGone bool
 }
@@ -331,19 +335,18 @@ func newLiveEnv(t *testing.T, prefix string, timeout time.Duration) *liveEnv {
 	}
 
 	// The set, through the admin connection (with Start's own retry).
-	reg, err := e.svc.gh.registrationToken(ctx, e.web, e.target.ConfigURL, mint.Token)
-	if err != nil {
-		t.Fatalf("registration token: %v", err)
-	}
-	e.admin, e.atok, err = (&run{s: e.svc}).adminConnection(ctx, e.target.ConfigURL, reg)
-	reg.Destroy()
-	if err != nil {
-		t.Fatalf("admin connection: %v", err)
+	if err := e.refreshAdmin(); err != nil {
+		t.Fatal(err)
 	}
 	// F-1219-33: destroyed in a cleanup registered before every cleanup that
 	// uses it, so it outlives them (cleanups run last-in, first-out, and a
-	// deferred call would run before any of them).
-	t.Cleanup(e.atok.Destroy)
+	// deferred call would run before any of them). It destroys whichever
+	// token refreshAdmin last stored.
+	t.Cleanup(func() {
+		e.adminMu.Lock()
+		defer e.adminMu.Unlock()
+		e.atok.Destroy()
+	})
 	setBody, _ := json.Marshal(map[string]any{"name": e.name, "runnerGroupId": 1, "labels": []map[string]string{{"name": e.name, "type": "System"}},
 		"RunnerSetting": map[string]bool{"disableUpdate": true}})
 	body, _, err := e.actionsCall("create_scale_set", http.MethodPost, setBody, []int{http.StatusOK}, "_apis", "runtime", "runnerscalesets")
@@ -358,51 +361,106 @@ func newLiveEnv(t *testing.T, prefix string, timeout time.Duration) *liveEnv {
 			_, st, err := e.actionsCall("delete_scale_set", http.MethodDelete, nil, []int{http.StatusNoContent, http.StatusNotFound},
 				"_apis", "runtime", "runnerscalesets", strconv.FormatInt(int64(e.set.ID), 10))
 			t.Logf("cleanup: DELETE the scale set: status %d, %v", st, err)
+			if err != nil {
+				t.Errorf("scale set %d (%s) is left behind: %v", e.set.ID, e.name, err)
+			}
 		}
 	})
 	return e
 }
 
-// actionsCall is one Actions service call on the admin connection.
+// refreshAdmin opens a new admin connection from a new registration token,
+// as Start and each teardown call do, and replaces the stored one. It runs
+// on a context that outlives the test's, so a cleanup can still use it; the
+// http client bounds each call.
+func (e *liveEnv) refreshAdmin() error {
+	ctx := context.WithoutCancel(e.ctx)
+	reg, err := e.svc.gh.registrationToken(ctx, e.web, e.target.ConfigURL, e.mint.Token)
+	if err != nil {
+		return fmt.Errorf("registration token: %w", err)
+	}
+	admin, tok, err := (&run{s: e.svc}).adminConnection(ctx, e.target.ConfigURL, reg)
+	reg.Destroy()
+	if err != nil {
+		return fmt.Errorf("admin connection: %w", err)
+	}
+	e.adminMu.Lock()
+	defer e.adminMu.Unlock()
+	e.atok.Destroy()
+	e.admin, e.atok = admin, tok
+	return nil
+}
+
+// adminConn is the stored admin connection.
+func (e *liveEnv) adminConn() (*url.URL, secret.Value) {
+	e.adminMu.Lock()
+	defer e.adminMu.Unlock()
+	return e.admin, e.atok
+}
+
+// actionsCall is one Actions service call on the admin connection. On a 401
+// (the admin token expired) it opens a new connection and sends the call
+// once more.
 func (e *liveEnv) actionsCall(op, method string, in []byte, want []int, path ...string) ([]byte, int, error) {
-	u, err := actionsURL(e.admin, nil, path...)
+	body, st, err := e.actionsCallOnce(op, method, in, want, path...)
+	if st != http.StatusUnauthorized {
+		return body, st, err
+	}
+	if rerr := e.refreshAdmin(); rerr != nil {
+		return nil, st, errors.Join(err, rerr)
+	}
+	return e.actionsCallOnce(op, method, in, want, path...)
+}
+
+func (e *liveEnv) actionsCallOnce(op, method string, in []byte, want []int, path ...string) ([]byte, int, error) {
+	admin, tok := e.adminConn()
+	u, err := actionsURL(admin, nil, path...)
 	if err != nil {
 		return nil, 0, err
 	}
-	return e.svc.gh.call(context.WithoutCancel(e.ctx), op, method, u, schemeBearer, e.atok, in, want...)
+	return e.svc.gh.call(context.WithoutCancel(e.ctx), op, method, u, schemeBearer, tok, in, want...)
 }
 
-// repoRunners is GitHub's count of the fixture repository's runners.
+// repoRunners is GitHub's count of the fixture repository's runners. A
+// failed read is an error, not a stop, so the checks after it still run
+// (F-1220-29); it then answers -1, which no count check accepts.
 func (e *liveEnv) repoRunners(t *testing.T) int {
 	t.Helper()
 	u, err := joinSegments(e.apiURL, "repos", liveOwner, liveRepo, "actions", "runners")
 	if err != nil {
-		t.Fatal(err)
+		t.Errorf("the runners URL: %v", err)
+		return -1
 	}
-	b, _, err := e.svc.gh.call(e.ctx, "list_runners", http.MethodGet, u, schemeBearer, e.mint.Token, nil, http.StatusOK)
+	b, _, err := e.svc.gh.call(context.WithoutCancel(e.ctx), "list_runners", http.MethodGet, u, schemeBearer, e.mint.Token, nil, http.StatusOK)
 	if err != nil {
-		t.Fatalf("list the repository's runners: %v", err)
+		t.Errorf("list the repository's runners: %v", err)
+		return -1
 	}
 	var w struct {
 		TotalCount int `json:"total_count"`
 	}
 	if err := json.Unmarshal(b, &w); err != nil {
-		t.Fatal(err)
+		t.Errorf("the runner list: %v", err)
+		return -1
 	}
 	return w.TotalCount
 }
 
-// deleteSet deletes the set and checks none is left by its name.
+// deleteSet deletes the set and checks none is left by its name. A failure
+// is an error, not a stop, so every later cleanup step and check still runs
+// (F-1220-29), and the set's own cleanup tries the DELETE again.
 func (e *liveEnv) deleteSet(t *testing.T) {
 	t.Helper()
 	_, status, err := e.actionsCall("delete_scale_set", http.MethodDelete, nil, []int{http.StatusNoContent},
 		"_apis", "runtime", "runnerscalesets", strconv.FormatInt(int64(e.set.ID), 10))
 	t.Logf("DELETE the scale set: status %d", status)
 	if err != nil {
-		t.Fatalf("delete the scale set: %v", err)
+		t.Errorf("delete the scale set: %v", err)
+		return
 	}
 	e.setGone = true
-	if sets, err := e.svc.gh.scaleSets(e.ctx, e.admin, e.atok, 1, e.name); err != nil || len(sets) != 0 {
+	admin, tok := e.adminConn()
+	if sets, err := e.svc.gh.scaleSets(context.WithoutCancel(e.ctx), admin, tok, 1, e.name); err != nil || len(sets) != 0 {
 		t.Errorf("sets named %s after the end: %v, %v", e.name, sets, err)
 	}
 }

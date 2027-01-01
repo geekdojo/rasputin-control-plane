@@ -166,6 +166,11 @@ const (
 	heldByAnother = "Another reservation already holds this generation on this node; reissue it at a new generation."
 	noWorker      = "No worker on this node carries this reservation."
 	notLinux      = "The image is not built for Linux."
+	// earlierOwned is admission's cleanup_unresolved: an earlier worker is
+	// not verified removed yet, which is not the failed removal the code's
+	// own sentence describes (F-1220-23).
+	earlierOwned = "This node still holds an earlier runner worker whose removal has not been verified, so it takes no new worker; " +
+		"it is admitted again once that removal is verified."
 )
 
 // said sets the ack sentence for a refusal whose code's sentence would
@@ -300,7 +305,8 @@ func (s *Service) admit(ctx context.Context, cmd proto.RunnerWorkerAdmitCmd, att
 	// The slot stays out of service until every earlier attempt's removal is
 	// verified.
 	if rec.ownedOther(cmd.Scope) {
-		return "", false, refuse(proto.RunnerWorkerCleanupUnresolved, "%d earlier attempt(s) on this node are not verified removed", len(rec.Owned))
+		return "", false, refuse(proto.RunnerWorkerCleanupUnresolved, "%d earlier attempt(s) on this node are not verified removed", len(rec.Owned)).
+			said(earlierOwned)
 	}
 	info, r := s.isolation(ctx)
 	if r != nil {

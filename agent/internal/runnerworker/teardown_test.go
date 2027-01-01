@@ -366,7 +366,13 @@ func TestSlotOutOfServiceUntilRemoved(t *testing.T) {
 			Owned: []OwnedAttempt{{Scope: testCmd(5).Scope, CorrelationID: "corr-1", Quarantined: quarantined}}}
 		other := testCmd(6)
 		other.Scope.AttemptID = tOther
-		wantRefusal(t, h.svc.Admit(ctx, other), proto.RunnerWorkerCleanupUnresolved)
+		ack := h.svc.Admit(ctx, other)
+		wantRefusal(t, ack, proto.RunnerWorkerCleanupUnresolved)
+		// F-1220-23: admission says an earlier worker is not removed yet,
+		// not the removal failure's remedy.
+		if ack.Message != earlierOwned {
+			t.Errorf("message %q", ack.Message)
+		}
 		if h.log.has("Prepare") || h.log.has("Create") {
 			t.Errorf("calls %v", h.log.snapshot())
 		}
@@ -448,6 +454,11 @@ func TestRunReconciles(t *testing.T) {
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	h.svc.Run(runCtx)
+	// F-1220-22: the reconcile's Docker calls are bounded, though Run's
+	// context is not.
+	if u := h.rt.takeUnbounded(); len(u) != 0 {
+		t.Errorf("unbounded Docker calls in the reconcile: %v", u)
+	}
 	rec := h.store.get()
 	if rec.Owned[1].Exit == nil || rec.Owned[1].Exit.ExitCode != 3 || rec.Owned[0].Exit != nil || rec.Owned[2].Exit != nil {
 		t.Errorf("record %+v", rec.Owned)
@@ -503,6 +514,7 @@ func TestLiveExitOnDisk(t *testing.T) {
 			h.rt.inspect = func(id string) (docker.ObservedWorker, error) {
 				return docker.ObservedWorker{ID: id, State: docker.WorkerState{Status: "exited", ExitCode: c.code}}, nil
 			}
+			h.rt.unbounded = nil // admission's and Start's calls run on the test's context
 			h.rt.mu.Unlock()
 			saves := h.log.count("Save")
 			close(h.rt.waitGate)
@@ -523,6 +535,11 @@ func TestLiveExitOnDisk(t *testing.T) {
 				return
 			}
 			<-h.pub.sent
+			// F-1220-22: the Docker calls after docker wait are bounded,
+			// though the watch's context is not.
+			if u := h.rt.takeUnbounded(); len(u) != 0 {
+				t.Errorf("unbounded Docker calls after the wait: %v", u)
+			}
 			rec, _ = store.Load()
 			if rec.Owned[0].Exit == nil || rec.Owned[0].Exit.ExitCode != 2 {
 				t.Errorf("facts %+v", rec.Owned[0])

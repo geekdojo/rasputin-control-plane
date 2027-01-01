@@ -194,12 +194,33 @@ type fakeRuntime struct {
 	waitCode int
 	waitErr  error
 	waits    []string
+	// unbounded records each Containers, Inspect and Logs call made on a
+	// context with no deadline (F-1220-22).
+	unbounded []string
 }
 
-func (f *fakeRuntime) Logs(_ context.Context, id string, tail int) ([]byte, error) {
+// noteBound records call in unbounded when ctx has no deadline. The caller
+// holds f.mu.
+func (f *fakeRuntime) noteBound(ctx context.Context, call string) {
+	if _, ok := ctx.Deadline(); !ok {
+		f.unbounded = append(f.unbounded, call)
+	}
+}
+
+// takeUnbounded answers unbounded and clears it.
+func (f *fakeRuntime) takeUnbounded() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	u := f.unbounded
+	f.unbounded = nil
+	return u
+}
+
+func (f *fakeRuntime) Logs(ctx context.Context, id string, tail int) ([]byte, error) {
 	defer f.log.enter(fmt.Sprintf("Logs(%s, %d)", id, tail))()
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.noteBound(ctx, "Logs")
 	if f.logsErr != nil {
 		return nil, f.logsErr
 	}
@@ -254,10 +275,11 @@ func (f *fakeRuntime) Info(context.Context) (docker.WorkerInfo, error) {
 	return f.info, f.infoErr
 }
 
-func (f *fakeRuntime) Containers(context.Context) ([]docker.WorkerContainer, error) {
+func (f *fakeRuntime) Containers(ctx context.Context) ([]docker.WorkerContainer, error) {
 	defer f.log.enter("Containers")()
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.noteBound(ctx, "Containers")
 	if f.listErr != nil {
 		return nil, f.listErr
 	}
@@ -296,10 +318,11 @@ func (f *fakeRuntime) Create(_ context.Context, s docker.WorkerSpec) (string, er
 	return f.createID, nil
 }
 
-func (f *fakeRuntime) Inspect(_ context.Context, id string) (docker.ObservedWorker, error) {
+func (f *fakeRuntime) Inspect(ctx context.Context, id string) (docker.ObservedWorker, error) {
 	defer f.log.enter("Inspect(" + id + ")")()
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.noteBound(ctx, "Inspect")
 	if f.inspect != nil {
 		o, err := f.inspect(id)
 		if err == nil && f.mutate != nil {

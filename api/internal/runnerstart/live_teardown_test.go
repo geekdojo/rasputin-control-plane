@@ -336,6 +336,9 @@ func TestLiveTeardown(t *testing.T) {
 				_, st, err := e.actionsCall(opRemoveRunner, http.MethodDelete, nil, []int{http.StatusNoContent, http.StatusNotFound},
 					"_apis", "distributedtask", "pools", "0", "agents", strconv.FormatInt(id, 10))
 				rec.say("cleanup: DELETE runner %d: status %d, %v", id, st, err)
+				if err != nil {
+					t.Errorf("runner %d may be left behind: %v", id, err)
+				}
 			})
 		}
 		if err != nil {
@@ -350,7 +353,9 @@ func TestLiveTeardown(t *testing.T) {
 		return r, TeardownRequest{AppID: tApp, PoolID: tPool, NodeID: tNode, AttemptID: attempt, TargetKey: e.target.Key,
 			CorrelationID: "ft-t-" + label, Generation: 5, RunnerID: res.RunnerID}
 	}
-	// agent is GitHub's view of a runner: its status, or "gone" on 404.
+	// agent is GitHub's view of a runner: its status, or "gone" on 404. A
+	// failed read is a status no check accepts, never a stop, so the
+	// cleanup's later steps and checks still run (F-1220-29).
 	agent := func(id int64) (string, int) {
 		body, st, err := e.actionsCall("get_runner", http.MethodGet, nil, []int{http.StatusOK},
 			"_apis", "distributedtask", "pools", "0", "agents", strconv.FormatInt(id, 10))
@@ -358,7 +363,7 @@ func TestLiveTeardown(t *testing.T) {
 			return "gone", 0
 		}
 		if err != nil {
-			t.Fatalf("GET runner %d: %v", id, err)
+			return fmt.Sprintf("unreadable (%v)", err), 0
 		}
 		var a struct {
 			Status             string `json:"status"`
@@ -448,9 +453,25 @@ func TestLiveTeardown(t *testing.T) {
 		if done.Result != "succeeded" {
 			t.Errorf("the busy job's result %q", done.Result)
 		}
-		out, err := gh(ctx, nil, "api", fmt.Sprintf("%s/actions/runs/%d", repoPath, done.WorkflowRunID), "--jq", ".conclusion")
-		if err != nil || strings.TrimSpace(string(out)) != "success" {
-			t.Errorf("the busy run's conclusion %q, %v", out, err)
+		// JobCompleted comes before GitHub completes the run, so the
+		// conclusion is read once the run's status is completed (F-1220-28).
+		// The bound is this test's only: it names what never happened.
+		var state string
+		for end := time.Now().Add(2 * time.Minute); ; {
+			out, err := gh(ctx, nil, "api", fmt.Sprintf("%s/actions/runs/%d", repoPath, done.WorkflowRunID), "--jq", `.status + " " + (.conclusion // "")`)
+			state = strings.TrimSpace(string(out))
+			if err == nil && strings.HasPrefix(state, "completed ") {
+				break
+			}
+			if time.Now().After(end) || ctx.Err() != nil {
+				t.Errorf("the busy run %d was not completed within 2m: %q, %v", done.WorkflowRunID, state, err)
+				break
+			}
+			time.Sleep(5 * time.Second)
+		}
+		rec.say("busy: the run's status and conclusion: %q", state)
+		if state != "completed success" {
+			t.Errorf("the busy run's status and conclusion %q, want \"completed success\"", state)
 		}
 		<-r.done
 	})
@@ -487,13 +508,19 @@ func TestLiveTeardown(t *testing.T) {
 		}
 	})
 
-	// Cleanup to zero, then the scan.
+	// Cleanup to zero, then the scan, on a fresh admin connection: the one
+	// opened at the start has expired by now (F-1220-29). Every step reports
+	// with t.Errorf, so each one and the checks after it run before the test
+	// fails.
+	if err := e.refreshAdmin(); err != nil {
+		t.Errorf("a fresh admin connection for the cleanup: %v", err)
+	}
 	l.close(t, e, rec)
 	e.deleteSet(t)
 	if n := e.repoRunners(t); n != 0 {
 		t.Errorf("GitHub lists %d repository runners at the end (%d before)", n, before)
 	}
-	if out, err := gh(ctx, nil, "api", "orgs/"+liveOwner+"/actions/runners", "--jq", ".total_count"); err != nil || strings.TrimSpace(string(out)) != "0" {
+	if out, err := gh(context.WithoutCancel(ctx), nil, "api", "orgs/"+liveOwner+"/actions/runners", "--jq", ".total_count"); err != nil || strings.TrimSpace(string(out)) != "0" {
 		t.Errorf("organization runners %q, %v", out, err)
 	}
 	for id := range minted {
@@ -502,7 +529,7 @@ func TestLiveTeardown(t *testing.T) {
 		}
 	}
 	deleteRuns()
-	if out, err := gh(ctx, nil, "api", repoPath+"/actions/workflows/"+liveWorkflow+"/runs", "--jq", ".total_count"); err != nil || strings.TrimSpace(string(out)) != "0" {
+	if out, err := gh(context.WithoutCancel(ctx), nil, "api", repoPath+"/actions/workflows/"+liveWorkflow+"/runs", "--jq", ".total_count"); err != nil || strings.TrimSpace(string(out)) != "0" {
 		t.Errorf("runs of the test workflow left: %q, %v", out, err)
 	}
 	rec.say("the DELETE statuses: %v", e.rec.of(opRemoveRunner))

@@ -27,11 +27,16 @@ const workerLogTail = 64
 // reconcile is done; the watches run on. For each started entry: a running
 // worker is watched; one that exited while the agent was down, and has no
 // saved facts, has them read, saved and published once; an absent one gets
-// neither a watch nor invented facts.
+// neither a watch nor invented facts. The reconcile's Docker calls run
+// under mu, so they are bounded by proto.RunnerWorkerRemoveWork, as a remove
+// is: a wedged daemon then stalls the agent's start for that long, not for
+// ever (F-1220-22). The watches run on ctx itself.
 func (s *Service) Run(ctx context.Context) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.runCtx = ctx
+	work, cancel := context.WithTimeout(ctx, proto.RunnerWorkerRemoveWork)
+	defer cancel()
 	rec, err := s.o.Store.Load()
 	if err != nil {
 		s.o.Log.Error("rasputin-agent: runnerworker: the reservation record could not be read to reconcile the node's workers",
@@ -41,7 +46,7 @@ func (s *Service) Run(ctx context.Context) {
 	if !slices.ContainsFunc(rec.Owned, func(o OwnedAttempt) bool { return o.Started && !o.Quarantined }) {
 		return // nothing started to reconcile, so no call to Docker
 	}
-	cs, err := s.o.Runtime.Containers(ctx)
+	cs, err := s.o.Runtime.Containers(work)
 	if err != nil {
 		s.o.Log.Error("rasputin-agent: runnerworker: the node's containers could not be listed to reconcile its workers",
 			"node_id", s.o.NodeID, "event", "runnerworker.reconcile_failed", "reason", "containers", "detail", err.Error())
@@ -55,7 +60,7 @@ func (s *Service) Run(ctx context.Context) {
 		if !ok {
 			continue
 		}
-		obs, err := s.o.Runtime.Inspect(ctx, w.ID)
+		obs, err := s.o.Runtime.Inspect(work, w.ID)
 		if err != nil {
 			s.o.Log.Warn("rasputin-agent: runnerworker: an owned worker could not be inspected; list and remove recover it",
 				append(s.ownedAttrs(o), "event", "runnerworker.reconcile_failed", "reason", "inspect", "container_id", w.ID, "detail", err.Error())...)
@@ -65,7 +70,7 @@ func (s *Service) Run(ctx context.Context) {
 		case obs.State.Running:
 			s.watch(o.Scope, o.CorrelationID, w.ID)
 		case o.Exit == nil && obs.State.Status != "created":
-			s.recordExit(ctx, o.Scope, w.ID, s.readFacts(ctx, o, w.ID, obs.State))
+			s.recordExit(work, o.Scope, w.ID, s.readFacts(work, o, w.ID, obs.State))
 		}
 	}
 }
@@ -89,11 +94,15 @@ func (s *Service) watch(scope proto.RunnerWorkerScope, correlationID, id string)
 
 // waitExit is one watch: docker wait, without mu, then the facts under mu,
 // for the entry that still owns this very container. An entry a remove
-// already dropped is left alone (F-1220-14).
+// already dropped is left alone (F-1220-14). docker wait is unbounded: a
+// worker runs as long as its job. The Docker calls after it run under mu, so
+// they are bounded by proto.RunnerWorkerRemoveWork (F-1220-22).
 func (s *Service) waitExit(ctx context.Context, scope proto.RunnerWorkerScope, id string) {
 	code, werr := s.o.Runtime.Wait(ctx, id)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	work, cancel := context.WithTimeout(ctx, proto.RunnerWorkerRemoveWork)
+	defer cancel()
 	delete(s.watching, id)
 	rec, err := s.o.Store.Load()
 	if err != nil {
@@ -111,18 +120,18 @@ func (s *Service) waitExit(ctx context.Context, scope proto.RunnerWorkerScope, i
 	switch {
 	case werr == nil:
 		st := docker.WorkerState{Status: "exited", ExitCode: code}
-		if obs, err := s.o.Runtime.Inspect(ctx, id); err == nil && !obs.State.Running {
+		if obs, err := s.o.Runtime.Inspect(work, id); err == nil && !obs.State.Running {
 			st = obs.State
 		}
-		s.recordExit(ctx, scope, id, s.readFacts(ctx, o, id, st))
+		s.recordExit(work, scope, id, s.readFacts(work, o, id, st))
 	case errors.Is(werr, docker.ErrNoSuchContainer):
 		// Gone without an exit to read; a remove, or list, settles it.
 	case ctx.Err() != nil:
 		// The agent is stopping; Run reconciles at the next start.
 	default:
-		obs, err := s.o.Runtime.Inspect(ctx, id)
+		obs, err := s.o.Runtime.Inspect(work, id)
 		if err == nil && !obs.State.Running && obs.State.Status != "created" {
-			s.recordExit(ctx, scope, id, s.readFacts(ctx, o, id, obs.State))
+			s.recordExit(work, scope, id, s.readFacts(work, o, id, obs.State))
 			return
 		}
 		s.o.Log.Warn("rasputin-agent: runnerworker: a worker's exit could not be awaited; list and remove recover it",
