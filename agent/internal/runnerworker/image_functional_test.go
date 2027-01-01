@@ -25,9 +25,12 @@ package runnerworker
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"math/big"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -78,15 +81,39 @@ func dkMust(t *testing.T, args ...string) string {
 	return out
 }
 
+// synthRSAParams is .credentials_rsaparams as the runner writes it (its
+// RSAParametersSerializable: each field base64 of the big-endian integer),
+// for a fresh synthetic key. The listener parses it as it starts; anything
+// else ends it before it reaches its connect-retry loop (F-1219-27). The
+// needle rides in an extra field the runner ignores.
+func synthRSAParams(t *testing.T, needle string) string {
+	t.Helper()
+	k, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k.Precompute()
+	b64 := func(i *big.Int) string { return base64.StdEncoding.EncodeToString(i.Bytes()) }
+	out, err := json.Marshal(map[string]string{
+		"d": b64(k.D), "dp": b64(k.Precomputed.Dp), "dq": b64(k.Precomputed.Dq),
+		"exponent": b64(big.NewInt(int64(k.E))), "inverseQ": b64(k.Precomputed.Qinv),
+		"modulus": b64(k.N), "p": b64(k.Primes[0]), "q": b64(k.Primes[1]), "needle": needle,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(out)
+}
+
 // synthRegistration is a registration whose server is .invalid, holding
 // needle in all three files, and the decoded .runner.
-func synthRegistration(needle string) (proto.RunnerJIT, string) {
+func synthRegistration(t *testing.T, needle string) (proto.RunnerJIT, string) {
 	runner := fmt.Sprintf(`{"AgentId":7,"AgentName":"rrp-%s","PoolId":1,"PoolName":"N","ServerUrl":"https://pipelines.%s.invalid/x","ServerUrlV2":"https://broker.%s.invalid/","GitHubUrl":"https://github.invalid/acme","WorkFolder":"_work","Ephemeral":true,"DisableUpdate":true}`,
 		strings.ToLower(needle), strings.ToLower(needle), strings.ToLower(needle))
 	files := map[string]string{
 		".runner":                base64.StdEncoding.EncodeToString([]byte(runner)),
 		".credentials":           base64.StdEncoding.EncodeToString([]byte(`{"Scheme":"OAuth","Data":{"clientId":"` + needle + `","authorizationUrl":"https://auth.invalid/` + needle + `","requireFipsCryptography":"False"}}`)),
-		".credentials_rsaparams": base64.StdEncoding.EncodeToString([]byte(`{"d":"` + needle + `"}`)),
+		".credentials_rsaparams": base64.StdEncoding.EncodeToString([]byte(synthRSAParams(t, needle))),
 	}
 	b, _ := json.Marshal(files)
 	return proto.RunnerJIT(base64.StdEncoding.EncodeToString(b)), runner
@@ -126,7 +153,7 @@ func startImageWorker(t *testing.T, img proto.RunnerWorkerImage, net string, gen
 		t.Fatalf("verify(the image's worker) = %v", bad)
 	}
 	needle := fmt.Sprintf("RRPNEEDLE%d%d", gen, time.Now().UnixNano())
-	jit, runner := synthRegistration(needle)
+	jit, runner := synthRegistration(t, needle)
 	if err := rt.StartWithStdin(ctx, id, []byte(jit.Reveal()), proto.RunnerWorkerShimReadyLine); err != nil {
 		logs, _ := dk(t, "logs", id)
 		t.Fatalf("StartWithStdin: %v\n%s", err, logs)
@@ -155,7 +182,16 @@ func TestRunnerImageContract(t *testing.T) {
 	t.Logf("TC-1219-41 runs %s for %s with the agent's exact flags: --read-only and the image's real CMD", img.Ref(), img.Arch)
 
 	w := startImageWorker(t, img, net, 1)
-	ex := func(args ...string) string { return dkMust(t, append([]string{"exec", w.id}, args...)...) }
+	ex := func(args ...string) string {
+		t.Helper()
+		out, err := dk(t, append([]string{"exec", w.id}, args...)...)
+		if err != nil {
+			state, _ := dk(t, "inspect", "-f", "{{.State.Status}} {{.State.ExitCode}} {{.State.OOMKilled}}", w.id)
+			logs, _ := dk(t, "logs", "--tail", "60", w.id)
+			t.Fatalf("docker exec %s: %v\n%s\nworker state %s, its last log lines:\n%s", strings.Join(args, " "), err, out, state, logs)
+		}
+		return out
+	}
 
 	if c := ex("cat", "/proc/1/cmdline"); !strings.Contains(c, "rrp-shim") {
 		t.Errorf("PID 1 is %q, not rrp-shim", c)
@@ -187,12 +223,23 @@ func TestRunnerImageContract(t *testing.T) {
 	if diff := dkMust(t, "diff", w.id); diff != "" {
 		t.Errorf("docker diff: %s", diff)
 	}
+	// docker stop sends TERM to rrp-shim, which passes it on as INT to the
+	// listener's process group (F-1219-19). The listener logs that it is
+	// cancelled at once, but with an unreachable server it finishes its
+	// current connect retries before it exits: measured 196 s on Docker
+	// 29.9.2 (arm64), its own code 0. The stop bound is well past that, so a
+	// 137 here means the INT never arrived, not a slow exit.
+	const stopBound = 540 * time.Second
 	start := time.Now()
-	dkMust(t, "stop", "-t", "60", w.id)
+	dkMust(t, "stop", "-t", fmt.Sprint(int(stopBound/time.Second)), w.id)
 	took := time.Since(start)
 	state := dkMust(t, "inspect", "-f", "{{.State.ExitCode}} {{.State.OOMKilled}} {{.RestartCount}}", w.id)
-	if took >= 60*time.Second || strings.HasPrefix(state, "137 ") || !strings.HasSuffix(state, " false 0") {
+	logs, _ := dk(t, "logs", w.id)
+	if took >= stopBound || strings.HasPrefix(state, "137 ") || !strings.HasSuffix(state, " false 0") {
 		t.Errorf("docker stop: %s after %v, want the listener's own code within the timeout", state, took)
+	}
+	if !strings.Contains(logs, "Runner will be shutdown for UserCancelled") {
+		t.Error("docker stop: the listener never logged that it was cancelled, so the INT did not reach it")
 	}
 	t.Logf("docker stop: exit code, OOMKilled, RestartCount = %s after %v", state, took)
 	w.noNeedle(t)

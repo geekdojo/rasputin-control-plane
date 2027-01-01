@@ -14,7 +14,10 @@ import (
 // (TC-1213-03 and its writable set). The tmpfs layout and uid 1001 are the
 // image contract geekdojo/geekdojo-brain#1219 must meet: the runner in
 // /opt/runner, its home, work, temp and diagnostic directories and the
-// credential directory on these five mounts.
+// credential directory on these five mounts. Docker makes a tmpfs root's,
+// mode 755, unless told otherwise, so every mount the runner writes to names
+// uid 1001: without it the listener cannot create its _diag log and aborts
+// as it starts (F-1219-27). /tmp takes the image's 1777.
 const (
 	workerUser       = "1001:1001"
 	workerSysctlKey  = "net.ipv6.conf.all.disable_ipv6"
@@ -94,9 +97,9 @@ func buildSpec(nodeID string, cmd proto.RunnerWorkerAdmitCmd, att NetworkAttachm
 		PidsLimit:   b.Pids,
 		Tmpfs: []docker.WorkerTmpfs{
 			{Path: "/home/runner", Options: fmt.Sprintf("exec,size=%d,uid=1001", sc.HomeBytes)},
-			{Path: "/opt/runner/_work", Options: fmt.Sprintf("exec,size=%d", sc.WorkBytes)},
+			{Path: "/opt/runner/_work", Options: fmt.Sprintf("exec,size=%d,uid=1001", sc.WorkBytes)},
 			{Path: "/tmp", Options: fmt.Sprintf("exec,size=%d", sc.TmpBytes)},
-			{Path: "/opt/runner/_diag", Options: fmt.Sprintf("noexec,size=%d", sc.DiagBytes)},
+			{Path: "/opt/runner/_diag", Options: fmt.Sprintf("noexec,size=%d,uid=1001", sc.DiagBytes)},
 			{Path: "/rrp/cred", Options: fmt.Sprintf("noexec,size=%d,mode=0700,uid=1001", sc.CredBytes)},
 		},
 		Sysctl:     workerSysctlKey + "=" + workerSysctlVal,

@@ -47,6 +47,14 @@ done <"$list"
 command -v sudo >/dev/null 2>&1 && bad "sudo is present" || ok "no sudo"
 command -v docker >/dev/null 2>&1 && bad "docker is present" || ok "no docker"
 
+# The listener reads the registration's files whenever it starts, even for
+# --version (HostContext's user agents), and outside a worker /opt/runner's
+# links into /rrp/cred dangle, which aborts it (134, "Could not find file
+# '/opt/runner/.credentials'"). In this throwaway container, empty stand-ins
+# let it start; a worker gets the real files from rrp-shim.
+for f in .runner .credentials .credentials_rsaparams; do
+	[ -e "/rrp/cred/$f" ] || { printf '{}' >"/rrp/cred/$f"; } 2>/dev/null
+done
 if v="$(env -u ACTIONS_RUNNER_PRINT_LOG_TO_STDOUT /opt/runner/config.sh --version 2>/dev/null)" && [ "$v" = "$RUNNER_VERSION" ]; then
 	ok "runner $v"
 else

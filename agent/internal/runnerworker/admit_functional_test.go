@@ -539,9 +539,9 @@ func TestRunnerWorkerFunctional(t *testing.T) {
 		eq("HostConfig.PidsLimit", c.Budget.Pids)
 		eq("HostConfig.Tmpfs", map[string]string{
 			"/home/runner":      "exec,size=16777216,uid=1001",
-			"/opt/runner/_work": "exec,size=33554432",
+			"/opt/runner/_work": "exec,size=33554432,uid=1001",
 			"/tmp":              "exec,size=16777216",
-			"/opt/runner/_diag": "noexec,size=4194304",
+			"/opt/runner/_diag": "noexec,size=4194304,uid=1001",
 			"/rrp/cred":         "noexec,size=1048576,mode=0700,uid=1001",
 		})
 		eq("HostConfig.CapDrop", []string{"ALL"})
