@@ -2,10 +2,8 @@ package runnernet
 
 import (
 	"net/netip"
-	"strconv"
-	"strings"
 
-	"github.com/geekdojo/rasputin-control-plane/tileschema"
+	"github.com/geekdojo/rasputin-control-plane/proto"
 )
 
 // Spec is a pool's network policy as the start command carries it; #1219 maps
@@ -27,13 +25,13 @@ type Spec struct {
 
 // The egress modes.
 const (
-	ModeGitHub     = "github"
-	ModeRegistries = "registries"
-	ModeOpen       = "open"
+	ModeGitHub     = proto.RunnerEgressGitHub
+	ModeRegistries = proto.RunnerEgressRegistries
+	ModeOpen       = proto.RunnerEgressOpen
 )
 
 // meshRange is the tailnet's address range.
-var meshRange = netip.MustParsePrefix("100.64.0.0/10")
+var meshRange = netip.MustParsePrefix(proto.RunnerMeshRange)
 
 // presetGitHub is GitHub's "Communication requirements" for self-hosted
 // runners, wildcards included, without the VNet-only entries
@@ -83,18 +81,15 @@ func preset(mode string) ([]string, bool) {
 }
 
 // SwitchEntry is one Home network or Mesh entry. Port 0 means any port.
-type SwitchEntry struct {
-	Prefix netip.Prefix
-	Port   uint16
-}
+type SwitchEntry = proto.RunnerSwitchEntry
 
 // The kinds of internet entry.
 const (
-	egressIP    = "ip"
-	egressCIDR  = "cidr"
-	egressExact = "exact"
-	egressWild  = "wild"
-	egressAny   = "any"
+	egressIP    = proto.RunnerEgressKindIP
+	egressCIDR  = proto.RunnerEgressKindCIDR
+	egressExact = proto.RunnerEgressKindExact
+	egressWild  = proto.RunnerEgressKindWild
+	egressAny   = proto.RunnerEgressKindAny
 )
 
 type egressEntry struct {
@@ -195,7 +190,7 @@ func switchEntries(field, label string, entries []string, rng netip.Prefix, rngN
 	}
 	var out []SwitchEntry
 	for i, raw := range entries {
-		e, err := parseSwitch(field, label, i+1, raw, rng, rngName)
+		e, err := proto.ParseRunnerSwitchEntry(field, label, i+1, raw, rng, rngName)
 		if err != nil {
 			return nil, err
 		}
@@ -212,127 +207,13 @@ func switchEntries(field, label string, entries []string, rng netip.Prefix, rngN
 	return out, nil
 }
 
-func parseSwitch(field, label string, idx int, raw string, rng netip.Prefix, rngName string) (SwitchEntry, error) {
-	e := strings.TrimSpace(raw)
-	if e == "" {
-		return SwitchEntry{}, entryErr(field, idx, "%s %d is empty.", label, idx)
-	}
-	if strings.Contains(e, "[") || strings.Count(e, ":") > 1 {
-		return SwitchEntry{}, entryErr(field, idx, "%s %q is an IPv6 address, and IPv6 is denied.", label, raw)
-	}
-	var port uint16
-	if host, p, ok := strings.Cut(e, ":"); ok {
-		n, err := strconv.Atoi(p)
-		if err != nil || !allDigits(p) || n < 1 || n > 65535 {
-			return SwitchEntry{}, entryErr(field, idx, "%s %q has the port %q, and a port must be 1 to 65535.", label, raw, p)
-		}
-		port, e = uint16(n), host
-	}
-	pfx, ok := parseIPv4Prefix(e)
-	if !ok {
-		return SwitchEntry{}, entryErr(field, idx, "%s %q is not an IPv4 address or CIDR.", label, raw)
-	}
-	if pfx.Masked() != pfx {
-		return SwitchEntry{}, entryErr(field, idx, "%s %q has host bits set. Write it as %s.", label, raw, pfx.Masked())
-	}
-	if pfx.Bits() < rng.Bits() || !rng.Contains(pfx.Addr()) {
-		return SwitchEntry{}, entryErr(field, idx, "%s %q is outside %s.", label, raw, rngName)
-	}
-	return SwitchEntry{Prefix: pfx, Port: port}, nil
-}
-
-// parseIPv4Prefix reads a.b.c.d or a.b.c.d/n; an address is a /32.
-func parseIPv4Prefix(s string) (netip.Prefix, bool) {
-	if strings.Contains(s, "/") {
-		p, err := netip.ParsePrefix(s)
-		if err != nil || !p.Addr().Is4() {
-			return netip.Prefix{}, false
-		}
-		return p, true
-	}
-	a, err := netip.ParseAddr(s)
-	if err != nil || !a.Is4() {
-		return netip.Prefix{}, false
-	}
-	return netip.PrefixFrom(a, 32), true
-}
-
-func allDigits(s string) bool {
-	if s == "" {
-		return false
-	}
-	for _, r := range s {
-		if r < '0' || r > '9' {
-			return false
-		}
-	}
-	return true
-}
-
 // parseEgress reads one internet entry. idx is its position in the owner's
-// list from 1, or 0 for a preset.
+// list from 1, or 0 for a preset. The parser is proto's, shared with the api
+// (geekdojo/geekdojo-brain#1228); this converts its result.
 func parseEgress(idx int, raw, mode string) (egressEntry, error) {
-	const label = "Internet entry"
-	e := strings.TrimSpace(raw)
-	if e == "" {
-		return egressEntry{}, entryErr("internet", idx, "%s %d is empty.", label, idx)
-	}
-	if e == "*" {
-		if mode != ModeOpen {
-			return egressEntry{}, entryErr("internet", idx, "%s \"*\" is the open mode, not an entry. Choose the open mode instead.", label)
-		}
-		return egressEntry{kind: egressAny, value: "*"}, nil
-	}
-	if strings.Contains(e, ":") {
-		if strings.Contains(e, "[") || strings.Count(e, ":") > 1 {
-			return egressEntry{}, entryErr("internet", idx, "%s %q is an IPv6 address, and IPv6 is denied.", label, raw)
-		}
-		return egressEntry{}, entryErr("internet", idx, "%s %q has a port. Internet entries take no port: they use 80 and 443 only.", label, raw)
-	}
-	if strings.Trim(e, "0123456789./") == "" {
-		pfx, ok := parseIPv4Prefix(e)
-		if !ok {
-			return egressEntry{}, entryErr("internet", idx, "%s %q is not a valid IPv4 address or CIDR.", label, raw)
-		}
-		if pfx.Masked() != pfx {
-			return egressEntry{}, entryErr("internet", idx, "%s %q has host bits set. Write it as %s.", label, raw, pfx.Masked())
-		}
-		if strings.Contains(e, "/") {
-			return egressEntry{kind: egressCIDR, value: pfx.String()}, nil
-		}
-		return egressEntry{kind: egressIP, value: pfx.Addr().String()}, nil
-	}
-	if rest, ok := strings.CutPrefix(e, "*."); ok {
-		n, err := hostName(idx, raw, rest)
-		if err != nil {
-			return egressEntry{}, err
-		}
-		return egressEntry{kind: egressWild, value: n}, nil
-	}
-	n, err := hostName(idx, raw, e)
+	e, err := proto.ParseRunnerEgressEntry(idx, raw, mode)
 	if err != nil {
 		return egressEntry{}, err
 	}
-	return egressEntry{kind: egressExact, value: n}, nil
-}
-
-func hostName(idx int, raw, s string) (string, error) {
-	const label = "Internet entry"
-	s = strings.TrimSuffix(strings.ToLower(s), ".")
-	if s == "" || len(s) > 253 {
-		return "", entryErr("internet", idx, "%s %q is not a host name.", label, raw)
-	}
-	labels := strings.Split(s, ".")
-	for _, lb := range labels {
-		if strings.Contains(lb, "*") {
-			return "", entryErr("internet", idx, "%s %q has a '*' that is not the whole first label. Only *.name is allowed.", label, raw)
-		}
-		if !tileschema.ValidDNSLabel(lb) {
-			return "", entryErr("internet", idx, "%s %q has the label %q, which is not a host-name label.", label, raw, lb)
-		}
-	}
-	if allDigits(labels[len(labels)-1]) {
-		return "", entryErr("internet", idx, "%s %q looks like a malformed IP address.", label, raw)
-	}
-	return s, nil
+	return egressEntry{kind: e.Kind, value: e.Value}, nil
 }

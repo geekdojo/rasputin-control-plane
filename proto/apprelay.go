@@ -199,7 +199,14 @@ func AppSecretReplyPrefix(nodeID string) string {
 // AppSecretCallSubject. ok is false for any other shape. Node ids carry no
 // dots, so the id is exactly the one segment between the prefix and suffix.
 func AppSecretCallNode(subject string) (nodeID string, ok bool) {
-	const prefix, suffix = "rasputin.node.", ".relay.app.secret"
+	return relayCallNode(subject, ".relay.app.secret")
+}
+
+// relayCallNode takes the node id out of rasputin.node.<id><suffix>, the
+// shape of every subject an agent publishes an app's relay call on. ok is
+// false for any other shape, and for an id holding a dot or a wildcard.
+func relayCallNode(subject, suffix string) (nodeID string, ok bool) {
+	const prefix = "rasputin.node."
 	if len(subject) <= len(prefix)+len(suffix) || subject[:len(prefix)] != prefix || subject[len(subject)-len(suffix):] != suffix {
 		return "", false
 	}

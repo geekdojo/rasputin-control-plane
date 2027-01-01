@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/geekdojo/rasputin-control-plane/agent/internal/atrest"
+	"github.com/geekdojo/rasputin-control-plane/proto"
 	"github.com/geekdojo/rasputin-control-plane/tileschema"
 )
 
@@ -246,9 +247,9 @@ type failure struct {
 
 func (s *Service) logRefusal(msg string, id UnitID, f failure) {
 	errText := f.err.Error()
-	var ee *entryError
+	var ee *proto.RunnerEntryError
 	if errors.As(f.err, &ee) {
-		errText = ee.logRedacted() // no entry value is ever logged
+		errText = ee.LogRedacted() // no entry value is ever logged
 	}
 	args := []any{"unit", string(id), "reason", string(f.reason), "step", f.step}
 	if f.table != "" {
