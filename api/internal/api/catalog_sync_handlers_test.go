@@ -107,7 +107,7 @@ func TestCatalogSync_HandlersServeTheFetchedCatalogNotTheFloor(t *testing.T) {
 	// A floor that is deliberately NOT the embedded one, so "served the floor"
 	// and "served the fetch" are distinguishable in the response body.
 	floorBundle := oneTileBundle(1, "floor-only-tile")
-	store, err := catalogsync.New(t.TempDir(), stubVerifier{}, floorBundle)
+	store, err := catalogsync.New(t.TempDir(), stubVerifier{}, floorBundle, nopRecorder{})
 	if err != nil {
 		t.Fatalf("store: %v", err)
 	}
@@ -183,7 +183,7 @@ func TestCatalogSync_StatusReportsRefusedTiles(t *testing.T) {
 	f := newAPIFixture(t)
 	cookie := f.authenticate(t)
 
-	store, err := catalogsync.New(t.TempDir(), stubVerifier{}, oneTileBundle(1, "floor-tile"))
+	store, err := catalogsync.New(t.TempDir(), stubVerifier{}, oneTileBundle(1, "floor-tile"), nopRecorder{})
 	if err != nil {
 		t.Fatalf("store: %v", err)
 	}
@@ -244,7 +244,7 @@ func TestCatalogSync_StatusNamesTheGitHubSourceRepo(t *testing.T) {
 		t.Helper()
 		f := newAPIFixture(t)
 		cookie := f.authenticate(t)
-		store, err := catalogsync.New(t.TempDir(), stubVerifier{}, oneTileBundle(1, "floor-tile"))
+		store, err := catalogsync.New(t.TempDir(), stubVerifier{}, oneTileBundle(1, "floor-tile"), nopRecorder{})
 		if err != nil {
 			t.Fatalf("store: %v", err)
 		}
@@ -260,7 +260,7 @@ func TestCatalogSync_StatusNamesTheGitHubSourceRepo(t *testing.T) {
 		return st, w.Body.String()
 	}
 	newPoller := func(t *testing.T, repo, apiBase string) *catalogsync.Poller {
-		store, err := catalogsync.New(t.TempDir(), stubVerifier{}, oneTileBundle(1, "floor-tile"))
+		store, err := catalogsync.New(t.TempDir(), stubVerifier{}, oneTileBundle(1, "floor-tile"), nopRecorder{})
 		if err != nil {
 			t.Fatalf("store: %v", err)
 		}

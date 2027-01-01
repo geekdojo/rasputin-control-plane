@@ -176,7 +176,7 @@ func TestCatalogTile_ReservedIDIsNotServed(t *testing.T) {
 	cookie := f.authenticate(t)
 	b := gateTileBundle(7)
 	b.Tiles = append(b.Tiles, oneTileBundle(7, "signin").Tiles[0], oneTileBundle(7, "radius").Tiles[0])
-	cat, err := catalogsync.New(t.TempDir(), stubVerifier{}, b)
+	cat, err := catalogsync.New(t.TempDir(), stubVerifier{}, b, nopRecorder{})
 	if err != nil {
 		t.Fatal(err)
 	}

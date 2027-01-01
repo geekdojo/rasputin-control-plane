@@ -195,6 +195,10 @@ var frozenConsoleLabels = map[string]string{
 	// binding, deciding as its 496f2170 neighbour PUT .../secrets/{name}.
 	"PUT /api/apps/{id}/runner-pool/github-app":    "control:secrets",
 	"DELETE /api/apps/{id}/runner-pool/github-app": "control:secrets",
+
+	// Not at 496f2170: geekdojo/geekdojo-brain#1228's runner pool owner read,
+	// deciding as its 496f2170 neighbour GET /api/apps/{id}/sso.
+	"GET /api/apps/{id}/runner-pool": "view",
 }
 
 // frozenAccountLabels is every rule the account mux recorded at 496f2170.
@@ -407,6 +411,10 @@ var frozenConsoleAudit = []frozenAuditRow{
 	// recorded as PUT .../secrets/{name} is.
 	{"PUT /api/apps/{id}/runner-pool/github-app", "PUT", true, "actions", false},
 	{"DELETE /api/apps/{id}/runner-pool/github-app", "DELETE", true, "actions", false},
+
+	// Not at 496f2170: geekdojo/geekdojo-brain#1228's runner pool owner read,
+	// recorded as GET /api/apps/{id}/sso is.
+	{"GET /api/apps/{id}/runner-pool", "GET", false, "", false},
 }
 
 var frozenAccountAudit = []frozenAuditRow{

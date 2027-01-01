@@ -48,7 +48,7 @@ func volumesFixture(t *testing.T) (*apiFixture, *http.Cookie, *storage.Store) {
 	t.Helper()
 	f := newAPIFixture(t)
 	cookie := f.authenticate(t)
-	store, err := catalogsync.New(t.TempDir(), stubVerifier{}, volumesTileBundle(7, "immich"))
+	store, err := catalogsync.New(t.TempDir(), stubVerifier{}, volumesTileBundle(7, "immich"), nopRecorder{})
 	if err != nil {
 		t.Fatalf("catalog store: %v", err)
 	}
@@ -213,7 +213,7 @@ func TestAppVolumes_ListsClassesAndLastCapture(t *testing.T) {
 func TestAppVolumes_NoBackupsConfiguredSaysSo(t *testing.T) {
 	f := newAPIFixture(t)
 	cookie := f.authenticate(t)
-	store, _ := catalogsync.New(t.TempDir(), stubVerifier{}, volumesTileBundle(7, "immich"))
+	store, _ := catalogsync.New(t.TempDir(), stubVerifier{}, volumesTileBundle(7, "immich"), nopRecorder{})
 	f.srv.SetCatalogSync(store, nil)
 	now := time.Now().UTC()
 	_ = f.inv.Insert(f.ctx, &proto.Node{ID: "n1", Role: proto.RoleCompute, Hostname: "n1", FirstSeen: now, LastSeen: now})

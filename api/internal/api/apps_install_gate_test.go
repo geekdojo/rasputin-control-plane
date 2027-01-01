@@ -54,7 +54,7 @@ func gateFixture(t *testing.T) (*apiFixture, *http.Cookie, *storage.Store) {
 	t.Helper()
 	f := newAPIFixture(t)
 	cookie := f.authenticate(t)
-	cat, err := catalogsync.New(t.TempDir(), stubVerifier{}, gateTileBundle(7))
+	cat, err := catalogsync.New(t.TempDir(), stubVerifier{}, gateTileBundle(7), nopRecorder{})
 	if err != nil {
 		t.Fatalf("catalog store: %v", err)
 	}
