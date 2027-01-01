@@ -31,9 +31,11 @@ type AppReader interface {
 	Get(ctx context.Context, id string) (*apps.App, error)
 }
 
-// NodeReader reads a node; a missing node is (nil, nil) (*inventory.Store).
+// NodeReader reads a node, a missing one being (nil, nil), and lists every
+// node (*inventory.Store).
 type NodeReader interface {
 	Get(ctx context.Context, id string) (*proto.Node, error)
+	List(ctx context.Context) ([]*proto.Node, error)
 }
 
 // GrantChecker is the grant (*Grant).
@@ -62,6 +64,7 @@ type Deps struct {
 	Store     PoolStore
 	Apps      AppReader
 	Nodes     NodeReader
+	BMC       BMCHost
 	Grant     GrantChecker
 	Jobs      JobSubmitter
 	JobStatus JobReader
@@ -86,6 +89,8 @@ func New(d Deps) (*Service, error) {
 		return nil, errors.New("runnerpools: New: Deps.Apps is nil")
 	case d.Nodes == nil:
 		return nil, errors.New("runnerpools: New: Deps.Nodes is nil")
+	case d.BMC == nil:
+		return nil, errors.New("runnerpools: New: Deps.BMC is nil")
 	case d.Grant == nil:
 		return nil, errors.New("runnerpools: New: Deps.Grant is nil")
 	case d.Jobs == nil:
@@ -153,8 +158,10 @@ func (s *Service) app(ctx context.Context, appID string) (*apps.App, error) {
 }
 
 // SetMembers replaces the pool's boards with nodeIDs: 0 to 64 distinct
-// compute nodes of arch, never the coordinator's own. It is the only
-// operation that creates a pool, and creating one needs the grant, with arch
+// compute nodes of arch, never the configured BMC host (neverAllowed); the
+// coordinator's own node may be one (Bryce, 2027-01-01). A BMC host setting
+// that cannot be read refuses the whole change, logged with its cause. It is
+// the only operation that creates a pool, and creating one needs the grant, with arch
 // one the recorded worker image has a digest for. An existing pool keeps its
 // arch, and can be changed whether or not its coordinator is still granted.
 func (s *Service) SetMembers(ctx context.Context, appID, arch string, nodeIDs []string) (Pool, error) {
@@ -179,10 +186,7 @@ func (s *Service) SetMembers(ctx context.Context, appID, arch string, nodeIDs []
 		if err != nil {
 			return Pool{}, err
 		}
-		var arches []string
-		for _, pd := range b.Worker.Platforms {
-			arches = append(arches, pd.Arch)
-		}
+		arches := workerArches(b)
 		if !slices.Contains(arches, arch) {
 			return Pool{}, ownerRefusal("This app's runner-pool version has no %q worker image; choose one of: %s.", arch, strings.Join(arches, ", "))
 		}
@@ -190,28 +194,31 @@ func (s *Service) SetMembers(ctx context.Context, appID, arch string, nodeIDs []
 	if len(nodeIDs) > MaxMembers {
 		return Pool{}, ownerRefusal("A runner pool takes at most %d boards; %d were listed.", MaxMembers, len(nodeIDs))
 	}
+	bmc, err := s.d.BMC.Host(ctx)
+	if err != nil {
+		// Never taken as "no BMC host" (ERR-CLOSED): the owner reads the
+		// plain sentence, and the cause is here, under the job's ID.
+		s.d.Log.LogAttrs(ctx, slog.LevelError, "runner pool boards not changed: the BMC host setting could not be read",
+			slog.String("component", "runnerpools"),
+			slog.String("event", "runnerpools.bmc_host_unread"),
+			slog.String("app_id", appID),
+			slog.String("job_id", jobs.JobIDFromContext(ctx)),
+			slog.String("err", err.Error()))
+		return Pool{}, ownerRefusal(msgBMCHostUnread)
+	}
+	f := hostFacts{BMCHost: bmc}
 	seen := map[string]bool{}
 	for _, id := range nodeIDs {
 		if seen[id] {
 			return Pool{}, ownerRefusal("Node %s is listed twice.", id)
 		}
 		seen[id] = true
-		if id == app.TargetNode {
-			return Pool{}, ownerRefusal("Node %s runs this pool's coordinator, so it cannot also be one of its boards.", id)
-		}
 		n, err := s.d.Nodes.Get(ctx, id)
 		if err != nil {
 			return Pool{}, fmt.Errorf("runnerpools: read node %s: %w", id, err)
 		}
-		switch {
-		case n == nil:
-			return Pool{}, ownerRefusal("Node %s is not a node of this cluster.", id)
-		case n.Role != proto.RoleCompute:
-			return Pool{}, ownerRefusal("Node %s is a %s node; a runner pool takes compute nodes only.", id, n.Role)
-		case n.Architecture == "":
-			return Pool{}, ownerRefusal("Node %s has not reported its architecture; this pool runs %s.", id, arch)
-		case n.Architecture != arch:
-			return Pool{}, ownerRefusal("Node %s is an %s node; this pool runs %s.", id, n.Architecture, arch)
+		if r := memberRefusal(id, n, f, arch); r != "" {
+			return Pool{}, &OwnerRefusal{msg: r}
 		}
 	}
 	p, err = s.d.Store.SetMembers(ctx, appID, s.d.NewID(), arch, nodeIDs, s.d.Now())
@@ -328,6 +335,7 @@ type View struct {
 	Grant               ViewGrant               `json:"grant"`
 	HomeNetworkWarnings []string                `json:"homeNetworkWarnings"`
 	SwitchExposures     []SwitchExposure        `json:"switchExposures"`
+	EgressModes         []EgressMode            `json:"egressModes"`
 }
 
 // ViewMember is one of the pool's boards.
@@ -343,6 +351,10 @@ type ViewGrant struct {
 	Granted        bool   `json:"granted"`
 	Reason         string `json:"reason,omitempty"`
 	CatalogVersion int    `json:"catalogVersion,omitempty"`
+	// Arches are the recorded version's worker platforms, the
+	// architectures a new pool may be created with, as SetMembers reads
+	// them.
+	Arches []string `json:"arches,omitempty"`
 }
 
 // SwitchExposure says what a switch opens to a job when it is on.
@@ -372,7 +384,7 @@ func (s *Service) View(ctx context.Context, appID string) (View, error) {
 		return View{}, ErrNoApp
 	}
 	v := View{AppID: appID, Reach: DefaultReach(), Members: []ViewMember{}, HomeNetworkWarnings: HomeNetworkWarnings(),
-		SwitchExposures: slices.Clone(switchExposures)}
+		SwitchExposures: slices.Clone(switchExposures), EgressModes: EgressModes()}
 	b, err := s.d.Grant.Check(ctx, app)
 	var gr *GrantRefusal
 	switch {
@@ -381,7 +393,7 @@ func (s *Service) View(ctx context.Context, appID string) (View, error) {
 	case err != nil:
 		return View{}, err
 	default:
-		v.Grant = ViewGrant{Granted: true, CatalogVersion: b.CatalogVersion}
+		v.Grant = ViewGrant{Granted: true, CatalogVersion: b.CatalogVersion, Arches: workerArches(b)}
 	}
 	p, ok, err := s.d.Store.Pool(ctx, appID)
 	if err != nil {

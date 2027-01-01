@@ -1232,7 +1232,7 @@ func main() {
 	// runner.Recover so a start job left running is finished by its hook
 	// (geekdojo/geekdojo-brain#1228).
 	runnerPools, runnerStartLedger, err := newRunnerPoolService(ctx, runnerPoolDeps{DBPath: dbPath, Store: runnerPoolStore,
-		Grant: runnerPoolGrant, Apps: appsStore, Inventory: invStore, Tokens: poolCreds, Bus: busSrv.Conn(), Runner: runner, Jobs: jobStore, Log: logger})
+		Grant: runnerPoolGrant, Apps: appsStore, Inventory: invStore, Setup: setupStore, Tokens: poolCreds, Bus: busSrv.Conn(), Runner: runner, Jobs: jobStore, Log: logger})
 	if err != nil {
 		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: runner pools", "err", err.Error())
 		os.Exit(1)

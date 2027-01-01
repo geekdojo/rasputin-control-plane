@@ -270,6 +270,11 @@ var wantClass = map[string]string{
 	"GET /ws/mesh":                                 "op:mesh.read",
 	"GET /ws/bmc":                                  "op:bmc.read",
 	"GET /ws/alerts":                               "op:alerts.read",
+
+	// geekdojo/geekdojo-brain#1233's runner pool setup routes.
+	"POST /api/apps/{id}/runner-pool/github-app/discover": "op:app.set_secret",
+	"GET /api/apps/{id}/runner-pool/github-app":           "op:app.set_secret",
+	"GET /api/apps/{id}/runner-pool/candidates":           "op:nodes.read",
 }
 
 // unsafeMethods are the methods a view route must not carry.
@@ -439,8 +444,8 @@ func TestRouteClasses_TC1002_02_EveryRouteIsClassified(t *testing.T) {
 	if got := classProblems(real, openRoutes, signinSessionRoutes); len(got) != 0 {
 		t.Errorf("routes() class problems:\n%s", strings.Join(got, "\n"))
 	}
-	if n := len(real.rules); n != 167 { // #1020 adds the four Accounts reads, #1022 /ws/me, #1021 the three definitions' reads, #319 Profile's seven, #1033 the signing-key rotation, #322 the audit record's two, #1044 the network credentials' three, geekdojo/geekdojo-brain#1209 the install report, #1027 the app sign-in read and switch, geekdojo/geekdojo-brain#1045 the RADIUS device add, edit and gear file, geekdojo/geekdojo-brain#1047 the RADIUS read, a person's network view and one's own network view and revocation, geekdojo/geekdojo-brain#1029 the caller's apps, geekdojo/geekdojo-brain#1036 a person's devices' five, geekdojo/geekdojo-brain#1286 the two roles reads, geekdojo/geekdojo-brain#1032 the outside apps' six; geekdojo/geekdojo-brain#1290 removes the ROLES matrix read; geekdojo/geekdojo-brain#1223 the runner pool GitHub App's PUT and DELETE; geekdojo/geekdojo-brain#1228 the runner pool's owner read
-		t.Errorf("%d rules recorded, want 167", n)
+	if n := len(real.rules); n != 170 { // #1020 adds the four Accounts reads, #1022 /ws/me, #1021 the three definitions' reads, #319 Profile's seven, #1033 the signing-key rotation, #322 the audit record's two, #1044 the network credentials' three, geekdojo/geekdojo-brain#1209 the install report, #1027 the app sign-in read and switch, geekdojo/geekdojo-brain#1045 the RADIUS device add, edit and gear file, geekdojo/geekdojo-brain#1047 the RADIUS read, a person's network view and one's own network view and revocation, geekdojo/geekdojo-brain#1029 the caller's apps, geekdojo/geekdojo-brain#1036 a person's devices' five, geekdojo/geekdojo-brain#1286 the two roles reads, geekdojo/geekdojo-brain#1032 the outside apps' six; geekdojo/geekdojo-brain#1290 removes the ROLES matrix read; geekdojo/geekdojo-brain#1223 the runner pool GitHub App's PUT and DELETE; geekdojo/geekdojo-brain#1228 the runner pool's owner read; geekdojo/geekdojo-brain#1233 the runner pool setup's discover, status and candidates
+		t.Errorf("%d rules recorded, want 170", n)
 	}
 }
 

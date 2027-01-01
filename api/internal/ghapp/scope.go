@@ -230,19 +230,8 @@ func (s *Service) resolveGroup(ctx context.Context, tok secret.Value, inst Insta
 	if err != nil {
 		return RunnerGroup{}, nil, err
 	}
-	switch {
-	case g.ID != b.id:
-		return RunnerGroup{}, nil, refuse(ReasonGroupMissing, 0)
-	case g.Default:
-		return RunnerGroup{}, nil, refuse(ReasonGroupDefault, 0)
-	case g.Inherited:
-		return RunnerGroup{}, nil, refuse(ReasonGroupInherited, 0)
-	case g.Visibility != visibilitySelected:
-		return RunnerGroup{}, nil, refuse(ReasonGroupBroad, 0)
-	case b.kind == proto.GitHubGroupPrivate && g.AllowsPublicRepositories:
-		return RunnerGroup{}, nil, refuse(ReasonGroupPrivateAllowsPublic, 0)
-	case b.kind == proto.GitHubGroupPublic && (!g.RestrictedToWorkflows || len(g.SelectedWorkflows) == 0):
-		return RunnerGroup{}, nil, refuse(ReasonGroupPublicUnrestricted, 0)
+	if reason := groupRefusal(g, b.id, b.kind); reason != "" {
+		return RunnerGroup{}, nil, refuse(reason, 0)
 	}
 	list, err := s.d.GitHub.RunnerGroupRepositories(ctx, tok, inst.Account.Login, b.id)
 	if err != nil {
@@ -267,6 +256,28 @@ func (s *Service) resolveGroup(ctx context.Context, tok secret.Value, inst Insta
 		}
 	}
 	return g, list.Repositories, nil
+}
+
+// groupRefusal is the reason group g, read for ID id, cannot be bound as a
+// group of kind, or "" when its settings allow it. It reads g alone; the
+// members are resolveGroup's. Both resolveGroup and discovery call it, so
+// the groups discovery offers are exactly the ones a bind accepts.
+func groupRefusal(g RunnerGroup, id int64, kind string) string {
+	switch {
+	case g.ID != id:
+		return ReasonGroupMissing
+	case g.Default:
+		return ReasonGroupDefault
+	case g.Inherited:
+		return ReasonGroupInherited
+	case g.Visibility != visibilitySelected:
+		return ReasonGroupBroad
+	case kind == proto.GitHubGroupPrivate && g.AllowsPublicRepositories:
+		return ReasonGroupPrivateAllowsPublic
+	case kind == proto.GitHubGroupPublic && (!g.RestrictedToWorkflows || len(g.SelectedWorkflows) == 0):
+		return ReasonGroupPublicUnrestricted
+	}
+	return ""
 }
 
 // checkPins refuses a public group whose list names a file outside its own

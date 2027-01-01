@@ -31,6 +31,8 @@ const (
 	codeGitHubAppNameInvalid         = "github_app_name_invalid"
 	codeGitHubAppNameChanged         = "github_app_name_changed"
 	codeGitHubUnavailable            = "github_unavailable"
+	codeGitHubAppPublic              = "github_app_public"
+	codeGitHubAppSuspended           = "github_app_suspended"
 	codePoolCredentialsUnavailable   = "pool_credentials_unavailable"
 	codePoolCredentialsFailed        = "pool_credentials_failed"
 )
@@ -49,6 +51,7 @@ const (
 	msgGitHubAppStoreUnavailable = "The secret store could not save or read the GitHub App binding. The api log names the cause."
 	msgGitHubAppServiceOff       = "This control plane cannot bind a GitHub App: the service is not wired. The api log names the cause."
 	msgGitHubAppSaveFailed       = "The GitHub App binding could not be saved. The api log names the cause."
+	msgGitHubAppSuspended        = "A key rotation did not finish, so the binding issues no token. Import the key again to finish it."
 )
 
 // gitHubAppBodyLimit caps the PUT body: a PEM key is about 1.7 KiB, and 500
@@ -60,6 +63,8 @@ const gitHubAppBodyLimit = 16 << 10
 type poolCredentials interface {
 	Bind(ctx context.Context, user, appID string, req ghapp.BindRequest) (ghapp.Binding, error)
 	Revoke(ctx context.Context, user, appID string) error
+	Discover(ctx context.Context, user, appID string, req ghapp.DiscoverRequest) (ghapp.Discovery, error)
+	Status(ctx context.Context, appID string) (ghapp.StatusView, error)
 }
 
 // SetPoolCredentials wires the runner pool GitHub App service
@@ -69,6 +74,7 @@ func (s *Server) SetPoolCredentials(p poolCredentials) { s.poolCredentials = p }
 // runnerPoolViewer is the runner pool's owner read (*runnerpools.Service).
 type runnerPoolViewer interface {
 	View(ctx context.Context, appID string) (runnerpools.View, error)
+	Candidates(ctx context.Context, appID string) (runnerpools.CandidatesView, error)
 }
 
 // SetRunnerPools wires the runner pool's owner read
@@ -89,15 +95,27 @@ const (
 // through POST /api/jobs (runner_pool.set_members, set_network, set_limit).
 func (s *Server) handleGetRunnerPool(w http.ResponseWriter, r *http.Request) {
 	id, ok := s.operatorSecretAppID(w, r)
-	if !ok {
-		return
-	}
-	if s.runnerPools == nil {
-		s.writeCodedFailure(w, r, http.StatusServiceUnavailable, codeRunnerPoolsUnavailable, msgRunnerPoolsServiceOff,
-			slog.String("app_id", id), slog.Bool("configfault", true))
+	if !ok || !s.runnerPoolsWired(w, r, id) {
 		return
 	}
 	v, err := s.runnerPools.View(r.Context(), id)
+	s.writeRunnerPoolRead(w, r, id, v, err)
+}
+
+// runnerPoolsWired answers 503 when main did not wire the service: a
+// composition-root fault, logged at ERROR.
+func (s *Server) runnerPoolsWired(w http.ResponseWriter, r *http.Request, id string) bool {
+	if s.runnerPools != nil {
+		return true
+	}
+	s.writeCodedFailure(w, r, http.StatusServiceUnavailable, codeRunnerPoolsUnavailable, msgRunnerPoolsServiceOff,
+		slog.String("app_id", id), slog.Bool("configfault", true))
+	return false
+}
+
+// writeRunnerPoolRead answers a runner pool read: v, 404 for an absent app,
+// or 500 with a fixed sentence and the cause in the log.
+func (s *Server) writeRunnerPoolRead(w http.ResponseWriter, r *http.Request, id string, v any, err error) {
 	switch {
 	case errors.Is(err, runnerpools.ErrNoApp):
 		s.writeCodedError(w, r, http.StatusNotFound, codeAppNotFound, msgAppNotFound, slog.String("app_id", id))
@@ -178,33 +196,47 @@ func (s *Server) poolCredentialsWired(w http.ResponseWriter, r *http.Request, id
 // fields alone.
 var errGitHubAppBody = errors.New("github app request: not one JSON object of the request's fields")
 
-// decodeGitHubAppRequest decodes the body strictly: one object, only the
-// request's fields, nothing after it.
+// decodeGitHubAppRequest decodes the PUT body strictly.
 func decodeGitHubAppRequest(body io.Reader) (ghapp.BindRequest, error) {
-	raw, err := io.ReadAll(body)
-	if err != nil {
-		return ghapp.BindRequest{}, err
-	}
-	defer clear(raw)
-	if len(bytes.TrimSpace(raw)) == 0 {
-		return ghapp.BindRequest{}, io.EOF
-	}
 	var w gitHubAppRequest
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&w); err != nil {
-		return ghapp.BindRequest{}, errGitHubAppBody
-	}
-	if _, err := dec.Token(); err != io.EOF {
-		return ghapp.BindRequest{}, errGitHubAppBody
+	if err := decodeGitHubAppBody(body, &w); err != nil {
+		return ghapp.BindRequest{}, err
 	}
 	req := ghapp.BindRequest{ClientID: w.ClientID, InstallationID: w.InstallationID, Scope: ghapp.Scope(w.Scope),
 		RepositoryIDs: w.RepositoryIDs, PrivateRunnerGroupID: w.PrivateRunnerGroupID, PublicRunnerGroupID: w.PublicRunnerGroupID,
 		ScaleSetName: w.ScaleSetName, AcknowledgeResidualPrivilege: w.AcknowledgeResidualPrivilege}
-	if w.PrivateKey != nil && *w.PrivateKey != "" {
-		req.PrivateKey = secret.New([]byte(*w.PrivateKey))
-	}
+	req.PrivateKey = keyOf(w.PrivateKey)
 	return req, nil
+}
+
+// decodeGitHubAppBody decodes a GitHub App route's body into v strictly: one
+// object, only v's fields, nothing after it. The read bytes are cleared.
+func decodeGitHubAppBody(body io.Reader, v any) error {
+	raw, err := io.ReadAll(body)
+	if err != nil {
+		return err
+	}
+	defer clear(raw)
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return io.EOF
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return errGitHubAppBody
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return errGitHubAppBody
+	}
+	return nil
+}
+
+// keyOf is a body's key as a secret, or the zero Value when it has none.
+func keyOf(k *string) secret.Value {
+	if k == nil || *k == "" {
+		return secret.Value{}
+	}
+	return secret.New([]byte(*k))
 }
 
 // gitHubAppBodyCause is bodyCause for the GitHub App request.
@@ -215,54 +247,85 @@ func gitHubAppBodyCause(err error) string {
 	return bodyCause(err)
 }
 
-// writeGitHubAppError maps the service's error to its status and code.
-// Refusals the owner can fix log at WARN; GitHub or the store failing logs
-// at ERROR.
-func (s *Server) writeGitHubAppError(w http.ResponseWriter, r *http.Request, id string, scope ghapp.Scope, err error) {
-	at := []slog.Attr{slog.String("app_id", id)}
+// gitHubAppReply is a GitHub App route's refusal: its status, code and sentence,
+// the log fields, and whether it is a failure the caller cannot fix (ERROR)
+// rather than a refusal the owner can (WARN).
+type gitHubAppReply struct {
+	status  int
+	code    string
+	msg     string
+	attrs   []slog.Attr
+	failure bool
+}
+
+// gitHubAppAnswer maps the service's error to its answer: the one mapping the
+// PUT, the DELETE, discovery and Status's check all use.
+func gitHubAppAnswer(err error, scope ghapp.Scope) gitHubAppReply {
+	var at []slog.Attr
 	var pe *ghapp.PermissionsError
 	var ge *ghapp.GitHubError
 	var se *secretstore.Error
 	var sce *ghapp.ScopeError
+	var ape *ghapp.AppPublicError
 	if errors.As(err, &ge) {
 		at = append(at, ge.LogAttrs()...)
 	}
+	refused := func(status int, code, msg string, more ...slog.Attr) gitHubAppReply {
+		return gitHubAppReply{status: status, code: code, msg: msg, attrs: append(at, more...)}
+	}
+	failed := func(status int, code, msg string, more ...slog.Attr) gitHubAppReply {
+		return gitHubAppReply{status: status, code: code, msg: msg, attrs: append(at, more...), failure: true}
+	}
 	switch {
 	case errors.Is(err, ghapp.ErrConsentRequired):
-		s.writeCodedError(w, r, http.StatusBadRequest, codeGitHubAppConsentRequired, ghapp.NewResidualPrivilege(scope).Message, at...)
+		return refused(http.StatusBadRequest, codeGitHubAppConsentRequired, ghapp.NewResidualPrivilege(scope).Message)
 	case errors.Is(err, ghapp.ErrNoApp), errors.Is(err, ghapp.ErrNotGranted), errors.Is(err, apps.ErrAppNotFound), errors.Is(err, secrets.ErrNoSuchApp):
-		s.writeCodedError(w, r, http.StatusNotFound, codeAppNotFound, msgAppNotFound, append(at, slog.String("cause", gitHubAppCause(err)))...)
+		return refused(http.StatusNotFound, codeAppNotFound, msgAppNotFound, slog.String("cause", gitHubAppCause(err)))
 	case errors.Is(err, ghapp.ErrRequestInvalid):
-		s.writeCodedError(w, r, http.StatusBadRequest, codeInvalidRequest, msgGitHubAppIDsInvalid, append(at, slog.String("cause", "ids_invalid"))...)
+		return refused(http.StatusBadRequest, codeInvalidRequest, msgGitHubAppIDsInvalid, slog.String("cause", "ids_invalid"))
 	case errors.Is(err, ghapp.ErrKeyInvalid):
-		s.writeCodedError(w, r, http.StatusBadRequest, codeGitHubAppKeyInvalid, msgGitHubAppKeyInvalid, at...)
+		return refused(http.StatusBadRequest, codeGitHubAppKeyInvalid, msgGitHubAppKeyInvalid)
 	case errors.Is(err, ghapp.ErrNameInvalid):
-		s.writeCodedError(w, r, http.StatusBadRequest, codeGitHubAppNameInvalid, msgGitHubAppNameInvalid, at...)
+		return refused(http.StatusBadRequest, codeGitHubAppNameInvalid, msgGitHubAppNameInvalid)
 	case errors.Is(err, ghapp.ErrNameChanged):
-		s.writeCodedError(w, r, http.StatusConflict, codeGitHubAppNameChanged, msgGitHubAppNameChanged, at...)
+		return refused(http.StatusConflict, codeGitHubAppNameChanged, msgGitHubAppNameChanged)
+	case errors.As(err, &ape):
+		return refused(http.StatusUnprocessableEntity, codeGitHubAppPublic, ape.Sentence())
+	case errors.Is(err, ghapp.ErrSuspended):
+		return refused(http.StatusConflict, codeGitHubAppSuspended, msgGitHubAppSuspended)
 	case errors.As(err, &sce):
-		s.writeCodedError(w, r, http.StatusUnprocessableEntity, codeGitHubScopeRefused, sce.Sentence(), append(at, sce.LogAttrs()...)...)
+		return refused(http.StatusUnprocessableEntity, codeGitHubScopeRefused, sce.Sentence(), sce.LogAttrs()...)
 	case errors.Is(err, ghapp.ErrScopeInvalid):
-		s.writeCodedError(w, r, http.StatusBadRequest, codeGitHubAppScopeInvalid, msgGitHubAppScopeInvalid, at...)
+		return refused(http.StatusBadRequest, codeGitHubAppScopeInvalid, msgGitHubAppScopeInvalid)
 	case errors.Is(err, ghapp.ErrBindingMismatch):
-		s.writeCodedError(w, r, http.StatusConflict, codeGitHubAppBindingMismatch, msgGitHubAppBindingMismatch, at...)
+		return refused(http.StatusConflict, codeGitHubAppBindingMismatch, msgGitHubAppBindingMismatch)
 	case errors.Is(err, secrets.ErrConflict):
-		s.writeCodedError(w, r, http.StatusConflict, codeSecretWriteConflict, msgSecretWriteConflict, at...)
+		return refused(http.StatusConflict, codeSecretWriteConflict, msgSecretWriteConflict)
 	case errors.As(err, &pe):
-		s.writeCodedError(w, r, http.StatusUnprocessableEntity, codeGitHubAppPermissionsMismatch, pe.Sentence(), append(at, pe.LogAttrs()...)...)
+		return refused(http.StatusUnprocessableEntity, codeGitHubAppPermissionsMismatch, pe.Sentence(), pe.LogAttrs()...)
 	case errors.Is(err, ghapp.ErrRefused):
-		s.writeCodedError(w, r, http.StatusUnprocessableEntity, codeGitHubAppRefused, msgGitHubAppRefused, at...)
+		return refused(http.StatusUnprocessableEntity, codeGitHubAppRefused, msgGitHubAppRefused)
 	case errors.Is(err, ghapp.ErrUnavailable):
-		s.writeCodedFailure(w, r, http.StatusServiceUnavailable, codeGitHubUnavailable, msgGitHubUnavailable, at...)
+		return failed(http.StatusServiceUnavailable, codeGitHubUnavailable, msgGitHubUnavailable)
 	case errors.As(err, &se):
-		s.writeCodedFailure(w, r, http.StatusServiceUnavailable, appsecret.CodeStoreUnavailable, msgGitHubAppStoreUnavailable, append(at, se.LogAttrs()...)...)
+		return failed(http.StatusServiceUnavailable, appsecret.CodeStoreUnavailable, msgGitHubAppStoreUnavailable, se.LogAttrs()...)
 	case errors.Is(err, storeswitch.ErrNoStore), errors.Is(err, ghapp.ErrStoredInvalid):
-		s.writeCodedFailure(w, r, http.StatusServiceUnavailable, appsecret.CodeStoreUnavailable, msgGitHubAppStoreUnavailable,
-			append(at, slog.String("cause", gitHubAppCause(err)))...)
-	default:
-		s.writeCodedFailure(w, r, http.StatusInternalServerError, codePoolCredentialsFailed, msgGitHubAppSaveFailed,
-			append(at, slog.String("err", err.Error()))...)
+		return failed(http.StatusServiceUnavailable, appsecret.CodeStoreUnavailable, msgGitHubAppStoreUnavailable,
+			slog.String("cause", gitHubAppCause(err)))
 	}
+	return failed(http.StatusInternalServerError, codePoolCredentialsFailed, msgGitHubAppSaveFailed, slog.String("err", err.Error()))
+}
+
+// writeGitHubAppError writes err's answer. Refusals the owner can fix log at
+// WARN; GitHub or the store failing logs at ERROR.
+func (s *Server) writeGitHubAppError(w http.ResponseWriter, r *http.Request, id string, scope ghapp.Scope, err error) {
+	a := gitHubAppAnswer(err, scope)
+	at := append([]slog.Attr{slog.String("app_id", id)}, a.attrs...)
+	if a.failure {
+		s.writeCodedFailure(w, r, a.status, a.code, a.msg, at...)
+		return
+	}
+	s.writeCodedError(w, r, a.status, a.code, a.msg, at...)
 }
 
 // gitHubAppCause is the fixed cause of a not-found or store answer.

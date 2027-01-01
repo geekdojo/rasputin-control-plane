@@ -601,6 +601,9 @@ func (s *Server) routes() *routeMux {
 	gate("GET /api/apps/{id}/runner-pool", needs("apps.read"), s.handleGetRunnerPool)
 	gate("PUT /api/apps/{id}/runner-pool/github-app", needs("app.set_secret"), s.handlePutRunnerPoolGitHubApp)
 	gate("DELETE /api/apps/{id}/runner-pool/github-app", needs("app.set_secret"), s.handleDeleteRunnerPoolGitHubApp)
+	gate("POST /api/apps/{id}/runner-pool/github-app/discover", needs("app.set_secret"), s.handlePostRunnerPoolGitHubAppDiscover)
+	gate("GET /api/apps/{id}/runner-pool/github-app", needs("app.set_secret"), s.handleGetRunnerPoolGitHubApp)
+	gate("GET /api/apps/{id}/runner-pool/candidates", needs("nodes.read"), s.handleGetRunnerPoolCandidates)
 	// geekdojo/geekdojo-brain#1027: the app's sign-in, read and switched.
 	gate("GET /api/apps/{id}/sso", needs("apps.read"), s.handleGetAppSSO)
 	gate("POST /api/apps/{id}/sso", job(apps.SSOSwitchKind), s.handlePostAppSSO)

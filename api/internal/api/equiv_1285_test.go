@@ -199,6 +199,13 @@ var frozenConsoleLabels = map[string]string{
 	// Not at 496f2170: geekdojo/geekdojo-brain#1228's runner pool owner read,
 	// deciding as its 496f2170 neighbour GET /api/apps/{id}/sso.
 	"GET /api/apps/{id}/runner-pool": "view",
+
+	// Not at 496f2170: geekdojo/geekdojo-brain#1233's setup routes. The
+	// discover POST and the binding's status decide as their neighbour PUT
+	// .../secrets/{name}; the candidates read as GET /api/nodes.
+	"POST /api/apps/{id}/runner-pool/github-app/discover": "control:secrets",
+	"GET /api/apps/{id}/runner-pool/github-app":           "control:secrets",
+	"GET /api/apps/{id}/runner-pool/candidates":           "view",
 }
 
 // frozenAccountLabels is every rule the account mux recorded at 496f2170.
@@ -415,6 +422,13 @@ var frozenConsoleAudit = []frozenAuditRow{
 	// Not at 496f2170: geekdojo/geekdojo-brain#1228's runner pool owner read,
 	// recorded as GET /api/apps/{id}/sso is.
 	{"GET /api/apps/{id}/runner-pool", "GET", false, "", false},
+
+	// Not at 496f2170: geekdojo/geekdojo-brain#1233's setup routes. The
+	// discover POST is recorded as PUT .../secrets/{name} is; the reads as
+	// GET .../secrets and GET /api/nodes are.
+	{"POST /api/apps/{id}/runner-pool/github-app/discover", "POST", true, "actions", false},
+	{"GET /api/apps/{id}/runner-pool/github-app", "GET", false, "", false},
+	{"GET /api/apps/{id}/runner-pool/candidates", "GET", false, "", false},
 }
 
 var frozenAccountAudit = []frozenAuditRow{

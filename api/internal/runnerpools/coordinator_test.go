@@ -80,6 +80,14 @@ func (g *countingGitHub) InstallationRepositories(context.Context, secret.Value)
 	g.hit()
 	return ghapp.RepositoryList{}, errGitHubRefused
 }
+func (g *countingGitHub) App(context.Context, secret.Value) (ghapp.AppInfo, error) {
+	g.hit()
+	return ghapp.AppInfo{}, errGitHubRefused
+}
+func (g *countingGitHub) RunnerGroups(context.Context, secret.Value, string) ([]ghapp.RunnerGroup, error) {
+	g.hit()
+	return nil, errGitHubRefused
+}
 
 func (h *harness) ghapp(gh ghapp.GitHubAPI) *ghapp.Service {
 	h.t.Helper()

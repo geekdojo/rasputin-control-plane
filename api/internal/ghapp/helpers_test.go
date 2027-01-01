@@ -11,9 +11,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -128,6 +131,104 @@ type fakeGitHub struct {
 	lastMint  MintBody
 	// pages logs each listing GET as path?page=N.
 	pages []string
+
+	// The App and its visibility (geekdojo/geekdojo-brain#1233). GET /app
+	// answers appBody, GitHub's published integration example unless set.
+	// An anonymous GET /apps/{slug} answers 200 when public, otherwise
+	// anonStatus, or 404 with the body GitHub answered for a private App;
+	// anonDrop closes it with no answer. anonAuth logs the Authorization
+	// header of every anonymous request, which must be empty.
+	appBody    string
+	public     bool
+	anonStatus int
+	anonDrop   bool
+	anonAuth   []string
+	// groupsBody, when set, is the runner group listing's answer;
+	// groupsTotal overrides its total_count.
+	groupsBody  string
+	groupsTotal int
+}
+
+// The answers GitHub publishes or was measured giving (testdata/README.md).
+var (
+	exampleIntegration = mustRead("testdata/github-example-integration.json")
+	exampleGroups      = mustRead("testdata/github-example-runner-groups-org.json")
+	anonymous404       = mustRead("testdata/github-app-anonymous-404.json")
+)
+
+func mustRead(path string) string {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		panic(err)
+	}
+	return string(b)
+}
+
+// exampleSlug is the slug of GitHub's integration example.
+const exampleSlug = "octoapp"
+
+// serveAnonymous answers GET /apps/{slug}, which carries no credential.
+func (f *fakeGitHub) serveAnonymous(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	f.anonAuth = append(f.anonAuth, r.Header.Get("Authorization"))
+	public, status, drop := f.public, f.anonStatus, f.anonDrop
+	f.mu.Unlock()
+	if r.Header.Get("Authorization") != "" {
+		f.t.Errorf("an anonymous request carries Authorization")
+		http.Error(w, `{"message":"`+bodyNeedle+`"}`, http.StatusBadRequest)
+		return
+	}
+	if drop {
+		hj, _ := w.(http.Hijacker)
+		c, _, _ := hj.Hijack()
+		_ = c.Close()
+		return
+	}
+	switch {
+	case status != 0:
+		http.Error(w, `{"message":"`+bodyNeedle+`"}`, status)
+	case public:
+		_, _ = io.WriteString(w, exampleIntegration)
+	default:
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, anonymous404)
+	}
+}
+
+// groupListing is the runner group listing built from GitHub's example: each
+// of f.groups in ID order, in the example's item shape, paged by 100.
+func (f *fakeGitHub) groupListing(w http.ResponseWriter, r *http.Request) {
+	p, _ := strconv.Atoi(r.URL.Query().Get("page"))
+	f.pages = append(f.pages, r.URL.Path+"?page="+strconv.Itoa(p))
+	if f.groupsBody != "" {
+		_, _ = io.WriteString(w, f.groupsBody)
+		return
+	}
+	var shape struct {
+		RunnerGroups []map[string]any `json:"runner_groups"`
+	}
+	if err := json.Unmarshal([]byte(exampleGroups), &shape); err != nil || len(shape.RunnerGroups) == 0 {
+		f.t.Fatalf("the runner group example: %v", err)
+	}
+	ids := slices.Sorted(maps.Keys(f.groups))
+	var items []map[string]any
+	for _, id := range ids[min((p-1)*100, len(ids)):min(p*100, len(ids))] {
+		g := f.groups[id]
+		item := maps.Clone(shape.RunnerGroups[1])
+		item["id"], item["name"], item["visibility"], item["default"], item["inherited"] = g.ID, g.Name, g.Visibility, g.Default, g.Inherited
+		item["allows_public_repositories"], item["restricted_to_workflows"], item["selected_workflows"] =
+			g.AllowsPublicRepositories, g.RestrictedToWorkflows, g.SelectedWorkflows
+		if g.SelectedWorkflows == nil {
+			delete(item, "selected_workflows")
+		}
+		items = append(items, item)
+	}
+	total := len(ids)
+	if f.groupsTotal != 0 {
+		total = f.groupsTotal
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{"total_count": total, "runner_groups": items})
 }
 
 func newFakeGitHub(t *testing.T, pub ...*rsa.PublicKey) *fakeGitHub {
@@ -229,6 +330,8 @@ func (f *fakeGitHub) serveScope(w http.ResponseWriter, r *http.Request) {
 			total = f.instTotal
 		}
 		page(all, total, false)
+	case len(parts) == 4 && parts[0] == "orgs" && parts[2] == "actions" && parts[3] == "runner-groups":
+		f.groupListing(w, r)
 	case len(parts) >= 5 && parts[0] == "orgs" && parts[2] == "actions" && parts[3] == "runner-groups":
 		id, _ := strconv.ParseInt(parts[4], 10, 64)
 		g, ok := f.groups[id]
@@ -267,6 +370,11 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		f.serveScope(w, r)
 		return
 	}
+	if strings.HasPrefix(r.URL.Path, "/apps/") {
+		f.mu.Unlock()
+		f.serveAnonymous(w, r)
+		return
+	}
 	raw := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 	f.jwts = append(f.jwts, raw)
 	f.usedKey = -1
@@ -278,7 +386,7 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	verified := f.usedKey >= 0
 	listStatus, mintStatus, listDelay, mintDelay := f.listStatus, f.mintStatus, f.listDelay, f.mintDelay
-	insts, token, expires, extra, drop := f.installations, f.token, f.expires, f.listExtra, f.drop
+	insts, token, expires, extra, drop, appBody := f.installations, f.token, f.expires, f.listExtra, f.drop, f.appBody
 	f.mu.Unlock()
 
 	w.Header().Set("X-GitHub-Request-Id", "REQ-1223")
@@ -293,6 +401,11 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
+	case r.Method == http.MethodGet && r.URL.Path == "/app":
+		if appBody == "" {
+			appBody = exampleIntegration
+		}
+		_, _ = io.WriteString(w, appBody)
 	case r.Method == http.MethodGet && r.URL.Path == "/app/installations":
 		if r.URL.Query().Get("per_page") != "2" {
 			f.t.Errorf("list per_page = %q", r.URL.Query().Get("per_page"))

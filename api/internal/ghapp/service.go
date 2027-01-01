@@ -62,6 +62,8 @@ type GitHubAPI interface {
 	RunnerGroup(ctx context.Context, tok secret.Value, org string, id int64) (RunnerGroup, error)
 	RunnerGroupRepositories(ctx context.Context, tok secret.Value, org string, id int64) (RepositoryList, error)
 	InstallationRepositories(ctx context.Context, tok secret.Value) (RepositoryList, error)
+	App(ctx context.Context, jwt secret.Value) (AppInfo, error)
+	RunnerGroups(ctx context.Context, tok secret.Value, org string) ([]RunnerGroup, error)
 }
 
 // Deps is everything a Service needs. NewService refuses a nil field.
@@ -306,39 +308,11 @@ func (s *Service) Issue(ctx context.Context, app *apps.App) (Issued, error) {
 		return Issued{}, ErrNotBound
 	}
 	defer d.destroy()
-	if d.Suspended {
-		return Issued{}, ErrSuspended
-	}
-	key, err := parseKey(d.PrivateKey)
-	if err != nil {
-		return Issued{}, fmt.Errorf("%w: %w", ErrStoredInvalid, err)
-	}
-	jwt, err := sign(d.ClientID, key, s.d.Now())
-	if err != nil {
-		return Issued{}, err
-	}
-	defer jwt.Destroy()
-	inst, err := s.check(ctx, jwt, d.InstallationID, &d, d.Scope)
-	if err != nil {
-		return Issued{}, err
-	}
-	m, err := s.d.GitHub.CreateToken(ctx, jwt, d.InstallationID, mintBody(d))
+	m, sc, err := s.mintChecked(ctx, d)
 	if err != nil {
 		return Issued{}, err
 	}
 	defer m.Token.Destroy()
-	now := s.d.Now()
-	switch {
-	case m.Token.Len() == 0:
-		return Issued{}, errNoToken
-	case !m.ExpiresAt.After(now) || m.ExpiresAt.After(now.Add(installationTokenLifetime+time.Minute)):
-		return Issued{}, &GitHubError{Op: "create_token", Status: 201, Kind: ErrUnavailable,
-			Err: errors.New("the token's expires_at is not within the hour GitHub documents")}
-	}
-	sc, err := s.resolveScope(ctx, m.Token, inst, d, false)
-	if err != nil {
-		return Issued{}, err
-	}
 	out, err := json.Marshal(proto.GitHubToken{Token: string(m.Token.Reveal()), ExpiresAt: m.ExpiresAt,
 		InstallationID: d.InstallationID, Generation: d.Generation, Scope: sc})
 	if err != nil {
@@ -351,6 +325,51 @@ func (s *Service) Issue(ctx context.Context, app *apps.App) (Issued, error) {
 			slog.String("app_id", app.ID), slog.Int64("installation_id", d.InstallationID), slog.Int("generation", d.Generation),
 			slog.Time("expires_at", m.ExpiresAt)}, scopeAttrs(d, sc)...)...)
 	return Issued{Reply: v, Scope: sc}, nil
+}
+
+// mintChecked is every check an issuance makes of stored binding d, in its
+// order: not suspended, the stored key, the App JWT, the installation
+// (check), the mint and its expiry, and the runner scope against the
+// recorded members (resolveScope, confirm false). Issue and Status both run
+// it, so Status reports exactly what Issue would refuse. The caller destroys
+// the token.
+func (s *Service) mintChecked(ctx context.Context, d document) (Minted, proto.GitHubScope, error) {
+	if d.Suspended {
+		return Minted{}, proto.GitHubScope{}, ErrSuspended
+	}
+	key, err := parseKey(d.PrivateKey)
+	if err != nil {
+		return Minted{}, proto.GitHubScope{}, fmt.Errorf("%w: %w", ErrStoredInvalid, err)
+	}
+	jwt, err := sign(d.ClientID, key, s.d.Now())
+	if err != nil {
+		return Minted{}, proto.GitHubScope{}, err
+	}
+	defer jwt.Destroy()
+	inst, err := s.check(ctx, jwt, d.InstallationID, &d, d.Scope)
+	if err != nil {
+		return Minted{}, proto.GitHubScope{}, err
+	}
+	m, err := s.d.GitHub.CreateToken(ctx, jwt, d.InstallationID, mintBody(d))
+	if err != nil {
+		return Minted{}, proto.GitHubScope{}, err
+	}
+	now := s.d.Now()
+	switch {
+	case m.Token.Len() == 0:
+		m.Token.Destroy()
+		return Minted{}, proto.GitHubScope{}, errNoToken
+	case !m.ExpiresAt.After(now) || m.ExpiresAt.After(now.Add(installationTokenLifetime+time.Minute)):
+		m.Token.Destroy()
+		return Minted{}, proto.GitHubScope{}, &GitHubError{Op: "create_token", Status: 201, Kind: ErrUnavailable,
+			Err: errors.New("the token's expires_at is not within the hour GitHub documents")}
+	}
+	sc, err := s.resolveScope(ctx, m.Token, inst, d, false)
+	if err != nil {
+		m.Token.Destroy()
+		return Minted{}, proto.GitHubScope{}, err
+	}
+	return m, sc, nil
 }
 
 // errNoToken is a mint answer that holds no token.
@@ -368,7 +387,7 @@ func mintBody(d document) MintBody {
 
 // verifyScope is a Bind's GitHub check of d: it signs a JWT with key, checks
 // the installation (check; bound is nil on an import), refuses organization
-// scope on a personal account, mints a token for d and checks d's runner
+// scope on a personal account, refuses a public App (refusePublic), mints a token for d and checks d's runner
 // scope with it, confirming each group's current members. The token is
 // destroyed before it returns.
 func (s *Service) verifyScope(ctx context.Context, key *rsa.PrivateKey, bound *document, d document) (Installation, proto.GitHubScope, error) {
@@ -384,6 +403,9 @@ func (s *Service) verifyScope(ctx context.Context, key *rsa.PrivateKey, bound *d
 	if err := checkAccountScope(inst.Account.Type, d.Scope); err != nil {
 		return Installation{}, proto.GitHubScope{}, err
 	}
+	if err := s.refusePublic(ctx, jwt); err != nil {
+		return Installation{}, proto.GitHubScope{}, err
+	}
 	m, err := s.d.GitHub.CreateToken(ctx, jwt, inst.ID, mintBody(d))
 	if err != nil {
 		return Installation{}, proto.GitHubScope{}, err
@@ -397,6 +419,20 @@ func (s *Service) verifyScope(ctx context.Context, key *rsa.PrivateKey, bound *d
 		return Installation{}, proto.GitHubScope{}, err
 	}
 	return inst, sc, nil
+}
+
+// refusePublic reads the App with jwt and refuses a public one
+// (*AppPublicError): anyone could install it, and a second installation
+// stops the pool. A lookup that cannot finish fails closed.
+func (s *Service) refusePublic(ctx context.Context, jwt secret.Value) error {
+	app, err := s.d.GitHub.App(ctx, jwt)
+	if err != nil {
+		return err
+	}
+	if app.Public {
+		return newAppPublicError(app)
+	}
+	return nil
 }
 
 // scopeAttrs are the scope fields of the ghapp INFO records.
@@ -475,6 +511,21 @@ func (s *Service) write(ctx context.Context, user string, ref secrets.Ref, d doc
 // type Organization or User; and granted permissions exactly scope sc's set
 // (*PermissionsError otherwise).
 func (s *Service) check(ctx context.Context, jwt secret.Value, installationID int64, bound *document, sc Scope) (Installation, error) {
+	inst, err := s.installation(ctx, jwt, installationID, bound)
+	if err != nil {
+		return Installation{}, err
+	}
+	if pe := diffPermissions(sc, inst.Permissions); pe != nil {
+		return Installation{}, pe
+	}
+	return inst, nil
+}
+
+// installation is check with no permission diff: exactly one installation,
+// installationID, matching the binding when there is one, of an
+// organization or a personal account. Discovery reads the granted
+// permissions itself, to find the scope they fit.
+func (s *Service) installation(ctx context.Context, jwt secret.Value, installationID int64, bound *document) (Installation, error) {
 	list, err := s.d.GitHub.ListInstallations(ctx, jwt)
 	if err != nil {
 		return Installation{}, err
@@ -494,9 +545,6 @@ func (s *Service) check(ctx context.Context, jwt secret.Value, installationID in
 		return Installation{}, fmt.Errorf("%w: the installation carries no account or App ID", ErrUnavailable)
 	case inst.Account.Type != accountOrganization && inst.Account.Type != accountUser:
 		return Installation{}, fmt.Errorf("%w: the installation's account is neither an organization nor a personal account", ErrRefused)
-	}
-	if pe := diffPermissions(sc, inst.Permissions); pe != nil {
-		return Installation{}, pe
 	}
 	return inst, nil
 }

@@ -339,6 +339,25 @@ func (f fakeJobStatus) GetJob(_ context.Context, id string) (*jobs.Job, error) {
 	return &jobs.Job{ID: id, Status: s}, nil
 }
 
+// fakeBMC is the BMC host setting: host, or err when set.
+type fakeBMC struct {
+	mu   sync.Mutex
+	host string
+	err  error
+}
+
+func (f *fakeBMC) Host(context.Context) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.host, f.err
+}
+
+func (f *fakeBMC) set(host string, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.host, f.err = host, err
+}
+
 // ---- The harness ----
 
 // The harness's nodes: the coordinator's own, and compute boards of each
@@ -366,6 +385,7 @@ type harness struct {
 	starter *fakeStarter
 	jobs    *fakeJobs
 	jobStat fakeJobStatus
+	bmc     *fakeBMC
 	svc     *Service
 	log     logRec
 }
@@ -403,9 +423,9 @@ func (h *harness) open(floor tileschema.Bundle) {
 		t.Fatal(err)
 	}
 	if h.ledger == nil {
-		h.ledger, h.starter, h.jobs, h.jobStat = &fakeLedger{}, &fakeStarter{}, &fakeJobs{}, fakeJobStatus{}
+		h.ledger, h.starter, h.jobs, h.jobStat, h.bmc = &fakeLedger{}, &fakeStarter{}, &fakeJobs{}, fakeJobStatus{}, &fakeBMC{}
 	}
-	if h.svc, err = New(Deps{Store: h.store, Apps: h.apps, Nodes: h.inv, Grant: h.grant, Jobs: h.jobs, JobStatus: h.jobStat,
+	if h.svc, err = New(Deps{Store: h.store, Apps: h.apps, Nodes: h.inv, BMC: h.bmc, Grant: h.grant, Jobs: h.jobs, JobStatus: h.jobStat,
 		Ledger: h.ledger, Starter: h.starter, NewID: func() string { return ulid.Make().String() }, Now: time.Now, Log: h.log.logger()}); err != nil {
 		t.Fatal(err)
 	}
