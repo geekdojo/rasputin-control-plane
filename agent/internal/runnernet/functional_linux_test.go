@@ -1125,13 +1125,15 @@ func TestRunnernetFunctional(t *testing.T) {
 		if _, rc := probe(t, w, "--noproxy", "*", "--connect-timeout", "5", "https://1.1.1.1/"); rc == 0 {
 			t.Errorf("the internet was reachable without the proxy")
 		}
-		// A container left on rrps is residue, and every rule stays: the
-		// unit's lines in iptables-save are the same before and after, and
-		// each rule the unit renders on this node still answers -C. The
-		// rules are rendered from what the Service itself used: this node's
-		// LAN (fnLAN) and the roster on disk, never the unit tests' testLAN
-		// (F-1219-28: a check rendered with testLAN looked for a rule the
-		// Service never created).
+		// A container left on rrps is residue, and every runnernet rule
+		// stays: each rule the unit renders on this node still answers -C,
+		// and Teardown adds no line for the unit. Docker's own rules for the
+		// egress and internal networks and the proxy go with them, as
+		// compose removes those, so the unit's iptables-save lines are not
+		// compared whole. The rules are rendered from what the Service
+		// itself used: this node's LAN (fnLAN) and the roster on disk, never
+		// the unit tests' testLAN (F-1219-28: a check rendered with testLAN
+		// looked for a rule the Service never created).
 		const outsider = "rnf-outsider-39"
 		_, _ = fnRun(t, "docker", "rm", "-f", outsider) // a previous run's, if any
 		fnMust(t, "docker", "run", "-d", "--name", outsider, "--network", "rrpst39", fnCurlImage, "sleep", "3600")
@@ -1155,8 +1157,10 @@ func TestRunnernetFunctional(t *testing.T) {
 		if ReasonOf(err) != ReasonResidue || !strings.Contains(err.Error(), "rrpst39") {
 			t.Fatalf("Teardown with a container on rrps = %v", err)
 		}
-		if after := unitLines(); len(before) == 0 || !slices.Equal(before, after) {
-			t.Errorf("the unit's rules changed under residue:\nbefore %q\nafter  %q", before, after)
+		for _, l := range unitLines() {
+			if !slices.Contains(before, l) {
+				t.Errorf("Teardown under residue added %q", l)
+			}
 		}
 		roster, rerr := os.ReadFile(e.rosterPath)
 		if rerr != nil {
@@ -1170,7 +1174,11 @@ func TestRunnernetFunctional(t *testing.T) {
 		if perr != nil {
 			t.Fatal(perr)
 		}
-		for _, r := range RenderRules("t39", pol, inv).Checks {
+		checks := RenderRules("t39", pol, inv).Checks
+		if len(checks) == 0 {
+			t.Fatal("the unit renders no rule to check")
+		}
+		for _, r := range checks {
 			if ok, cerr := e.ipt.Check(context.Background(), r); !ok || cerr != nil {
 				t.Errorf("rule %s %s not kept: %v", r.Table, r.saveLine(), cerr)
 			}
