@@ -205,7 +205,109 @@ func fakeLogs(context.Context, string) (io.ReadCloser, error) { return nil, erro
 
 func testNetDeps(t *testing.T, image string) runnerNetDeps {
 	return runnerNetDeps{proxyImage: image, run: fakeCmd, logs: fakeLogs, lanPrefix: func() string { return "" },
-		runDir: filepath.Join(t.TempDir(), "run"), rt: &fakeKiller{}}
+		runDir: filepath.Join(t.TempDir(), "run"), rt: &fakeKiller{}, readFile: os.ReadFile, signals: runnerNetSignals}
+}
+
+// cmdLog records every command runnernet would run, and runs none.
+type cmdLog struct {
+	mu   sync.Mutex
+	cmds []string
+}
+
+func (c *cmdLog) run(_ context.Context, _ []byte, name string, args ...string) ([]byte, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.cmds = append(c.cmds, name+" "+strings.Join(args, " "))
+	return nil, nil
+}
+
+func (c *cmdLog) all() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.cmds)
+}
+
+// countingPuller records every image pull.
+type countingPuller struct {
+	mu    sync.Mutex
+	pulls int
+}
+
+func (p *countingPuller) Pull(context.Context, string, string) (string, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.pulls++
+	return "", nil
+}
+
+// Epic ruling (merge gate, 2026-12-31): on a customer compute node with no
+// pool in use, the worker network policy changes nothing. The policy is
+// wired and advertised, and it follows the roster, but with no admission it
+// runs no command (no iptables, ip6tables or docker: no rule, no network,
+// no proxy, no image pull), writes nothing under /run, and its puller is
+// never called, through a roster change and its recheck.
+func TestPoolOffChangesNothing(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	state := t.TempDir()
+	roster := []byte("rasputin-cluster-nodes 1\nc-1 compute 10.231.0.21\ncp-1 controlplane 10.231.0.10\n")
+	if err := os.WriteFile(rosterPath(state), roster, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmds := &cmdLog{}
+	fire := make(chan struct{})
+	reads := make(chan struct{}, 8)
+	d := testNetDeps(t, defaultProxyImage)
+	d.run = cmds.run
+	if err := os.MkdirAll(d.runDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	d.readFile = func(p string) ([]byte, error) {
+		b, err := os.ReadFile(p)
+		reads <- struct{}{}
+		return b, err
+	}
+	d.signals = func(string, *slog.Logger) []runnernet.Signal {
+		return []runnernet.Signal{func(context.Context) (<-chan struct{}, error) { return fire, nil }}
+	}
+	log, rec := logkittest.New()
+	policy := buildRunnerWorkerPolicy(ctx, proto.RoleCompute, "docker", state, "c-1", d, log)
+	if _, ok := policy.(*workerNetwork); !ok {
+		t.Fatalf("the policy is %T: %s", policy, rec.Text())
+	}
+	puller := &countingPuller{}
+	var subs []func(*nats.Conn) error
+	if !wireRunnerWorker(proto.RoleCompute, "docker", policy, puller, t.TempDir(), "c-1", func(fn func(*nats.Conn) error) { subs = append(subs, fn) }, log) {
+		t.Fatal("the runner worker was not wired")
+	}
+	drain := func() {
+		for {
+			select {
+			case <-reads:
+			default:
+				return
+			}
+		}
+	}
+	drain()
+	// Two rechecks: the second read proves the first recheck finished, since
+	// Run runs them one at a time.
+	for i := 0; i < 2; i++ {
+		fire <- struct{}{}
+		<-reads
+	}
+	if got := cmds.all(); len(got) != 0 {
+		t.Errorf("a node with no pool in use ran %q", got)
+	}
+	if left, _ := os.ReadDir(d.runDir); len(left) != 0 {
+		t.Errorf("%s holds %d entries", d.runDir, len(left))
+	}
+	if puller.pulls != 0 {
+		t.Errorf("%d image pulls", puller.pulls)
+	}
+	if len(rec.AtLevel(slog.LevelWarn)) != 0 || len(rec.AtLevel(slog.LevelError)) != 0 {
+		t.Errorf("warnings or errors with no pool in use: %s", rec.Text())
+	}
 }
 
 // TC-1219-22: a compute node on the docker backend wires runnernet and

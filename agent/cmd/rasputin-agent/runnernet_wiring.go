@@ -183,11 +183,21 @@ type runnerNetDeps struct {
 	lanPrefix  func() string
 	runDir     string
 	rt         workerKiller
+	readFile   func(string) ([]byte, error)
+	// signals are what Run follows: the roster file and the node's
+	// addresses.
+	signals func(stateDir string, logger *slog.Logger) []runnernet.Signal
 }
 
 func defaultRunnerNetDeps() runnerNetDeps {
 	return runnerNetDeps{proxyImage: defaultProxyImage, run: runnernet.ExecRun, logs: runnernet.ExecLogs,
-		lanPrefix: host.PrimaryLanCIDR, runDir: runnerNetRunDir, rt: docker.NewWorkerRuntime()}
+		lanPrefix: host.PrimaryLanCIDR, runDir: runnerNetRunDir, rt: docker.NewWorkerRuntime(),
+		readFile: os.ReadFile, signals: runnerNetSignals}
+}
+
+// runnerNetSignals are the roster file and the node's address changes.
+func runnerNetSignals(stateDir string, logger *slog.Logger) []runnernet.Signal {
+	return []runnernet.Signal{runnernet.WatchFile(rosterPath(stateDir)), netlinkSignal(logger)}
 }
 
 // runnerWorkerPolicy is the worker network policy: runnernet on a compute
@@ -209,14 +219,14 @@ func buildRunnerWorkerPolicy(ctx context.Context, role proto.NodeRole, backendCh
 		if eng, err = runnernet.NewDockerEngine(d.run, d.logs); err == nil {
 			var svc *runnernet.Service
 			svc, err = runnernet.New(runnernet.Options{
-				NodeID: nodeID, RosterPath: rosterPath(stateDir), ReadFile: os.ReadFile, LANPrefix: d.lanPrefix,
+				NodeID: nodeID, RosterPath: rosterPath(stateDir), ReadFile: d.readFile, LANPrefix: d.lanPrefix,
 				RunDir: d.runDir, ProxyImage: d.proxyImage, Netfilter: ipt, Engine: eng, Logger: logger, Now: time.Now,
 				UpBound: runnernet.DefaultUpBound, ReadyBound: runnernet.DefaultReadyBound,
 				OnBroken: haltWorkers(d.rt, nodeID, logger),
 			})
 			if err == nil {
 				go func() {
-					if rerr := svc.Run(ctx, runnernet.WatchFile(rosterPath(stateDir)), netlinkSignal(logger)); rerr != nil {
+					if rerr := svc.Run(ctx, d.signals(stateDir, logger)...); rerr != nil {
 						logger.Error("rasputin-agent: runner worker network stopped following the roster; no worker can start", "event", "runnerworker.watch_ended", "err", rerr.Error())
 					}
 				}()
