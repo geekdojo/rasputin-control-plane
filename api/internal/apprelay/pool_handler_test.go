@@ -188,7 +188,7 @@ func TestPoolHandler_TC1228_04_28_CodesAndLevels(t *testing.T) {
 		event string
 	}{
 		{"forbidden", &runnerpools.Refusal{Code: proto.RunnerPoolForbidden, Message: "m.", Reason: "r"}, proto.RunnerPoolReply{}, proto.RunnerPoolForbidden, slog.LevelWarn, "apprelay.pool_refused"},
-		{"stale_grant", &runnerpools.Refusal{Code: proto.RunnerPoolStaleGrant, Message: "m.", Reason: "r"}, proto.RunnerPoolReply{}, proto.RunnerPoolStaleGrant, slog.LevelWarn, "apprelay.pool_refused"},
+		{"stale_grant", &runnerpools.Refusal{Code: proto.RunnerPoolStaleGrantCode, Message: "m.", Reason: "r"}, proto.RunnerPoolReply{}, proto.RunnerPoolStaleGrantCode, slog.LevelWarn, "apprelay.pool_refused"},
 		{"stale_generation", &runnerpools.Refusal{Code: proto.RunnerPoolStaleGeneration, Message: "m.", Reason: "r", CurrentGeneration: 4}, proto.RunnerPoolReply{}, proto.RunnerPoolStaleGeneration, slog.LevelWarn, "apprelay.pool_refused"},
 		{"invalid", &runnerpools.Refusal{Code: proto.RunnerPoolInvalid, Message: "m.", Reason: "r"}, proto.RunnerPoolReply{}, proto.RunnerPoolInvalid, slog.LevelWarn, "apprelay.pool_refused"},
 		{"at_limit", &runnerpools.Refusal{Code: proto.RunnerPoolAtLimit, Message: "m.", Reason: "r"}, proto.RunnerPoolReply{}, proto.RunnerPoolAtLimit, slog.LevelWarn, "apprelay.pool_refused"},

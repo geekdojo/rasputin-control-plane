@@ -177,13 +177,13 @@ func (s *Service) startStep(ctx context.Context, spec startSpec) error {
 		return fmt.Errorf("runnerpools: read app %s: %w", spec.AppID, err)
 	}
 	if app == nil {
-		return finish(RefusalStaleGrant, "The app no longer exists, so the runner was not started.")
+		return finish(RefusalStaleGrantCode, "The app no longer exists, so the runner was not started.")
 	}
 	_, gerr := s.d.Grant.Check(ctx, app)
 	var gr *GrantRefusal
 	switch {
 	case errors.As(gerr, &gr), gerr == nil && app.ComposeSHA256 != rec.ComposeSHA256:
-		return finish(RefusalStaleGrant, "The app's compose or its grant changed after the reservation was made, so the runner was not started.")
+		return finish(RefusalStaleGrantCode, "The app's compose or its grant changed after the reservation was made, so the runner was not started.")
 	case gerr != nil:
 		return gerr
 	}

@@ -100,7 +100,7 @@ const (
 	RunnerPoolAccepted           = "accepted"
 	RunnerPoolInvalid            = "invalid"
 	RunnerPoolForbidden          = "forbidden"
-	RunnerPoolStaleGrant         = "stale_grant"
+	RunnerPoolStaleGrantCode     = "stale_grant"
 	RunnerPoolUnbound            = "unbound"
 	RunnerPoolPaused             = "paused"
 	RunnerPoolStaleGeneration    = "stale_generation"

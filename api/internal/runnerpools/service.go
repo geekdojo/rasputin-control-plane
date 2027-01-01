@@ -428,17 +428,17 @@ func (r *Refusal) Error() string { return "runnerpools: " + r.Code + ": " + r.Re
 
 // The coordinator refusals' sentences.
 const (
-	msgForbidden       = "The call was refused: a coordinator may reach only its own app's runner pool, from the node it runs on."
-	msgUnbound         = "This app has no runner pool yet; its owner chooses its architecture and boards first."
-	msgPaused          = "The runner pool is paused: its running-job limit is 0."
-	msgStaleGeneration = "The pool's settings changed; read its capacity again and use generation %d."
-	msgStaleGrant      = "This app's compose changed after the reservation was made; reserve again."
-	msgBadTarget       = "The target key must be group:<id> or repo:<id>, with a positive id and no leading zero."
-	msgBadIDs          = "The pool ID or the attempt ID is not valid."
-	MsgUnsupported     = "This control plane does not handle runner reservations yet."
-	msgStarting        = "The reservation is already starting."
-	msgPastStarting    = "The reservation is past starting, so it cannot start again."
-	msgNoReservation   = "The reservation does not exist."
+	msgForbidden         = "The call was refused: a coordinator may reach only its own app's runner pool, from the node it runs on."
+	msgUnbound           = "This app has no runner pool yet; its owner chooses its architecture and boards first."
+	msgPaused            = "The runner pool is paused: its running-job limit is 0."
+	msgStaleGeneration   = "The pool's settings changed; read its capacity again and use generation %d."
+	msgStaleGrantRefused = "This app's compose changed after the reservation was made; reserve again."
+	msgBadTarget         = "The target key must be group:<id> or repo:<id>, with a positive id and no leading zero."
+	msgBadIDs            = "The pool ID or the attempt ID is not valid."
+	MsgUnsupported       = "This control plane does not handle runner reservations yet."
+	msgStarting          = "The reservation is already starting."
+	msgPastStarting      = "The reservation is past starting, so it cannot start again."
+	msgNoReservation     = "The reservation does not exist."
 )
 
 func refusal(code, message, reason string) *Refusal {
@@ -604,7 +604,7 @@ func (s *Service) Start(ctx context.Context, c Caller, poolID string, generation
 		return proto.RunnerPoolReply{}, staleGeneration(p.Generation)
 	}
 	if rec.ComposeSHA256 != app.ComposeSHA256 {
-		return proto.RunnerPoolReply{}, refusal(proto.RunnerPoolStaleGrant, msgStaleGrant, "the app's compose changed after the reservation")
+		return proto.RunnerPoolReply{}, refusal(proto.RunnerPoolStaleGrantCode, msgStaleGrantRefused, "the app's compose changed after the reservation")
 	}
 	var seq uint64
 	prepared := false

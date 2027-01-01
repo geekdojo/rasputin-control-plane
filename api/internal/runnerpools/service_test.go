@@ -205,7 +205,7 @@ func TestService_TC1228_07_StartStaleness(t *testing.T) {
 	}
 	h.ledger.record.Generation = p.Generation + 1
 	h.ledger.record.ComposeSHA256 = apps.ComposeHash("another compose")
-	if _, err := h.svc.Start(ctx, callerOf(app), p.ID, p.Generation+1, att); codeOf(err) != proto.RunnerPoolStaleGrant {
+	if _, err := h.svc.Start(ctx, callerOf(app), p.ID, p.Generation+1, att); codeOf(err) != proto.RunnerPoolStaleGrantCode {
 		t.Errorf("TC-1228-07 (c): %s, want stale_grant", codeOf(err))
 	}
 	if slices.Contains(h.ledger.callList(), "BeginStart") {

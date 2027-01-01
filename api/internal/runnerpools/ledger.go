@@ -107,9 +107,9 @@ const (
 	// RefusalStaleGeneration: the settings changed between reserve and the
 	// start job's step.
 	RefusalStaleGeneration runnerstart.Code = "stale_generation"
-	// RefusalStaleGrant: the app's compose changed, or its grant was lost,
+	// RefusalStaleGrantCode: the app's compose changed, or its grant was lost,
 	// between reserve and the start job's step.
-	RefusalStaleGrant runnerstart.Code = "stale_grant"
+	RefusalStaleGrantCode runnerstart.Code = "stale_grant"
 	// CodeJobFailed is FinishStartByJob's code for a start job that ended
 	// without finishing its row.
 	CodeJobFailed = "job_failed"

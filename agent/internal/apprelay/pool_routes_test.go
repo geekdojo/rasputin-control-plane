@@ -145,7 +145,7 @@ func TestPoolRoutes_HTTPContract_TC1228_21(t *testing.T) {
 		proto.RunnerPoolInvalid: 400, proto.RunnerPoolUnsupportedVersion: 400,
 		proto.RunnerPoolForbidden: 403, proto.RunnerPoolOtherScope: 403,
 		proto.RunnerPoolUnbound: 404, proto.RunnerPoolNotFound: 404,
-		proto.RunnerPoolStaleGrant: 409, proto.RunnerPoolPaused: 409, proto.RunnerPoolStaleGeneration: 409,
+		proto.RunnerPoolStaleGrantCode: 409, proto.RunnerPoolPaused: 409, proto.RunnerPoolStaleGeneration: 409,
 		proto.RunnerPoolAtLimit: 409, proto.RunnerPoolNoEligibleNode: 409, proto.RunnerPoolStarting: 409, proto.RunnerPoolConflict: 409,
 		proto.RunnerPoolUnsupported: 501, proto.RunnerPoolUnavailable: 503,
 		"upgrade_required": 502, "something_new": 502,

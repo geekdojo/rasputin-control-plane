@@ -203,7 +203,7 @@ func poolStatusFor(code string) int {
 		return http.StatusForbidden
 	case proto.RunnerPoolUnbound, proto.RunnerPoolNotFound:
 		return http.StatusNotFound
-	case proto.RunnerPoolStaleGrant, proto.RunnerPoolPaused, proto.RunnerPoolStaleGeneration, proto.RunnerPoolAtLimit,
+	case proto.RunnerPoolStaleGrantCode, proto.RunnerPoolPaused, proto.RunnerPoolStaleGeneration, proto.RunnerPoolAtLimit,
 		proto.RunnerPoolNoEligibleNode, proto.RunnerPoolStarting, proto.RunnerPoolConflict:
 		return http.StatusConflict
 	case proto.RunnerPoolUnsupported:

@@ -49,7 +49,7 @@ func TestRunnerPoolLiterals_TC1228_20(t *testing.T) {
 		{RunnerPoolAccepted, "accepted"},
 		{RunnerPoolInvalid, "invalid"},
 		{RunnerPoolForbidden, "forbidden"},
-		{RunnerPoolStaleGrant, "stale_grant"},
+		{RunnerPoolStaleGrantCode, "stale_grant"},
 		{RunnerPoolUnbound, "unbound"},
 		{RunnerPoolPaused, "paused"},
 		{RunnerPoolStaleGeneration, "stale_generation"},

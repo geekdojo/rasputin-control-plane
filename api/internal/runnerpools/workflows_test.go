@@ -129,7 +129,7 @@ func TestWorkflows_TC1228_07_StepStaleness(t *testing.T) {
 		if err := runStep(t, h.svc.StartWorkflow(), specJSON(spec)); err == nil {
 			t.Error("the step succeeded")
 		}
-		if len(h.ledger.finished) != 1 || h.ledger.finished[0].refusal.Code != RefusalStaleGrant {
+		if len(h.ledger.finished) != 1 || h.ledger.finished[0].refusal.Code != RefusalStaleGrantCode {
 			t.Errorf("FinishStart %+v, want stale_grant", h.ledger.finished)
 		}
 		if h.starter.count() != 0 {

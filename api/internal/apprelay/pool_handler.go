@@ -191,7 +191,7 @@ func (h *PoolHandler) answer(ctx context.Context, pub Publisher, reply, node str
 	}
 	level := slog.LevelInfo
 	switch ref.Code {
-	case proto.RunnerPoolForbidden, proto.RunnerPoolStaleGrant, proto.RunnerPoolStaleGeneration, proto.RunnerPoolInvalid,
+	case proto.RunnerPoolForbidden, proto.RunnerPoolStaleGrantCode, proto.RunnerPoolStaleGeneration, proto.RunnerPoolInvalid,
 		proto.RunnerPoolUnsupportedVersion, proto.RunnerPoolAtLimit, proto.RunnerPoolNoEligibleNode, proto.RunnerPoolOtherScope:
 		level = slog.LevelWarn
 	case proto.RunnerPoolPaused, proto.RunnerPoolUnbound:
