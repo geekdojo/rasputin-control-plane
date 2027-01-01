@@ -27,6 +27,14 @@ var (
 	// api checked, or reports it as the Default group, or the ledger
 	// records another account's sets.
 	ErrScopeMismatch = errors.New("poolscope: the Actions service does not agree with the checked scope")
+	// ErrGroupLookup: the Actions service's runner group lookup failed
+	// (transport, a 5xx or 429, or a reply naming no single group), so it
+	// gave no verdict on the scope. It is wrapped with ErrScopeMismatch and
+	// the lookup's own error; Connect can be retried. scaleset v0.5.0 returns
+	// a 5xx and a reply of no group as the same untyped error
+	// (client.go GetRunnerGroupByName, errors.go newRequestResponseError),
+	// so the two cannot be told apart.
+	ErrGroupLookup = errors.New("poolscope: the Actions service's runner group lookup failed")
 	// ErrScopeChanged: the api's scope is still accepted but differs from
 	// the one Connect connected to; every later Admit refuses.
 	ErrScopeChanged = errors.New("poolscope: the runner scope changed since the pool connected")
@@ -165,7 +173,11 @@ func (r *Reconciler) Connect(ctx context.Context) (*Connection, error) {
 			continue
 		}
 		g, err := clients[i].GetRunnerGroupByName(ctx, t.RunnerGroupName)
-		if err != nil || g == nil || int64(g.ID) != t.RunnerGroupID || g.IsDefault {
+		if err != nil || g == nil {
+			r.mismatch(ctx, t.Key, "the Actions service's runner group lookup failed")
+			return nil, fmt.Errorf("%w: %w: runner group %d (%s): %w", ErrScopeMismatch, ErrGroupLookup, t.RunnerGroupID, t.Key, lookupCause(err))
+		}
+		if int64(g.ID) != t.RunnerGroupID || g.IsDefault {
 			r.mismatch(ctx, t.Key, "the Actions service does not report the runner group as the checked, non-default group")
 			return nil, fmt.Errorf("%w: runner group %d (%s)", ErrScopeMismatch, t.RunnerGroupID, t.Key)
 		}
@@ -266,6 +278,14 @@ func (r *Reconciler) create(ctx context.Context, cl ScaleSetAPI, t proto.ScaleSe
 }
 
 // mismatch logs one scope_mismatch record.
+// lookupCause is a group lookup's error, or one saying it named no group.
+func lookupCause(err error) error {
+	if err == nil {
+		return errors.New("poolscope: the lookup named no group")
+	}
+	return err
+}
+
 func (r *Reconciler) mismatch(ctx context.Context, key, why string, extra ...slog.Attr) {
 	attrs := append([]slog.Attr{slog.String("component", "poolscope"), slog.String("event", "poolscope.scope_mismatch"),
 		slog.String("key", key), slog.String("why", why)}, extra...)

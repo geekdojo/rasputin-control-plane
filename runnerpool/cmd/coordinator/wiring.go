@@ -245,7 +245,9 @@ func stop(ctx context.Context, log *slog.Logger) int {
 
 // refused is whether Connect's err is the api's or GitHub's refusal, which a
 // retry cannot change, and the relay's code when there is one. A relay 5xx
-// is a transport failure.
+// is a transport failure, and so is a failed runner group lookup
+// (poolscope.ErrGroupLookup: transport, a 5xx or a 429 at the Actions
+// service), which gave no verdict on the scope.
 func refused(err error) (string, bool) {
 	var re *ghclient.RelayError
 	if errors.As(err, &re) {
@@ -253,6 +255,8 @@ func refused(err error) (string, bool) {
 	}
 	var se *proto.ScopeInvalidError
 	switch {
+	case errors.Is(err, poolscope.ErrGroupLookup):
+		return "", false
 	case errors.As(err, &se):
 		return se.Reason, true
 	case errors.Is(err, poolscope.ErrNameCollision), errors.Is(err, poolscope.ErrOwnedSetChanged),

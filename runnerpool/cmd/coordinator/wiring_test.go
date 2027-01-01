@@ -244,6 +244,36 @@ func TestServe_SetupAndConnect_TC1225_28(t *testing.T) {
 			t.Fatal("a transport failure logged the restart-wait line")
 		}
 	})
+	// F-1225-26: a runner group lookup that failed at the Actions service is
+	// retried under backoff and then connects; a group reported under
+	// another ID is still a refusal. The errors are poolscope's own
+	// (reconcile.go, the organization group check): ErrScopeMismatch and
+	// ErrGroupLookup around the scaleset v0.5.0 client's error, here its
+	// RateLimitError for a 429 (errors.go) and an untyped 503.
+	t.Run("group lookup retries", func(t *testing.T) {
+		lookup := func(cause error) error {
+			return fmt.Errorf("%w: %w: runner group 7 (group:7): %w", poolscope.ErrScopeMismatch, poolscope.ErrGroupLookup, cause)
+		}
+		log, rec := logkittest.New()
+		w := newWiringRig()
+		w.conn.errs = []error{lookup(&scaleset.RateLimitError{StatusCode: 429, RetryAfter: 7 * time.Second}),
+			lookup(errors.New("request GET failed(status=\"503 Service Unavailable\"): unexpected status code: 503"))}
+		serveUntil(t, w, log, func() bool { w.mu.Lock(); defer w.mu.Unlock(); return len(w.sessions) == 2 })
+		if w.conn.calls != 3 {
+			t.Fatalf("%d Connects, want 3 (two retried lookups, then connected)", w.conn.calls)
+		}
+		if len(rec.Matching(slog.LevelWarn, "waiting for a restart")) != 0 || len(rec.Matching(slog.LevelWarn, "setup required")) != 0 {
+			t.Fatalf("a failed lookup was taken as a refusal:\n%s", rec.Text())
+		}
+
+		log, rec = logkittest.New()
+		w = newWiringRig()
+		w.conn.errs = []error{fmt.Errorf("%w: runner group 7 (group:7)", poolscope.ErrScopeMismatch)}
+		serveUntil(t, w, log, has(rec, slog.LevelWarn, "waiting for a restart"))
+		if w.conn.calls != 1 {
+			t.Fatalf("%d Connects on a real mismatch, want 1 (no retry)", w.conn.calls)
+		}
+	})
 	t.Run("one listener per set", func(t *testing.T) {
 		log, _ := logkittest.New()
 		w := newWiringRig()
