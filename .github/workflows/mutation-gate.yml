@@ -15,8 +15,11 @@ name: mutation-gate
 #
 # PHASE: ADVISORY (calibration). This job posts the mutation result as a PR
 # comment and ALWAYS succeeds on the mutation result — it does not block
-# merges yet. (The one thing that fails it is the scoping self-check at the
-# bottom: a comment that misdescribes which modules it mutated is a CI bug.)
+# merges yet. (Two things fail it: the scoping self-check at the bottom — a
+# comment that misdescribes which modules it mutated is a CI bug — and an
+# in-scope module gremlins did not actually mutate, because it errored, could
+# not gather coverage, or ended without its results summary. Those are checked
+# by scripts/mutation-gremlins-result.sh; geekdojo/geekdojo-brain#1219.)
 # Once we've
 # seen what real PRs score, flip it to blocking (see "TO MAKE BLOCKING"
 # below) and add it to branch-protection required checks.
@@ -33,8 +36,8 @@ name: mutation-gate
 #     1. Compute main's efficacy on the same changed files and fail when the
 #        PR's efficacy regresses below it (the ratchet above). A fixed
 #        --threshold-efficacy is the cruder fallback, not the plan.
-#     2. Remove the "|| true" advisory guard on the gremlins invocation and
-#        drop MUTATION_ADVISORY handling so a regressing run fails.
+#     2. Fail the job on the ratchet's verdict. (gremlins' exit status is
+#        already captured and a failed run already fails the job.)
 #     3. Add "mutation-gate" to the repo's required status checks.
 #
 #   PRECONDITION: the NOT COVERED cross-check below (scripts/
@@ -135,6 +138,9 @@ jobs:
             exit 1
           fi
 
+      - name: test the gremlins result check
+        run: ./scripts/test-mutation-gremlins-result.sh
+
       - name: mutation test (diff-scoped, advisory)
         env:
           GH_TOKEN: ${{ github.token }}
@@ -210,6 +216,7 @@ jobs:
           survivors=""    # real survivors: LIVED + genuinely-not-covered lines
           artifacts=""    # NOT COVERED lines that are actually on covered code
           total=0         # total mutants actually run (killed+lived+notcov)
+          not_mutated=""  # in-scope modules gremlins did not actually mutate
 
           for m in $modules; do
             # EMPTY-DIFF GUARD (load-bearing): gremlins treats an empty diff as
@@ -229,18 +236,30 @@ jobs:
 
             echo "::group::gremlins $m"
             # -S lc  -> stdout shows only LIVED and NOT COVERED mutants
-            # || true -> ADVISORY: a below-threshold/any exit never fails CI
+            # The exit status is kept, not swallowed: no threshold is set, so
+            # surviving mutants never make gremlins exit non-zero — only an
+            # error does (cmd/gremlins/main.go). Surviving mutants stay advisory.
+            rc=0
             out=$(cd "$m" && gremlins unleash --diff "origin/$BASE" -S lc \
-                    -E '\.pb\.go$' -E '_gen\.go$' 2>&1 || true)
+                    -E '\.pb\.go$' -E '_gen\.go$' 2>&1) || rc=$?
             echo "$out"
             echo "::endgroup::"
 
-            killed=$(echo "$out"   | sed -n 's/^Killed: \([0-9]*\).*/\1/p'      | tail -1)
-            lived=$(echo "$out"    | sed -n 's/.*Lived: \([0-9]*\).*/\1/p'      | tail -1)
-            notcov=$(echo "$out"   | sed -n 's/.*Not covered: \([0-9]*\).*/\1/p' | tail -1)
-            eff=$(echo "$out"      | sed -n 's/^Test efficacy: \(.*\)$/\1/p'    | tail -1)
-            mcov=$(echo "$out"     | sed -n 's/^Mutator coverage: \(.*\)$/\1/p' | tail -1)
-            : "${killed:=0}"; : "${lived:=0}"; : "${notcov:=0}"
+            # DID IT MUTATE? (geekdojo/geekdojo-brain#1219) A run that errored, failed to gather
+            # coverage or ended without its results summary used to read as
+            # "0 mutants" and pass. The check decides, and reads the counts.
+            parsed=$(printf '%s\n' "$out" | ./scripts/mutation-gremlins-result.sh "$rc")
+            field() { printf '%s\n' "$parsed" | sed -n "s/^$1=//p"; }
+            files=$(echo "$changed" | sed 's/^/`/; s/$/`/' | paste -sd, - | sed 's/,/, /g')
+            if [ "$(field result)" != mutated ]; then
+              why=$(field reason)
+              summary="${summary}- **${m}** — NOT MUTATED: ${why} · changed: ${files}"$'\n'
+              not_mutated="${not_mutated}${m}"$'\n'
+              echo "::error::mutation-gate: ${m} was not mutated — ${why}"
+              continue
+            fi
+            killed=$(field killed); lived=$(field lived); notcov=$(field notcov)
+            eff=$(field eff); mcov=$(field mcov)
 
             run=$((killed + lived + notcov))
             total=$((total + run))
@@ -249,7 +268,6 @@ jobs:
               # (a call, an assignment, a comment). Say exactly that — this used
               # to read "no changed Go code", which on #242 hid that the agent
               # module WAS in scope and WAS scanned.
-              files=$(echo "$changed" | sed 's/^/`/; s/$/`/' | paste -sd, - | sed 's/,/, /g')
               summary="${summary}- **${m}** — mutated: changed lines have no mutable sites (0 mutants) · changed: ${files}"$'\n'
             else
               # Split gremlins' surviving-mutant lines by verdict.
@@ -298,6 +316,12 @@ jobs:
             echo "Diff-scoped mutation testing on this PR's changed Go code — gremlins \`${GREMLINS_VERSION}\`, \`--diff origin/${BASE}\`. **Advisory during calibration: this does not block merge.**"
             echo
             echo "$summary"
+            if [ -n "$not_mutated" ]; then
+              echo "### ⛔ Not mutated: $(printf '%s' "$not_mutated" | paste -sd' ' -) — this job fails"
+              echo
+              echo "gremlins did not mutate these modules, so their changed code has **no mutation result**: it errored, could not gather coverage (a test failed under gremlins' coverage run), or ended without its results summary. The job log's \`gremlins <module>\` group has its output. Fix the cause and re-run; a zero here is not a pass."
+              echo
+            fi
             if [ -n "$survivors" ]; then
               echo "Surviving mutants — either a change the tests still passed on (\`LIVED\`) or a line no test executes (\`NOT COVERED\`). Consider adding a case that fails when this line is mutated:"
               echo
@@ -367,4 +391,4 @@ jobs:
             echo "No changed non-test Go code to mutate; skipping PR comment."
           fi
 
-          [ "$selfcheck" = ok ]
+          [ "$selfcheck" = ok ] && [ -z "$not_mutated" ]

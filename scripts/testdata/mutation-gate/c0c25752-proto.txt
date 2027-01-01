@@ -1,0 +1,13 @@
+Starting...
+Gathering files diff...
+Gathering coverage... done in 1.680637391s
+ NOT COVERED ARITHMETIC_BASE at runnerworker.go:89:33
+       LIVED ARITHMETIC_BASE at runnerworker.go:237:96
+       LIVED CONDITIONALS_BOUNDARY at runnerworker.go:241:23
+       LIVED CONDITIONALS_BOUNDARY at runnerworker.go:281:27
+
+Mutation testing completed in 11 seconds 626 milliseconds
+Killed: 11, Lived: 3, Not covered: 1
+Timed out: 0, Not viable: 0, Skipped: 595
+Test efficacy: 78.57%
+Mutator coverage: 93.33%

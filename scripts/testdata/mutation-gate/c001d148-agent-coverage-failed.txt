@@ -1,0 +1,63 @@
+Starting...
+Gathering files diff...
+Gathering coverage... 
+ok  	github.com/geekdojo/rasputin-control-plane/agent/cmd/rasputin-agent	0.602s	coverage: 49.9% of statements
+ok  	github.com/geekdojo/rasputin-control-plane/agent/cmd/storageprobe	0.090s	coverage: 87.3% of statements
+ok  	github.com/geekdojo/rasputin-control-plane/agent/internal/applogout	0.051s	coverage: 95.2% of statements
+ok  	github.com/geekdojo/rasputin-control-plane/agent/internal/apprelay	1.535s	coverage: 87.6% of statements
+ok  	github.com/geekdojo/rasputin-control-plane/agent/internal/atrest	0.056s	coverage: 77.8% of statements
+ok  	github.com/geekdojo/rasputin-control-plane/agent/internal/bmc	2.190s	coverage: 85.1% of statements
+ok  	github.com/geekdojo/rasputin-control-plane/agent/internal/bus	23.657s	coverage: 96.3% of statements
+ok  	github.com/geekdojo/rasputin-control-plane/agent/internal/clusterdns	7.551s	coverage: 84.4% of statements
+ok  	github.com/geekdojo/rasputin-control-plane/agent/internal/configfault	0.003s	coverage: 100.0% of statements
+ok  	github.com/geekdojo/rasputin-control-plane/agent/internal/console	0.083s	coverage: 76.8% of statements
+ok  	github.com/geekdojo/rasputin-control-plane/agent/internal/docker	130.877s	coverage: 85.5% of statements
+ok  	github.com/geekdojo/rasputin-control-plane/agent/internal/health	0.042s	coverage: 94.1% of statements
+ok  	github.com/geekdojo/rasputin-control-plane/agent/internal/host	0.007s	coverage: 81.3% of statements
+ok  	github.com/geekdojo/rasputin-control-plane/agent/internal/hostsync	0.803s	coverage: 94.3% of statements
+ok  	github.com/geekdojo/rasputin-control-plane/agent/internal/ids	1.956s	coverage: 82.4% of statements
+ok  	github.com/geekdojo/rasputin-control-plane/agent/internal/ipmi	0.003s	coverage: [no statements]
+ok  	github.com/geekdojo/rasputin-control-plane/agent/internal/mdns	0.004s	coverage: 51.9% of statements
+ok  	github.com/geekdojo/rasputin-control-plane/agent/internal/metrics	0.242s	coverage: 91.7% of statements
+ok  	github.com/geekdojo/rasputin-control-plane/agent/internal/nameguard	0.113s	coverage: 80.4% of statements
+ok  	github.com/geekdojo/rasputin-control-plane/agent/internal/nodekeys	1.054s	coverage: 85.7% of statements
+ok  	github.com/geekdojo/rasputin-control-plane/agent/internal/nodetrust	0.119s	coverage: 91.3% of statements
+ok  	github.com/geekdojo/rasputin-control-plane/agent/internal/openwrt	1.177s	coverage: 86.4% of statements
+ok  	github.com/geekdojo/rasputin-control-plane/agent/internal/proxy	6.174s	coverage: 84.7% of statements
+ok  	github.com/geekdojo/rasputin-control-plane/agent/internal/quiesce	7.026s	coverage: 83.4% of statements
+ok  	github.com/geekdojo/rasputin-control-plane/agent/internal/roster	0.238s	coverage: 90.1% of statements
+ok  	github.com/geekdojo/rasputin-control-plane/agent/internal/runnernet	0.735s	coverage: 95.4% of statements
+time=2027-01-01T03:38:39.706Z level=WARN msg="rasputin-agent: runnerworker: a command was refused" node_id=n1 correlation_id=fn-preload event=runnerworker.refused reason=runner_worker.insufficient_disk detail="89724817408 bytes free on /var/lib/docker, 1189236465664 required"
+time=2027-01-01T03:38:40.327Z level=INFO msg="rasputin-agent: runnerworker: the runner image is preloaded" node_id=n1 correlation_id=fn-preload event=runnerworker.preloaded reason=preloaded image=busybox@sha256:b7f3d86d6e84fc17718c48bcde1450807faa2d56704205c697b4bd5df7b9e29f
+time=2027-01-01T03:38:40.504Z level=INFO msg="rasputin-agent: runnerworker: the runner image is preloaded" node_id=n1 correlation_id=fn-preload event=runnerworker.preloaded reason=preloaded image=busybox@sha256:b7f3d86d6e84fc17718c48bcde1450807faa2d56704205c697b4bd5df7b9e29f
+time=2027-01-01T03:38:43.890Z level=INFO msg="rasputin-agent: runnerworker: a worker is admitted" node_id=n1 pool_id=01ARZ3NDEKTSV4RRFFQ69G5FAV generation=1 attempt_id=01BX5ZZKBKACTAV9WEVGEMMVRZ correlation_id=fn-1 event=runnerworker.admitted reason=admitted container_id=2840943e31465e6b5724a11c4f58511e8d090788802777fc1d7c66331e3ba01f
+time=2027-01-01T03:38:44.212Z level=INFO msg="rasputin-agent: runnerworker: a worker is admitted" node_id=n1 pool_id=01ARZ3NDEKTSV4RRFFQ69G5FAV generation=1 attempt_id=01BX5ZZKBKACTAV9WEVGEMMVRZ correlation_id=fn-1 event=runnerworker.replayed reason=replayed container_id=2840943e31465e6b5724a11c4f58511e8d090788802777fc1d7c66331e3ba01f
+time=2027-01-01T03:38:44.387Z level=ERROR msg="rasputin-agent: runnerworker: a command was refused" node_id=n1 pool_id=01ARZ3NDEKTSV4RRFFQ69G5FAV generation=1 attempt_id=01BX5ZZKBKACTAV9WEVGEMMVRZ correlation_id=fn-1 event=runnerworker.refused reason=runner_worker.limit_not_enforced detail="fields differ: [NetworkMode Networks]" container_id=2840943e31465e6b5724a11c4f58511e8d090788802777fc1d7c66331e3ba01f
+time=2027-01-01T03:38:44.744Z level=INFO msg="rasputin-agent: runnerworker: a worker is admitted" node_id=n1 pool_id=01ARZ3NDEKTSV4RRFFQ69G5FAV generation=7 attempt_id=01BX5ZZKBKACTAV9WEVGEMMVRZ correlation_id=fn-7 event=runnerworker.admitted reason=admitted container_id=2b6fc009fd26ab78b6a713bd9cdca3347ff7266d69b628757d2e6290b9074708
+time=2027-01-01T03:38:44.805Z level=WARN msg="rasputin-agent: runnerworker: a command was refused" node_id=n1 pool_id=01ARZ3NDEKTSV4RRFFQ69G5FAV generation=6 attempt_id=01BX5ZZKBKACTAV9WEVGEMMVRZ correlation_id=fn-6 event=runnerworker.refused reason=runner_worker.stale_generation detail="generation 6 is below 7"
+time=2027-01-01T03:38:44.834Z level=WARN msg="rasputin-agent: runnerworker: a command was refused" node_id=n1 pool_id=01ARZ3NDEKTSV4RRFFQ69G5FAV generation=7 attempt_id=01CX5ZZKBKACTAV9WEVGEMMVRZ correlation_id=fn-7 event=runnerworker.refused reason=runner_worker.stale_generation detail="generation 7 is held by another reservation"
+time=2027-01-01T03:38:44.862Z level=WARN msg="rasputin-agent: runnerworker: a command was refused" node_id=n1 pool_id=01ARZ3NDEKTSV4RRFFQ69G5FAV generation=6 attempt_id=01BX5ZZKBKACTAV9WEVGEMMVRZ correlation_id=fn-6 event=runnerworker.refused reason=runner_worker.stale_generation detail="generation 6 is below 7"
+time=2027-01-01T03:38:45.010Z level=WARN msg="rasputin-agent: runnerworker: a command was refused" node_id=n1 pool_id=01ARZ3NDEKTSV4RRFFQ69G5FAV generation=10 attempt_id=01BX5ZZKBKACTAV9WEVGEMMVRZ correlation_id=fn-10 event=runnerworker.refused reason=runner_worker.insufficient_capacity detail="memory 15279120385 plus 100663296 for the network with 15291887616 available"
+time=2027-01-01T03:38:45.131Z level=WARN msg="rasputin-agent: runnerworker: a command was refused" node_id=n1 pool_id=01ARZ3NDEKTSV4RRFFQ69G5FAV generation=11 attempt_id=01BX5ZZKBKACTAV9WEVGEMMVRZ correlation_id=fn-11 event=runnerworker.refused reason=runner_worker.insufficient_capacity detail="cpu 4001 millis on 4 CPUs"
+time=2027-01-01T03:38:45.247Z level=WARN msg="rasputin-agent: runnerworker: a command was refused" node_id=n1 pool_id=01ARZ3NDEKTSV4RRFFQ69G5FAV generation=12 attempt_id=01BX5ZZKBKACTAV9WEVGEMMVRZ correlation_id=fn-12 event=runnerworker.refused reason=runner_worker.insufficient_disk detail="89697574912 bytes free on /var/lib/docker, 1189209202688 required"
+time=2027-01-01T03:38:45.503Z level=WARN msg="rasputin-agent: runnerworker: a command was refused" node_id=n1 pool_id=01ARZ3NDEKTSV4RRFFQ69G5FAV generation=21 attempt_id=01BX5ZZKBKACTAV9WEVGEMMVRZ correlation_id=fn-21 event=runnerworker.refused reason=runner_worker.conflict detail="1 other workload container(s)" conflicts=[3eb06f497241d3b4cf3640d65ae95bd4c8e5cc989479ebf3f6fc1afcafbee5b9]
+time=2027-01-01T03:38:46.004Z level=WARN msg="rasputin-agent: runnerworker: a command was refused" node_id=n1 pool_id=01ARZ3NDEKTSV4RRFFQ69G5FAV generation=22 attempt_id=01BX5ZZKBKACTAV9WEVGEMMVRZ correlation_id=fn-22 event=runnerworker.refused reason=runner_worker.conflict detail="1 other workload container(s)" conflicts=[b8b527939186cb3195cae153529a3ad479b47177fa7f0f065f082d3e25add401]
+time=2027-01-01T03:38:46.246Z level=WARN msg="rasputin-agent: runnerworker: a command was refused" node_id=n1 pool_id=01ARZ3NDEKTSV4RRFFQ69G5FAV generation=23 attempt_id=01BX5ZZKBKACTAV9WEVGEMMVRZ correlation_id=fn-23 event=runnerworker.refused reason=runner_worker.conflict detail="1 other workload container(s)" conflicts=[acdb342390aff1df1f6d73a47ff7d79cb4304a0a510ae6c3afdf5bf3560f6b62]
+time=2027-01-01T03:38:46.498Z level=WARN msg="rasputin-agent: runnerworker: a command was refused" node_id=n1 pool_id=01ARZ3NDEKTSV4RRFFQ69G5FAV generation=24 attempt_id=01BX5ZZKBKACTAV9WEVGEMMVRZ correlation_id=fn-24 event=runnerworker.refused reason=runner_worker.conflict detail="1 other workload container(s)" conflicts=[adac1f18c219cf8d71f88a4d222fed052e43bec31062ff9c6bbc49e8c8df59d0]
+time=2027-01-01T03:38:46.867Z level=INFO msg="rasputin-agent: runnerworker: a worker is admitted" node_id=n1 pool_id=01ARZ3NDEKTSV4RRFFQ69G5FAV generation=25 attempt_id=01BX5ZZKBKACTAV9WEVGEMMVRZ correlation_id=fn-25 event=runnerworker.admitted reason=admitted container_id=77e064a5e64b60b5f68d0ff53427ab9603dbeed9a4009de8d729224a2a03f0ce
+time=2027-01-01T03:38:46.967Z level=WARN msg="rasputin-agent: runnerworker: a command was refused" node_id=n1 pool_id=01ARZ3NDEKTSV4RRFFQ69G5FAV generation=40 attempt_id=01BX5ZZKBKACTAV9WEVGEMMVRZ correlation_id=fn-40 event=runnerworker.refused reason=runner_worker.image_not_allowed detail="repository \"docker.io/library/alpine\""
+time=2027-01-01T03:38:46.995Z level=WARN msg="rasputin-agent: runnerworker: a command was refused" node_id=n1 pool_id=01ARZ3NDEKTSV4RRFFQ69G5FAV generation=41 attempt_id=01BX5ZZKBKACTAV9WEVGEMMVRZ correlation_id=fn-41 event=runnerworker.refused reason=runner_worker.malformed detail="runnerworker: image.repository carries a tag"
+--- FAIL: TestRunnerWorkerFunctional (146.89s)
+    --- FAIL: TestRunnerWorkerFunctional/TC-1217-32_arbitrary_image (0.14s)
+        admit_functional_test.go:693: the image store changed
+FAIL
+coverage: 97.2% of statements
+FAIL	github.com/geekdojo/rasputin-control-plane/agent/internal/runnerworker	146.935s
+ok  	github.com/geekdojo/rasputin-control-plane/agent/internal/sdnotify	0.011s	coverage: 63.2% of statements
+ok  	github.com/geekdojo/rasputin-control-plane/agent/internal/storage	1.711s	coverage: 77.9% of statements
+ok  	github.com/geekdojo/rasputin-control-plane/agent/internal/system	0.503s	coverage: 90.5% of statements
+ok  	github.com/geekdojo/rasputin-control-plane/agent/internal/tailscale	3.807s	coverage: 90.6% of statements
+ok  	github.com/geekdojo/rasputin-control-plane/agent/internal/updater	2.539s	coverage: 82.4% of statements
+FAIL
+
+ERROR: failed to gather coverage: impossible to executeCoverage coverage: exit status 1
