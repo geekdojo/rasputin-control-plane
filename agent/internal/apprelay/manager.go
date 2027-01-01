@@ -47,10 +47,12 @@ const (
 // verifies.
 const socketMode = 0o666
 
-// Forwarder carries an app's call to the api and returns its answer. *Relay
-// satisfies it.
+// Forwarder carries an app's call to the api and returns its answer: a
+// secret, key or token call through Forward, a runner pool operation
+// through ForwardPool (geekdojo/geekdojo-brain#1228). *Relay satisfies it.
 type Forwarder interface {
 	Forward(appID string, call proto.AppSecretCall, cid string) proto.AppSecretReply
+	ForwardPool(appID string, call proto.RunnerPoolCall, cid string) proto.RunnerPoolReply
 }
 
 // ManagerDeps is everything a Manager needs. Rand is the key's randomness

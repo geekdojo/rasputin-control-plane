@@ -12,8 +12,11 @@ reaches with a second store identity, `rasputin-app-keys`. A runner pool coordin
 for a GitHub installation token, which the api mints from the owner's GitHub App binding
 ([geekdojo-brain#1223](https://github.com/geekdojo/geekdojo-brain/issues/1223)), after checking
 the binding's runner scope against GitHub
-([geekdojo-brain#1224](https://github.com/geekdojo/geekdojo-brain/issues/1224)). Six functional
-tests cover the parts that unit tests cannot show.
+([geekdojo-brain#1224](https://github.com/geekdojo/geekdojo-brain/issues/1224)). The same
+coordinator makes its pool calls on the socket: capacity, reserve, start, release, retire and
+the reservation list
+([geekdojo-brain#1228](https://github.com/geekdojo/geekdojo-brain/issues/1228)). Nine
+functional tests cover the parts that unit tests cannot show.
 
 | Test | File | Real dependencies |
 |---|---|---|
@@ -21,14 +24,18 @@ tests cover the parts that unit tests cannot show.
 | `TestAppRelay_KeysOnAPreviousReleaseStore` | `api/internal/apprelay/functional_test.go` | OpenBao, NATS with the auth callout enforcing |
 | `TestAppRelay_GitHubTokenAgainstTheRealStore` | `api/internal/apprelay/github_functional_test.go` | OpenBao, NATS with the auth callout enforcing, a fake GitHub |
 | `TestAppRelay_RunnerScope_TC1224_34` | `api/internal/apprelay/github_functional_test.go` | OpenBao, NATS with the auth callout enforcing, a fake GitHub with runner groups |
+| `TestAppRelay_PoolOps` | `api/internal/apprelay/pool_functional_test.go` | NATS with the auth callout enforcing, the job runner, the audit record, a fake GitHub |
+| `TestAppRelay_PoolKindsAudit_TC1228_18` | `api/internal/apprelay/pool_functional_test.go` | The job runner, the kind policy, the audit record |
+| `TestAppRelay_PoolMembershipAndLimit_TC1228_31` | `api/internal/apprelay/pool_functional_test.go` | The job runner, the kind policy, the runner pool's store |
 | `TestRelaySocket_Functional` | `agent/internal/apprelay/functional_test.go` | Unix socket, TLS 1.3, NATS |
 | `TestRelayOverrideFunctional_MountStatusAndRemoval` | `agent/internal/docker/relayoverride_functional_test.go` | Docker Compose and the Docker daemon |
 
-All six run in the required `backend (vet + test + build)` CI job on every PR into `main`.
-The four api tests run in the `test (api with coverage)` step, which sets
+All nine run in the required `backend (vet + test + build)` CI job on every PR into `main`.
+The seven api tests run in the `test (api with coverage)` step, which sets
 `RASPUTIN_SECRETSTORE_BIN` and `RASPUTIN_SECRETSTORE_FUNCTIONAL=required`. The two agent tests
 run in the `test (remaining modules)` step, which sets `RASPUTIN_APPSECRET_FUNCTIONAL=required`.
-None of them can pass by skipping.
+The three pool tests need no store, so they have no switch and always run. None of them can
+pass by skipping.
 
 ## The switches
 
@@ -126,6 +133,38 @@ public-repository release switch off, and, for this test only, with it on.
   `unavailable`, for the private group too; restoring each answers the token again.
 - GitHub sees no write except the mint.
 
+**`TestAppRelay_PoolOps`** runs the api's pool endpoint and the runner pool service as `main`
+wires them, over one `rasputin.db` holding the apps, inventory, catalog record, runner pool,
+job and audit tables. The bus is the embedded NATS server with the auth callout enforcing,
+and the nodes connect with join tokens bound to them. The runner pool store is the catalog
+store's recorder, so a coordinator is granted only after the catalog that carries its tile is
+in effect. The reservation ledger is an in-memory stand-in, because the real one is
+[geekdojo-brain#1229](https://github.com/geekdojo/geekdojo-brain/issues/1229)'s.
+
+- An operator's `set_members` is refused, and an administrator's `set_members` and
+  `set_limit` jobs succeed.
+- The coordinator, calling from its own node, gets `ok` for capacity. Node M cannot publish
+  on node N's subject: the broker refuses it. M naming N's app is answered `forbidden`, and
+  so is an app not installed from the catalog.
+- One start submits one `runner_pool.start` job, and its reply carries the job id. A second
+  start for the same target answers `starting`.
+- After the catalog moves to a new version, the coordinator's capacity is still `ok`, and its
+  `github.token` mints a token through the fake GitHub. Once the app is upgraded to a compose
+  with no pool block, capacity answers `forbidden`, and so does `github.token`. The
+  reservation list still answers, because releasing what a coordinator holds needs no grant.
+- The audit record holds the refused and started rows for the target app, and the start
+  job's outcome row.
+
+**`TestAppRelay_PoolKindsAudit_TC1228_18`** submits the pool job kinds through the real
+runner and kind policy. An administrator's `runner_pool.start`, which only the system may
+submit, is refused. An operator's `set_network` is refused, and an administrator's succeeds.
+The audit record holds the refused, started and succeeded rows, each for the target app.
+
+**`TestAppRelay_PoolMembershipAndLimit_TC1228_31`** sets one board of the pool's
+architecture and a running limit of 1 through the owner jobs alone. The view that
+`GET /api/apps/{id}/runner-pool` serves shows exactly that board and that limit, and the
+coordinator's capacity call over the relay reports a limit of 1.
+
 **`TestRelaySocket_Functional`** opens a real socket under the agent's `Manager`, with a
 certificate from a test CA over the key the Manager generated. A real NATS server and a stub
 api answer on the relay subject.
@@ -137,6 +176,14 @@ api answer on the relay subject.
 - After a re-install with a new certificate, the next handshake presents the new certificate,
   with no restart.
 - A new `Manager` that runs `Restore` serves the same app again.
+- Each pool route reaches the api over the socket and the bus, with the app's id stamped on
+  it. With nothing subscribed to the pool subject, as with an api from before the pool
+  endpoint, a pool route answers 503 within the call bound.
+
+The runner pool's reach entries are parsed once, in `proto/runnerreach.go`, and the agent's
+firewall parser calls it. The agent's own runnernet functional tests,
+`agent/internal/runnernet/functional_linux_test.go`, are unchanged, and they still run and
+pass in CI on Linux.
 
 **`TestRelayOverrideFunctional_MountStatusAndRemoval`** drives the real `ComposeBackend`. It
 deploys a two-service compose, once with no secrets and once with a secret reference, each with
@@ -152,7 +199,7 @@ a relay directory that holds `ca.pem` and a listening socket.
 
 ## What they do not prove
 
-- **Hardware, and the image's dockerd.** None of the five proves that a non-root container
+- **Hardware, and the image's dockerd.** None of these tests proves that a non-root container
   user can reach the socket under the OS image's daemon, or that a real first-party app
   completes a round trip. That is the bench case,
   [geekdojo-brain#1082](https://github.com/geekdojo/geekdojo-brain/issues/1082).
@@ -164,6 +211,9 @@ a relay directory that holds `ca.pem` and a listening socket.
   Unix sockets. On macOS the Compose test checks `ca.pem` and the read-only mount, logs that it
   skipped the `relay.sock` listing, and still checks everything else. CI and every node run
   dockerd on Linux, where the socket is checked.
+- **The runner pool's reservation ledger and a real coordinator.** The pool tests use an
+  in-memory ledger in place of geekdojo-brain#1229's, and a stub for the runner start. A real
+  coordinator image calling a real GitHub is the bench case.
 - **The agent and the api together.** The api test stands in for the agent with a NATS client
   bound to N. The socket test stands in for the api with a stub. Each side's half of the wire
   contract is in `proto/apprelay.go`.
@@ -187,7 +237,12 @@ RASPUTIN_SECRETSTORE_BIN="$HOME/.cache/openbao/bao" RASPUTIN_SECRETSTORE_FUNCTIO
 ```
 
 Expect `--- PASS: TestAppRelay_ScopeRuleAgainstTheRealStore` with four passing subtests,
-`--- PASS: TestAppRelay_KeysOnAPreviousReleaseStore`, and exit status 0.
+`--- PASS: TestAppRelay_KeysOnAPreviousReleaseStore`, a `--- PASS` line for each of the three
+`TestAppRelay_Pool` tests, and exit status 0. The pool tests alone need no binary:
+
+```sh
+go test -count=1 -v -run 'TestAppRelay_Pool' ./api/internal/apprelay
+```
 
 What the store does with the `rasputin-author` and `rasputin-app-keys` policies on their own,
 including the replay of the attack chain against the author, is

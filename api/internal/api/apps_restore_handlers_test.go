@@ -68,7 +68,7 @@ func newAppRestoreFixture(t *testing.T) *appRestoreFixture {
 	// The catalog: vaultwarden classifies one critical volume.
 	b := oneTileBundle(7, "vaultwarden")
 	b.Tiles[0].Tile.Volumes = []tileschema.Volume{{Name: "vaultwarden-data", Backup: tileschema.BackupCritical, Quiesce: tileschema.QuiesceStop}}
-	catalog, err := catalogsync.New(t.TempDir(), stubVerifier{}, b)
+	catalog, err := catalogsync.New(t.TempDir(), stubVerifier{}, b, nopRecorder{})
 	if err != nil {
 		t.Fatal(err)
 	}

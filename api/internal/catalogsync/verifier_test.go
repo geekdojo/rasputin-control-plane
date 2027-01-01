@@ -23,7 +23,7 @@ func sigFixture(name string) string {
 // nothing about the failure would look like a security problem.
 func TestStore_RealVerifier_RefusesAReleaseSignedCatalog(t *testing.T) {
 	v := NewVerifier(sigFixture("root-ca.pem"))
-	s, err := New(t.TempDir(), v, bundle(1, "floor"))
+	s, err := New(t.TempDir(), v, bundle(1, "floor"), nopRecorder{})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -69,7 +69,7 @@ func TestNewVerifier_MissingTrustRootIsAFailureNotAPass(t *testing.T) {
 // valid bundle is a build defect, and starting on it would mean shipping a
 // catalog the reader would reject.
 func TestNew_RejectsAnInvalidFloor(t *testing.T) {
-	if _, err := New(t.TempDir(), NewVerifier("x"), tileschema.Bundle{}); err == nil {
+	if _, err := New(t.TempDir(), NewVerifier("x"), tileschema.Bundle{}, nopRecorder{}); err == nil {
 		t.Fatal("an invalid embedded floor must be refused at construction")
 	}
 }

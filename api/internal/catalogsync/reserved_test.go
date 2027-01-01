@@ -41,7 +41,7 @@ func TestApply_RefusesReservedTileIDs(t *testing.T) {
 	}
 	assertReservedRejected(t, s, "signin", "radius")
 
-	reloaded, err := New(dir, &fakeVerifier{}, bundle(1, "floor"))
+	reloaded, err := New(dir, &fakeVerifier{}, bundle(1, "floor"), nopRecorder{})
 	if err != nil {
 		t.Fatal(err)
 	}

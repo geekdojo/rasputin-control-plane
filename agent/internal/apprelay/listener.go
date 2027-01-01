@@ -95,8 +95,17 @@ type errorBody struct {
 //	DELETE /v1/secrets/{name}  delete    204, present or absent
 //
 // The app the call is for is appID, the socket's own, whatever the path,
-// headers or body say.
+// headers or body say. The runner pool routes (poolRoutes) are added to
+// baseRoutes' table.
 func routes(appID string, fwd Forwarder, ids func() string) http.Handler {
+	mux := baseRoutes(appID, fwd, ids)
+	poolRoutes(mux, appID, fwd, ids)
+	return mux
+}
+
+// baseRoutes is the relay's table before the runner pool routes: the secret,
+// key and GitHub token routes and the 404 fallback every other path reaches.
+func baseRoutes(appID string, fwd Forwarder, ids func() string) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/secrets/{name}", func(w http.ResponseWriter, r *http.Request) {
 		name := r.PathValue("name")

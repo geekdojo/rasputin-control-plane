@@ -143,6 +143,9 @@ export const ADMIN_OPERATIONS = [
   { no: 139, name: 'accounts.read_roles' },
   { no: 140, name: 'identity.clients.read' },
   { no: 141, name: 'identity.acknowledge_reimport' },
+  { no: 142, name: 'runner_pool.set_members' },
+  { no: 143, name: 'runner_pool.set_network' },
+  { no: 144, name: 'runner_pool.set_limit' },
 ];
 
 export const OPERATOR_OPERATIONS = [

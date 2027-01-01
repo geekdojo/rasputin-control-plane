@@ -23,7 +23,7 @@ func TestOperations_TC1032_19(t *testing.T) {
 			}
 		}
 	}
-	if found != len(want) || lastOperation != 141 {
+	if found != len(want) || lastOperation != 144 {
 		t.Errorf("found %d of %d rows; lastOperation %d", found, len(want), lastOperation)
 	}
 	if r, ok := kindTable["identity.acknowledge_reimport"]; !ok || r.shape != control || KindOperation("identity.acknowledge_reimport") != 141 {

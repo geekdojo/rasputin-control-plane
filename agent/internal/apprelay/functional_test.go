@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -78,6 +79,62 @@ func TestRelaySocket_Functional(t *testing.T) {
 		}
 		if got := servedSerial(t, sock, mounted); got != 202 {
 			t.Errorf("served serial %d after the re-install, want 202", got)
+		}
+	})
+
+	// TC-1228-30: every pool route over the real socket and the real bus,
+	// to a stub pool api; then, with no pool subscriber (an api from before
+	// the pool handler), a pool route answers 503 within the call bound.
+	t.Run("pool routes reach the api, and an old api answers 503", func(t *testing.T) {
+		seen := make(chan proto.RunnerPoolCall, 8)
+		sub, err := nc.Subscribe(proto.RunnerPoolCallFilter, func(msg *nats.Msg) {
+			var c proto.RunnerPoolCall
+			_ = json.Unmarshal(msg.Data, &c)
+			seen <- c
+			r := proto.RunnerPoolReply{Code: proto.RunnerPoolOK, CorrelationID: "api", Generation: 1, Seq: 2}
+			if c.Op == proto.RunnerPoolStartOp {
+				r.Code, r.JobID = proto.RunnerPoolAccepted, "JOB"
+			}
+			b, _ := json.Marshal(r)
+			_ = msg.Respond(b)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		const pool, att = "01JPOOL0000000000000000000", "01JATTEMPT0000000000000000"
+		for _, c := range []struct {
+			method, path, body, op string
+			status                 int
+		}{
+			{http.MethodGet, "/v1/pool/capacity", "", proto.RunnerPoolCapacityOp, http.StatusOK},
+			{http.MethodPost, "/v1/pool/reservations", `{"poolId":"` + pool + `","generation":1,"targetKey":"repo:1"}`, proto.RunnerPoolReserveOp, http.StatusCreated},
+			{http.MethodPost, "/v1/pool/reservations/" + att + "/start", `{"poolId":"` + pool + `","generation":1}`, proto.RunnerPoolStartOp, http.StatusAccepted},
+			{http.MethodPost, "/v1/pool/reservations/" + att + "/release", `{"poolId":"` + pool + `"}`, proto.RunnerPoolReleaseOp, http.StatusOK},
+			{http.MethodPost, "/v1/pool/reservations/" + att + "/retire", `{"poolId":"` + pool + `"}`, proto.RunnerPoolRetireOp, http.StatusAccepted},
+			{http.MethodGet, "/v1/pool/reservations?poolId=" + pool, "", proto.RunnerPoolReservationsOp, http.StatusOK},
+		} {
+			req, _ := http.NewRequest(c.method, "https://"+proto.AppRelayServerName+c.path, strings.NewReader(c.body))
+			resp, err := good.Do(req)
+			if err != nil {
+				t.Fatalf("%s %s: %v", c.method, c.path, err)
+			}
+			_ = resp.Body.Close()
+			if resp.StatusCode != c.status {
+				t.Errorf("%s %s = %d, want %d", c.method, c.path, resp.StatusCode, c.status)
+			}
+			if got := <-seen; got.Op != c.op || got.AppID != appA || got.Version != proto.RunnerPoolOpVersion {
+				t.Errorf("%s %s reached the api as %+v", c.method, c.path, got)
+			}
+		}
+		_ = sub.Unsubscribe()
+		start := time.Now()
+		resp, err := good.Get("https://" + proto.AppRelayServerName + "/v1/pool/capacity")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusServiceUnavailable || time.Since(start) > 5*time.Second+2*time.Second {
+			t.Errorf("old api = %d after %v, want 503 within the 5 s bound", resp.StatusCode, time.Since(start))
 		}
 	})
 

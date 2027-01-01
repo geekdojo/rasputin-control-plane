@@ -69,7 +69,7 @@ func write(t *testing.T, dir string, b tileschema.Bundle) (string, string) {
 func newStore(t *testing.T, v Verifier, floor tileschema.Bundle) (*Store, string) {
 	t.Helper()
 	dir := t.TempDir()
-	s, err := New(dir, v, floor)
+	s, err := New(dir, v, floor, nopRecorder{})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -88,7 +88,7 @@ func TestNew_StartsOnTheEmbeddedFloor(t *testing.T) {
 }
 
 func TestNew_RefusesWithoutAVerifier(t *testing.T) {
-	if _, err := New(t.TempDir(), nil, bundle(1, "a")); err == nil {
+	if _, err := New(t.TempDir(), nil, bundle(1, "a"), nopRecorder{}); err == nil {
 		t.Fatal("a nil verifier must be refused; there is no unverified mode")
 	}
 }
@@ -166,7 +166,7 @@ func TestApply_VerifiesBeforeReadingContent(t *testing.T) {
 func TestNew_AdoptsAPersistedBundleAndReVerifiesIt(t *testing.T) {
 	dir := t.TempDir()
 	v := &fakeVerifier{}
-	s, err := New(dir, v, bundle(1, "floor"))
+	s, err := New(dir, v, bundle(1, "floor"), nopRecorder{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +176,7 @@ func TestNew_AdoptsAPersistedBundleAndReVerifiesIt(t *testing.T) {
 	}
 
 	v2 := &fakeVerifier{}
-	s2, err := New(dir, v2, bundle(1, "floor"))
+	s2, err := New(dir, v2, bundle(1, "floor"), nopRecorder{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,7 +190,7 @@ func TestNew_AdoptsAPersistedBundleAndReVerifiesIt(t *testing.T) {
 
 func TestNew_CorruptCacheFallsBackToTheFloorRatherThanFailing(t *testing.T) {
 	dir := t.TempDir()
-	s, err := New(dir, &fakeVerifier{}, bundle(1, "floor"))
+	s, err := New(dir, &fakeVerifier{}, bundle(1, "floor"), nopRecorder{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,7 +200,7 @@ func TestNew_CorruptCacheFallsBackToTheFloorRatherThanFailing(t *testing.T) {
 	}
 
 	// Now the cached bundle fails verification, as a tampered one would.
-	s2, err := New(dir, &fakeVerifier{err: errors.New("tampered")}, bundle(1, "floor"))
+	s2, err := New(dir, &fakeVerifier{err: errors.New("tampered")}, bundle(1, "floor"), nopRecorder{})
 	if err != nil {
 		t.Fatalf("a corrupt cache must not stop the api starting: %v", err)
 	}
@@ -218,7 +218,7 @@ func TestNew_CorruptCacheFallsBackToTheFloorRatherThanFailing(t *testing.T) {
 // PREVIOUS catalog loadable, not a bundle paired with the wrong signature.
 func TestPersist_PointerIsTheAtomicSwitch(t *testing.T) {
 	dir := t.TempDir()
-	s, err := New(dir, &fakeVerifier{}, bundle(1, "floor"))
+	s, err := New(dir, &fakeVerifier{}, bundle(1, "floor"), nopRecorder{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -235,7 +235,7 @@ func TestPersist_PointerIsTheAtomicSwitch(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	s2, err := New(dir, &fakeVerifier{}, bundle(1, "floor"))
+	s2, err := New(dir, &fakeVerifier{}, bundle(1, "floor"), nopRecorder{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -329,7 +329,7 @@ func TestNew_ReloadDropsTheSameTilesItDroppedBefore(t *testing.T) {
 	before := len(s.Current().Tiles)
 
 	// Same directory, fresh store — this is what a reboot does.
-	reloaded, err := New(dir, &fakeVerifier{}, bundle(1, "floor"))
+	reloaded, err := New(dir, &fakeVerifier{}, bundle(1, "floor"), nopRecorder{})
 	if err != nil {
 		t.Fatalf("reload: %v", err)
 	}

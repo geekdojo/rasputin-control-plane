@@ -25,6 +25,10 @@ type frozenKind struct{ shape, cap string }
 //
 // 2026-12-30, geekdojo/geekdojo-brain#1299: "roster.converge" is added,
 // sysOnly, as trust.converge is.
+//
+// 2026-12-31, geekdojo/geekdojo-brain#1228: the three runner pool owner kinds
+// are added, each control with its own operation in the nodes task, and
+// "runner_pool.start" sysOnly.
 var frozenKinds = map[string]frozenKind{
 	"accounts.define_role":               {"control", "iam"},
 	"accounts.edit_role":                 {"control", "iam"},
@@ -123,6 +127,10 @@ var frozenKinds = map[string]frozenKind{
 	"os.store_rollback":                  {"never", ""},
 	"radius.converge":                    {"sysOnly", ""},
 	"roster.converge":                    {"sysOnly", ""},
+	"runner_pool.set_members":            {"control", "nodes"},
+	"runner_pool.set_network":            {"control", "nodes"},
+	"runner_pool.set_limit":              {"control", "nodes"},
+	"runner_pool.start":                  {"sysOnly", ""},
 	"radius.device_add":                  {"control", "iam"},
 	"radius.device_edit":                 {"control", "iam"},
 	"radius.device_remove":               {"control", "iam"},

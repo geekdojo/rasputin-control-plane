@@ -3,6 +3,8 @@ package runnernet
 import (
 	"errors"
 	"fmt"
+
+	"github.com/geekdojo/rasputin-control-plane/proto"
 )
 
 // Reason says why the package refused. The values are assigned IDs (ARCH-ID):
@@ -79,24 +81,9 @@ func sentencef(format string, args ...any) error {
 	return &sentence{msg: fmt.Sprintf(format, args...)}
 }
 
-// entryError is a policy refusal that names an entry. Its message is for the
-// owner who wrote the entry; logRedacted is what a log line carries, because
-// no entry value is ever logged.
-type entryError struct {
-	field string // "home", "mesh", "egress", "mode"
-	index int    // position in its list, from 1; 0 for the mode
-	msg   string
-}
-
-func (e *entryError) Error() string { return e.msg }
-
-func (e *entryError) logRedacted() string {
-	if e.index == 0 {
-		return fmt.Sprintf("the %s was refused", e.field)
-	}
-	return fmt.Sprintf("%s entry %d was refused", e.field, e.index)
-}
-
+// entryErr is a policy refusal that names an entry: a proto.RunnerEntryError,
+// whose LogRedacted is what a log line carries, because no entry value is
+// ever logged.
 func entryErr(field string, index int, format string, args ...any) error {
-	return &entryError{field: field, index: index, msg: fmt.Sprintf(format, args...)}
+	return proto.NewRunnerEntryError(field, index, format, args...)
 }

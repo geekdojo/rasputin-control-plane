@@ -12,6 +12,7 @@ import (
 	"github.com/geekdojo/rasputin-control-plane/api/internal/apps"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/appsecret"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/ghapp"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/runnerpools"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/secrets"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/secretstore"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/secretstore/storeswitch"
@@ -64,6 +65,49 @@ type poolCredentials interface {
 // SetPoolCredentials wires the runner pool GitHub App service
 // (geekdojo/geekdojo-brain#1223). Unset, both routes answer 503.
 func (s *Server) SetPoolCredentials(p poolCredentials) { s.poolCredentials = p }
+
+// runnerPoolViewer is the runner pool's owner read (*runnerpools.Service).
+type runnerPoolViewer interface {
+	View(ctx context.Context, appID string) (runnerpools.View, error)
+}
+
+// SetRunnerPools wires the runner pool's owner read
+// (geekdojo/geekdojo-brain#1228). Unset, the route answers 503.
+func (s *Server) SetRunnerPools(v runnerPoolViewer) { s.runnerPools = v }
+
+// The owner read's codes and sentences.
+const (
+	codeRunnerPoolsUnavailable = "runner_pools_unavailable"
+	codeRunnerPoolsFailed      = "runner_pools_failed"
+	msgRunnerPoolsServiceOff   = "This control plane cannot show runner pools: the service is not wired. The api log names the cause."
+	msgRunnerPoolsFailed       = "The runner pool could not be read. The api log names the cause."
+)
+
+// handleGetRunnerPool is GET /api/apps/{id}/runner-pool: the pool's
+// settings, its boards, the grant's status and reason, and the statements
+// the console shows before a switch is turned on (ARCH-PARITY). Changes go
+// through POST /api/jobs (runner_pool.set_members, set_network, set_limit).
+func (s *Server) handleGetRunnerPool(w http.ResponseWriter, r *http.Request) {
+	id, ok := s.operatorSecretAppID(w, r)
+	if !ok {
+		return
+	}
+	if s.runnerPools == nil {
+		s.writeCodedFailure(w, r, http.StatusServiceUnavailable, codeRunnerPoolsUnavailable, msgRunnerPoolsServiceOff,
+			slog.String("app_id", id), slog.Bool("configfault", true))
+		return
+	}
+	v, err := s.runnerPools.View(r.Context(), id)
+	switch {
+	case errors.Is(err, runnerpools.ErrNoApp):
+		s.writeCodedError(w, r, http.StatusNotFound, codeAppNotFound, msgAppNotFound, slog.String("app_id", id))
+	case err != nil:
+		s.writeCodedFailure(w, r, http.StatusInternalServerError, codeRunnerPoolsFailed, msgRunnerPoolsFailed,
+			slog.String("app_id", id), slog.String("err", err.Error()))
+	default:
+		writeJSON(w, http.StatusOK, v)
+	}
+}
 
 // gitHubAppRequest is the PUT body. The key travels only here: never in the
 // URL, and nothing echoes it.

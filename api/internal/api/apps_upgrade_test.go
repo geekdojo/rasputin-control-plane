@@ -46,7 +46,7 @@ func upgradeFixtureWith(t *testing.T, extra ...tileschema.BundleTile) (*apiFixtu
 	b := gateTileBundle(upgradeCatalogVersion)
 	b.Tiles = append(b.Tiles, oneTileBundle(upgradeCatalogVersion, "preview-app").Tiles[0])
 	b.Tiles = append(b.Tiles, extra...)
-	cat, err := catalogsync.New(t.TempDir(), stubVerifier{}, b)
+	cat, err := catalogsync.New(t.TempDir(), stubVerifier{}, b, nopRecorder{})
 	if err != nil {
 		t.Fatalf("catalog store: %v", err)
 	}
