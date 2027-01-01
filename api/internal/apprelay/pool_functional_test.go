@@ -218,6 +218,13 @@ func (l *memLedger) List(context.Context, string, uint64) (uint64, []proto.Runne
 	return l.seq, []proto.RunnerPoolReservation{}, nil
 }
 
+// noBMCHost is a cluster with no BMC host configured, as the setup store
+// answers one where bmc.host_node_id was never set
+// (geekdojo/geekdojo-brain#1233).
+type noBMCHost struct{}
+
+func (noBMCHost) Host(context.Context) (string, error) { return "", nil }
+
 type okStarter struct{}
 
 func (okStarter) Start(_ context.Context, req runnerstart.Request) (runnerstart.Result, error) {
@@ -372,7 +379,7 @@ func newPoolRig(t *testing.T) *poolRig {
 	if r.runner, err = jobs.NewRecordedRunner(r.jobStore, r.srv.Conn(), kinds, auditRec, r.log); err != nil {
 		t.Fatal(err)
 	}
-	if r.svc, err = runnerpools.New(runnerpools.Deps{Store: pools, Apps: r.appStore, Nodes: inv, Grant: grant, Jobs: r.runner, JobStatus: r.jobStore,
+	if r.svc, err = runnerpools.New(runnerpools.Deps{Store: pools, Apps: r.appStore, Nodes: inv, BMC: noBMCHost{}, Grant: grant, Jobs: r.runner, JobStatus: r.jobStore,
 		Ledger: spyLedger{&memLedger{rows: map[string]runnerpools.StartRecord{}}, r.spy}, Starter: spyStarter{okStarter{}, r.spy}, NewID: func() string { return ulid.Make().String() },
 		Now: time.Now, Log: r.log}); err != nil {
 		t.Fatal(err)

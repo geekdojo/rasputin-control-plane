@@ -15,6 +15,7 @@ import (
 	"github.com/geekdojo/rasputin-control-plane/api/internal/jobs"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/runnerpools"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/runnerstart"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/setup"
 	"github.com/nats-io/nats.go"
 	"github.com/oklog/ulid/v2"
 )
@@ -46,13 +47,16 @@ func withRunnerPoolGrant(identity apps.AppIdentity, grant *runnerpools.Grant, ca
 	return identity.WithGrant(grant.Granted, grant.Held, cat.RetryPending)
 }
 
-// runnerPoolDeps is what the pool service is built from.
+// runnerPoolDeps is what the pool service is built from. Setup holds the
+// configured BMC host (bmc.host_node_id), which SetMembers refuses as a
+// board (geekdojo/geekdojo-brain#1233).
 type runnerPoolDeps struct {
 	DBPath    string
 	Store     *runnerpools.Store
 	Grant     *runnerpools.Grant
 	Apps      *apps.Store
 	Inventory *inventory.Store
+	Setup     *setup.Store
 	Tokens    runnerstart.Tokens
 	Bus       *nats.Conn
 	Runner    *jobs.Runner
@@ -81,7 +85,7 @@ func newRunnerPoolService(ctx context.Context, d runnerPoolDeps) (*runnerpools.S
 		_ = attempts.Close()
 		return nil, nil, err
 	}
-	svc, err := runnerpools.New(runnerpools.Deps{Store: d.Store, Apps: d.Apps, Nodes: d.Inventory, Grant: d.Grant, Jobs: d.Runner,
+	svc, err := runnerpools.New(runnerpools.Deps{Store: d.Store, Apps: d.Apps, Nodes: d.Inventory, BMC: bmcHostSetting{store: d.Setup}, Grant: d.Grant, Jobs: d.Runner,
 		JobStatus: d.Jobs, Ledger: runnerpools.LedgerUnsupported{}, Starter: starter, NewID: func() string { return ulid.Make().String() },
 		Now: time.Now, Log: d.Log})
 	if err != nil {

@@ -481,7 +481,6 @@ func TestService_TC1228_15_SetMembers(t *testing.T) {
 		"unknown node":     {[]string{"nope"}, "Node nope is not a node of this cluster."},
 		"non-compute node": {[]string{fwNode}, "Node fw is a firewall node; a runner pool takes compute nodes only."},
 		"duplicate":        {[]string{armNodeA, armNodeA}, "Node arm-a is listed twice."},
-		"coordinator":      {[]string{coordNode}, "Node coord runs this pool's coordinator, so it cannot also be one of its boards."},
 		"65 IDs":           {many, "A runner pool takes at most 64 boards; 65 were listed."},
 		"other arch":       {[]string{amdNode}, "Node amd-a is an amd64 node; this pool runs arm64."},
 		"unknown arch":     {[]string{noArch}, "Node noarch has not reported its architecture; this pool runs arm64."},

@@ -1,0 +1,181 @@
+package runnerpools
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+
+	"github.com/geekdojo/rasputin-control-plane/proto"
+)
+
+// BMCHost reads the cluster's configured BMC host, the setup setting
+// bmc.host_node_id (geekdojo/geekdojo-brain#1233). "" with a nil error is no
+// BMC host configured; an error is a setting that could not be read, which is
+// never taken as "".
+type BMCHost interface {
+	Host(ctx context.Context) (string, error)
+}
+
+// hostFacts are the cluster facts neverAllowed reads, gathered before it is
+// called so the rule stays pure.
+type hostFacts struct {
+	// BMCHost is the configured BMC host, "" when none is configured.
+	BMCHost string
+}
+
+// neverAllowed is the one rule for hosts that may never be a pool's boards:
+// a node whose role takes no apps (the control plane, the firewall, storage)
+// and the configured BMC host, each its own case. It answers the owner's
+// sentence, or "" for a host it does not refuse; an absent node (n nil) is
+// not its question. The product has no per-node protected flag: these two
+// are what "protected" means. The pool's coordinator node may be a board
+// (Bryce, 2027-01-01: any compute node can be a pool member).
+func neverAllowed(id string, n *proto.Node, f hostFacts) string {
+	switch {
+	case n == nil:
+		return ""
+	case !proto.AcceptsApps(n.Role):
+		return fmt.Sprintf("Node %s is a %s node; a runner pool takes compute nodes only.", id, n.Role)
+	case f.BMCHost != "" && n.ID == f.BMCHost:
+		return fmt.Sprintf("Node %s is the cluster's BMC host, so it cannot also be one of its boards.", id)
+	}
+	return ""
+}
+
+// memberRefusal is why node id (n, nil when inventory has no such node)
+// cannot be one of a pool's boards of architecture arch, or "" when it can.
+// Its order is SetMembers' (F-1233-13): absent, the role, the BMC host, no
+// reported architecture, another architecture. arch is "" only before a pool
+// exists, when any architecture may still be chosen: then
+// a node with no reported architecture gets a sentence with no pool clause
+// (F-1233-16), and no node is refused for its architecture.
+func memberRefusal(id string, n *proto.Node, f hostFacts, arch string) string {
+	if r := neverAllowed(id, n, f); r != "" {
+		return r
+	}
+	switch {
+	case n == nil:
+		return fmt.Sprintf("Node %s is not a node of this cluster.", id)
+	case n.Architecture == "" && arch == "":
+		return fmt.Sprintf("Node %s has not reported its architecture.", id)
+	case n.Architecture == "":
+		return fmt.Sprintf("Node %s has not reported its architecture; this pool runs %s.", id, arch)
+	case arch != "" && n.Architecture != arch:
+		return fmt.Sprintf("Node %s is an %s node; this pool runs %s.", id, n.Architecture, arch)
+	}
+	return ""
+}
+
+// msgBMCHostUnread is the owner's sentence when SetMembers cannot read the
+// BMC host setting. The cause goes to the api log, never to the owner.
+const msgBMCHostUnread = "The boards were not changed, because the cluster's BMC host setting could not be read. Try again; the api log names the cause."
+
+// Candidate is one node as the Boards step shows it: its facts, whether it
+// is a member now, and why it cannot be one ("" when it can).
+type Candidate struct {
+	NodeID              string           `json:"nodeId"`
+	Hostname            string           `json:"hostname"`
+	Architecture        string           `json:"architecture"`
+	Role                proto.NodeRole   `json:"role"`
+	Status              proto.NodeStatus `json:"status"`
+	AgentVersion        string           `json:"agentVersion"`
+	ImageVersion        string           `json:"imageVersion"`
+	PersistentFreeBytes uint64           `json:"persistentFreeBytes"`
+	Member              bool             `json:"member"`
+	Excluded            string           `json:"excluded,omitempty"`
+}
+
+// CandidatesView is what GET /api/apps/{id}/runner-pool/candidates answers:
+// the pool's architecture ("" before a pool exists) and every node of the
+// cluster, plus any member inventory no longer has.
+type CandidatesView struct {
+	PoolArch   string      `json:"poolArch"`
+	Candidates []Candidate `json:"candidates"`
+}
+
+// Candidates is every node an owner could choose as appID's boards, each with
+// SetMembers' own refusal sentence for it, so the console never offers a node
+// the pool would refuse. A BMC host setting that cannot be read is an error,
+// never "no BMC host".
+func (s *Service) Candidates(ctx context.Context, appID string) (CandidatesView, error) {
+	app, err := s.d.Apps.Get(ctx, appID)
+	if err != nil {
+		return CandidatesView{}, fmt.Errorf("runnerpools: read app %s: %w", appID, err)
+	}
+	if app == nil {
+		return CandidatesView{}, ErrNoApp
+	}
+	p, exists, err := s.d.Store.Pool(ctx, appID)
+	if err != nil {
+		return CandidatesView{}, err
+	}
+	nodes, err := s.d.Nodes.List(ctx)
+	if err != nil {
+		return CandidatesView{}, fmt.Errorf("runnerpools: list nodes: %w", err)
+	}
+	bmc, err := s.d.BMC.Host(ctx)
+	if err != nil {
+		return CandidatesView{}, errors.Join(errBMCHostRead, err)
+	}
+	f := hostFacts{BMCHost: bmc}
+	v := CandidatesView{Candidates: []Candidate{}}
+	if exists {
+		v.PoolArch = p.Arch
+	}
+	seen := map[string]bool{}
+	for _, n := range nodes {
+		seen[n.ID] = true
+		c := Candidate{NodeID: n.ID, Hostname: n.Hostname, Architecture: n.Architecture, Role: n.Role, Status: n.Status,
+			AgentVersion: n.AgentVersion, ImageVersion: n.ImageVersion, Member: exists && slices.Contains(p.Members, n.ID),
+			Excluded: memberRefusal(n.ID, n, f, v.PoolArch)}
+		if n.Storage != nil {
+			c.PersistentFreeBytes = n.Storage.PersistentFreeBytes
+		}
+		v.Candidates = append(v.Candidates, c)
+	}
+	if exists {
+		for _, id := range p.Members {
+			if !seen[id] {
+				v.Candidates = append(v.Candidates, Candidate{NodeID: id, Member: true, Excluded: memberRefusal(id, nil, f, v.PoolArch)})
+			}
+		}
+	}
+	return v, nil
+}
+
+// errBMCHostRead marks a Candidates failure to read the BMC host setting.
+var errBMCHostRead = errors.New("runnerpools: read the BMC host setting")
+
+// EgressMode is one egress mode as the Network step offers it, with the
+// sentence saying what a job can reach in it.
+type EgressMode struct {
+	Mode        string `json:"mode"`
+	Recommended bool   `json:"recommended"`
+	Reaches     string `json:"reaches"`
+}
+
+// egressRefused is what every egress mode's sentence ends with.
+const egressRefused = " Only ports 80 and 443 pass, and private, cluster, link-local and metadata addresses stay refused, including a public name that resolves to one."
+
+// egressModes are the three modes, GitHub only first and recommended.
+var egressModes = []EgressMode{
+	{Mode: proto.RunnerEgressGitHub, Recommended: true,
+		Reaches: "A job can reach only the hosts GitHub documents for self-hosted runners, and the entries you add." + egressRefused},
+	{Mode: proto.RunnerEgressRegistries,
+		Reaches: "A job can reach GitHub's hosts and the common package registries (npm, PyPI, Go, crates, RubyGems, Maven Central and NuGet), and the entries you add." + egressRefused},
+	{Mode: proto.RunnerEgressOpen,
+		Reaches: "A job can reach any internet host." + egressRefused},
+}
+
+// EgressModes are the egress modes with what each lets a job reach.
+func EgressModes() []EgressMode { return slices.Clone(egressModes) }
+
+// workerArches are b's worker image platforms, in the recorded order.
+func workerArches(b Binding) []string {
+	var arches []string
+	for _, pd := range b.Worker.Platforms {
+		arches = append(arches, pd.Arch)
+	}
+	return arches
+}
