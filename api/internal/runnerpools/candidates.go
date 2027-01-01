@@ -29,8 +29,10 @@ type hostFacts struct {
 // and the configured BMC host, each its own case. It answers the owner's
 // sentence, or "" for a host it does not refuse; an absent node (n nil) is
 // not its question. The product has no per-node protected flag: these two
-// are what "protected" means. The pool's coordinator node may be a board
-// (Bryce, 2027-01-01: any compute node can be a pool member).
+// are what "protected" means. The pool's coordinator node is not refused;
+// the docs advise a separate node for it (Bryce, 2027-01-01: "for higher
+// security, run your coordinator on an independent ndoe" [sic]). The BMC
+// host is still refused.
 func neverAllowed(id string, n *proto.Node, f hostFacts) string {
 	switch {
 	case n == nil:
