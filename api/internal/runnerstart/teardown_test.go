@@ -17,6 +17,11 @@ import (
 	"github.com/nats-io/nats.go"
 )
 
+// TC-1220-30 has no test of its own: Start's existing tests in
+// service_test.go, github_test.go and functional_test.go, unchanged by this
+// change, prove that issueTarget, open and request left Start's behaviour
+// as it was.
+
 // GitHub's answers to the DELETE, from the 2027-01-01 capture
 // (verification/live-removal-2027-01-01.md); only the runner id and
 // message wording are synthetic.
