@@ -151,7 +151,9 @@ It proves that:
 - the registration's three files are root-owned links into `/rrp/cred`, holding the decoded
   values;
 - `docker diff` is empty;
-- `docker stop` ends the worker with the listener's own exit code;
+- `docker stop` ends the worker with the listener's own exit code, not 137, and the listener logs
+  that it was cancelled. With its server unreachable the listener finishes its connect retries
+  before it exits, about three and a half minutes, so the test allows 540 seconds;
 - the marker is not in `docker inspect` or `docker logs`;
 - the job-started hook from
   [geekdojo-brain#1224](https://github.com/geekdojo/geekdojo-brain/issues/1224), run through
@@ -184,3 +186,34 @@ RASPUTIN_RUNNER_IMAGE_FUNCTIONAL=required go test -count=1 -v -run TestRunnerIma
 
 Expect exit status 1 and the line
 `RASPUTIN_RUNNER_IMAGE_FUNCTIONAL=required, but RASPUTIN_RUNNER_IMAGE or RASPUTIN_RUNNER_ARCH is not set`.
+
+## Against real GitHub
+
+`TestLiveStart`, in `api/internal/runnerstart/live_test.go`, runs `Start` against real GitHub
+([geekdojo-brain#1219](https://github.com/geekdojo/geekdojo-brain/issues/1219), TC-1219-42). It
+uses the fixture App on `geekdojo-runner-fixture/rasputin-runner-fixture`: it creates a scale set,
+starts a runner on it, checks what GitHub shows, removes the runner twice to record GitHub's real
+statuses, and removes the set. It logs the status of every admin-connection call it makes.
+
+| Variable | Value |
+|---|---|
+| `RASPUTIN_RUNNERSTART_LIVE` | `required` runs it; unset skips it; any other value fails |
+| `RASPUTIN_RUNNERSTART_LIVE_CLIENT_ID` | The fixture App's Client ID |
+
+The App's private key comes from the macOS keychain item `rrp1219-live`, account `pem`, which holds
+the PEM in base64. The test reads it from the `security` tool's output, never from an argument.
+
+Without the switch, the test skips:
+
+```sh
+go test -count=1 -v -run '^TestLiveStart$' ./api/internal/runnerstart
+```
+
+Expect `--- SKIP: TestLiveStart`. With the switch set and no Client ID, it fails:
+
+```sh
+RASPUTIN_RUNNERSTART_LIVE=required go test -count=1 -v -run '^TestLiveStart$' ./api/internal/runnerstart
+```
+
+Expect exit status 1 and the line
+`RASPUTIN_RUNNERSTART_LIVE=required, but RASPUTIN_RUNNERSTART_LIVE_CLIENT_ID is not set`.
