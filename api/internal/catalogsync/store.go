@@ -12,15 +12,19 @@
 package catalogsync
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/geekdojo/rasputin-control-plane/proto"
 	"github.com/geekdojo/rasputin-control-plane/tileschema"
@@ -39,6 +43,10 @@ const (
 	sigSuffix   = ".sig"
 	pointerName = "current"
 	dirName     = "catalog"
+	// pendingName holds the catalog versions whose runner-pool versions are
+	// not yet recorded, one number a line. Only numbers: a version's tiles
+	// are always re-read from its re-verified bundle file, never from here.
+	pendingName = "runner-pool-pending"
 
 	// The catalog is not secret, but it is api-owned state and nothing else
 	// on the box reads it. 0700/0600 keeps the blast radius of a compromised
@@ -46,6 +54,29 @@ const (
 	dirPerm  = 0o700
 	filePerm = 0o600
 )
+
+// RunnerPoolVersion is one Available runner-pool tile as a catalog put into
+// effect carried it (geekdojo/geekdojo-brain#1228): the tile, the compose an
+// install of it stores (BundleTile.Compose), the catalog's version and the
+// tile's signed RunnerPool block.
+type RunnerPoolVersion struct {
+	TileID         string
+	Compose        string
+	CatalogVersion int
+	RunnerPool     tileschema.RunnerPool
+}
+
+// BindingRecorder records runner-pool versions: that a compose was a signed
+// runner-pool tile's, in a catalog this control plane put into effect. It is
+// the only writer of that record (runnerpools.Store). A failure is its own to
+// log; the store keeps the versions pending and carries on.
+type BindingRecorder interface {
+	RecordRunnerPoolVersions(ctx context.Context, vs []RunnerPoolVersion) error
+}
+
+// recordBound bounds one recorder call: a local database write, so the bound
+// only marks a hung one dead (ARCH-FACTS, clarified 2026-11-14).
+const recordBound = 5 * time.Second
 
 // Store is the live catalog and the state directory behind it.
 type Store struct {
@@ -71,6 +102,20 @@ type Store struct {
 	// floor's reserved-id refusals (rejectReserved): the floor is otherwise
 	// validated strictly, so it cannot have any other.
 	rejected []tileschema.TileRejection
+
+	// rec records the runner-pool versions of every catalog put into effect.
+	rec BindingRecorder
+	// recordMu serializes recorder calls, and is held across each one's
+	// snapshot of the pending set, the call and the update after it, so two
+	// facts never lose a pending version between them (F-1228-26). It is
+	// never held together with mu, so catalog readers never wait on a
+	// record; pendMu, the inner lock, guards pending itself for readers.
+	recordMu sync.Mutex
+	pendMu   sync.Mutex
+	// pending is each catalog version whose runner-pool versions a record
+	// failed to save, by version. Its numbers are kept on disk in
+	// pendingName.
+	pending map[int][]RunnerPoolVersion
 }
 
 // New builds the store, adopting any previously verified bundle from disk.
@@ -81,9 +126,19 @@ type Store struct {
 // once per boot. A persisted bundle that fails falls back to the floor loudly
 // rather than refusing to start — a cluster with a corrupt cache should still
 // serve apps.
-func New(stateDir string, v Verifier, floor tileschema.Bundle) (*Store, error) {
+//
+// rec is required: every catalog New and Apply put into effect has its
+// runner-pool versions recorded through it, before any install can read the
+// catalog's tiles (geekdojo/geekdojo-brain#1228). A failed record never fails
+// New: the versions stay pending, in memory and by number on disk, and are
+// recorded again on the next fact (a restart, a newer catalog, or a deploy of
+// the tile), never on a timer.
+func New(stateDir string, v Verifier, floor tileschema.Bundle, rec BindingRecorder) (*Store, error) {
 	if v == nil {
 		return nil, errors.New("catalogsync: a verifier is required; there is no unverified mode")
+	}
+	if rec == nil {
+		return nil, errors.New("catalogsync: a runner-pool recorder is required; every catalog put into effect is recorded")
 	}
 	if err := floor.Validate(); err != nil {
 		return nil, fmt.Errorf("catalogsync: the embedded floor is not a valid bundle: %w", err)
@@ -98,6 +153,8 @@ func New(stateDir string, v Verifier, floor tileschema.Bundle) (*Store, error) {
 		dir:      filepath.Join(stateDir, dirName),
 		verify:   v,
 		rejected: floorRejected,
+		rec:      rec,
+		pending:  map[int][]RunnerPoolVersion{},
 	}
 	if err := os.MkdirAll(s.dir, dirPerm); err != nil {
 		return nil, fmt.Errorf("catalogsync: %w", err)
@@ -118,7 +175,161 @@ func New(stateDir string, v Verifier, floor tileschema.Bundle) (*Store, error) {
 		// successful fetch to supersede rather than deleted on a guess.
 		s.lastNote = fmt.Sprintf("embedded floor v%d supersedes the cached catalog v%d", floor.Version, b.Version)
 	}
+
+	// The catalog in effect, and every version still pending from an earlier
+	// run, are recorded now, before anything can install from them. A failed
+	// record is the recorder's to log, and the versions stay pending (F-1228-23).
+	add := map[int][]RunnerPoolVersion{floor.Version: runnerPoolVersions(floor)}
+	if s.fetched {
+		add[s.current.Version] = runnerPoolVersions(s.current)
+	}
+	for _, pv := range s.readPending() {
+		if _, ok := add[pv]; ok {
+			continue
+		}
+		pb, err := s.loadVersion(pv)
+		if err != nil {
+			log.Printf("catalog: runner-pool pending catalog v%d dropped: %v", pv, err)
+			continue
+		}
+		add[pv] = runnerPoolVersions(pb)
+	}
+	_ = s.record(add) // a failure keeps add pending; the recorder logged it
 	return s, nil
+}
+
+// runnerPoolVersions is every Available runner-pool tile in b, with the
+// compose an install stores (BundleTile.Compose: Tile.ComposeYAML is empty in
+// a bundle, F-1228-24).
+func runnerPoolVersions(b tileschema.Bundle) []RunnerPoolVersion {
+	var out []RunnerPoolVersion
+	for _, bt := range b.Tiles {
+		if bt.Tile.Available() && bt.Tile.RunnerPool != nil {
+			out = append(out, RunnerPoolVersion{TileID: bt.Tile.ID, Compose: bt.Compose, CatalogVersion: b.Version, RunnerPool: *bt.Tile.RunnerPool})
+		}
+	}
+	return out
+}
+
+// record records add's versions together with every pending one, in one
+// recorder call. Success clears what it recorded from the pending set; a
+// failure adds add's versions to it, so a newer catalog never drops an older
+// pending version. With nothing pending and nothing in add there is no call.
+// The pending file follows the set.
+func (s *Store) record(add map[int][]RunnerPoolVersion) error {
+	s.recordMu.Lock()
+	defer s.recordMu.Unlock()
+
+	s.pendMu.Lock()
+	batch := map[int][]RunnerPoolVersion{}
+	for v, vs := range s.pending {
+		batch[v] = vs
+	}
+	for v, vs := range add {
+		if len(vs) > 0 {
+			batch[v] = vs
+		}
+	}
+	s.pendMu.Unlock()
+	if len(batch) == 0 {
+		return nil
+	}
+	var all []RunnerPoolVersion
+	for _, v := range slices.Sorted(maps.Keys(batch)) {
+		all = append(all, batch[v]...)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), recordBound)
+	err := s.rec.RecordRunnerPoolVersions(ctx, all)
+	cancel()
+
+	s.pendMu.Lock()
+	defer s.pendMu.Unlock()
+	if err == nil {
+		for v := range batch {
+			delete(s.pending, v)
+		}
+	} else {
+		for v, vs := range batch {
+			s.pending[v] = vs
+		}
+	}
+	s.writePending()
+	return err
+}
+
+// writePending writes the pending set's version numbers, or removes the file
+// when the set is empty. A failure is one log line: the in-memory set still
+// refuses and retries, and only a restart would lose it. pendMu is held.
+func (s *Store) writePending() {
+	path := filepath.Join(s.dir, pendingName)
+	if len(s.pending) == 0 {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			log.Printf("catalog: could not remove %s: %v", path, err)
+		}
+		return
+	}
+	var b strings.Builder
+	for _, v := range slices.Sorted(maps.Keys(s.pending)) {
+		b.WriteString(strconv.Itoa(v) + "\n")
+	}
+	if err := writeSyncRename(path, []byte(b.String())); err != nil {
+		log.Printf("catalog: could not write %s: %v", path, err)
+	}
+}
+
+// readPending reads the pending file's version numbers. An absent file is an
+// empty set; an empty, malformed or unreadable one is logged in one line and
+// read as empty, so it never stops the api (F-1228-27).
+func (s *Store) readPending() []int {
+	path := filepath.Join(s.dir, pendingName)
+	raw, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		log.Printf("catalog: %s is unreadable, read as empty: %v", path, err)
+		return nil
+	}
+	lines := strings.Fields(string(raw))
+	if len(lines) == 0 {
+		log.Printf("catalog: %s is empty, read as empty", path)
+		return nil
+	}
+	var out []int
+	for _, l := range lines {
+		v, err := strconv.Atoi(l)
+		if err != nil || v < 1 {
+			log.Printf("catalog: %s is malformed, read as empty: line %q is not a catalog version", path, l)
+			return nil
+		}
+		out = append(out, v)
+	}
+	return out
+}
+
+// RetryPending records the pending set again when any pending version holds
+// tileID: the deploy of that tile's app is a fact to try on. Otherwise it
+// returns at once, with no recorder call. A failure is the recorder's to log.
+func (s *Store) RetryPending(ctx context.Context, tileID string) {
+	if len(s.PendingVersions(tileID)) == 0 {
+		return
+	}
+	_ = s.record(nil) // a failure keeps the set pending; the recorder logged it
+}
+
+// PendingVersions is every pending runner-pool version of tileID.
+func (s *Store) PendingVersions(tileID string) []RunnerPoolVersion {
+	s.pendMu.Lock()
+	defer s.pendMu.Unlock()
+	var out []RunnerPoolVersion
+	for _, v := range slices.Sorted(maps.Keys(s.pending)) {
+		for _, pv := range s.pending[v] {
+			if pv.TileID == tileID {
+				out = append(out, pv)
+			}
+		}
+	}
+	return out
 }
 
 // rejectReserved moves every tile whose id is a label the sign-in doors
@@ -253,6 +464,12 @@ func (s *Store) Apply(bundlePath, sigPath string) error {
 		return s.fail(fmt.Errorf("catalog v%d does not supersede the v%d already in effect", b.Version, have))
 	}
 
+	// Record this catalog's runner-pool versions, with any still pending,
+	// before it can go into effect (geekdojo/geekdojo-brain#1228). A failure
+	// never stops the catalog: the recorder logged it, the versions stay
+	// pending, and lastErr and State() are untouched (F-1228-23).
+	_ = s.record(map[int][]RunnerPoolVersion{b.Version: runnerPoolVersions(b)})
+
 	sig, err := os.ReadFile(sigPath)
 	if err != nil {
 		return s.fail(err)
@@ -332,6 +549,20 @@ func (s *Store) loadPersisted() (tileschema.Bundle, []tileschema.TileRejection, 
 	if err != nil {
 		return tileschema.Bundle{}, nil, fmt.Errorf("unreadable catalog pointer: %w", err)
 	}
+	return s.loadBundle(version)
+}
+
+// loadVersion is a retained catalog version's bundle, re-verified and parsed
+// exactly as loadPersisted reads the one in effect: the only source a pending
+// version's tiles are read from.
+func (s *Store) loadVersion(version int) (tileschema.Bundle, error) {
+	b, _, err := s.loadBundle(version)
+	return b, err
+}
+
+// loadBundle reads catalog-<version>.json: verified first, then parsed
+// tolerantly, with the reserved ids refused, and its claimed version checked.
+func (s *Store) loadBundle(version int) (tileschema.Bundle, []tileschema.TileRejection, error) {
 	base := filepath.Join(s.dir, fmt.Sprintf(bundleName, version))
 	if err := s.verify.VerifyForPurpose(base, base+sigSuffix); err != nil {
 		return tileschema.Bundle{}, nil, fmt.Errorf("cached catalog v%d failed verification: %w", version, err)

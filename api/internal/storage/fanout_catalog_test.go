@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -50,12 +51,20 @@ type acceptAll struct{}
 
 func (acceptAll) VerifyForPurpose(string, string) error { return nil }
 
+// recordNothing is the runner-pool recorder catalogsync.New requires; what is
+// under test here records nothing.
+type recordNothing struct{}
+
+func (recordNothing) RecordRunnerPoolVersions(context.Context, []catalogsync.RunnerPoolVersion) error {
+	return nil
+}
+
 // newCatalogStore builds a store on `floor` and, when `fetched` is non-nil,
 // applies it as a verified fetch — exactly the two states a cluster's catalog
 // can be in (ADR-0006 Decision 6).
 func newCatalogStore(t *testing.T, floor tileschema.Bundle, fetched *tileschema.Bundle) *catalogsync.Store {
 	t.Helper()
-	s, err := catalogsync.New(t.TempDir(), acceptAll{}, floor)
+	s, err := catalogsync.New(t.TempDir(), acceptAll{}, floor, recordNothing{})
 	if err != nil {
 		t.Fatalf("catalogsync.New: %v", err)
 	}
