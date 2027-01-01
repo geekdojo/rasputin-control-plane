@@ -1,0 +1,9 @@
+Starting...
+Gathering files diff...
+Gathering coverage... done in 965.0445ms
+
+Mutation testing completed in 134 milliseconds 878 microseconds
+Killed: 0, Lived: 0, Not covered: 0
+Timed out: 0, Not viable: 0, Skipped: 590
+Test efficacy: 0.00%
+Mutator coverage: 0.00%

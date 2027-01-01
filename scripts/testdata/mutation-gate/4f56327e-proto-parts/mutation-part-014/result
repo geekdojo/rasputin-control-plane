@@ -1,0 +1,8 @@
+result=mutated
+killed=0
+lived=0
+notcov=0
+timedout=0
+notviable=0
+eff=0.00%
+mcov=0.00%

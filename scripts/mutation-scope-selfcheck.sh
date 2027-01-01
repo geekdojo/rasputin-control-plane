@@ -7,10 +7,11 @@
 # WHY THIS EXISTS
 # ---------------
 # The gate derives the in-scope modules (those with changed non-test Go code)
-# once at the repo root, then mutates module by module in a loop. This check
+# once at the repo root (mutation-plan.sh), then mutates each changed file in
+# its own job and combines the results (mutation-aggregate.sh). This check
 # compares the REPORT TEXT, the artifact people see, against that first
-# derivation, so a label edit, a parsing slip or a module the loop skipped all
-# trip it. It reads only the report, never the loop's variables.
+# derivation, so a label edit, a parsing slip or a module the aggregate skipped
+# all trip it. It reads only the report, never the aggregate's variables.
 #
 # Each in-scope module gets one of two results in the report:
 #   - **<m>** — mutated: ...        gremlins mutated it
