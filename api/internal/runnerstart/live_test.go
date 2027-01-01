@@ -35,6 +35,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -427,13 +428,15 @@ func TestLiveStart(t *testing.T) {
 		t.Errorf("runners %d after the refusal, %d before", n, with)
 	}
 
-	// GitHub's real DELETE statuses, then nothing left.
-	for i, want := range []int{http.StatusNoContent, http.StatusNotFound} {
+	// GitHub's real DELETE statuses, then nothing left. The first DELETE
+	// removes the runner: 204. GitHub's DELETE is idempotent, so the second
+	// answers 204 or 404 (verifier r3 saw 204); the log records which.
+	for i, want := range [][]int{{http.StatusNoContent}, {http.StatusNoContent, http.StatusNotFound}} {
 		_, status, err := actionsCall(opRemoveRunner, http.MethodDelete, nil, []int{http.StatusNoContent, http.StatusNotFound},
 			"_apis", "distributedtask", "pools", "0", "agents", strconv.FormatInt(res.RunnerID, 10))
 		t.Logf("DELETE %d of the minted runner: status %d", i+1, status)
-		if err != nil || status != want {
-			t.Errorf("DELETE %d: status %d, %v, want %d", i+1, status, err, want)
+		if err != nil || !slices.Contains(want, status) {
+			t.Errorf("DELETE %d: status %d, %v, want one of %v", i+1, status, err, want)
 		}
 	}
 	_, status, err := actionsCall("delete_scale_set", http.MethodDelete, nil, []int{http.StatusNoContent},
