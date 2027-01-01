@@ -212,7 +212,32 @@ func (l liveTokens) Issue(context.Context, *apps.App) (ghapp.Issued, error) {
 	return ghapp.Issued{Reply: secret.New(b), Scope: l.scope}, nil
 }
 
-func TestLiveStart(t *testing.T) {
+// liveEnv is what FT-D and FT-T share: the fixture installation's token,
+// the repository scope and its one target, the api's real bus and ledger,
+// a Service on them, and a fresh scale set through the admin connection
+// that a cleanup deletes.
+type liveEnv struct {
+	ctx         context.Context
+	rec         *statusRecorder
+	web, apiURL *url.URL
+	mint        ghapp.Minted
+	scope       proto.GitHubScope
+	target      proto.ScaleSetTarget
+	nc          *nats.Conn
+	svc         *Service
+	logs        *logkittest.Recorder
+	admin       *url.URL
+	atok        secret.Value
+	set         scaleSet
+	name        string
+	// setGone is set once the test deleted the set itself.
+	setGone bool
+}
+
+// newLiveEnv fails, never skips, once the gate is required. prefix names
+// the scale set.
+func newLiveEnv(t *testing.T, prefix string, timeout time.Duration) *liveEnv {
+	t.Helper()
 	in, skip, err := liveConfig(os.Getenv, keychainKey)
 	if skip != "" {
 		t.Skip(skip)
@@ -220,15 +245,16 @@ func TestLiveStart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
-	defer cancel()
-	rec := &statusRecorder{next: http.DefaultTransport}
-	client := &http.Client{Timeout: 30 * time.Second, Transport: rec}
-	web, _ := url.Parse("https://github.com")
-	apiURL := apiBase(web)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	t.Cleanup(cancel)
+	e := &liveEnv{ctx: ctx}
+	e.rec = &statusRecorder{next: http.DefaultTransport}
+	client := &http.Client{Timeout: 30 * time.Second, Transport: e.rec}
+	e.web, _ = url.Parse("https://github.com")
+	e.apiURL = apiBase(e.web)
 
 	// The installation token, as the App.
-	gh, err := ghapp.NewGitHub(noFollow(client), apiURL)
+	gh, err := ghapp.NewGitHub(noFollow(client), e.apiURL)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -257,7 +283,8 @@ func TestLiveStart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mint the installation token: %v", err)
 	}
-	defer mint.Token.Destroy()
+	e.mint = mint
+	t.Cleanup(mint.Token.Destroy)
 	repos, err := gh.InstallationRepositories(ctx, mint.Token)
 	if err != nil {
 		t.Fatal(err)
@@ -271,24 +298,118 @@ func TestLiveStart(t *testing.T) {
 	if repo == nil {
 		t.Fatalf("the installation does not reach %s/%s", liveOwner, liveRepo)
 	}
-	name := "rrp1219-live-" + strconv.FormatInt(now.Unix(), 36)
-	scope := proto.GitHubScope{Kind: proto.GitHubScopeRepository, ScaleSetName: name,
+	e.name = prefix + "-" + strconv.FormatInt(now.Unix(), 36)
+	e.scope = proto.GitHubScope{Kind: proto.GitHubScopeRepository, ScaleSetName: e.name,
 		Account:      proto.GitHubAccount{ID: inst.Account.ID, Login: inst.Account.Login, Type: inst.Account.Type},
 		Repositories: []proto.GitHubRepository{{ID: repo.ID, FullName: repo.FullName, Private: repo.Private}}}
-	targets, err := scope.Targets(web)
+	targets, err := e.scope.Targets(e.web)
 	if err != nil || len(targets) != 1 {
 		t.Fatalf("targets %v, %v", targets, err)
 	}
-	target := targets[0]
+	e.target = targets[0]
 
-	// The api's real bus, with a recording responder, and a real ledger.
+	// The api's real bus and a real ledger; each test subscribes its own
+	// responders.
 	dir := t.TempDir()
 	srv, err := bus.Start(ctx, bus.Config{Port: -1, StoreDir: filepath.Join(dir, "nats"), NoListen: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(srv.Stop)
-	nc := srv.Conn()
+	e.nc = srv.Conn()
+	ledger, err := OpenLedger(ctx, filepath.Join(dir, "rasputin.db"), time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ledger.Close() })
+	log, logs := logkittest.New()
+	e.logs = logs
+	e.svc, err = New(Deps{Tokens: liveTokens{token: string(mint.Token.Reveal()), scope: e.scope}, Apps: fakeApps{}, GitHub: client,
+		GitHubBase: e.web, Bus: e.nc, Explain: fakeExplain{}, Ledger: ledger, Now: time.Now, Sleep: SleepContext, Log: log})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The set, through the admin connection (with Start's own retry).
+	reg, err := e.svc.gh.registrationToken(ctx, e.web, e.target.ConfigURL, mint.Token)
+	if err != nil {
+		t.Fatalf("registration token: %v", err)
+	}
+	e.admin, e.atok, err = (&run{s: e.svc}).adminConnection(ctx, e.target.ConfigURL, reg)
+	reg.Destroy()
+	if err != nil {
+		t.Fatalf("admin connection: %v", err)
+	}
+	// F-1219-33: destroyed in a cleanup registered before every cleanup that
+	// uses it, so it outlives them (cleanups run last-in, first-out, and a
+	// deferred call would run before any of them).
+	t.Cleanup(e.atok.Destroy)
+	setBody, _ := json.Marshal(map[string]any{"name": e.name, "runnerGroupId": 1, "labels": []map[string]string{{"name": e.name, "type": "System"}},
+		"RunnerSetting": map[string]bool{"disableUpdate": true}})
+	body, _, err := e.actionsCall("create_scale_set", http.MethodPost, setBody, []int{http.StatusOK}, "_apis", "runtime", "runnerscalesets")
+	if err != nil {
+		t.Fatalf("create the scale set: %v", err)
+	}
+	if err := json.Unmarshal(body, &e.set); err != nil || e.set.ID <= 0 || e.set.Name != e.name {
+		t.Fatalf("the created set %+v, %v", e.set, err)
+	}
+	t.Cleanup(func() {
+		if !e.setGone {
+			_, st, err := e.actionsCall("delete_scale_set", http.MethodDelete, nil, []int{http.StatusNoContent, http.StatusNotFound},
+				"_apis", "runtime", "runnerscalesets", strconv.FormatInt(int64(e.set.ID), 10))
+			t.Logf("cleanup: DELETE the scale set: status %d, %v", st, err)
+		}
+	})
+	return e
+}
+
+// actionsCall is one Actions service call on the admin connection.
+func (e *liveEnv) actionsCall(op, method string, in []byte, want []int, path ...string) ([]byte, int, error) {
+	u, err := actionsURL(e.admin, nil, path...)
+	if err != nil {
+		return nil, 0, err
+	}
+	return e.svc.gh.call(context.WithoutCancel(e.ctx), op, method, u, schemeBearer, e.atok, in, want...)
+}
+
+// repoRunners is GitHub's count of the fixture repository's runners.
+func (e *liveEnv) repoRunners(t *testing.T) int {
+	t.Helper()
+	u, err := joinSegments(e.apiURL, "repos", liveOwner, liveRepo, "actions", "runners")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _, err := e.svc.gh.call(e.ctx, "list_runners", http.MethodGet, u, schemeBearer, e.mint.Token, nil, http.StatusOK)
+	if err != nil {
+		t.Fatalf("list the repository's runners: %v", err)
+	}
+	var w struct {
+		TotalCount int `json:"total_count"`
+	}
+	if err := json.Unmarshal(b, &w); err != nil {
+		t.Fatal(err)
+	}
+	return w.TotalCount
+}
+
+// deleteSet deletes the set and checks none is left by its name.
+func (e *liveEnv) deleteSet(t *testing.T) {
+	t.Helper()
+	_, status, err := e.actionsCall("delete_scale_set", http.MethodDelete, nil, []int{http.StatusNoContent},
+		"_apis", "runtime", "runnerscalesets", strconv.FormatInt(int64(e.set.ID), 10))
+	t.Logf("DELETE the scale set: status %d", status)
+	if err != nil {
+		t.Fatalf("delete the scale set: %v", err)
+	}
+	e.setGone = true
+	if sets, err := e.svc.gh.scaleSets(e.ctx, e.admin, e.atok, 1, e.name); err != nil || len(sets) != 0 {
+		t.Errorf("sets named %s after the end: %v, %v", e.name, sets, err)
+	}
+}
+
+func TestLiveStart(t *testing.T) {
+	e := newLiveEnv(t, "rrp1219-live", 10*time.Minute)
+	ctx, rec, svc, logs, nc, target, mint := e.ctx, e.rec, e.svc, e.logs, e.nc, e.target, e.mint
 	var mu sync.Mutex
 	var delivered []proto.RunnerWorkerStartCmd
 	sub, err := nc.Subscribe(proto.RunnerWorkerStartSubject(tNode), func(m *nats.Msg) {
@@ -304,76 +425,8 @@ func TestLiveStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = sub.Unsubscribe() })
-	ledger, err := OpenLedger(ctx, filepath.Join(dir, "rasputin.db"), time.Now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = ledger.Close() })
-	log, logs := logkittest.New()
-	svc, err := New(Deps{Tokens: liveTokens{token: string(mint.Token.Reveal()), scope: scope}, Apps: fakeApps{}, GitHub: client,
-		GitHubBase: web, Bus: nc, Explain: fakeExplain{}, Ledger: ledger, Now: time.Now, Sleep: SleepContext, Log: log})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// Set A, through the admin connection (with Start's own retry).
-	a := svc.gh
-	reg, err := a.registrationToken(ctx, web, target.ConfigURL, mint.Token)
-	if err != nil {
-		t.Fatalf("registration token: %v", err)
-	}
-	admin, atok, err := (&run{s: svc}).adminConnection(ctx, target.ConfigURL, reg)
-	reg.Destroy()
-	if err != nil {
-		t.Fatalf("admin connection: %v", err)
-	}
-	// F-1219-33: destroyed in a cleanup registered before every cleanup that
-	// uses it, so it outlives them (cleanups run last-in, first-out, and a
-	// deferred call would run before any of them).
-	t.Cleanup(atok.Destroy)
-	actionsCall := func(op, method string, in []byte, want []int, path ...string) ([]byte, int, error) {
-		u, err := actionsURL(admin, nil, path...)
-		if err != nil {
-			return nil, 0, err
-		}
-		return a.call(context.WithoutCancel(ctx), op, method, u, schemeBearer, atok, in, want...)
-	}
-	setBody, _ := json.Marshal(map[string]any{"name": name, "runnerGroupId": 1, "labels": []map[string]string{{"name": name, "type": "System"}},
-		"RunnerSetting": map[string]bool{"disableUpdate": true}})
-	body, _, err := actionsCall("create_scale_set", http.MethodPost, setBody, []int{http.StatusOK}, "_apis", "runtime", "runnerscalesets")
-	if err != nil {
-		t.Fatalf("create the scale set: %v", err)
-	}
-	var set scaleSet
-	if err := json.Unmarshal(body, &set); err != nil || set.ID <= 0 || set.Name != name {
-		t.Fatalf("the created set %+v, %v", set, err)
-	}
-	setGone := false
-	t.Cleanup(func() {
-		if !setGone {
-			_, st, err := actionsCall("delete_scale_set", http.MethodDelete, nil, []int{http.StatusNoContent, http.StatusNotFound},
-				"_apis", "runtime", "runnerscalesets", strconv.FormatInt(int64(set.ID), 10))
-			t.Logf("cleanup: DELETE the scale set: status %d, %v", st, err)
-		}
-	})
-	repoRunners := func() int {
-		t.Helper()
-		u, err := joinSegments(apiURL, "repos", liveOwner, liveRepo, "actions", "runners")
-		if err != nil {
-			t.Fatal(err)
-		}
-		b, _, err := a.call(ctx, "list_runners", http.MethodGet, u, schemeBearer, mint.Token, nil, http.StatusOK)
-		if err != nil {
-			t.Fatalf("list the repository's runners: %v", err)
-		}
-		var w struct {
-			TotalCount int `json:"total_count"`
-		}
-		if err := json.Unmarshal(b, &w); err != nil {
-			t.Fatal(err)
-		}
-		return w.TotalCount
-	}
+	actionsCall, set := e.actionsCall, e.set
+	repoRunners := func() int { return e.repoRunners(t) }
 	before := repoRunners()
 
 	// Start on the fixture's target.
@@ -402,7 +455,7 @@ func TestLiveStart(t *testing.T) {
 	if err != nil || int64(st.AgentID) != res.RunnerID || !st.Ephemeral {
 		t.Errorf("the delivered .runner: AgentId %d (want %d), Ephemeral %v, %v", st.AgentID, res.RunnerID, st.Ephemeral, err)
 	}
-	body, _, err = actionsCall("get_runner", http.MethodGet, nil, []int{http.StatusOK},
+	body, _, err := actionsCall("get_runner", http.MethodGet, nil, []int{http.StatusOK},
 		"_apis", "distributedtask", "pools", "0", "agents", strconv.FormatInt(res.RunnerID, 10))
 	if err != nil {
 		t.Fatalf("GitHub's runner %d: %v", res.RunnerID, err)
@@ -439,16 +492,7 @@ func TestLiveStart(t *testing.T) {
 			t.Errorf("DELETE %d: status %d, %v, want one of %v", i+1, status, err, want)
 		}
 	}
-	_, status, err := actionsCall("delete_scale_set", http.MethodDelete, nil, []int{http.StatusNoContent},
-		"_apis", "runtime", "runnerscalesets", strconv.FormatInt(int64(set.ID), 10))
-	t.Logf("DELETE the scale set: status %d", status)
-	if err != nil {
-		t.Fatalf("delete the scale set: %v", err)
-	}
-	setGone = true
-	if sets, err := a.scaleSets(ctx, admin, atok, 1, name); err != nil || len(sets) != 0 {
-		t.Errorf("sets named %s after the end: %v, %v", name, sets, err)
-	}
+	e.deleteSet(t)
 	if n := repoRunners(); n != 0 || before != 0 {
 		t.Errorf("GitHub lists %d runners at the end (%d before the start)", n, before)
 	}

@@ -109,3 +109,22 @@ func TestLadderKeysHaveNoFloor(t *testing.T) {
 		}
 	}
 }
+
+// TC-1220-41 (proto half; the Explain half is in api/internal/runnerstart):
+// both teardown verbs share start's floor, 2026.12.2-dev.255 (F-1220-17),
+// and their subjects take apart into the verb and the node.
+func TestRunnerWorkerTeardownFloors(t *testing.T) {
+	start, _ := VerbMinAgentVersion(RunnerWorkerStartVerb)
+	for subject, verb := range map[string]string{
+		RunnerWorkerRemoveSubject("n-7"): RunnerWorkerRemoveVerb,
+		RunnerWorkerListSubject("n-7"):   RunnerWorkerListVerb,
+	} {
+		if v, ok := VerbMinAgentVersion(verb); !ok || v != "2026.12.2-dev.255" || v != start {
+			t.Errorf("%s: floor %q, %v; want 2026.12.2-dev.255, start's %q", verb, v, ok, start)
+		}
+		node, got, ok := CmdSubjectVerb(subject)
+		if !ok || node != "n-7" || got != verb {
+			t.Errorf("%s: CmdSubjectVerb = (%q, %q, %v)", subject, node, got, ok)
+		}
+	}
+}

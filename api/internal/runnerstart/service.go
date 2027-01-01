@@ -163,6 +163,10 @@ const (
 	CodeDatabaseUnavailable Code = "database_unavailable"
 	CodeNotRecorded         Code = "runner_not_recorded"
 	CodeEncodeFailed        Code = "encode_failed"
+	// Teardown's (geekdojo/geekdojo-brain#1220).
+	CodeConflict          Code = "conflict"
+	CodeCleanupUnresolved Code = "cleanup_unresolved"
+	CodeUnsupported       Code = "unsupported"
 )
 
 // sentences is each code's fixed sentence. None holds a value from GitHub.
@@ -184,6 +188,9 @@ var sentences = map[Code]string{
 	CodeDatabaseUnavailable: "The api's database could not record the attempt.",
 	CodeNotRecorded:         "GitHub registered the runner, but the api could not record it.",
 	CodeEncodeFailed:        "The api could not encode the start command.",
+	CodeConflict:            "GitHub still counts a job on this runner, so its worker was left running.",
+	CodeCleanupUnresolved:   proto.RunnerWorkerCleanupUnresolvedMessage,
+	CodeUnsupported:         "The node's agent is too old to remove runner workers; update the node.",
 }
 
 // errorCodes are the refusals logged at ERROR: a failure of GitHub, the
@@ -192,7 +199,7 @@ var sentences = map[Code]string{
 var errorCodes = map[Code]bool{
 	CodeGitHubUnavailable: true, CodeAgentUnavailable: true, CodeNodeRefused: true, CodeCleanupFailed: true,
 	CodeAppUnreadable: true, CodeBindingUnreadable: true, CodeDatabaseUnavailable: true,
-	CodeNotRecorded: true, CodeEncodeFailed: true,
+	CodeNotRecorded: true, CodeEncodeFailed: true, CodeCleanupUnresolved: true, CodeUnsupported: true,
 }
 
 // issueRefusal is the code for an Issue failure: a policy state, the App on
@@ -226,6 +233,9 @@ type Refusal struct {
 	// Spent is whether the attempt was claimed before the refusal.
 	Spent bool
 	Cause error
+	// CorrelationID is the node's, for a CodeCleanupUnresolved: the ID to
+	// find in the node's agent log.
+	CorrelationID string
 }
 
 func (r *Refusal) Error() string { return "runnerstart: " + string(r.Code) + ": " + r.Message }
@@ -333,36 +343,12 @@ func (r *run) start(ctx context.Context, res *Result) error {
 		return refusal(CodeMalformed, false, fmt.Errorf("admission: %w", err))
 	}
 
-	// 2. Issue.
-	app, err := r.s.d.Apps.Get(ctx, req.AppID)
+	// 2. Issue, 3. target.
+	inst, target, err := r.s.issueTarget(ctx, req.AppID, req.TargetKey)
 	if err != nil {
-		return refusal(CodeAppUnreadable, false, fmt.Errorf("read the app: %w", err))
-	}
-	issued, err := r.s.d.Tokens.Issue(ctx, app)
-	if err != nil {
-		return refusal(issueRefusal(err), false, fmt.Errorf("issue the installation token: %w", err))
-	}
-	inst, err := installationToken(issued.Reply)
-	issued.Reply.Destroy()
-	if err != nil {
-		return refusal(CodeGitHubUnavailable, false, err)
+		return err
 	}
 	defer inst.Destroy()
-
-	// 3. Target.
-	targets, err := issued.Scope.Targets(r.s.d.GitHubBase)
-	if err != nil {
-		return refusal(CodeOtherScope, false, fmt.Errorf("the scope's targets: %w", err))
-	}
-	var target *proto.ScaleSetTarget
-	for i := range targets {
-		if targets[i].Key == req.TargetKey {
-			target = &targets[i]
-		}
-	}
-	if target == nil {
-		return refusal(CodeOtherScope, false, errors.New("the target key is not one of the scope's"))
-	}
 	r.with(slog.String("set_kind", target.Kind))
 
 	// 4. Claim, before anything is minted; never released.
@@ -374,12 +360,7 @@ func (r *run) start(ctx context.Context, res *Result) error {
 	}
 
 	// 5. Registration token, 6. admin connection.
-	reg, err := r.s.gh.registrationToken(ctx, r.s.d.GitHubBase, target.ConfigURL, inst)
-	if err != nil {
-		return r.githubFailure(err)
-	}
-	admin, tok, err := r.adminConnection(ctx, target.ConfigURL, reg)
-	reg.Destroy()
+	admin, tok, err := r.open(ctx, target.ConfigURL, inst)
 	if err != nil {
 		return r.githubFailure(err)
 	}
@@ -432,6 +413,49 @@ func (r *run) start(ctx context.Context, res *Result) error {
 	ack, err := r.deliver(ctx, jit)
 	res.Ack = ack
 	return err
+}
+
+// issueTarget issues appID's installation token and finds targetKey among
+// its scope's targets. The caller destroys the token. A refusal is a
+// *Refusal, never spent: nothing has been claimed or minted yet.
+func (s *Service) issueTarget(ctx context.Context, appID, targetKey string) (secret.Value, *proto.ScaleSetTarget, error) {
+	app, err := s.d.Apps.Get(ctx, appID)
+	if err != nil {
+		return secret.Value{}, nil, refusal(CodeAppUnreadable, false, fmt.Errorf("read the app: %w", err))
+	}
+	issued, err := s.d.Tokens.Issue(ctx, app)
+	if err != nil {
+		return secret.Value{}, nil, refusal(issueRefusal(err), false, fmt.Errorf("issue the installation token: %w", err))
+	}
+	inst, err := installationToken(issued.Reply)
+	issued.Reply.Destroy()
+	if err != nil {
+		return secret.Value{}, nil, refusal(CodeGitHubUnavailable, false, err)
+	}
+	targets, err := issued.Scope.Targets(s.d.GitHubBase)
+	if err != nil {
+		inst.Destroy()
+		return secret.Value{}, nil, refusal(CodeOtherScope, false, fmt.Errorf("the scope's targets: %w", err))
+	}
+	for i := range targets {
+		if targets[i].Key == targetKey {
+			return inst, &targets[i], nil
+		}
+	}
+	inst.Destroy()
+	return secret.Value{}, nil, refusal(CodeOtherScope, false, errors.New("the target key is not one of the scope's"))
+}
+
+// open is the registration token and the admin connection for configURL:
+// the Actions service's URL and its admin token, which the caller
+// destroys. Its error is the GitHub call's own.
+func (r *run) open(ctx context.Context, configURL string, inst secret.Value) (*url.URL, secret.Value, error) {
+	reg, err := r.s.gh.registrationToken(ctx, r.s.d.GitHubBase, configURL, inst)
+	if err != nil {
+		return nil, secret.Value{}, err
+	}
+	defer reg.Destroy()
+	return r.adminConnection(ctx, configURL, reg)
 }
 
 // The admin connection's retry of a refused fresh registration token: the
@@ -611,24 +635,48 @@ func (r *run) deliver(ctx context.Context, jit proto.RunnerJIT) (proto.RunnerWor
 	if err != nil {
 		return proto.RunnerWorkerStartAck{}, refusal(CodeEncodeFailed, true, errors.New("the start command could not be encoded"))
 	}
-	subject := proto.RunnerWorkerStartSubject(r.req.NodeID)
-	msg, err := r.s.d.Bus.RequestWithContext(ctx, subject, body)
+	data, err := r.s.request(ctx, proto.RunnerWorkerStartSubject(r.req.NodeID), body)
 	clear(body)
 	if err != nil {
-		if errors.Is(err, nats.ErrNoResponders) {
-			nr := r.s.d.Explain.ExplainNoResponder(ctx, subject)
+		var sn *silentNode
+		if errors.As(err, &sn) {
 			ref := refusal(CodeAgentUnavailable, true, err)
-			ref.Message = nr.String() + spentSentence
+			ref.Message = sn.nr.String() + spentSentence
 			return proto.RunnerWorkerStartAck{}, ref
 		}
-		return proto.RunnerWorkerStartAck{}, refusal(CodeAgentUnavailable, true, fmt.Errorf("the start request: %w", err))
+		return proto.RunnerWorkerStartAck{}, refusal(CodeAgentUnavailable, true, err)
 	}
 	var ack proto.RunnerWorkerStartAck
-	if err := json.Unmarshal(msg.Data, &ack); err != nil {
+	if err := json.Unmarshal(data, &ack); err != nil {
 		return proto.RunnerWorkerStartAck{}, refusal(CodeNodeRefused, true, errors.New("the node's answer is not a start ack"))
 	}
 	if !ack.OK {
 		return ack, refusal(CodeNodeRefused, true, fmt.Errorf("the node refused: %s", ack.Refusal))
 	}
 	return ack, nil
+}
+
+// silentNode is a request no agent answered, with inventory's reading of
+// why.
+type silentNode struct {
+	nr  inventory.NoResponder
+	err error
+}
+
+func (e *silentNode) Error() string { return "no responder: " + e.nr.String() }
+
+func (e *silentNode) Unwrap() error { return e.err }
+
+// request sends body on subject and returns the answer's data. A node that
+// does not answer is a *silentNode; any other bus failure is returned with
+// context.
+func (s *Service) request(ctx context.Context, subject string, body []byte) ([]byte, error) {
+	msg, err := s.d.Bus.RequestWithContext(ctx, subject, body)
+	if err != nil {
+		if errors.Is(err, nats.ErrNoResponders) {
+			return nil, &silentNode{nr: s.d.Explain.ExplainNoResponder(ctx, subject), err: err}
+		}
+		return nil, fmt.Errorf("the request on %s: %w", subject, err)
+	}
+	return msg.Data, nil
 }

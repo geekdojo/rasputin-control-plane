@@ -183,6 +183,21 @@ var verbMinAgentVersion = map[string]string{
 	RunnerWorkerPreloadVerb: "2026.12.2-dev.255",
 	RunnerWorkerAdmitVerb:   "2026.12.2-dev.255",
 	RunnerWorkerStartVerb:   "2026.12.2-dev.255",
+	// runner.worker.remove and list (geekdojo/geekdojo-brain#1220): entered
+	// before their release existed, as the NEXT release run after
+	// v2026.12.2-dev.254 on the base the org's RASPUTIN_VERSION names today
+	// (2026.12.2), the same value as start's (F-1220-17). Every build before
+	// run 255 compares below it, and every build from run 255 on, dev or
+	// stable and on this base or a later one, compares at or above it. If a
+	// release was cut between this entry and the one that ships the
+	// subscription, confirm with `git tag --contains` once the release
+	// exists and correct the floor.
+	//
+	// Load-bearing: a remove or list to an older agent draws no responder,
+	// and the api's runnerstart turns that silence into "unsupported", never
+	// into a removal, through inventory's ExplainNoResponder.
+	RunnerWorkerRemoveVerb: "2026.12.2-dev.255",
+	RunnerWorkerListVerb:   "2026.12.2-dev.255",
 }
 
 // RestoreReplayMinAgentVersion is the first agent release whose

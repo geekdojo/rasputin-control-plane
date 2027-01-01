@@ -364,6 +364,13 @@ const (
 	RunnerWorkerRuntimeError               RunnerWorkerRefusal = "runner_worker.runtime_error"
 	RunnerWorkerAlreadyStarted             RunnerWorkerRefusal = "runner_worker.already_started"
 	RunnerWorkerStartFailed                RunnerWorkerRefusal = "runner_worker.start_failed"
+	// RunnerWorkerCleanupUnresolved is a removal the agent could not verify,
+	// or a scope whose ownership it cannot prove: the board stays out of the
+	// pool (geekdojo/geekdojo-brain#1220).
+	RunnerWorkerCleanupUnresolved RunnerWorkerRefusal = "runner_worker.cleanup_unresolved"
+	// RunnerWorkerRunning is a remove that did not ask for a running worker
+	// to be stopped.
+	RunnerWorkerRunning RunnerWorkerRefusal = "runner_worker.running"
 )
 
 // Shape limits Validate applies.
@@ -383,14 +390,8 @@ func (c RunnerWorkerAdmitCmd) Validate() error {
 	if err := validateCorrelationID(c.CorrelationID); err != nil {
 		return err
 	}
-	if !ValidAppID(c.Scope.PoolID) {
-		return errors.New("runnerworker: scope.poolId is not a ULID")
-	}
-	if !ValidAppID(c.Scope.AttemptID) {
-		return errors.New("runnerworker: scope.attemptId is not a ULID")
-	}
-	if c.Scope.Generation == 0 {
-		return errors.New("runnerworker: scope.generation is zero")
+	if err := c.Scope.validate(); err != nil {
+		return err
 	}
 	if err := c.Image.validate(); err != nil {
 		return err
@@ -480,3 +481,181 @@ func validateCorrelationID(id string) error {
 	}
 	return nil
 }
+
+// The teardown verbs and the exit event (geekdojo/geekdojo-brain#1220). The
+// api removes one attempt's worker with runner.worker.remove, and reads
+// every attempt the node still owns with runner.worker.list. The agent
+// publishes RunnerWorkerExited on the node's own event lane when a started
+// worker exits; the bus lets a node publish only under its own subject, so
+// the node a subscriber reads from the subject is the one that sent it.
+const (
+	RunnerWorkerRemoveVerb = "runner.worker.remove"
+	RunnerWorkerListVerb   = "runner.worker.list"
+)
+
+// RunnerWorkerRemoveSubject is the cmd subject for removing one attempt's
+// worker on nodeID.
+func RunnerWorkerRemoveSubject(nodeID string) string {
+	return NodeCmdSubject(nodeID, RunnerWorkerRemoveVerb)
+}
+
+// RunnerWorkerListSubject is the cmd subject for listing the attempts nodeID
+// owns.
+func RunnerWorkerListSubject(nodeID string) string {
+	return NodeCmdSubject(nodeID, RunnerWorkerListVerb)
+}
+
+// RunnerWorkerExitedEvent is the event a node publishes when a started
+// worker exits.
+const RunnerWorkerExitedEvent = "runner.worker.exited"
+
+// RunnerWorkerExitedSubject is the event subject nodeID publishes a worker's
+// exit on.
+func RunnerWorkerExitedSubject(nodeID string) string {
+	return NodeEvtSubject(nodeID, RunnerWorkerExitedEvent)
+}
+
+// RunnerWorkerExitedFilter matches every node's exit event.
+const RunnerWorkerExitedFilter = "rasputin.node.*.evt." + RunnerWorkerExitedEvent
+
+// RunnerWorkerExitedNode takes RunnerWorkerExitedSubject apart again: the
+// node the subject names. ok is false for any other subject, and for a node
+// id that is empty or holds a dot.
+func RunnerWorkerExitedNode(subject string) (string, bool) {
+	const prefix, suffix = "rasputin.node.", ".evt." + RunnerWorkerExitedEvent
+	// The length check comes first: the prefix and the suffix can overlap
+	// (they share a dot), and the node between them must be non-empty.
+	if len(subject) <= len(prefix)+len(suffix) || !strings.HasPrefix(subject, prefix) || !strings.HasSuffix(subject, suffix) {
+		return "", false
+	}
+	node := subject[len(prefix) : len(subject)-len(suffix)]
+	if strings.Contains(node, ".") {
+		return "", false
+	}
+	return node, true
+}
+
+// RunnerWorkerRemoveWork bounds one remove or list on the agent: a handful
+// of local Docker calls and the network teardown. It is set far outside
+// normal, so its only job is to mark a hung removal dead (ARCH-FACTS,
+// clarified 2026-11-14).
+const RunnerWorkerRemoveWork = 5 * time.Minute
+
+// RunnerWorkerExit is what the agent read of a worker that exited: Docker's
+// exit code and OOM flag, and the board check's refusal when the worker's
+// log carries jobgate's line (LastJobRefusal). These are facts, not a
+// classification: no exit code is read as a refusal.
+type RunnerWorkerExit struct {
+	ExitCode      int              `json:"exitCode"`
+	OOMKilled     bool             `json:"oomKilled"`
+	RefusalReason JobRefusalReason `json:"refusalReason,omitempty"`
+	RefusalEvent  string           `json:"refusalEvent,omitempty"`
+}
+
+// RunnerWorkerRemoveCmd is the request body on RunnerWorkerRemoveSubject.
+// StopRunning lets the agent remove a worker that is still running; without
+// it a running worker is refused as RunnerWorkerRunning and left alone.
+type RunnerWorkerRemoveCmd struct {
+	Version       int               `json:"version"`
+	CorrelationID string            `json:"correlationId"`
+	NodeID        string            `json:"nodeId"`
+	Scope         RunnerWorkerScope `json:"scope"`
+	StopRunning   bool              `json:"stopRunning,omitempty"`
+}
+
+// Validate checks the remove command's shape, as RunnerWorkerAdmitCmd's
+// does for its correlation id and scope.
+func (c RunnerWorkerRemoveCmd) Validate() error {
+	if err := validateCorrelationID(c.CorrelationID); err != nil {
+		return err
+	}
+	return c.Scope.validate()
+}
+
+// validate checks a scope's shape: two ULIDs and a generation above zero.
+func (s RunnerWorkerScope) validate() error {
+	if !ValidAppID(s.PoolID) {
+		return errors.New("runnerworker: scope.poolId is not a ULID")
+	}
+	if !ValidAppID(s.AttemptID) {
+		return errors.New("runnerworker: scope.attemptId is not a ULID")
+	}
+	if s.Generation == 0 {
+		return errors.New("runnerworker: scope.generation is zero")
+	}
+	return nil
+}
+
+// RunnerWorkerRemoveAck is the reply to a RunnerWorkerRemoveCmd. OK means the
+// agent verified that nothing of the attempt is left on the node. Exit holds
+// the facts it read of the worker, when it read any. CorrelationID repeats
+// the command's, so a cleanup_unresolved answer names the agent log records
+// to look for. It never holds Docker's output, a container id or log text.
+type RunnerWorkerRemoveAck struct {
+	OK                bool                `json:"ok"`
+	Refusal           RunnerWorkerRefusal `json:"refusal,omitempty"`
+	Message           string              `json:"message,omitempty"`
+	CorrelationID     string              `json:"correlationId,omitempty"`
+	Exit              *RunnerWorkerExit   `json:"exit,omitempty"`
+	SupportedVersions []int               `json:"supportedVersions,omitempty"`
+}
+
+// RunnerWorkerListCmd is the request body on RunnerWorkerListSubject.
+type RunnerWorkerListCmd struct {
+	Version       int    `json:"version"`
+	CorrelationID string `json:"correlationId"`
+	NodeID        string `json:"nodeId"`
+}
+
+// Validate checks the list command's shape.
+func (c RunnerWorkerListCmd) Validate() error { return validateCorrelationID(c.CorrelationID) }
+
+// RunnerWorkerOwnedState is what the agent sees of one attempt it owns. Each
+// value is an assigned, permanent ID (ARCH-ID).
+type RunnerWorkerOwnedState string
+
+// The states. Quarantined takes precedence over what Docker reports.
+const (
+	RunnerWorkerOwnedCreated     RunnerWorkerOwnedState = "created"
+	RunnerWorkerOwnedRunning     RunnerWorkerOwnedState = "running"
+	RunnerWorkerOwnedExited      RunnerWorkerOwnedState = "exited"
+	RunnerWorkerOwnedAbsent      RunnerWorkerOwnedState = "absent"
+	RunnerWorkerOwnedQuarantined RunnerWorkerOwnedState = "quarantined"
+)
+
+// RunnerWorkerOwned is one attempt the node owns: its scope, its admission's
+// correlation id, whether it was started, its state and its saved exit
+// facts.
+type RunnerWorkerOwned struct {
+	Scope         RunnerWorkerScope      `json:"scope"`
+	CorrelationID string                 `json:"correlationId"`
+	Started       bool                   `json:"started"`
+	State         RunnerWorkerOwnedState `json:"state"`
+	Exit          *RunnerWorkerExit      `json:"exit,omitempty"`
+}
+
+// RunnerWorkerListAck is the reply to a RunnerWorkerListCmd.
+type RunnerWorkerListAck struct {
+	OK                bool                `json:"ok"`
+	Refusal           RunnerWorkerRefusal `json:"refusal,omitempty"`
+	Message           string              `json:"message,omitempty"`
+	Owned             []RunnerWorkerOwned `json:"owned,omitempty"`
+	SupportedVersions []int               `json:"supportedVersions,omitempty"`
+}
+
+// RunnerWorkerExited is the event body on RunnerWorkerExitedSubject.
+// CorrelationID is the admission's.
+type RunnerWorkerExited struct {
+	Version       int               `json:"version"`
+	NodeID        string            `json:"nodeId"`
+	Scope         RunnerWorkerScope `json:"scope"`
+	CorrelationID string            `json:"correlationId"`
+	Exit          RunnerWorkerExit  `json:"exit"`
+}
+
+// RunnerWorkerCleanupUnresolvedMessage is the remedy for a removal the node
+// could not verify: the agent's cleanup_unresolved ack and the api's
+// runnerstart sentence both carry it (TC-1220-23).
+const RunnerWorkerCleanupUnresolvedMessage = "Rasputin could not verify that this runner worker was removed, so the board stays out of the pool. " +
+	"Find this correlation ID in the node's agent log, remove the containers or networks it names, then restart the node's agent; " +
+	"the removal is retried when the node comes back."
