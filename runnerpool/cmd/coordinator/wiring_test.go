@@ -274,6 +274,43 @@ func TestServe_SetupAndConnect_TC1225_28(t *testing.T) {
 			t.Fatalf("%d Connects on a real mismatch, want 1 (no retry)", w.conn.calls)
 		}
 	})
+	// F-1225-27, TC-1225-32: each connect_failed record carries its cause:
+	// the error's kind, the relay's status, code and correlation id for a
+	// relay 5xx, and the stage for a failed group lookup; never the
+	// error's text.
+	t.Run("connect_failed carries its cause", func(t *testing.T) {
+		log, rec := logkittest.New()
+		w := newWiringRig()
+		w.conn.errs = []error{
+			fmt.Errorf("poolscope: connect: %w", &ghclient.RelayError{Status: 503, Code: "unavailable", CorrelationID: "CID503"}),
+			fmt.Errorf("%w: %w: runner group 7 (group:7): %w", poolscope.ErrScopeMismatch, poolscope.ErrGroupLookup,
+				&scaleset.RateLimitError{StatusCode: 429}),
+			errors.New("request GET https://github.com/acme-secret-repo failed"),
+		}
+		serveUntil(t, w, log, func() bool { w.mu.Lock(); defer w.mu.Unlock(); return len(w.sessions) == 2 })
+		recs := rec.Matching(slog.LevelWarn, "the connection to the scale sets failed")
+		if len(recs) != 3 {
+			t.Fatalf("%d connect_failed records, want 3", len(recs))
+		}
+		want := []map[string]string{
+			{"error_kind": "other", "status": "503", "code": "unavailable", "correlation_id": "CID503"},
+			{"error_kind": "rate_limited", "stage": "runner_group_lookup"},
+			{"error_kind": "other"},
+		}
+		for i, r := range recs {
+			if ev, _ := logkittest.Attr(r, "event"); ev != "coordinator.connect_failed" {
+				t.Fatalf("record %d event %q", i, ev)
+			}
+			for k, v := range want[i] {
+				if got, _ := logkittest.Attr(r, k); got != v {
+					t.Errorf("record %d: %s = %q, want %q", i, k, got, v)
+				}
+			}
+		}
+		if strings.Contains(rec.Text(), "acme-secret-repo") {
+			t.Fatal("an error's text was logged")
+		}
+	})
 	t.Run("one listener per set", func(t *testing.T) {
 		log, _ := logkittest.New()
 		w := newWiringRig()

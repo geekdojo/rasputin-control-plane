@@ -433,7 +433,7 @@ func (s *Scheduler) release(ctx context.Context, a *attempt) {
 		if rf != nil {
 			attrs = append(attrs, slog.String("code", rf.Code), slog.String("correlation_id", rf.CorrelationID))
 		} else {
-			attrs = append(attrs, slog.String("error_kind", errorKind(err)))
+			attrs = append(attrs, slog.String("error_kind", ErrorKind(err)))
 		}
 		s.rec(ctx, slog.LevelError, "the reservation could not be released; it stays counted and is retried at the next snapshot",
 			"demand.release_failed", a.key, attrs...)
@@ -459,7 +459,7 @@ func (s *Scheduler) retire(ctx context.Context, a *attempt) {
 	if errors.As(err, &rf) {
 		attrs = append(attrs, slog.String("code", rf.Code), slog.String("correlation_id", rf.CorrelationID))
 	} else {
-		attrs = append(attrs, slog.String("error_kind", errorKind(err)))
+		attrs = append(attrs, slog.String("error_kind", ErrorKind(err)))
 	}
 	s.rec(ctx, slog.LevelWarn, "the pool worker was not retired; it stays counted and is not retried",
 		"demand.retire_refused", a.key, attrs...)
@@ -630,7 +630,7 @@ func (s *Scheduler) launch(ctx context.Context) {
 			s.mu.Lock()
 			a.startLost = true
 			s.rec(ctx, slog.LevelWarn, "the start's answer was lost; the attempt stays counted and the next snapshot settles it",
-				"demand.start_unknown", a.key, append(a.attrs(), slog.String("error_kind", errorKind(err)))...)
+				"demand.start_unknown", a.key, append(a.attrs(), slog.String("error_kind", ErrorKind(err)))...)
 			s.mu.Unlock()
 			return
 		}
@@ -647,7 +647,7 @@ func (s *Scheduler) reserveFailed(ctx context.Context, key string, err error) {
 	var rf *Refusal
 	if !errors.As(err, &rf) {
 		s.rec(ctx, slog.LevelWarn, "the reservation's answer was lost; the next snapshot settles it",
-			"demand.reserve_refused", key, slog.String("error_kind", errorKind(err)))
+			"demand.reserve_refused", key, slog.String("error_kind", ErrorKind(err)))
 		return
 	}
 	lvl := slog.LevelWarn
@@ -725,10 +725,12 @@ func RestartRequired(ctx context.Context, log *slog.Logger, reason string) {
 }
 
 // watch follows the pool's reservations: each reply goes to Run. A
-// transport error or refusal backs off; unsupported stops it.
+// transport error or refusal backs off and logs one WARN per change of
+// cause; unsupported stops it.
 func (s *Scheduler) watch(ctx context.Context, poolID string) {
 	b := s.d.Backoff
 	var after uint64
+	warned := ""
 	for ctx.Err() == nil {
 		snap, err := s.d.Pool.Reservations(ctx, poolID, after)
 		if err != nil {
@@ -739,11 +741,28 @@ func (s *Scheduler) watch(ctx context.Context, poolID string) {
 				s.mu.Unlock()
 				return
 			}
+			var attrs []slog.Attr
+			var w string
+			if rf != nil {
+				w = "refused/" + rf.Code
+				attrs = []slog.Attr{slog.String("code", rf.Code), slog.String("correlation_id", rf.CorrelationID)}
+			} else {
+				w = ErrorKind(err)
+				attrs = []slog.Attr{slog.String("error_kind", w)}
+			}
+			if w != warned {
+				warned = w
+				s.mu.Lock()
+				s.rec(ctx, slog.LevelWarn, "the pool's reservations could not be read; exited and refused attempts are not released until it is read, retrying",
+					"demand.reservations_failed", "", attrs...)
+				s.mu.Unlock()
+			}
 			if !b.Wait(ctx, s.d.Clock) {
 				return
 			}
 			continue
 		}
+		warned = ""
 		b.Reset()
 		after = snap.Seq
 		s.offer(snap)

@@ -202,9 +202,9 @@ func serve(ctx context.Context, log *slog.Logger, bi *debug.BuildInfo, d deps) i
 			demand.RestartRequired(ctx, log, "connect_refused")
 			return stop(ctx, log)
 		}
-		log.LogAttrs(ctx, slog.LevelWarn, "the connection to the scale sets failed; retrying",
+		log.LogAttrs(ctx, slog.LevelWarn, "the connection to the scale sets failed; retrying", append([]slog.Attr{
 			slog.String("component", "coordinator"), slog.String("event", "coordinator.connect_failed"),
-			slog.String("set_key", ""), slog.String("set_kind", ""))
+			slog.String("set_key", ""), slog.String("set_kind", "")}, connectCause(err)...)...)
 		if !b.Wait(ctx, d.clock) {
 			return stop(ctx, log)
 		}
@@ -241,6 +241,21 @@ func stop(ctx context.Context, log *slog.Logger) int {
 	<-ctx.Done()
 	log.Info("coordinator stopping")
 	return 0
+}
+
+// connectCause is a failed Connect's cause for its log record: the relay's
+// status, code and correlation id for a relay refusal, otherwise the error's
+// kind. The error's text is never logged: scaleset's carries request URLs.
+func connectCause(err error) []slog.Attr {
+	out := []slog.Attr{slog.String("error_kind", demand.ErrorKind(err))}
+	if errors.Is(err, poolscope.ErrGroupLookup) {
+		out = append(out, slog.String("stage", "runner_group_lookup"))
+	}
+	var re *ghclient.RelayError
+	if errors.As(err, &re) {
+		out = append(out, slog.Int("status", re.Status), slog.String("code", re.Code), slog.String("correlation_id", re.CorrelationID))
+	}
+	return out
 }
 
 // refused is whether Connect's err is the api's or GitHub's refusal, which a

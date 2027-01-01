@@ -400,7 +400,7 @@ func TestLogFields_TC1225_32(t *testing.T) {
 	}
 }
 
-// NewSetListener refuses a missing collaborator; errorKind classifies.
+// NewSetListener refuses a missing collaborator; ErrorKind classifies.
 func TestNewSetListener_RefusesAndErrorKind(t *testing.T) {
 	h := newHarness(t, 1, 1, privSet)
 	ok := ListenerDeps{Set: privSet, Sessions: func(context.Context) (Session, error) { return nil, nil }, Scheduler: h.s, Clock: &fakeClock{}, Log: h.s.d.Log}
@@ -419,8 +419,8 @@ func TestNewSetListener_RefusesAndErrorKind(t *testing.T) {
 		context.DeadlineExceeded: "timeout", context.Canceled: "canceled", errors.New("x"): "other",
 		&scaleset.RateLimitError{}: "rate_limited", fmt.Errorf("%w", scaleset.NotFoundError): "not_found",
 	} {
-		if got := errorKind(err); got != want {
-			t.Errorf("errorKind(%v) = %q, want %q", err, got, want)
+		if got := ErrorKind(err); got != want {
+			t.Errorf("ErrorKind(%v) = %q, want %q", err, got, want)
 		}
 	}
 }

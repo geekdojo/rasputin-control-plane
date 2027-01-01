@@ -118,7 +118,7 @@ func (l *SetListener) Run(ctx context.Context) {
 				}
 			} else {
 				l.rec(ctx, slog.LevelWarn, "the message session could not be opened; retrying", "listener.reconnecting",
-					slog.String("error_kind", errorKind(err)))
+					slog.String("error_kind", ErrorKind(err)))
 			}
 			if !b.Wait(ctx, l.d.Clock) {
 				return
@@ -136,7 +136,7 @@ func (l *SetListener) Run(ctx context.Context) {
 func (l *SetListener) serve(ctx context.Context, sess Session, b *Backoff) {
 	lis, err := listener.New(sess, listener.Config{ScaleSetID: l.d.Set.ScaleSetID, Logger: slog.New(slog.DiscardHandler)})
 	if err != nil {
-		l.rec(ctx, slog.LevelWarn, "the listener could not be built", "listener.reconnecting", slog.String("error_kind", errorKind(err)))
+		l.rec(ctx, slog.LevelWarn, "the listener could not be built", "listener.reconnecting", slog.String("error_kind", ErrorKind(err)))
 		l.close(ctx, sess)
 		_ = b.Wait(ctx, l.d.Clock)
 		return
@@ -172,7 +172,7 @@ func (l *SetListener) serve(ctx context.Context, sess Session, b *Backoff) {
 			return
 		default:
 			l.rec(ctx, slog.LevelWarn, "the message session failed; reconnecting", "listener.reconnecting",
-				slog.String("error_kind", errorKind(err)))
+				slog.String("error_kind", ErrorKind(err)))
 			if !b.Wait(ctx, l.d.Clock) {
 				l.close(ctx, sess)
 				return
@@ -190,7 +190,7 @@ func (l *SetListener) close(ctx context.Context, sess Session) {
 	defer cancel()
 	if err := sess.Close(cctx); err != nil {
 		l.rec(ctx, slog.LevelWarn, "the message session could not be closed", "listener.close_failed",
-			slog.String("error_kind", errorKind(err)))
+			slog.String("error_kind", ErrorKind(err)))
 	}
 }
 
@@ -216,10 +216,10 @@ func (l *SetListener) rec(ctx context.Context, lvl slog.Level, msg, event string
 		slog.Int("scale_set_id", l.d.Set.ScaleSetID)}, attrs...)...)
 }
 
-// errorKind classifies err for a log record. scaleset's errors carry request
+// ErrorKind classifies err for a log record. scaleset's errors carry request
 // URLs, which can name the account or repository, so they are never logged
 // whole.
-func errorKind(err error) string {
+func ErrorKind(err error) string {
 	var rl *scaleset.RateLimitError
 	var ne net.Error
 	switch {

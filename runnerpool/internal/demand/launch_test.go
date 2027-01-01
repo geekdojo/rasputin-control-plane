@@ -659,6 +659,57 @@ func TestScheduler_Watcher_TC1225_27(t *testing.T) {
 	}
 }
 
+// TC-1225-27 and TC-1225-32, F-1225-27: each Reservations failure the
+// watcher retries is logged at WARN once per change of cause, with its kind
+// for a transport error and its code and correlation id for a refusal, and
+// never its text; a read that succeeds resets it, so the same cause after a
+// success is logged again.
+func TestScheduler_WatcherFailureLogged_TC1225_27(t *testing.T) {
+	ne := &netErr{}
+	wp := &watchPool{args: make(chan string, 16), replies: []func() (Snapshot, error){
+		func() (Snapshot, error) { return Snapshot{}, ne },
+		func() (Snapshot, error) { return Snapshot{}, ne },
+		func() (Snapshot, error) { return Snapshot{}, refuse("reservations", CodeUnavailable) },
+		func() (Snapshot, error) { return Snapshot{}, refuse("reservations", CodeUnavailable) },
+		func() (Snapshot, error) { return Snapshot{Seq: 4}, nil },
+		func() (Snapshot, error) { return Snapshot{}, ne },
+		func() (Snapshot, error) { return Snapshot{}, refuse("reservations", CodeUnsupported) },
+	}}
+	log, rec := logkittest.New()
+	s, err := NewScheduler(Deps{Pool: wp, Admitter: &fakeAdmitter{calls: &[]string{}}, Sets: []poolscopeSet{privSet}, Clock: &fakeClock{},
+		Backoff: DefaultBackoff(), Log: log})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.watch(t.Context(), "pool-1")
+	var got []string
+	for _, r := range rec.Records() {
+		if v, _ := logkittest.Attr(r, "event"); v != "demand.reservations_failed" {
+			continue
+		}
+		if r.Level != slog.LevelWarn {
+			t.Fatalf("level %v, want WARN", r.Level)
+		}
+		kind, _ := logkittest.Attr(r, "error_kind")
+		code, _ := logkittest.Attr(r, "code")
+		corr, _ := logkittest.Attr(r, "correlation_id")
+		got = append(got, kind+"|"+code+"|"+corr)
+	}
+	if want := []string{"network||", "|unavailable|CID-unavailable", "network||"}; !slices.Equal(got, want) {
+		t.Fatalf("reservations_failed records %v, want %v", got, want)
+	}
+	if strings.Contains(rec.Text(), ne.Error()) {
+		t.Fatal("the error's text was logged")
+	}
+}
+
+// netErr is a net.Error whose text names a repository, as scaleset's do.
+type netErr struct{}
+
+func (*netErr) Error() string   { return "dial tcp: lookup acme-secret-repo.example: no such host" }
+func (*netErr) Timeout() bool   { return false }
+func (*netErr) Temporary() bool { return false }
+
 // Run takes a round on each kick and stops with ctx; the watcher starts on
 // the first PoolID.
 func TestScheduler_RunAndWatchStart(t *testing.T) {
