@@ -445,23 +445,35 @@ const (
 // or 403, at most adminRetries times, with waits from adminWaitMin doubling
 // to adminWaitMax. The start's own deadline bounds it: a wait the context
 // ends returns the last refusal.
+//
+// The loop ranges over a fixed count, with no counter to step, so the
+// number of attempts is bounded by its shape: a counting loop's stepping
+// operator inverted (attempt++ to attempt--, as mutation testing does) never
+// reaches its bound, and against a fake that answers at once it spins until
+// the start's deadline, holding every call it records.
 func (r *run) adminConnection(ctx context.Context, configURL string, reg secret.Value) (*url.URL, secret.Value, error) {
 	wait := adminWaitMin
-	for attempt := 1; ; attempt++ {
-		admin, tok, err := r.s.gh.adminConnection(ctx, r.s.d.GitHubBase, configURL, reg)
+	var (
+		admin *url.URL
+		tok   secret.Value
+		err   error
+	)
+	for attempt := range adminRetries + 1 {
+		admin, tok, err = r.s.gh.adminConnection(ctx, r.s.d.GitHubBase, configURL, reg)
 		var le *LookupError
-		if err == nil || attempt > adminRetries || !errors.As(err, &le) ||
+		if err == nil || attempt == adminRetries || !errors.As(err, &le) ||
 			(le.Status != http.StatusUnauthorized && le.Status != http.StatusForbidden) {
 			return admin, tok, err
 		}
 		r.log(ctx, slog.LevelInfo, "the admin connection refused a fresh registration token; retrying",
-			slog.String("event", "runnerstart.admin_retry"), slog.Int("status", le.Status), slog.Int("attempt", attempt),
+			slog.String("event", "runnerstart.admin_retry"), slog.Int("status", le.Status), slog.Int("attempt", attempt+1),
 			slog.Duration("wait", wait))
 		if r.s.d.Sleep(ctx, wait) != nil {
 			return nil, secret.Value{}, err
 		}
 		wait = min(wait*2, adminWaitMax)
 	}
+	return admin, tok, err
 }
 
 // githubFailure is a failed GitHub or Actions-service call after the claim,

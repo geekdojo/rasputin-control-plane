@@ -37,7 +37,8 @@ func TestAdminConnectionRetry(t *testing.T) {
 		if !slices.Equal(r.sleep.waits, []time.Duration{time.Second, 2 * time.Second}) {
 			t.Errorf("waits %v", r.sleep.waits)
 		}
-		if recs := r.rec.Matching(slog.LevelInfo, "refused a fresh registration token"); len(recs) != 2 || attrs(recs[0])["status"] != "401" {
+		if recs := r.rec.Matching(slog.LevelInfo, "refused a fresh registration token"); len(recs) != 2 || attrs(recs[0])["status"] != "401" ||
+			attrs(recs[0])["attempt"] != "1" || attrs(recs[1])["attempt"] != "2" {
 			t.Errorf("retry records: %s", r.rec.Text())
 		}
 		r.noMarker()
