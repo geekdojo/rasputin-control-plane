@@ -118,7 +118,7 @@ func TestNewAppIdentity_ShippedWiringGrantsNothing(t *testing.T) {
 			})
 			w := must(apps.DeleteWorkflow(store, inv, nc, nil, deps, identity, mainSSO(t, identityModeOff, store).clients))
 			// stop, teardown_leaf, teardown_sso_client (#1027), remove,
-			// destroy_secrets: no teardown_relay with no grant.
+			// destroy_secrets: the relay teardown runs inside teardown_leaf.
 			if len(w.Steps) != 5 {
 				t.Errorf("the delete saga has %d steps, want its five", len(w.Steps))
 			}

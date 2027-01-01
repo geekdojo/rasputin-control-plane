@@ -258,9 +258,13 @@ type LeafRemover func(appID string) error
 
 // deleteLeaf tears down the app's leaf + proxy route on the target node, and
 // removes the CP-side leaf material, before the ledger row is removed
-// (ADR-0004 §6). Best-effort — an offline node must not block delete (its files
-// go when it's reflashed / the app never returns).
-func deleteLeaf(store *Store, inv *inventory.Store, nc *nats.Conn, removeLeaf LeafRemover) jobs.DoFn {
+// (ADR-0004 §6). It also removes the app's relay socket from the node when
+// identity.relayToRemove names the app (geekdojo/geekdojo-brain#1081, #1228).
+// Best-effort — an offline node, or an agent that does not answer or
+// refuses, must not block delete (its files go when it's reflashed / the app
+// never returns). The revocation that matters is the api's: once the row is
+// gone, the api refuses every relay call naming the app.
+func deleteLeaf(store *Store, inv *inventory.Store, nc *nats.Conn, removeLeaf LeafRemover, identity AppIdentity) jobs.DoFn {
 	return func(sc *jobs.StepCtx) (json.RawMessage, error) {
 		spec, err := parseDeleteSpec(sc.Spec)
 		if err != nil {
@@ -273,11 +277,16 @@ func deleteLeaf(store *Store, inv *inventory.Store, nc *nats.Conn, removeLeaf Le
 			// a row. The dir is named by the row's id, never the spec's: an
 			// app with no row owns no leaf dir, so there is nothing to clean.
 			sc.Log("warn", "skip leaf teardown: "+err.Error())
-			if removeLeaf != nil {
-				if row, gerr := store.Get(sc.Ctx, spec.AppID); gerr == nil && row != nil {
-					if err := removeLeaf(row.ID); err != nil {
-						sc.Log("warn", "remove CP leaf dir failed: "+err.Error())
-					}
+			row, gerr := store.Get(sc.Ctx, spec.AppID)
+			if gerr != nil {
+				row = nil
+			}
+			if identity.relayToRemove(row) {
+				sc.Log("warn", "skip relay teardown: "+err.Error())
+			}
+			if removeLeaf != nil && row != nil {
+				if err := removeLeaf(row.ID); err != nil {
+					sc.Log("warn", "remove CP leaf dir failed: "+err.Error())
 				}
 			}
 			return nil, nil
@@ -285,6 +294,11 @@ func deleteLeaf(store *Store, inv *inventory.Store, nc *nats.Conn, removeLeaf Le
 		cmd, _ := json.Marshal(proto.AppLeafCmd{AppID: app.ID, Remove: true})
 		if _, err := nc.RequestWithContext(sc.Ctx, proto.AppLeafSubject(app.TargetNode), cmd); err != nil {
 			sc.Log("warn", "leaf teardown rpc failed: "+err.Error())
+		}
+		if identity.relayToRemove(app) {
+			if err := identity.revoke(jobs.ContextWithJobID(sc.Ctx, sc.JobID), app); err != nil {
+				sc.Log("warn", fmt.Sprintf("relay teardown of %s on %s failed: %v", app.ID, app.TargetNode, err))
+			}
 		}
 		if removeLeaf != nil {
 			if err := removeLeaf(app.ID); err != nil {
@@ -346,10 +360,9 @@ func StopWorkflow(store *Store, inv *inventory.Store, nc *nats.Conn) jobs.Workfl
 // were not touched). The reverse ordering — row first, volumes second — is
 // the failure mode this issue exists to fix: data with no owner.
 //
-// With any tile granted an identity (identity.Any), a teardown_relay step
-// after teardown_leaf removes the app's relay socket from its node
-// (geekdojo/geekdojo-brain#1081). With none granted, the shipped wiring, the
-// saga's steps are the four above.
+// teardown_leaf also removes the app's relay socket from its node when
+// identity.relayToRemove names the app (geekdojo/geekdojo-brain#1081, #1228),
+// so the saga's steps are the same for every app and every identity.
 //
 // It refuses a DeleteSecretsDeps with a nil field.
 func DeleteWorkflow(store *Store, inv *inventory.Store, nc *nats.Conn, removeLeaf LeafRemover, d DeleteSecretsDeps, identity AppIdentity, sso *SSOClients) (jobs.Workflow, error) {
@@ -364,45 +377,16 @@ func DeleteWorkflow(store *Store, inv *inventory.Store, nc *nats.Conn, removeLea
 		// volume listing (appVolumesListRPC) and a `down -v` with the
 		// sweep behind it, each a single round trip to the node.
 		{Name: "stop", Timeout: 90 * time.Second, Do: deleteStop(store, inv, nc, d.Store)},
-		{Name: "teardown_leaf", Timeout: 10 * time.Second, Do: deleteLeaf(store, inv, nc, removeLeaf)},
-	}
-	if identity.Any() {
-		steps = append(steps, jobs.WorkflowStep{Name: "teardown_relay", Timeout: 10 * time.Second, Do: deleteRelay(store, inv, identity)})
-	}
-	steps = append(steps,
+		{Name: "teardown_leaf", Timeout: 10 * time.Second, Do: deleteLeaf(store, inv, nc, removeLeaf, identity)},
 		// The sign-in client and its vault entry go before the row, whose
 		// record keys them (geekdojo/geekdojo-brain#1027).
 		sso.teardownStep(),
-		jobs.WorkflowStep{Name: "remove", Timeout: 2 * time.Second, Do: deleteRemove(store, nc)},
+		{Name: "remove", Timeout: 2 * time.Second, Do: deleteRemove(store, nc)},
 		// One store call per entry. Never retried: a retry would be a
 		// timer-driven re-attempt, and a failure names what is left.
-		jobs.WorkflowStep{Name: "destroy_secrets", Timeout: 60 * time.Second, Do: deleteDestroySecrets(d)},
-	)
-	return jobs.Workflow{Kind: "app.delete", Steps: steps}, nil
-}
-
-// deleteRelay removes the app's relay socket from its node
-// (geekdojo/geekdojo-brain#1081). Best effort, as deleteLeaf is: an offline
-// node, an agent that does not answer or one that refuses is a WARN line and
-// the delete proceeds. The revocation that matters is the api's: once the row
-// is gone, the api refuses every call naming the app, so a socket left on an
-// offline node is answered by nothing.
-func deleteRelay(store *Store, inv *inventory.Store, identity AppIdentity) jobs.DoFn {
-	return func(sc *jobs.StepCtx) (json.RawMessage, error) {
-		spec, err := parseDeleteSpec(sc.Spec)
-		if err != nil {
-			return nil, err
-		}
-		app, err := loadAppByID(sc, store, inv, spec.AppID)
-		if err != nil {
-			sc.Log("warn", "skip relay teardown: "+err.Error())
-			return nil, nil
-		}
-		if err := identity.revoke(jobs.ContextWithJobID(sc.Ctx, sc.JobID), app); err != nil {
-			sc.Log("warn", fmt.Sprintf("relay teardown of %s on %s failed: %v", app.ID, app.TargetNode, err))
-		}
-		return nil, nil
+		{Name: "destroy_secrets", Timeout: 60 * time.Second, Do: deleteDestroySecrets(d)},
 	}
+	return jobs.Workflow{Kind: "app.delete", Steps: steps}, nil
 }
 
 // ReconcileWorkflow sweeps every app's actual status from its target node

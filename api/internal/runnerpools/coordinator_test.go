@@ -98,7 +98,7 @@ func (h *harness) identity() apps.AppIdentity {
 	if err != nil {
 		h.t.Fatal(err)
 	}
-	if a, err = a.WithGrant(h.grant.Granted, h.cat.RetryPending); err != nil {
+	if a, err = a.WithGrant(h.grant.Granted, h.grant.Held, h.cat.RetryPending); err != nil {
 		h.t.Fatal(err)
 	}
 	return a

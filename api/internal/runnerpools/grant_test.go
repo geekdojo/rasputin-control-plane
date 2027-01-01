@@ -86,6 +86,10 @@ func (failingBindings) Binding(context.Context, string, string) (Binding, bool, 
 	return Binding{}, false, errors.New("disk I/O error")
 }
 
+func (failingBindings) TileRecorded(context.Context, string) (bool, error) {
+	return false, errors.New("disk I/O error")
+}
+
 // NewGrant refuses a nil dependency.
 func TestGrant_NewRefusesNil(t *testing.T) {
 	pending := func(string) []catalogsync.RunnerPoolVersion { return nil }

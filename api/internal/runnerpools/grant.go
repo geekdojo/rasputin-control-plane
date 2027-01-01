@@ -45,9 +45,10 @@ func (r *GrantRefusal) Error() string { return r.Err.Error() + ": " + r.Reason }
 
 func (r *GrantRefusal) Unwrap() error { return r.Err }
 
-// BindingReader reads a recorded version (*Store).
+// BindingReader reads the recorded versions (*Store).
 type BindingReader interface {
 	Binding(ctx context.Context, tileID, hash string) (Binding, bool, error)
+	TileRecorded(ctx context.Context, tileID string) (bool, error)
 }
 
 // GrantDeps is everything a Grant needs. Pending is the catalog store's
@@ -67,9 +68,11 @@ type GrantDeps struct {
 // list"").
 type Grant struct {
 	d GrantDeps
+	// bound is grantBound; a test shortens it.
+	bound time.Duration
 }
 
-// grantBound bounds Granted's one read.
+// grantBound bounds the one read of Granted and of Held.
 const grantBound = 5 * time.Second
 
 // NewGrant refuses a GrantDeps with a nil field.
@@ -77,7 +80,7 @@ func NewGrant(d GrantDeps) (*Grant, error) {
 	if d.Bindings == nil || d.Pending == nil || d.Log == nil {
 		return nil, errors.New("runnerpools: NewGrant: Bindings, Pending and Log are required")
 	}
-	return &Grant{d: d}, nil
+	return &Grant{d: d, bound: grantBound}, nil
 }
 
 // Check is app's recorded Binding, or a *GrantRefusal: a custom app, an app
@@ -116,8 +119,37 @@ func (g *Grant) Check(ctx context.Context, app *apps.App) (Binding, error) {
 // fails closed: a refusal or a store error is not granted. It satisfies
 // ghapp.Grants and the app identity's grant predicate.
 func (g *Grant) Granted(app *apps.App) bool {
-	ctx, cancel := context.WithTimeout(context.Background(), grantBound)
+	ctx, cancel := context.WithTimeout(context.Background(), g.bound)
 	defer cancel()
 	_, err := g.Check(ctx, app)
 	return err == nil
+}
+
+// Held reports whether the runner pool could ever have given app a relay
+// socket: app is a catalog app whose tile has any recorded runner-pool
+// version. It ignores the app's current compose and the current catalog, so
+// an app whose grant was lost after its socket was issued is still held, and
+// its delete removes the socket. It never grants anything: it is the app
+// identity's held predicate, read only by the delete saga.
+//
+// It fails towards removal, under a bound of its own: a store error logs one
+// WARN and is held, because a wrong false leaves a key on the node and a
+// wrong true costs one idempotent remove.
+func (g *Grant) Held(app *apps.App) bool {
+	if app == nil || app.SourceTile == "" {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), g.bound)
+	defer cancel()
+	ok, err := g.d.Bindings.TileRecorded(ctx, app.SourceTile)
+	if err != nil {
+		g.d.Log.LogAttrs(ctx, slog.LevelWarn, "runner-pool records could not be read; the app's relay socket is removed anyway",
+			slog.String("component", "runnerpools"),
+			slog.String("event", "runnerpools.held_check_failed"),
+			slog.String("app_id", app.ID),
+			slog.String("tile_id", app.SourceTile),
+			slog.String("err", err.Error()))
+		return true
+	}
+	return ok
 }

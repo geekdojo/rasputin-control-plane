@@ -197,6 +197,21 @@ func (s *Store) Binding(ctx context.Context, tileID, hash string) (Binding, bool
 	return Binding{ComposeSHA256: hash, CatalogVersion: version, Worker: rp.Worker}, true, nil
 }
 
+// TileRecorded reports whether tileID has any recorded runner-pool version.
+// Records are never deleted, so once true it stays true: a tile withdrawn
+// from the catalog, or an app whose compose was edited, is still recorded.
+func (s *Store) TileRecorded(ctx context.Context, tileID string) (bool, error) {
+	var one int
+	err := s.db.QueryRowContext(ctx, `SELECT 1 FROM runner_pool_bindings WHERE tile_id = ? LIMIT 1`, tileID).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("runnerpools: read whether tile %s is recorded: %w", tileID, err)
+	}
+	return true, nil
+}
+
 // querier is a *sql.DB or a *sql.Tx.
 type querier interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
