@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"log/slog"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime/debug"
@@ -94,6 +96,18 @@ func policyDirWith(t *testing.T, body string) string {
 	return dir
 }
 
+// noRelay is the production wiring over an empty relay directory: no CA and
+// no socket, so setup is required.
+func noRelay(t *testing.T) deps {
+	t.Helper()
+	d := productionDeps()
+	dir := t.TempDir()
+	d.open = func(log *slog.Logger, bi *debug.BuildInfo) (parts, string) {
+		return openRelay(log, bi, dir, &url.URL{Scheme: "https", Host: "github.com"})
+	}
+	return d
+}
+
 func noSetupRequired(t *testing.T, recs []record) {
 	t.Helper()
 	for _, r := range recs {
@@ -106,7 +120,7 @@ func noSetupRequired(t *testing.T, recs []record) {
 // TC-1222-12: a missing policy is one FATAL "unavailable" record and exit 1.
 func TestRun_PolicyMissing(t *testing.T) {
 	var buf syncBuffer
-	code := run(context.Background(), logkit.New(&buf), os.DirFS(policyDirWith(t, "")), nil)
+	code := run(context.Background(), logkit.New(&buf), os.DirFS(policyDirWith(t, "")), nil, noRelay(t))
 	if code != 1 {
 		t.Fatalf("run = %d, want 1", code)
 	}
@@ -125,7 +139,7 @@ func TestRun_PolicyMissing(t *testing.T) {
 func TestRun_PolicyInvalid(t *testing.T) {
 	var buf syncBuffer
 	dir := policyDirWith(t, `{"current":{"aarch64":"`+arm+`"}}`)
-	if code := run(context.Background(), logkit.New(&buf), os.DirFS(dir), nil); code != 1 {
+	if code := run(context.Background(), logkit.New(&buf), os.DirFS(dir), nil, noRelay(t)); code != 1 {
 		t.Fatalf("run = %d, want 1", code)
 	}
 	recs := parse(t, buf.String())
@@ -147,7 +161,7 @@ func TestRun_ValidUntilCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan int, 1)
-	go func() { done <- run(ctx, logkit.New(&buf), os.DirFS(dir), bi) }()
+	go func() { done <- run(ctx, logkit.New(&buf), os.DirFS(dir), bi, noRelay(t)) }()
 
 	deadline := time.Now().Add(10 * time.Second)
 	for !strings.Contains(buf.String(), "setup required") {
@@ -177,7 +191,10 @@ func TestRun_ValidUntilCancel(t *testing.T) {
 		loaded["retired"] != "1" || loaded["scaleset_client"] != "v0.5.0" {
 		t.Fatalf("loaded record = %v", loaded)
 	}
-	if setup["level"] != "INFO" || setup["msg"] != "setup required: no GitHub App binding, so no runner can register" {
+	// Since geekdojo/geekdojo-brain#1225 the wait names its reason (no relay
+	// mounted) at WARN (TC-1225-28).
+	if setup["level"] != "WARN" || !strings.HasPrefix(setup["msg"], "setup required: no app relay CA at ") ||
+		!strings.Contains(setup["msg"], "no GitHub App binding") {
 		t.Fatalf("setup record = %v", setup)
 	}
 

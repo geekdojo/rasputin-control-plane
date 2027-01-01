@@ -3,10 +3,14 @@
 The runner pool runs GitHub Actions jobs on Rasputin hardware, one job per container. This
 module builds its two images:
 
-- **`rasputin-runner-pool-coordinator`**: the coordinator (`cmd/coordinator`). In this release it
-  loads the worker image policy baked into its image, logs it, and waits in "setup required":
-  there is no GitHub App binding yet, so no runner can register. The scale set and JIT paths come
-  with geekdojo/geekdojo-brain#1224 and #1225.
+- **`rasputin-runner-pool-coordinator`**: the coordinator (`cmd/coordinator`). It loads the
+  worker image policy baked into its image and logs it. With the app relay mounted it connects to
+  its scale sets and runs one message session per set under the pool's one running-job limit
+  (geekdojo/geekdojo-brain#1224 and #1225); without it, it waits in "setup required". Until the
+  pool adapter (geekdojo/geekdojo-brain#1230) lands it listens, advertises 0 and starts no worker.
+  If the api later answers for a different pool, it logs one warning that the pool changed, and
+  every set advertises 0 and starts nothing new until restart (restart the runner pool app);
+  workers already running finish and their boards are released.
 - **`rasputin-runner-pool-runner`**: the GitHub Actions runner and the job tool set
   ([`images/runner/TOOLS.md`](images/runner/TOOLS.md)).
 
@@ -88,6 +92,16 @@ Server fake with runner group and scale set endpoints, and the real relay token 
 `<name>-public` in their groups, a second connect and a fresh process reusing them, a foreign set
 of the same name refused and left unchanged, an api refusal refusing an admission without a
 latch, and a member or pin change latching.
+
+The demand engine has its own functional test in the same job: `TestDemand_Functional_TC1225` in
+[`internal/demand/functional_test.go`](internal/demand/functional_test.go). It drives the real
+scaleset client, built through `ghclient.NewClient`, and the real listener, one per set, under one
+running scheduler, against a TLS Actions fake for N sets, an in-memory pool that starts workers
+asynchronously, and a fake clock. It shows each poll carrying the set's current advertised figure,
+acknowledgments after the message is recorded, redelivery without a second launch, empty replies,
+a held session, a lost session and throttling, one limit on reservations across every set, zero and
+paused capacity, a restart with no duplicate, no relaunch for a killed worker, freed boards
+alternating between waiting sets, and no call to acquire a job.
 
 The script tests (`test/test-*.sh`, and `scripts/test-raise-alarm.sh` at the repo root) need only
 bash and python3, use a stub `gh`, and run in the `go` job.

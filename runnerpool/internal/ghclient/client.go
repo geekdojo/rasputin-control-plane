@@ -3,6 +3,7 @@ package ghclient
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 
 	"github.com/actions/scaleset"
@@ -46,5 +47,33 @@ func interceptedClient(base *http.Client, source TokenSource, installationID int
 	}
 	hc := *base
 	hc.Transport = &tokenRoundTripper{next: next, source: source, installationID: installationID}
+	hc.CheckRedirect = sameHostRedirect(base.CheckRedirect)
 	return &hc
+}
+
+// maxRedirects is net/http's own limit, kept when the base has no policy.
+const maxRedirects = 10
+
+// sameHostRedirect refuses a redirect that is not https or whose host is not
+// exactly the original request's host: every request the client sends can
+// carry a token (geekdojo/geekdojo-brain#1225, F-1225-10), and Go re-sends
+// the Authorization header to any host under the original's domain. Message
+// sessions inherit the rule with the client. A redirect it allows then goes
+// to next, or to net/http's limit of 10 when next is nil.
+func sameHostRedirect(next func(*http.Request, []*http.Request) error) func(*http.Request, []*http.Request) error {
+	return func(req *http.Request, via []*http.Request) error {
+		if len(via) == 0 {
+			return errors.New("ghclient: a redirect with no original request")
+		}
+		if req.URL.Scheme != "https" || req.URL.Host != via[0].URL.Host {
+			return fmt.Errorf("ghclient: refused a redirect to another host or to a scheme that is not https (%s)", req.URL.Scheme)
+		}
+		if next != nil {
+			return next(req, via)
+		}
+		if len(via) >= maxRedirects {
+			return errors.New("ghclient: stopped after 10 redirects")
+		}
+		return nil
+	}
 }

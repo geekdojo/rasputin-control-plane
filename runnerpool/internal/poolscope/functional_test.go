@@ -49,6 +49,9 @@ type actionsRig struct {
 	sets   map[int]scaleset.RunnerScaleSet
 	nextID int
 	log    []string
+	// groupFail is the statuses the next runner group lookups answer with,
+	// one each, before the lookups answer normally.
+	groupFail []int
 }
 
 func newActionsRig(t *testing.T) *actionsRig {
@@ -87,6 +90,13 @@ func (a *actionsRig) serve(w http.ResponseWriter, r *http.Request) {
 		reply(http.StatusCreated, map[string]string{"token": "regtoken", "expires_at": time.Now().Add(time.Hour).Format(time.RFC3339)})
 	case r.Method == http.MethodPost && p == "/api/v3/actions/runner-registration":
 		reply(http.StatusOK, map[string]string{"url": a.srv.URL + "/actions/", "token": adminJWT()})
+	case r.Method == http.MethodGet && p == "/actions/_apis/runtime/runnergroups/" && len(a.groupFail) > 0:
+		status := a.groupFail[0]
+		a.groupFail = a.groupFail[1:]
+		if status == http.StatusTooManyRequests {
+			w.Header().Set("Retry-After", "7")
+		}
+		reply(status, map[string]string{"message": http.StatusText(status)})
 	case r.Method == http.MethodGet && p == "/actions/_apis/runtime/runnergroups/":
 		var found []scaleset.RunnerGroup
 		for _, g := range a.groups {
@@ -339,4 +349,43 @@ func TestCoordinator_Functional_TC1224_35(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TC-1225-28, F-1225-26: a runner group lookup that fails at the Actions
+// service (a 503, then a 429 with Retry-After) fails Connect with
+// ErrGroupLookup wrapped around the real scaleset v0.5.0 client's error
+// (a RateLimitError for the 429), creates nothing, and the next Connect,
+// once the service answers, connects. A group the service reports under
+// another ID is still a mismatch with no ErrGroupLookup.
+func TestConnect_GroupLookupRetryable_TC1225_28(t *testing.T) {
+	const sets = "/actions/_apis/runtime/runnerscalesets"
+	a := newActionsRig(t)
+	a.groupFail = []int{http.StatusServiceUnavailable, http.StatusTooManyRequests}
+	sock, caPath := serveRelay(t, &relayRig{scope: twoGroups()})
+	r, _ := coordinator(t, a, sock, caPath)
+	for i, want := range []string{"503", "429"} {
+		_, err := r.Connect(t.Context())
+		if !errors.Is(err, ErrGroupLookup) || !errors.Is(err, ErrScopeMismatch) {
+			t.Fatalf("Connect %d on a %s = %v, want ErrGroupLookup", i+1, want, err)
+		}
+		var rl *scaleset.RateLimitError
+		if got := errors.As(err, &rl); got != (want == "429") {
+			t.Fatalf("Connect %d on a %s: RateLimitError %v", i+1, want, got)
+		}
+	}
+	if n := a.count(http.MethodPost, sets); n != 0 {
+		t.Fatalf("%d creates while the lookup failed, want 0", n)
+	}
+	c, err := r.Connect(t.Context())
+	if err != nil || len(c.Sets) != 2 {
+		t.Fatalf("Connect after the service recovered = %v, %v", c, err)
+	}
+
+	b := newActionsRig(t)
+	b.groups[2].ID = 8
+	sock, caPath = serveRelay(t, &relayRig{scope: twoGroups()})
+	r, _ = coordinator(t, b, sock, caPath)
+	if _, err := r.Connect(t.Context()); !errors.Is(err, ErrScopeMismatch) || errors.Is(err, ErrGroupLookup) {
+		t.Fatalf("Connect on another group ID = %v, want a mismatch that is no lookup failure", err)
+	}
 }
