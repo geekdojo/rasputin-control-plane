@@ -23,6 +23,10 @@
 #     (gremlins v0.6.0 internal/report/report.go, Do and fullRunReport).
 # Surviving mutants do not make a run NOT MUTATED: they stay advisory.
 #
+# Exit status 124 is timeout(1)'s: the gate bounds each part's gremlins run
+# below the job's own limit, so a part that runs too long is reported as such,
+# with a result, instead of being cancelled with none.
+#
 # CONTRACT
 # --------
 #   Usage:  mutation-gremlins-result.sh <gremlins-exit-status>  < gremlins-output
@@ -30,6 +34,7 @@
 #   stdout — KEY=VALUE lines, in this order:
 #              result=mutated | result=not-mutated
 #              killed=<n>  lived=<n>  notcov=<n>   (0 when absent)
+#              timedout=<n>  notviable=<n>         (0 when absent)
 #              eff=<text>  mcov=<text>             (empty when absent)
 #              reason=<one line>                   (only when not-mutated)
 #   exit   — 0 when it printed a result; 2 on a usage error.
@@ -54,6 +59,8 @@ last() { printf '%s\n' "$out" | sed -n "$1" | tail -1; }
 killed="$(last 's/^Killed: \([0-9]*\).*/\1/p')"
 lived="$(last 's/.*Lived: \([0-9]*\).*/\1/p')"
 notcov="$(last 's/.*Not covered: \([0-9]*\).*/\1/p')"
+timedout="$(last 's/^Timed out: \([0-9]*\).*/\1/p')"
+notviable="$(last 's/.*Not viable: \([0-9]*\).*/\1/p')"
 eff="$(last 's/^Test efficacy: \(.*\)$/\1/p')"
 mcov="$(last 's/^Mutator coverage: \(.*\)$/\1/p')"
 
@@ -61,6 +68,8 @@ reason=""
 error_line="$(printf '%s\n' "$out" | sed -n 's/^ERROR: //p' | head -1)"
 if [ -n "$error_line" ]; then
 	reason="gremlins reported an error: ${error_line}"
+elif [ "$rc" -eq 124 ]; then
+	reason="gremlins did not finish within the part's time limit (timeout exit 124)"
 elif [ "$rc" -ne 0 ]; then
 	reason="gremlins exited with status ${rc}"
 elif printf '%s\n' "$out" | grep -qx 'No results to report\.'; then
@@ -78,6 +87,8 @@ fi
 echo "killed=${killed:-0}"
 echo "lived=${lived:-0}"
 echo "notcov=${notcov:-0}"
+echo "timedout=${timedout:-0}"
+echo "notviable=${notviable:-0}"
 echo "eff=${eff}"
 echo "mcov=${mcov}"
 if [ -n "$reason" ]; then
