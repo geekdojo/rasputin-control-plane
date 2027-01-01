@@ -270,7 +270,9 @@ func (RunnerJIT) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, runnerJI
 // LogValue hides the registration from slog.
 func (RunnerJIT) LogValue() slog.Value { return slog.StringValue(runnerJITRedacted) }
 
-// Reveal is the registration itself, for the one write to the worker's stdin.
+// Reveal is the registration itself: for the agent's one write to the
+// worker's stdin, and for the api, which decodes it once to check its
+// .runner (the runner's ID and that it is ephemeral) before delivery.
 func (j RunnerJIT) Reveal() string { return string(j) }
 
 // Validate checks the registration's shape: 1 byte to RunnerJITMaxLen of
