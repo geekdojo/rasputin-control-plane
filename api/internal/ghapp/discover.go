@@ -107,6 +107,7 @@ type Discovery struct {
 	Account                   Account               `json:"account"`
 	Scope                     Scope                 `json:"scope"`
 	Found                     string                `json:"found"`
+	FoundSentence             string                `json:"foundSentence"`
 	App                       DiscoveredApp         `json:"app"`
 	RequiredPermissions       map[string]string     `json:"requiredPermissions"`
 	GrantedPermissions        map[string]string     `json:"grantedPermissions"`
@@ -207,6 +208,7 @@ func (s *Service) Discover(ctx context.Context, user, appID string, req Discover
 	if err := s.candidates(ctx, m.Token, inst, &out); err != nil {
 		return Discovery{}, err
 	}
+	out.FoundSentence = foundSentence(out.Found)
 	if preview {
 		if err := s.preview(ctx, jwt, m.Token, inst, req, bound, &out); err != nil {
 			return Discovery{}, err

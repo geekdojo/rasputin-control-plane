@@ -40,6 +40,19 @@ const docForkPrivate = "https://docs.github.com/en/repositories/managing-your-re
 // reason while the release switch is off.
 const msgPublicNotYet = "This release of Rasputin does not run public repositories yet, so a public runner group cannot be chosen."
 
+// foundSentences say, for each Found code, what discovery found and, where
+// the pool cannot be set up yet, what the owner does next. They live in the
+// api so an agent gets the same next step the console shows (ARCH-PARITY).
+var foundSentences = map[string]string{
+	FoundPersonalAccount:                 "A personal account: the pool runs in repository scope, for the repositories you choose.",
+	FoundOrganizationRepositoryScope:     "An organization App granted repository permissions: the pool runs for the repositories you choose.",
+	FoundOrganizationWithRunnerGroups:    "An organization with runner groups: the pool runs for the repositories in the group you choose.",
+	FoundOrganizationWithoutRunnerGroups: "An organization with only its Default runner group. Create a runner group on GitHub that selects its repositories, then discover again.",
+}
+
+// foundSentence is the owner's sentence for the Found code found.
+func foundSentence(found string) string { return foundSentences[found] }
+
 // Statements are the setup statements.
 func Statements() SetupStatements {
 	return SetupStatements{

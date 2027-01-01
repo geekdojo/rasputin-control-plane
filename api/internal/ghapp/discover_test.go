@@ -208,7 +208,10 @@ func TestIssue_NoAppCalls_TC1233_05(t *testing.T) {
 }
 
 // TC-1233-06 and TC-1233-07: the scope comes from the granted permissions,
-// and Found says what kind of owner it is, never a plan name.
+// and Found says what kind of owner it is, never a plan name. FoundSentence
+// is the api's sentence for each code, pinned word for word, the Default-only
+// one with its remedy, so an agent gets the next step the console shows
+// (F-1233-23, ARCH-PARITY).
 func TestDiscover_ScopeAndFound_TC1233_06_07(t *testing.T) {
 	org, repo := perms(ScopeOrganization), perms(ScopeRepository)
 	withContents := maps.Clone(org)
@@ -221,16 +224,21 @@ func TestDiscover_ScopeAndFound_TC1233_06_07(t *testing.T) {
 		onlyDef    bool
 		scope      Scope
 		found      string
+		sentence   string
 		permsAgain Scope
 		err        error
 	}{
-		"(a) organization set":         {typ: accountOrganization, granted: org, scope: ScopeOrganization, found: FoundOrganizationWithRunnerGroups},
-		"(b) repository set":           {typ: accountOrganization, granted: repo, scope: ScopeRepository, found: FoundOrganizationRepositoryScope},
+		"(a) organization set": {typ: accountOrganization, granted: org, scope: ScopeOrganization, found: FoundOrganizationWithRunnerGroups,
+			sentence: "An organization with runner groups: the pool runs for the repositories in the group you choose."},
+		"(b) repository set": {typ: accountOrganization, granted: repo, scope: ScopeRepository, found: FoundOrganizationRepositoryScope,
+			sentence: "An organization App granted repository permissions: the pool runs for the repositories you choose."},
 		"(c) organization + contents":  {typ: accountOrganization, granted: withContents, permsAgain: ScopeOrganization},
 		"(d) repository, no metadata":  {typ: accountOrganization, granted: noMetadata, permsAgain: ScopeRepository},
 		"(e) organization set, a User": {typ: accountUser, granted: org, err: ErrScopeInvalid},
-		"personal account":             {typ: accountUser, granted: repo, scope: ScopeRepository, found: FoundPersonalAccount},
-		"Default group only":           {typ: accountOrganization, granted: org, onlyDef: true, scope: ScopeOrganization, found: FoundOrganizationWithoutRunnerGroups},
+		"personal account": {typ: accountUser, granted: repo, scope: ScopeRepository, found: FoundPersonalAccount,
+			sentence: "A personal account: the pool runs in repository scope, for the repositories you choose."},
+		"Default group only": {typ: accountOrganization, granted: org, onlyDef: true, scope: ScopeOrganization, found: FoundOrganizationWithoutRunnerGroups,
+			sentence: "An organization with only its Default runner group. Create a runner group on GitHub that selects its repositories, then discover again."},
 	} {
 		t.Run(name, func(t *testing.T) {
 			gh := newFakeGitHub(t, &testKey(t, 0).PublicKey).installed(c.typ, ScopeOrganization)
@@ -255,6 +263,9 @@ func TestDiscover_ScopeAndFound_TC1233_06_07(t *testing.T) {
 			default:
 				if err != nil || d.Scope != c.scope || d.Found != c.found {
 					t.Errorf("scope %q found %q, %v; want %q %q", d.Scope, d.Found, err, c.scope, c.found)
+				}
+				if d.FoundSentence != c.sentence {
+					t.Errorf("FoundSentence = %q, want %q", d.FoundSentence, c.sentence)
 				}
 				if strings.Contains(strings.ToLower(d.Found), "free") || strings.Contains(strings.ToLower(d.Found), "team") {
 					t.Errorf("Found names a plan: %q", d.Found)

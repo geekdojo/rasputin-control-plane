@@ -17,8 +17,10 @@ import (
 var (
 	// ErrNoApp: no app has the ID the call names.
 	ErrNoApp = errors.New("ghapp: no such app")
-	// ErrNotGranted: the app's tile is not granted GitHub tokens
-	// (githubTokenGrants in the composition root).
+	// ErrNotGranted: Deps.Grants does not grant the app GitHub tokens. The
+	// composition root passes the runner-pool grant (runnerpools.Grant,
+	// geekdojo/geekdojo-brain#1228): only an app whose compose is a
+	// runner-pool version recorded from a signed catalog is granted.
 	ErrNotGranted = errors.New("ghapp: the app is not granted GitHub tokens")
 	// ErrNotBound: the app has no GitHub App credential.
 	ErrNotBound = errors.New("ghapp: the app has no GitHub App binding")
