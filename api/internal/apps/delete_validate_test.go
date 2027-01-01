@@ -79,7 +79,7 @@ func TestDeleteWorkflow_InvalidAppIDRemovesNothing(t *testing.T) {
 		if _, err := deleteStop(store, inv, nc, &fakeStoreState{})(newStepCtxNATS(spec, nc)); err == nil {
 			t.Errorf("stop step accepted appId %q", id)
 		}
-		if _, err := deleteLeaf(store, inv, nc, rm)(newStepCtxNATS(spec, nc)); err == nil {
+		if _, err := deleteLeaf(store, inv, nc, rm, AppIdentity{})(newStepCtxNATS(spec, nc)); err == nil {
 			t.Errorf("teardown_leaf step accepted appId %q", id)
 		}
 		if _, err := deleteRemove(store, nc)(newStepCtxNATS(spec, nc)); err == nil {
@@ -110,7 +110,7 @@ func TestDeleteLeaf_UnknownAppRemovesNothing(t *testing.T) {
 
 	called := false
 	rm := func(string) error { called = true; return nil }
-	if _, err := deleteLeaf(store, inv, nc, rm)(newStepCtxNATS(deleteSpecFor(t, missingAppID), nc)); err != nil {
+	if _, err := deleteLeaf(store, inv, nc, rm, AppIdentity{})(newStepCtxNATS(deleteSpecFor(t, missingAppID), nc)); err != nil {
 		t.Fatalf("deleteLeaf on an unknown app should succeed: %v", err)
 	}
 	if called {
@@ -133,7 +133,7 @@ func TestDeleteLeaf_GoneNodeStillRemovesAppLeaf(t *testing.T) {
 
 	var removed []string
 	rm := func(appID string) error { removed = append(removed, appID); return nil }
-	if _, err := deleteLeaf(store, inv, nc, rm)(newStepCtxNATS(deleteSpecFor(t, delAppID), nc)); err != nil {
+	if _, err := deleteLeaf(store, inv, nc, rm, AppIdentity{})(newStepCtxNATS(deleteSpecFor(t, delAppID), nc)); err != nil {
 		t.Fatalf("deleteLeaf with the node gone should succeed: %v", err)
 	}
 	if len(removed) != 1 || removed[0] != delAppID {
@@ -148,7 +148,7 @@ func TestDeleteLeaf_GoneNodeStillRemovesAppLeaf(t *testing.T) {
 		t.Fatalf("inv insert: %v", err)
 	}
 	removed = nil
-	if _, err := deleteLeaf(store, inv, nc, rm)(newStepCtxNATS(deleteSpecFor(t, delAppID), nc)); err != nil {
+	if _, err := deleteLeaf(store, inv, nc, rm, AppIdentity{})(newStepCtxNATS(deleteSpecFor(t, delAppID), nc)); err != nil {
 		t.Fatalf("deleteLeaf with a non-compute node should succeed: %v", err)
 	}
 	if len(removed) != 1 || removed[0] != delAppID {

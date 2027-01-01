@@ -278,7 +278,7 @@ func TestStore_TC1228_42_FailedRecordNeverStopsTheAPI(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		identity, err = identity.WithGrant(h.grant.Granted, h.cat.RetryPending)
+		identity, err = identity.WithGrant(h.grant.Granted, h.grant.Held, h.cat.RetryPending)
 		if err != nil {
 			t.Fatal(err)
 		}

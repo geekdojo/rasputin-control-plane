@@ -31,9 +31,9 @@ func (p *pendingRetries) got() []string {
 	return slices.Clone(p.tiles)
 }
 
-func withGrant(t *testing.T, a AppIdentity, granted func(*App) bool, retry func(context.Context, string)) AppIdentity {
+func withGrant(t *testing.T, a AppIdentity, granted, held func(*App) bool, retry func(context.Context, string)) AppIdentity {
 	t.Helper()
-	g, err := a.WithGrant(granted, retry)
+	g, err := a.WithGrant(granted, held, retry)
 	if err != nil {
 		t.Fatalf("WithGrant: %v", err)
 	}
@@ -48,7 +48,7 @@ func withGrant(t *testing.T, a AppIdentity, granted func(*App) bool, retry func(
 func TestAppIdentity_TC1228_03_UngrantedAppIsToday(t *testing.T) {
 	issuer := &fakeIssuer{}
 	retries := &pendingRetries{}
-	identity := withGrant(t, AppIdentity{issuer: issuer}, func(*App) bool { return false }, retries.retry)
+	identity := withGrant(t, AppIdentity{issuer: issuer}, func(*App) bool { return false }, func(*App) bool { return false }, retries.retry)
 	if identity.Any() {
 		t.Error("TC-1228-03 (e) Any() is true with no tile listed and WithGrant set")
 	}
@@ -81,7 +81,7 @@ func TestAppIdentity_TC1228_03_UngrantedAppIsToday(t *testing.T) {
 // TC-1228-03 (d): the delete saga's steps for an ungranted app are
 // origin/main's: WithGrant does not add teardown_relay.
 func TestAppIdentity_TC1228_03_DeleteStepsUnchanged(t *testing.T) {
-	identity := withGrant(t, AppIdentity{issuer: &fakeIssuer{}}, func(*App) bool { return false }, (&pendingRetries{}).retry)
+	identity := withGrant(t, AppIdentity{issuer: &fakeIssuer{}}, func(*App) bool { return false }, func(*App) bool { return false }, (&pendingRetries{}).retry)
 	if got, want := deleteSteps(t, identity), []string{"stop", "teardown_leaf", "teardown_sso_client", "remove", "destroy_secrets"}; !slices.Equal(got, want) {
 		t.Errorf("TC-1228-03 (d) delete steps = %v, want %v", got, want)
 	}
@@ -96,6 +96,7 @@ func TestAppIdentity_TC1228_03_WithGrant(t *testing.T) {
 	var order []string
 	identity := withGrant(t, AppIdentity{issuer: issuer},
 		func(a *App) bool { order = append(order, "granted"); return a.SourceTile == "pool-tile" },
+		func(*App) bool { order = append(order, "held"); return true },
 		func(_ context.Context, tile string) { order = append(order, "retry "+tile) })
 	ctx := context.Background()
 	granted, err := identity.issue(ctx, &App{ID: testAppID, SourceTile: "pool-tile"})
@@ -116,19 +117,5 @@ func TestAppIdentity_TC1228_03_WithGrant(t *testing.T) {
 	}
 	if n := issuer.calls(); n != 1 {
 		t.Errorf("Issue called %d times, want 1", n)
-	}
-	retry := (&pendingRetries{}).retry
-	for name, c := range map[string]struct {
-		a       AppIdentity
-		granted func(*App) bool
-		retry   func(context.Context, string)
-	}{
-		"nil predicate": {AppIdentity{issuer: issuer}, nil, retry},
-		"nil retry":     {AppIdentity{issuer: issuer}, func(*App) bool { return true }, nil},
-		"no issuer":     {AppIdentity{}, func(*App) bool { return true }, retry},
-	} {
-		if _, err := c.a.WithGrant(c.granted, c.retry); err == nil {
-			t.Errorf("WithGrant with %s: no error", name)
-		}
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -244,11 +245,14 @@ type poolRig struct {
 	permErrs map[string]chan error
 	gh       *fnGitHub
 	ghsvc    *ghapp.Service
+	inv      *inventory.Store
+	identity apps.AppIdentity
+	spy      *spyCalls // the relay's secrets and index, the ledger and the starter
 }
 
 func newPoolRig(t *testing.T) *poolRig {
 	t.Helper()
-	r := &poolRig{ctx: context.Background(), permErrs: map[string]chan error{}}
+	r := &poolRig{ctx: context.Background(), permErrs: map[string]chan error{}, spy: &spyCalls{}}
 	ctx, dir := r.ctx, t.TempDir()
 	r.log, r.rec = logkittest.New()
 	db := filepath.Join(dir, "rasputin.db")
@@ -272,6 +276,7 @@ func newPoolRig(t *testing.T) *poolRig {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = inv.Close() })
+	r.inv = inv
 	now := time.Now().UTC()
 	for _, n := range []string{fnNodeN, fnNodeM, poolBoard} {
 		if err := inv.Insert(ctx, &proto.Node{ID: n, Role: proto.RoleCompute, Architecture: "arm64", Hostname: n + ".test", FirstSeen: now, LastSeen: now}); err != nil {
@@ -368,7 +373,7 @@ func newPoolRig(t *testing.T) *poolRig {
 		t.Fatal(err)
 	}
 	if r.svc, err = runnerpools.New(runnerpools.Deps{Store: pools, Apps: r.appStore, Nodes: inv, Grant: grant, Jobs: r.runner, JobStatus: r.jobStore,
-		Ledger: &memLedger{rows: map[string]runnerpools.StartRecord{}}, Starter: okStarter{}, NewID: func() string { return ulid.Make().String() },
+		Ledger: spyLedger{&memLedger{rows: map[string]runnerpools.StartRecord{}}, r.spy}, Starter: spyStarter{okStarter{}, r.spy}, NewID: func() string { return ulid.Make().String() },
 		Now: time.Now, Log: r.log}); err != nil {
 		t.Fatal(err)
 	}
@@ -384,9 +389,10 @@ func newPoolRig(t *testing.T) *poolRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if identity, err = identity.WithGrant(grant.Granted, r.cat.RetryPending); err != nil {
+	if identity, err = identity.WithGrant(grant.Granted, grant.Held, r.cat.RetryPending); err != nil {
 		t.Fatal(err)
 	}
+	r.identity = identity
 	r.gh = newFnGitHub(t)
 	ghURL, _ := url.Parse(r.gh.srv.URL)
 	ghClient, err := ghapp.NewGitHub(r.gh.srv.Client(), ghURL)
@@ -397,7 +403,7 @@ func newPoolRig(t *testing.T) *poolRig {
 		Grants: grant, GitHub: ghClient, Now: time.Now, Log: r.log}); err != nil {
 		t.Fatal(err)
 	}
-	relaySvc, err := apprelay.NewService(apprelay.ServiceDeps{Apps: r.appStore, Grants: identity, Index: r.appStore, Secrets: noRuntimeSecrets{}, GitHub: r.ghsvc})
+	relaySvc, err := apprelay.NewService(apprelay.ServiceDeps{Apps: r.appStore, Grants: identity, Index: spyIndex{r.appStore, r.spy}, Secrets: spySecrets{noRuntimeSecrets{}, r.spy}, GitHub: r.ghsvc})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -721,4 +727,289 @@ func TestAppRelay_PoolMembershipAndLimit_TC1228_31(t *testing.T) {
 	if got := r.pool(t, r.ncN, fnNodeN, proto.RunnerPoolCall{AppID: poolAppA, Op: proto.RunnerPoolCapacityOp}); got.Capacity == nil || got.Capacity.Limit != 1 {
 		t.Errorf("TC-1228-31 capacity: %+v", got)
 	}
+}
+
+// spyCalls counts the calls that reach the relay's secrets and index, the
+// ledger and the starter, by name.
+type spyCalls struct {
+	mu sync.Mutex
+	n  map[string]int
+}
+
+func (s *spyCalls) note(name string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.n == nil {
+		s.n = map[string]int{}
+	}
+	s.n[name]++
+}
+
+func (s *spyCalls) snapshot() map[string]int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := map[string]int{}
+	for k, v := range s.n {
+		out[k] = v
+	}
+	return out
+}
+
+type spySecrets struct {
+	apprelay.RuntimeSecrets
+	c *spyCalls
+}
+
+func (s spySecrets) Read(ctx context.Context, a secrets.Actor, r secrets.Ref) (secrets.Secret, error) {
+	s.c.note("secrets.Read")
+	return s.RuntimeSecrets.Read(ctx, a, r)
+}
+func (s spySecrets) Create(ctx context.Context, a secrets.Actor, r secrets.Ref, v secret.Value) (int, error) {
+	s.c.note("secrets.Create")
+	return s.RuntimeSecrets.Create(ctx, a, r, v)
+}
+func (s spySecrets) Replace(ctx context.Context, a secrets.Actor, r secrets.Ref, v secret.Value) (int, error) {
+	s.c.note("secrets.Replace")
+	return s.RuntimeSecrets.Replace(ctx, a, r, v)
+}
+func (s spySecrets) Delete(ctx context.Context, a secrets.Actor, r secrets.Ref) error {
+	s.c.note("secrets.Delete")
+	return s.RuntimeSecrets.Delete(ctx, a, r)
+}
+func (s spySecrets) CreateKey(ctx context.Context, a secrets.Actor, r secrets.Ref) error {
+	s.c.note("secrets.CreateKey")
+	return s.RuntimeSecrets.CreateKey(ctx, a, r)
+}
+func (s spySecrets) Encrypt(ctx context.Context, a secrets.Actor, r secrets.Ref, v secret.Value) (secret.Value, error) {
+	s.c.note("secrets.Encrypt")
+	return s.RuntimeSecrets.Encrypt(ctx, a, r, v)
+}
+func (s spySecrets) Decrypt(ctx context.Context, a secrets.Actor, r secrets.Ref, v secret.Value) (secret.Value, error) {
+	s.c.note("secrets.Decrypt")
+	return s.RuntimeSecrets.Decrypt(ctx, a, r, v)
+}
+func (s spySecrets) DestroyKey(ctx context.Context, a secrets.Actor, r secrets.Ref) error {
+	s.c.note("secrets.DestroyKey")
+	return s.RuntimeSecrets.DestroyKey(ctx, a, r)
+}
+
+type spyIndex struct {
+	apprelay.RuntimeIndex
+	c *spyCalls
+}
+
+func (s spyIndex) RecordRuntimeSecret(ctx context.Context, app, name string) error {
+	s.c.note("index.RecordRuntimeSecret")
+	return s.RuntimeIndex.RecordRuntimeSecret(ctx, app, name)
+}
+func (s spyIndex) ForgetRuntimeSecret(ctx context.Context, app, name string) error {
+	s.c.note("index.ForgetRuntimeSecret")
+	return s.RuntimeIndex.ForgetRuntimeSecret(ctx, app, name)
+}
+func (s spyIndex) RecordTransitKey(ctx context.Context, app, name string) error {
+	s.c.note("index.RecordTransitKey")
+	return s.RuntimeIndex.RecordTransitKey(ctx, app, name)
+}
+func (s spyIndex) ForgetTransitKey(ctx context.Context, app, name string) error {
+	s.c.note("index.ForgetTransitKey")
+	return s.RuntimeIndex.ForgetTransitKey(ctx, app, name)
+}
+func (s spyIndex) HasTransitKey(ctx context.Context, app, name string) (bool, error) {
+	s.c.note("index.HasTransitKey")
+	return s.RuntimeIndex.HasTransitKey(ctx, app, name)
+}
+
+type spyLedger struct {
+	l *memLedger
+	c *spyCalls
+}
+
+func (s spyLedger) Eligible(ctx context.Context, st runnerpools.Settings) (int, error) {
+	s.c.note("ledger.Eligible")
+	return s.l.Eligible(ctx, st)
+}
+func (s spyLedger) Reserve(ctx context.Context, r runnerpools.ReserveRequest) (proto.RunnerPoolReservation, uint64, error) {
+	s.c.note("ledger.Reserve")
+	return s.l.Reserve(ctx, r)
+}
+func (s spyLedger) StartRecord(ctx context.Context, id string) (runnerpools.StartRecord, error) {
+	s.c.note("ledger.StartRecord")
+	return s.l.StartRecord(ctx, id)
+}
+func (s spyLedger) BeginStart(ctx context.Context, pool, id, job string) (uint64, error) {
+	s.c.note("ledger.BeginStart")
+	return s.l.BeginStart(ctx, pool, id, job)
+}
+func (s spyLedger) FinishStart(ctx context.Context, id string, res *runnerstart.Result, ref *runnerstart.Refusal) error {
+	s.c.note("ledger.FinishStart")
+	return s.l.FinishStart(ctx, id, res, ref)
+}
+func (s spyLedger) FinishStartByJob(ctx context.Context, job, code string) error {
+	s.c.note("ledger.FinishStartByJob")
+	return s.l.FinishStartByJob(ctx, job, code)
+}
+func (s spyLedger) Starting(ctx context.Context) ([]runnerpools.StartRecord, error) {
+	s.c.note("ledger.Starting")
+	return s.l.Starting(ctx)
+}
+func (s spyLedger) Release(ctx context.Context, pool, id string) (uint64, error) {
+	s.c.note("ledger.Release")
+	return s.l.Release(ctx, pool, id)
+}
+func (s spyLedger) Retire(ctx context.Context, pool, id string) (uint64, error) {
+	s.c.note("ledger.Retire")
+	return s.l.Retire(ctx, pool, id)
+}
+func (s spyLedger) List(ctx context.Context, pool string, after uint64) (uint64, []proto.RunnerPoolReservation, error) {
+	s.c.note("ledger.List")
+	return s.l.List(ctx, pool, after)
+}
+
+type spyStarter struct {
+	s okStarter
+	c *spyCalls
+}
+
+func (s spyStarter) Start(ctx context.Context, req runnerstart.Request) (runnerstart.Result, error) {
+	s.c.note("starter.Start")
+	return s.s.Start(ctx, req)
+}
+
+// secretCall is c from node's agent, on the secret relay's subject.
+func (r *poolRig) secretCall(t *testing.T, nc *nats.Conn, node string, c proto.AppSecretCall) proto.AppSecretReply {
+	t.Helper()
+	reply := proto.AppSecretReplyPrefix(node) + rand.Text()
+	sub, err := nc.SubscribeSync(reply)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = sub.Unsubscribe() }()
+	b, _ := json.Marshal(c)
+	if err := nc.PublishRequest(proto.AppSecretCallSubject(node), reply, b); err != nil {
+		t.Fatal(err)
+	}
+	m, err := sub.NextMsg(10 * time.Second)
+	if err != nil {
+		t.Fatalf("no reply: %v", err)
+	}
+	var rep proto.AppSecretReply
+	if err := json.Unmarshal(m.Data, &rep); err != nil {
+		t.Fatal(err)
+	}
+	return rep
+}
+
+// TC-1228-54 (geekdojo/geekdojo-brain#1228, fix thread): once a granted
+// coordinator with a pool is deleted through the real delete saga, every
+// call its node's leftover relay socket can make naming it is refused
+// forbidden: the 8 secret and key ops, github.token and the 6 pool ops. No
+// call reaches the secrets, the index, the ledger, the starter or GitHub.
+func TestAppRelay_TC1228_54_DeletedAppIsRefusedEverything(t *testing.T) {
+	r := newPoolRig(t)
+	for _, c := range []struct {
+		kind string
+		spec any
+	}{
+		{runnerpools.SetMembersKind, map[string]any{"appId": poolAppA, "arch": "arm64", "nodeIds": []string{poolBoard}}},
+		{runnerpools.SetLimitKind, map[string]any{"appId": poolAppA, "maxRunning": 1}},
+	} {
+		if j, err := r.owner(t, "admin", c.kind, c.spec); err != nil || j.Status != jobs.StatusSucceeded {
+			t.Fatalf("%s: %+v, %v", c.kind, j, err)
+		}
+	}
+	capReply := r.pool(t, r.ncN, fnNodeN, proto.RunnerPoolCall{AppID: poolAppA, Op: proto.RunnerPoolCapacityOp})
+	if capReply.Code != proto.RunnerPoolOK || capReply.Capacity == nil {
+		t.Fatalf("capacity before the delete: %+v", capReply)
+	}
+	poolID, gen := capReply.Capacity.PoolID, capReply.Generation
+
+	// N's agent, for the delete saga; it records the relay commands.
+	var mu sync.Mutex
+	var relayCmds []proto.AppRelayCmd
+	for subj, ack := range map[string]any{
+		proto.AppStopSubject(fnNodeN):  proto.AppStopAck{OK: true, Status: proto.AppStatusStopped},
+		proto.AppLeafSubject(fnNodeN):  proto.AppLeafAck{OK: true},
+		proto.AppRelaySubject(fnNodeN): proto.AppRelayAck{OK: true},
+	} {
+		b, _ := json.Marshal(ack)
+		if _, err := r.ncN.Subscribe(subj, func(m *nats.Msg) {
+			if subj == proto.AppRelaySubject(fnNodeN) {
+				var cmd proto.AppRelayCmd
+				_ = json.Unmarshal(m.Data, &cmd)
+				mu.Lock()
+				relayCmds = append(relayCmds, cmd)
+				mu.Unlock()
+			}
+			_ = m.Respond(b)
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := r.ncN.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	jst, err := jobs.OpenStore(r.ctx, filepath.Join(t.TempDir(), "delete-jobs.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = jst.Close() })
+	w, err := apps.DeleteWorkflow(r.appStore, r.inv, r.srv.Conn(), nil, apps.DeleteSecretsDeps{Secrets: noRuntimeSecrets{}, Store: readyStore{}, Log: r.log},
+		r.identity, testSSOClients(t, r.appStore))
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner := jobs.NewRunner(jst, r.srv.Conn())
+	runner.Register(w)
+	j, err := runner.Submit(r.ctx, "app.delete", apps.DeleteSpec{AppID: poolAppA}, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner.Wait()
+	if got, _ := jst.GetJob(r.ctx, j.ID); got == nil || got.Status != jobs.StatusSucceeded {
+		t.Fatalf("app.delete = %+v; want succeeded", got)
+	}
+	mu.Lock()
+	if len(relayCmds) != 1 || relayCmds[0].Op != proto.AppRelayRemove || relayCmds[0].AppID != poolAppA {
+		t.Errorf("TC-1228-54 relay commands %+v, want one remove for A", relayCmds)
+	}
+	mu.Unlock()
+
+	before := r.spy.snapshot()
+	r.gh.mu.Lock()
+	ghBefore := len(r.gh.calls)
+	r.gh.mu.Unlock()
+	for _, c := range []proto.AppSecretCall{
+		{Op: proto.AppSecretRead, Name: "k"}, {Op: proto.AppSecretCreate, Name: "k", Value: "v"},
+		{Op: proto.AppSecretReplace, Name: "k", Value: "v"}, {Op: proto.AppSecretDelete, Name: "k"},
+		{Op: proto.AppKeyCreate, Name: "w"}, {Op: proto.AppKeyEncrypt, Name: "w", Value: "dg=="},
+		{Op: proto.AppKeyDecrypt, Name: "w", Value: "vault:v1:dg=="}, {Op: proto.AppKeyDestroy, Name: "w"},
+		{Op: proto.AppGitHubTokenOp},
+	} {
+		c.AppID = poolAppA
+		if rep := r.secretCall(t, r.ncN, fnNodeN, c); rep.Code != proto.AppSecretForbidden {
+			t.Errorf("TC-1228-54 %s after the delete: %s, want forbidden", c.Op, rep.Code)
+		}
+	}
+	attempt := ulid.Make().String()
+	for _, c := range []proto.RunnerPoolCall{
+		{Op: proto.RunnerPoolCapacityOp},
+		{Op: proto.RunnerPoolReserveOp, PoolID: poolID, Generation: gen, TargetKey: "repo:11"},
+		{Op: proto.RunnerPoolStartOp, PoolID: poolID, Generation: gen, AttemptID: attempt},
+		{Op: proto.RunnerPoolReleaseOp, PoolID: poolID, AttemptID: attempt},
+		{Op: proto.RunnerPoolRetireOp, PoolID: poolID, AttemptID: attempt},
+		{Op: proto.RunnerPoolReservationsOp, PoolID: poolID},
+	} {
+		c.AppID = poolAppA
+		if rep := r.pool(t, r.ncN, fnNodeN, c); rep.Code != proto.RunnerPoolForbidden {
+			t.Errorf("TC-1228-54 %s after the delete: %s, want forbidden", c.Op, rep.Code)
+		}
+	}
+	if after := r.spy.snapshot(); !maps.Equal(before, after) {
+		t.Errorf("TC-1228-54 calls reached a store or fake after the delete: %v -> %v", before, after)
+	}
+	r.gh.mu.Lock()
+	if n := len(r.gh.calls) - ghBefore; n != 0 {
+		t.Errorf("TC-1228-54 %d GitHub calls after the delete", n)
+	}
+	r.gh.mu.Unlock()
 }

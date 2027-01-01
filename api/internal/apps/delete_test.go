@@ -227,7 +227,7 @@ func TestDelete_RerunAfterRemoveFailedCompletes(t *testing.T) {
 	if _, err := deleteStop(store, inv, nc, &fakeStoreState{})(newStepCtxNATS(spec, nc)); err != nil {
 		t.Fatalf("re-run stop: %v", err)
 	}
-	if _, err := deleteLeaf(store, inv, nc, nil)(newStepCtxNATS(spec, nc)); err != nil {
+	if _, err := deleteLeaf(store, inv, nc, nil, AppIdentity{})(newStepCtxNATS(spec, nc)); err != nil {
 		t.Fatalf("re-run teardown_leaf: %v", err)
 	}
 	out, err := deleteRemove(store, nc)(newStepCtxNATS(spec, nc))

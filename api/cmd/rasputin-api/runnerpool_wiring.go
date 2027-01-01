@@ -43,7 +43,7 @@ func newRunnerPoolGrant(store *runnerpools.Store, cat *catalogsync.Store, logger
 // withRunnerPoolGrant adds the runner-pool grant, and the catalog's pending
 // retry as the deploy fact, to the app identity.
 func withRunnerPoolGrant(identity apps.AppIdentity, grant *runnerpools.Grant, cat *catalogsync.Store) (apps.AppIdentity, error) {
-	return identity.WithGrant(grant.Granted, cat.RetryPending)
+	return identity.WithGrant(grant.Granted, grant.Held, cat.RetryPending)
 }
 
 // runnerPoolDeps is what the pool service is built from.

@@ -63,14 +63,16 @@ func deleteSteps(t *testing.T, identity AppIdentity) []string {
 	return names
 }
 
-// TC-1081-07: with no grant the delete saga keeps its four steps; with any,
-// teardown_relay sits between teardown_leaf and remove.
+// TC-1081-07: the delete saga keeps its five steps with no grant and with a
+// listed tile alike: the relay teardown runs inside teardown_leaf
+// (geekdojo/geekdojo-brain#1228), so no step is added.
 func TestDeleteWorkflow_RelayStepOnlyWithAGrant(t *testing.T) {
-	if got, want := deleteSteps(t, AppIdentity{}), []string{"stop", "teardown_leaf", "teardown_sso_client", "remove", "destroy_secrets"}; !slices.Equal(got, want) {
+	want := []string{"stop", "teardown_leaf", "teardown_sso_client", "remove", "destroy_secrets"}
+	if got := deleteSteps(t, AppIdentity{}); !slices.Equal(got, want) {
 		t.Errorf("no grant: steps %v, want %v", got, want)
 	}
-	if got, want := deleteSteps(t, grant(&fakeIssuer{}, "uptime-kuma")), []string{"stop", "teardown_leaf", "teardown_relay", "teardown_sso_client", "remove", "destroy_secrets"}; !slices.Equal(got, want) {
-		t.Errorf("a grant: steps %v, want %v", got, want)
+	if got := deleteSteps(t, grant(&fakeIssuer{}, "uptime-kuma")); !slices.Equal(got, want) {
+		t.Errorf("a listed tile: steps %v, want %v", got, want)
 	}
 }
 

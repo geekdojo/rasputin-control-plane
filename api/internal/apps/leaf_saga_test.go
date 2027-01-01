@@ -108,7 +108,7 @@ func TestDeleteLeaf_SendsRemove(t *testing.T) {
 
 	removed := ""
 	rm := func(appID string) error { removed = appID; return nil }
-	if _, err := deleteLeaf(store, inv, nc, rm)(newStepCtxNATS(`{"appId":"`+delAppID+`"}`, nc)); err != nil {
+	if _, err := deleteLeaf(store, inv, nc, rm, AppIdentity{})(newStepCtxNATS(`{"appId":"`+delAppID+`"}`, nc)); err != nil {
 		t.Fatalf("deleteLeaf: %v", err)
 	}
 	select {
