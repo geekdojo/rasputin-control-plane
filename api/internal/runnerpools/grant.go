@@ -125,6 +125,30 @@ func (g *Grant) Granted(app *apps.App) bool {
 	return err == nil
 }
 
+// GrantsTile reports whether tileID is a runner-pool tile: whether this
+// control plane recorded any runner-pool version of it from a signed
+// catalog. It is what the tile's setup needs to discover a GitHub App before
+// any app of it exists (geekdojo/geekdojo-brain#1233); each app is still
+// granted by Granted. It fails closed, under a bound of its own: a store
+// error logs one ERROR and is not granted. It satisfies ghapp.Grants.
+func (g *Grant) GrantsTile(tileID string) bool {
+	if tileID == "" {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), g.bound)
+	defer cancel()
+	ok, err := g.d.Bindings.TileRecorded(ctx, tileID)
+	if err != nil {
+		g.d.Log.LogAttrs(ctx, slog.LevelError, "runner-pool tile grant could not be checked; the tile is not granted",
+			slog.String("component", "runnerpools"),
+			slog.String("event", "runnerpools.tile_grant_failed"),
+			slog.String("tile_id", tileID),
+			slog.String("err", err.Error()))
+		return false
+	}
+	return ok
+}
+
 // Held reports whether the runner pool could ever have given app a relay
 // socket: app is a catalog app whose tile has any recorded runner-pool
 // version. It ignores the app's current compose and the current catalog, so
