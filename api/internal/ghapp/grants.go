@@ -23,7 +23,15 @@ func NewTileGrants(tiles []string) TileGrants {
 	return g
 }
 
-// Granted reports whether app is granted GitHub tokens.
+// Granted reports whether app is granted GitHub tokens: whether its tile is
+// (GrantsTile).
 func (g TileGrants) Granted(app *apps.App) bool {
-	return app != nil && app.SourceTile != "" && g.tiles[app.SourceTile]
+	return app != nil && g.GrantsTile(app.SourceTile)
+}
+
+// GrantsTile reports whether tile id is granted, so the tile's setup may
+// discover a GitHub App before any app of it exists
+// (geekdojo/geekdojo-brain#1233). The empty ID is never granted.
+func (g TileGrants) GrantsTile(id string) bool {
+	return id != "" && g.tiles[id]
 }

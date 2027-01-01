@@ -17,6 +17,15 @@ type fakeViewer struct {
 	// c and cErr answer Candidates (geekdojo/geekdojo-brain#1233).
 	c    runnerpools.CandidatesView
 	cErr error
+	// np, npErr and npCalls answer NewPoolCandidates.
+	np      runnerpools.NewPoolView
+	npErr   error
+	npCalls int
+}
+
+func (f *fakeViewer) NewPoolCandidates(context.Context) (runnerpools.NewPoolView, error) {
+	f.npCalls++
+	return f.np, f.npErr
 }
 
 func (f *fakeViewer) Candidates(_ context.Context, id string) (runnerpools.CandidatesView, error) {

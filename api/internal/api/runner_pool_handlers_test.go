@@ -40,6 +40,9 @@ type fakePoolCredentials struct {
 	discoverKey secret.Value
 	status      ghapp.StatusView
 	statusErr   error
+	// tileDiscovers and tile record DiscoverForTile.
+	tileDiscovers int
+	tile          string
 }
 
 func (f *fakePoolCredentials) Bind(_ context.Context, user, appID string, req ghapp.BindRequest) (ghapp.Binding, error) {
@@ -60,6 +63,16 @@ func (f *fakePoolCredentials) Discover(_ context.Context, user, appID string, re
 	defer f.mu.Unlock()
 	f.discovers++
 	f.gotDiscover, f.key, f.user, f.app = req, string(req.PrivateKey.Reveal()), user, appID
+	f.discoverKey = req.PrivateKey
+	return f.discovery, f.discoverErr
+}
+
+// DiscoverForTile records the tile discovery as Discover does, in tile.
+func (f *fakePoolCredentials) DiscoverForTile(_ context.Context, user, tileID string, req ghapp.DiscoverRequest) (ghapp.Discovery, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.tileDiscovers++
+	f.gotDiscover, f.key, f.user, f.tile = req, string(req.PrivateKey.Reveal()), user, tileID
 	f.discoverKey = req.PrivateKey
 	return f.discovery, f.discoverErr
 }

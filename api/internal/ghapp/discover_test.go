@@ -402,8 +402,10 @@ func TestDiscover_KeySource_TC1233_10(t *testing.T) {
 		}
 	})
 	for name, mod := range map[string]func(d *DiscoverRequest){
-		"(d) empty client ID":           func(d *DiscoverRequest) { d.ClientID = "" },
-		"(d) non-positive installation": func(d *DiscoverRequest) { d.InstallationID = 0 },
+		"(d) empty client ID": func(d *DiscoverRequest) { d.ClientID = "" },
+		// 0 is no installation ID since A2 (TC-1233-52); a negative one is
+		// still malformed.
+		"(d) negative installation": func(d *DiscoverRequest) { d.InstallationID = -1 },
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newRig(t, newFakeGitHub(t, &testKey(t, 0).PublicKey).installed(accountOrganization, ScopeRepository))

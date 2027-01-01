@@ -206,6 +206,10 @@ var frozenConsoleLabels = map[string]string{
 	"POST /api/apps/{id}/runner-pool/github-app/discover": "control:secrets",
 	"GET /api/apps/{id}/runner-pool/github-app":           "control:secrets",
 	"GET /api/apps/{id}/runner-pool/candidates":           "view",
+	// The deploy drawer's two, before the app exists, decide as the app
+	// routes above do.
+	"POST /api/catalog/{id}/runner-pool/github-app/discover": "control:secrets",
+	"GET /api/runner-pool/candidates":                        "view",
 
 	// Not at 496f2170: geekdojo/geekdojo-brain#1229's fleet run waiting
 	// view, deciding as its 496f2170 neighbour GET /api/updates.
@@ -436,6 +440,9 @@ var frozenConsoleAudit = []frozenAuditRow{
 	{"POST /api/apps/{id}/runner-pool/github-app/discover", "POST", true, "actions", false},
 	{"GET /api/apps/{id}/runner-pool/github-app", "GET", false, "", false},
 	{"GET /api/apps/{id}/runner-pool/candidates", "GET", false, "", false},
+	// The deploy drawer's two, recorded as the app routes above are.
+	{"POST /api/catalog/{id}/runner-pool/github-app/discover", "POST", true, "actions", false},
+	{"GET /api/runner-pool/candidates", "GET", false, "", false},
 
 	// Not at 496f2170: geekdojo/geekdojo-brain#1229's fleet run waiting
 	// view, recorded as GET /api/updates is.

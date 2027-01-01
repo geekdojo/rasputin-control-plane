@@ -103,7 +103,10 @@ type PreviewRefusal struct {
 }
 
 // Discovery is what Discover answers. It holds no key, JWT or token.
+// InstallationID is the installation discovery used, which a bind then names
+// (geekdojo/geekdojo-brain#1233).
 type Discovery struct {
+	InstallationID            int64                 `json:"installationId"`
 	Account                   Account               `json:"account"`
 	Scope                     Scope                 `json:"scope"`
 	Found                     string                `json:"found"`
@@ -125,7 +128,10 @@ type Discovery struct {
 // runner groups or repositories with each one's exclusion, and, for a
 // selection, the effective scope it would bind (Preview or PreviewRefusal).
 // It refuses a public App. It writes nothing, so an unconfirmed setup admits
-// no work; every token it mints is destroyed before it returns.
+// no work; every token it mints is destroyed before it returns. With no key
+// it uses the stored one of the same App and installation, and with no
+// installation ID the bound one (F-1233-38), or with no binding the App's
+// one installation.
 func (s *Service) Discover(ctx context.Context, user, appID string, req DiscoverRequest) (Discovery, error) {
 	ctx, cancel := context.WithTimeout(ctx, discoverBound)
 	defer cancel()
@@ -133,29 +139,66 @@ func (s *Service) Discover(ctx context.Context, user, appID string, req Discover
 	if err != nil {
 		return Discovery{}, err
 	}
-	if !clientIDRE.MatchString(req.ClientID) || req.InstallationID <= 0 {
-		return Discovery{}, fmt.Errorf("%w: the client ID or the installation ID is malformed", ErrRequestInvalid)
-	}
-	preview := req.Scope != ""
-	if preview {
-		if err := checkName(req.ScaleSetName, req.PublicRunnerGroupID); err != nil {
-			return Discovery{}, err
-		}
-		if err := checkScope(req.Scope, req.RepositoryIDs, req.PrivateRunnerGroupID, req.PublicRunnerGroupID); err != nil {
-			return Discovery{}, err
-		}
+	if err := checkDiscover(req); err != nil {
+		return Discovery{}, err
 	}
 	stored, found, err := s.load(ctx, ref)
 	if err != nil {
 		return Discovery{}, err
 	}
 	defer stored.destroy()
-	sameBinding := found && stored.ClientID == req.ClientID && stored.InstallationID == req.InstallationID
+	var binding *document
+	if found {
+		binding = &stored
+	}
+	return s.discover(ctx, slog.String("app_id", appID), user, binding, req)
+}
+
+// DiscoverForTile is Discover for a catalog tile's setup, before any app of
+// it exists (geekdojo/geekdojo-brain#1233): the tile must be granted, there
+// is no binding, so req must carry the key, and it writes nothing.
+func (s *Service) DiscoverForTile(ctx context.Context, user, tileID string, req DiscoverRequest) (Discovery, error) {
+	ctx, cancel := context.WithTimeout(ctx, discoverBound)
+	defer cancel()
+	if !s.d.Grants.GrantsTile(tileID) {
+		return Discovery{}, fmt.Errorf("%w: tile %s", ErrNotGranted, tileID)
+	}
+	if err := checkDiscover(req); err != nil {
+		return Discovery{}, err
+	}
+	return s.discover(ctx, slog.String("tile_id", tileID), user, nil, req)
+}
+
+// checkDiscover refuses a malformed client ID or installation ID (0 is none)
+// and, for a selection, a malformed name or scope, before any store read or
+// GitHub call.
+func checkDiscover(req DiscoverRequest) error {
+	if !clientIDRE.MatchString(req.ClientID) || req.InstallationID < 0 {
+		return fmt.Errorf("%w: the client ID or the installation ID is malformed", ErrRequestInvalid)
+	}
+	if req.Scope == "" {
+		return nil
+	}
+	if err := checkName(req.ScaleSetName, req.PublicRunnerGroupID); err != nil {
+		return err
+	}
+	return checkScope(req.Scope, req.RepositoryIDs, req.PrivateRunnerGroupID, req.PublicRunnerGroupID)
+}
+
+// discover is both entries' discovery, for subject (the app_id or tile_id
+// log field). stored is the app's stored binding, nil when there is none and
+// always for a tile; the caller destroys it.
+func (s *Service) discover(ctx context.Context, subject slog.Attr, user string, stored *document, req DiscoverRequest) (Discovery, error) {
+	if stored != nil && req.InstallationID == 0 {
+		req.InstallationID = stored.InstallationID
+	}
+	preview := req.Scope != ""
+	sameBinding := stored != nil && stored.ClientID == req.ClientID && stored.InstallationID == req.InstallationID
 	var keyBytes []byte
 	switch {
 	case req.PrivateKey.Len() > 0:
 		keyBytes = req.PrivateKey.Reveal()
-	case !found:
+	case stored == nil:
 		return Discovery{}, fmt.Errorf("%w: there is no binding yet, so the private key is required", ErrKeyInvalid)
 	case !sameBinding:
 		return Discovery{}, fmt.Errorf("%w: the client ID or the installation ID is not the bound one", ErrBindingMismatch)
@@ -164,7 +207,7 @@ func (s *Service) Discover(ctx context.Context, user, appID string, req Discover
 	}
 	var bound *document
 	if sameBinding {
-		bound = &stored
+		bound = stored
 	}
 	key, err := parseKey(keyBytes)
 	if err != nil {
@@ -201,7 +244,7 @@ func (s *Service) Discover(ctx context.Context, user, appID string, req Discover
 	if m.Token.Len() == 0 {
 		return Discovery{}, errNoToken
 	}
-	out := Discovery{Account: inst.Account, Scope: scope, RequiredPermissions: requiredPermissions(scope),
+	out := Discovery{InstallationID: inst.ID, Account: inst.Account, Scope: scope, RequiredPermissions: requiredPermissions(scope),
 		GrantedPermissions: maps.Clone(inst.Permissions), App: DiscoveredApp{Slug: app.Slug, Name: app.Name, HTMLURL: appLink(app),
 			Permissions: maps.Clone(app.Permissions)}, RunnerGroups: []GroupCandidate{}, Repositories: []RepositoryCandidate{},
 		ResidualPrivilege: NewResidualPrivilege(scope), PublicRepositoriesEnabled: s.d.PublicRepositories, Statements: Statements()}
@@ -214,7 +257,7 @@ func (s *Service) Discover(ctx context.Context, user, appID string, req Discover
 			return Discovery{}, err
 		}
 	}
-	s.discovered(ctx, appID, user, out)
+	s.discovered(ctx, subject, user, out)
 	return out, nil
 }
 
@@ -371,10 +414,11 @@ func recordedMembers(bound *document, g proto.GitHubRunnerGroup) []int64 {
 	return nil
 }
 
-// discovered writes discovery's INFO record: IDs and counts only.
-func (s *Service) discovered(ctx context.Context, appID, user string, d Discovery) {
+// discovered writes discovery's INFO record for subject (app_id or tile_id):
+// IDs and counts only.
+func (s *Service) discovered(ctx context.Context, subject slog.Attr, user string, d Discovery) {
 	attrs := []slog.Attr{slog.String("component", "ghapp"), slog.String("event", "ghapp.discovered"),
-		slog.String("app_id", appID), slog.String("user", user), slog.String("account_type", d.Account.Type),
+		subject, slog.String("user", user), slog.String("account_type", d.Account.Type),
 		slog.String("scope", string(d.Scope)), slog.String("found", d.Found), slog.Int("runner_groups", len(d.RunnerGroups)),
 		slog.Int("repositories", len(d.Repositories)), slog.Bool("preview", d.Preview != nil || d.PreviewRefusal != nil)}
 	if d.PreviewRefusal != nil {
