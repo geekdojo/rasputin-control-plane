@@ -84,7 +84,7 @@ func goodObserved(spec docker.WorkerSpec, id string) docker.ObservedWorker {
 		mode = spec.Networks[0]
 	}
 	return docker.ObservedWorker{
-		ID: id, Name: spec.Name, State: "created", Image: spec.Image, User: spec.User, Labels: labels, OpenStdin: true,
+		ID: id, Name: spec.Name, State: docker.WorkerState{Status: "created"}, Image: spec.Image, User: spec.User, Labels: labels, OpenStdin: true,
 		ReadonlyRootfs: true, CapDrop: []string{"ALL"}, SecurityOpt: []string{"no-new-privileges"},
 		PidsLimit: &pids, NanoCPUs: int64(spec.NanoCPUs), Memory: int64(spec.MemoryBytes), MemorySwap: int64(spec.MemoryBytes),
 		Tmpfs: tmpfs, Ulimits: []docker.WorkerUlimit{spec.Ulimit}, Sysctls: map[string]string{k: v},
@@ -185,6 +185,48 @@ type fakeRuntime struct {
 	started  []startCall
 	killErr  error
 	killed   []string
+	// logs answers Logs, logsErr fails it.
+	logs    string
+	logsErr error
+	// wait answers Wait: each call blocks on waitGate (when set) and then
+	// returns waitCode and waitErr. waits records each id.
+	waitGate chan struct{}
+	waitCode int
+	waitErr  error
+	waits    []string
+}
+
+func (f *fakeRuntime) Logs(_ context.Context, id string, tail int) ([]byte, error) {
+	defer f.log.enter(fmt.Sprintf("Logs(%s, %d)", id, tail))()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.logsErr != nil {
+		return nil, f.logsErr
+	}
+	return []byte(f.logs), nil
+}
+
+func (f *fakeRuntime) Wait(ctx context.Context, id string) (int, error) {
+	f.mu.Lock()
+	f.waits = append(f.waits, id)
+	gate := f.waitGate
+	f.mu.Unlock()
+	if gate != nil {
+		select {
+		case <-gate:
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		}
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.waitCode, f.waitErr
+}
+
+func (f *fakeRuntime) waitCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.waits)
 }
 
 type startCall struct {
@@ -286,12 +328,48 @@ func (f *fakeRuntime) Remove(_ context.Context, x string) error {
 	return nil
 }
 
+// fakePublisher records each publish, or fails it.
+type fakePublisher struct {
+	mu   sync.Mutex
+	subj []string
+	data [][]byte
+	err  error
+	// sent is signalled after each publish, when set.
+	sent chan struct{}
+}
+
+func (p *fakePublisher) Publish(subject string, data []byte) error {
+	p.mu.Lock()
+	defer func() {
+		p.mu.Unlock()
+		if p.sent != nil {
+			p.sent <- struct{}{}
+		}
+	}()
+	if p.err != nil {
+		return p.err
+	}
+	p.subj = append(p.subj, subject)
+	p.data = append(p.data, append([]byte(nil), data...))
+	return nil
+}
+
+func (p *fakePublisher) count() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.subj)
+}
+
 type fakeStore struct {
 	log     *callLog
 	mu      sync.Mutex
 	rec     Reservation
 	loadErr error
 	saveErr error
+	// failAfter, when above zero, lets that many saves succeed and fails
+	// every one after them.
+	failAfter int
+	saves     int
 }
 
 func (s *fakeStore) Load() (Reservation, error) {
@@ -307,6 +385,11 @@ func (s *fakeStore) Save(r Reservation) error {
 	defer s.mu.Unlock()
 	if s.saveErr != nil {
 		return s.saveErr
+	}
+	if s.failAfter > 0 {
+		if s.saves++; s.saves > s.failAfter {
+			return errors.New("the disk is full")
+		}
 	}
 	s.rec = r
 	return nil
@@ -391,6 +474,7 @@ type harness struct {
 	store   *fakeStore
 	net     *fakeNet
 	puller  *fakePuller
+	pub     *fakePublisher
 	mem     uint64
 	memErr  error
 	disk    uint64
@@ -412,12 +496,13 @@ func newHarness(t *testing.T) *harness {
 		store:  &fakeStore{log: l},
 		net:    &fakeNet{log: l, att: testAtt(), lookup: testAtt()},
 		puller: &fakePuller{log: l},
+		pub:    &fakePublisher{},
 		mem:    8 * gib,
 		disk:   100 * gib,
 	}
 	svc, err := NewService(Options{
 		NodeID: tNode, Arch: tArch, Repository: proto.RunnerWorkerRepository,
-		Runtime: h.rt, Puller: h.puller, Store: h.store, Network: h.net,
+		Runtime: h.rt, Puller: h.puller, Store: h.store, Network: h.net, Publisher: h.pub,
 		MemAvailable: func() (uint64, error) { defer l.enter("MemAvailable")(); return h.mem, h.memErr },
 		DiskFree: func(dir string) (uint64, error) {
 			defer l.enter("DiskFree(" + dir + ")")()

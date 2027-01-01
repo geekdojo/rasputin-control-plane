@@ -277,7 +277,7 @@ func TestPoolOffChangesNothing(t *testing.T) {
 	}
 	puller := &countingPuller{}
 	var subs []func(*nats.Conn) error
-	if !wireRunnerWorker(proto.RoleCompute, "docker", policy, puller, t.TempDir(), "c-1", func(fn func(*nats.Conn) error) { subs = append(subs, fn) }, log) {
+	if !wireRunnerWorker(context.Background(), proto.RoleCompute, "docker", policy, puller, t.TempDir(), "c-1", func(fn func(*nats.Conn) error) { subs = append(subs, fn) }, log) {
 		t.Fatal("the runner worker was not wired")
 	}
 	drain := func() {
@@ -330,7 +330,7 @@ func TestRunnerWorkerPolicyWiring(t *testing.T) {
 	if len(rec.Matching(slog.LevelError, "runner worker off")) != 1 || !strings.Contains(rec.Text(), "runnerworker.off") {
 		t.Errorf("no runnerworker.off: %s", rec.Text())
 	}
-	if wireRunnerWorker(proto.RoleCompute, "docker", bad, nopPuller{}, t.TempDir(), "c-1", subscribe, log) || len(subs) != 0 {
+	if wireRunnerWorker(context.Background(), proto.RoleCompute, "docker", bad, nopPuller{}, t.TempDir(), "c-1", subscribe, log) || len(subs) != 0 {
 		t.Fatalf("a failed New subscribed %d handlers", len(subs))
 	}
 	for _, c := range []struct {
@@ -345,7 +345,7 @@ func TestRunnerWorkerPolicyWiring(t *testing.T) {
 	if _, ok := good.(*workerNetwork); !ok {
 		t.Fatalf("a good New wired %T: %s", good, rec.Text())
 	}
-	if !wireRunnerWorker(proto.RoleCompute, "docker", good, nopPuller{}, t.TempDir(), "c-1", subscribe, log) || len(subs) != 1 {
+	if !wireRunnerWorker(context.Background(), proto.RoleCompute, "docker", good, nopPuller{}, t.TempDir(), "c-1", subscribe, log) || len(subs) != 1 {
 		t.Fatalf("runnernet subscribed %d handlers", len(subs))
 	}
 	if p := runnerWorkerPolicy(ctx, proto.RoleControlPlane, "docker", state, "c-1", log); !isUnavailable(p) {

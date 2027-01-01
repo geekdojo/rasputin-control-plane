@@ -22,6 +22,22 @@ type recordingVerbs struct {
 	admits   []proto.RunnerWorkerAdmitCmd
 	preloads []proto.RunnerWorkerPreloadCmd
 	starts   []proto.RunnerWorkerStartCmd
+	removes  []proto.RunnerWorkerRemoveCmd
+	lists    []proto.RunnerWorkerListCmd
+}
+
+func (r *recordingVerbs) Remove(_ context.Context, c proto.RunnerWorkerRemoveCmd) proto.RunnerWorkerRemoveAck {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.removes = append(r.removes, c)
+	return proto.RunnerWorkerRemoveAck{OK: true, CorrelationID: c.CorrelationID}
+}
+
+func (r *recordingVerbs) List(_ context.Context, c proto.RunnerWorkerListCmd) proto.RunnerWorkerListAck {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.lists = append(r.lists, c)
+	return proto.RunnerWorkerListAck{OK: true}
 }
 
 func (r *recordingVerbs) Start(_ context.Context, c proto.RunnerWorkerStartCmd) proto.RunnerWorkerStartAck {
@@ -209,7 +225,7 @@ func TestRegisterHandlers(t *testing.T) {
 	t.Cleanup(nc.Close)
 	v := &recordingVerbs{}
 	subs, err := RegisterHandlers(nc, tNode, v, discardLog())
-	if err != nil || len(subs) != 3 {
+	if err != nil || len(subs) != 5 {
 		t.Fatalf("RegisterHandlers = %v, %v", subs, err)
 	}
 	msg, err := nc.Request(proto.RunnerWorkerAdmitSubject(tNode), admitBody(t, nil), 2*time.Second)
@@ -228,8 +244,47 @@ func TestRegisterHandlers(t *testing.T) {
 	if err := json.Unmarshal(msg.Data, &pack); err != nil || !pack.OK {
 		t.Fatalf("preload ack %s, %v", msg.Data, err)
 	}
+	for subject, body := range map[string][]byte{
+		proto.RunnerWorkerRemoveSubject(tNode): removeBody(t, nil),
+		proto.RunnerWorkerListSubject(tNode):   listBody(t, nil),
+	} {
+		msg, err := nc.Request(subject, body, 2*time.Second)
+		if err != nil {
+			t.Fatalf("%s: %v", subject, err)
+		}
+		var ok struct {
+			OK bool `json:"ok"`
+		}
+		if err := json.Unmarshal(msg.Data, &ok); err != nil || !ok.OK {
+			t.Fatalf("%s ack %s, %v", subject, msg.Data, err)
+		}
+	}
+	if len(v.removes) != 1 || len(v.lists) != 1 {
+		t.Fatalf("removes %d, lists %d", len(v.removes), len(v.lists))
+	}
 	nc.Close()
 	if _, err := RegisterHandlers(nc, tNode, v, discardLog()); err == nil {
 		t.Fatal("RegisterHandlers on a closed connection succeeded")
 	}
+}
+
+func removeBody(t *testing.T, extra map[string]any) []byte {
+	t.Helper()
+	b, _ := json.Marshal(testRemove(5, false))
+	return withExtra(t, b, extra)
+}
+
+func listBody(t *testing.T, extra map[string]any) []byte {
+	t.Helper()
+	b, _ := json.Marshal(testList())
+	return withExtra(t, b, extra)
+}
+
+func testRemove(gen uint64, stop bool) proto.RunnerWorkerRemoveCmd {
+	return proto.RunnerWorkerRemoveCmd{Version: 1, CorrelationID: "corr-r", NodeID: tNode,
+		Scope: testCmd(gen).Scope, StopRunning: stop}
+}
+
+func testList() proto.RunnerWorkerListCmd {
+	return proto.RunnerWorkerListCmd{Version: 1, CorrelationID: "corr-l", NodeID: tNode}
 }

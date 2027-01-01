@@ -2,6 +2,7 @@ package runnerworker
 
 import (
 	"context"
+	"slices"
 
 	"github.com/geekdojo/rasputin-control-plane/proto"
 )
@@ -12,7 +13,8 @@ import (
 // worker; the network policy's Verify; the record of the start; and then the
 // one write of the registration on the worker's stdin. A refusal at any step
 // stops before the write. The registration is never logged, never kept, and
-// never in the ack.
+// never in the ack. A started worker's exit is watched from then on
+// (observe.go).
 func (s *Service) Start(ctx context.Context, cmd proto.RunnerWorkerStartCmd) proto.RunnerWorkerStartAck {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -59,11 +61,20 @@ func (s *Service) start(ctx context.Context, cmd proto.RunnerWorkerStartCmd) (st
 		return "", r
 	}
 	// Recorded before the write, so a crash between the two can never let a
-	// second start write a second registration: the attempt is spent.
+	// second start write a second registration: the attempt is spent. The
+	// owned entry records the start and the worker's id in the same save
+	// (F-1220-18), so its exit is matched to it; a worker admitted by an
+	// agent that kept no entry gets one here.
 	rec.Started = true
+	i := rec.owned(a.Scope)
+	if i < 0 {
+		rec.Owned = append(rec.Owned, OwnedAttempt{Scope: a.Scope, CorrelationID: a.CorrelationID})
+		i = len(rec.Owned) - 1
+	}
+	rec.Owned = slices.Clone(rec.Owned)
+	rec.Owned[i].Started, rec.Owned[i].ContainerID = true, w.ID
 	if err := s.o.Store.Save(rec); err != nil {
-		return "", refuse(proto.RunnerWorkerRuntimeError, "save the start: %s", err.Error()).
-			said("This node could not save its reservation record.")
+		return "", refuse(proto.RunnerWorkerRuntimeError, "save the start: %s", err.Error()).said(saveFailed)
 	}
 	line := []byte(cmd.EncodedJITConfig.Reveal())
 	defer clear(line)
@@ -72,5 +83,6 @@ func (s *Service) start(ctx context.Context, cmd proto.RunnerWorkerStartCmd) (st
 		r.ContainerID = w.ID
 		return "", r
 	}
+	s.watch(a.Scope, a.CorrelationID, w.ID)
 	return w.ID, nil
 }

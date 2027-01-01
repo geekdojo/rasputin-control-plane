@@ -262,6 +262,11 @@ type spyBus struct {
 	ack  proto.RunnerWorkerStartAck
 	raw  []byte
 	err  error
+	// replies, when set, answers each call with the next one in turn.
+	replies []any
+	// gh, when set, has its call count taken at each send, in ghSeen.
+	gh     *fakeGitHub
+	ghSeen []int
 }
 
 func (b *spyBus) RequestWithContext(_ context.Context, subj string, data []byte) (*nats.Msg, error) {
@@ -270,8 +275,17 @@ func (b *spyBus) RequestWithContext(_ context.Context, subj string, data []byte)
 	b.subj = append(b.subj, subj)
 	b.data = append(b.data, data)
 	b.copy = append(b.copy, bytes.Clone(data))
+	if b.gh != nil {
+		b.ghSeen = append(b.ghSeen, len(b.gh.snapshot()))
+	}
 	if b.err != nil {
 		return nil, b.err
+	}
+	if len(b.replies) > 0 {
+		next := b.replies[0]
+		b.replies = b.replies[1:]
+		out, _ := json.Marshal(next)
+		return &nats.Msg{Data: out}, nil
 	}
 	out := b.raw
 	if out == nil {
