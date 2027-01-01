@@ -599,7 +599,7 @@ func TestLedger_TC1229_19_StartAgainstRelease(t *testing.T) {
 		var wg sync.WaitGroup
 		wg.Add(2)
 		go func() { defer wg.Done(); _, berr = r.led.BeginStart(ctx, p.ID, id, "j") }()
-		go func() { defer wg.Done(); _, rerr = r.led.Release(ctx, p.ID, id) }()
+		go func() { defer wg.Done(); _, rerr = r.cleanup.Release(ctx, p.ID, id) }()
 		wg.Wait()
 		row, exists, _ := rowByID(ctx, r.store.db, id)
 		switch {
@@ -801,12 +801,43 @@ func TestLedger_TC1229_26_Constructors(t *testing.T) {
 		}
 	}
 	hd := r.holds.d
-	for _, f := range []string{"Store", "Apps", "BMC", "Grant", "Log"} {
+	for _, f := range []string{"Store", "Apps", "BMC", "Grant", "Stop", "Log"} {
 		d := hd
 		reflect.ValueOf(&d).Elem().FieldByName(f).SetZero()
 		if _, err := NewHolds(d); err == nil || !strings.Contains(err.Error(), f) {
 			t.Errorf("TC-1229-26 NewHolds with no %s: %v", f, err)
 		}
+	}
+	// Part B: the cleanup and the recoverer.
+	cd := r.cleanup.d
+	for _, f := range []string{"Ledger", "Jobs", "JobStatus", "Teardown", "Log"} {
+		d := cd
+		reflect.ValueOf(&d).Elem().FieldByName(f).SetZero()
+		if _, err := NewCleanup(d); err == nil || !strings.Contains(err.Error(), f) {
+			t.Errorf("TC-1229-26 NewCleanup with no %s: %v", f, err)
+		}
+	}
+	if _, err := NewCleanup(cd); err != nil {
+		t.Errorf("TC-1229-26 NewCleanup: %v", err)
+	}
+	rd := RecovererDeps{Recover: r.cleanup.Recover, Ctx: context.Background(), Log: r.log.logger()}
+	for _, f := range []string{"Recover", "Ctx", "Log"} {
+		d := rd
+		reflect.ValueOf(&d).Elem().FieldByName(f).SetZero()
+		if _, err := NewRecoverer(d); err == nil || !strings.Contains(err.Error(), f) {
+			t.Errorf("TC-1229-26 NewRecoverer with no %s: %v", f, err)
+		}
+	}
+	if _, err := NewRecoverer(rd); err != nil {
+		t.Errorf("TC-1229-26 NewRecoverer: %v", err)
+	}
+	if _, err := New(Deps{}); err == nil {
+		t.Error("TC-1229-26 New with no deps")
+	}
+	d := r.svc.d
+	d.Cleanup = nil
+	if _, err := New(d); err == nil || !strings.Contains(err.Error(), "Cleanup") {
+		t.Errorf("TC-1229-26 New with no Cleanup: %v", err)
 	}
 }
 

@@ -7,6 +7,7 @@ import {
   createSystemUpdate,
   createUpdate,
   deleteBundle,
+  errorSentence,
   getFleetWaiting,
   listBundles,
   listChildJobs,
@@ -18,6 +19,7 @@ import {
   previewSystemUpdatePlan,
   openUpdatesWS,
   pullUpdate,
+  updateNow,
   uploadBundle,
 } from '../../../lib/api';
 import type {
@@ -1099,7 +1101,17 @@ function SystemUpdateRow({ job, history }: { job: Job; history: NodeUpdate[] }) 
   const [children, setChildren] = useState<Job[]>([]);
   const [steps, setSteps] = useState<JobStep[]>([]);
   const [waiting, setWaiting] = useState<FleetWaiting | null>(null);
+  const [nowError, setNowError] = useState<string | null>(null);
   const open = job.status === 'running' || job.status === 'queued';
+
+  // Update now, behind a confirm that says what it does to the CI job.
+  const onUpdateNow = (nodeId: string, note: string) => {
+    if (!confirm(note)) return;
+    setNowError(null);
+    updateNow(job.id, nodeId)
+      .then(() => getFleetWaiting(job.id).then(setWaiting))
+      .catch((e: unknown) => setNowError(errorSentence(e, `Update now failed for ${nodeId}. Try again.`)));
+  };
 
   useEffect(() => {
     let active = true;
@@ -1155,6 +1167,11 @@ function SystemUpdateRow({ job, history }: { job: Job; history: NodeUpdate[] }) 
       </div>
       {job.error && <pre style={{ color: '#f87171', fontSize: 9, fontFamily: MONO, margin: '0 0 8px', whiteSpace: 'pre-wrap' }}>{job.error}</pre>}
       {open && waiting?.controlPlaneNote && <Hint style={{ margin: '0 0 8px' }}>{waiting.controlPlaneNote}</Hint>}
+      {nowError && (
+        <Hint warn style={{ margin: '0 0 8px' }}>
+          {nowError}
+        </Hint>
+      )}
       {hasRows && (
         <table style={{ width: '100%', borderCollapse: 'collapse' }}>
           <thead>
@@ -1199,7 +1216,14 @@ function SystemUpdateRow({ job, history }: { job: Job; history: NodeUpdate[] }) 
                   </td>
                   <td style={{ ...tdStyle, color: DIM }}>{child?.startedAt ? new Date(child.startedAt).toLocaleTimeString() : '—'}</td>
                   <td style={{ ...tdStyle, color: DIM }}>{child?.finishedAt ? new Date(child.finishedAt).toLocaleTimeString() : '—'}</td>
-                  <td style={{ ...tdStyle, color: DIM, paddingRight: 0 }}>{r.detail || child?.error || ''}</td>
+                  <td style={{ ...tdStyle, color: DIM, paddingRight: 0 }}>
+                    {r.detail || child?.error || ''}
+                    {r.outcome === 'waiting-job' && waitingBy.get(r.nodeId)?.updateNowNote && (
+                      <Btn small style={{ marginLeft: 8 }} onClick={() => onUpdateNow(r.nodeId, waitingBy.get(r.nodeId)?.updateNowNote ?? '')}>
+                        Update now
+                      </Btn>
+                    )}
+                  </td>
                 </tr>
               );
             })}

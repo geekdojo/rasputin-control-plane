@@ -339,6 +339,18 @@ func (f fakeJobStatus) GetJob(_ context.Context, id string) (*jobs.Job, error) {
 	return &jobs.Job{ID: id, Status: s}, nil
 }
 
+// ledgerCleaner is the harness's Cleaner: release and retire answered by
+// the fake ledger, with nothing kept to resubmit.
+type ledgerCleaner struct{ l *fakeLedger }
+
+func (c ledgerCleaner) Release(ctx context.Context, pool, id string) (uint64, error) {
+	return c.l.Release(ctx, pool, id)
+}
+func (c ledgerCleaner) Retire(ctx context.Context, pool, id string) (uint64, error) {
+	return c.l.Retire(ctx, pool, id)
+}
+func (ledgerCleaner) ResubmitKept(context.Context, string) error { return nil }
+
 // fakeBMC is the BMC host setting: host, or err when set.
 type fakeBMC struct {
 	mu   sync.Mutex
@@ -460,7 +472,7 @@ func (h *harness) open(floor tileschema.Bundle) {
 		h.workers = &fakeWorkers{}
 	}
 	if h.svc, err = New(Deps{Store: h.store, Apps: h.apps, Nodes: h.inv, BMC: h.bmc, Workers: h.workers, Grant: h.grant, Jobs: h.jobs,
-		JobStatus: h.jobStat, Ledger: h.ledger, Starter: h.starter, NewID: func() string { return ulid.Make().String() }, Now: time.Now,
+		JobStatus: h.jobStat, Ledger: h.ledger, Cleanup: ledgerCleaner{h.ledger}, Starter: h.starter, NewID: func() string { return ulid.Make().String() }, Now: time.Now,
 		Log: h.log.logger()}); err != nil {
 		t.Fatal(err)
 	}

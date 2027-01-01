@@ -17,7 +17,14 @@ package updater
 // so a waited board elsewhere sees it; with no runner pool the path is the
 // one main ran. Every wait takes Changed() before it reads a fact, so a change
 // between the read and the wait is never lost, and none uses a timer: it ends
-// on a change, on the run's wait deadline, or on the run's context.
+// on a change, on the run's wait deadline, or on the run's context. The one
+// exception is a waiter whose read of its board failed: nothing in the
+// ledger may change again, so it also re-reads on a capped backoff until a
+// read succeeds (F-1229-56).
+//
+// Update now forces a waiting board: it stops the board's CI job through
+// the pool's one stop path, and the board then passes the start point once
+// its job's end is seen, or at once when that end cannot be confirmed.
 
 import (
 	"context"
@@ -35,6 +42,13 @@ import (
 	"github.com/geekdojo/rasputin-control-plane/proto"
 )
 
+// The re-read backoff of a waiter whose last read failed: it starts at
+// unreadFirst and doubles to unreadMax.
+const (
+	unreadFirst = 2 * time.Second
+	unreadMax   = time.Minute
+)
+
 // fleetWaitLimit bounds a fleet run's wait for CI jobs: one hour above the
 // five days GitHub lets a self-hosted job run, so a job that GitHub ends is
 // always seen ending first.
@@ -47,6 +61,9 @@ type PoolHolds interface {
 	HoldForFleet(ctx context.Context, nodes []string, runID string) (map[string]runnerpools.BoardUse, error)
 	Busy(ctx context.Context, nodes []string) (map[string]runnerpools.BoardUse, error)
 	Changed() <-chan struct{}
+	StopJobs(ctx context.Context, node, byJob string) (runnerpools.StopOutcome, error)
+	Force(jobID, node string) bool
+	Forced(jobID, node string) bool
 	BeginUpdate(node, runID string) bool
 	MarkStart(node, runID string) bool
 	UpdateHolder(node, runID string) string
@@ -143,6 +160,7 @@ type fleetGate struct {
 	node    func(ctx context.Context, id string) (*proto.Node, error)
 	latest  func(ctx context.Context, id string) (*NodeUpdate, error)
 	log     *slog.Logger
+	after   func(d time.Duration) <-chan time.Time
 
 	mu      sync.Mutex
 	expired []string // the boards still waiting when the limit passed, in order
@@ -161,8 +179,12 @@ func newFleetGate(sc *jobs.StepCtx, cfg SystemUpdateConfig, drv childDriver, ver
 	} else {
 		wait, cancel = context.WithDeadline(sc.Ctx, time.Now().Add(fleetWaitLimit))
 	}
+	after := drv.after
+	if after == nil {
+		after = time.After
+	}
 	return &fleetGate{holds: cfg.Holds, runID: sc.JobID, version: version, wait: wait,
-		node: drv.node, latest: drv.latest, log: cfg.Log}, cancel
+		node: drv.node, latest: drv.latest, log: cfg.Log, after: after}, cancel
 }
 
 // release ends the run's hold on nodes and their start marks.
@@ -182,15 +204,30 @@ func (g *fleetGate) quick(t plannedTarget) bool {
 // when closed, ends the wait as the run or its tier stopping.
 func (g *fleetGate) admit(t plannedTarget, stop <-chan struct{}) (gateVerdict, string) {
 	var (
-		waitedJob bool   // fleet_waiting was logged
-		deferred  string // the job fleet_start_deferred was logged for
+		waitedJob bool          // fleet_waiting was logged
+		deferred  string        // the job fleet_start_deferred was logged for
+		backoff   time.Duration // the next re-read after a failed read
 	)
 	for {
 		// Changed() first: a change committed after any read below closes
 		// this channel, so the wait at the bottom never misses it.
 		ch := g.holds.Changed()
 		use, err := g.holds.Busy(g.wait, []string{t.NodeID})
-		if u, busy := use[t.NodeID]; err != nil || busy {
+		u, busy := use[t.NodeID]
+		// A forced board's wait ends once its end is seen (freed), or at
+		// once when it cannot be: an unconfirmable row or a failed read.
+		forced := g.holds.Forced(g.runID, t.NodeID)
+		if forced && (err != nil || (busy && u.Unconfirmable())) {
+			err, busy = nil, false
+		}
+		var reread <-chan time.Time // nil unless the read failed
+		if err != nil {
+			backoff = min(max(2*backoff, unreadFirst), unreadMax)
+			reread = g.after(backoff)
+		} else {
+			backoff = 0
+		}
+		if err != nil || busy {
 			if !waitedJob {
 				waitedJob = true
 				g.logInfo("updater.fleet_waiting", "fleet update board waits for its CI job",
@@ -200,7 +237,7 @@ func (g *fleetGate) admit(t plannedTarget, stop <-chan struct{}) (gateVerdict, s
 			if waitedJob {
 				waitedJob = false
 				g.logInfo("updater.fleet_released", "fleet update board freed by its CI job",
-					slog.String("node_id", t.NodeID), slog.Bool("freed", true))
+					slog.String("node_id", t.NodeID), slog.Bool("freed", !forced), slog.Bool("forced", forced))
 			}
 			if v, detail, done := g.startPoint(t, &deferred); done {
 				return v, detail
@@ -208,6 +245,7 @@ func (g *fleetGate) admit(t plannedTarget, stop <-chan struct{}) (gateVerdict, s
 		}
 		select {
 		case <-ch:
+		case <-reread:
 		case <-stop:
 			return gateStopped, ""
 		case <-g.wait.Done():
@@ -436,6 +474,49 @@ func FleetWaiting(ctx context.Context, d FleetWaitingDeps, runID string) (proto.
 		}
 	}
 	return out, nil
+}
+
+// The refusals of Update now, each answered as a 409.
+const (
+	msgNotWaiting    = "%s is not waiting in this run."
+	msgStillStarting = "The runner on %s is still starting; try Update now again in a moment."
+)
+
+// UpdateNowRefusal is Update now declining for a reason the person can act
+// on; its message is theirs to read.
+type UpdateNowRefusal struct{ Message string }
+
+func (r *UpdateNowRefusal) Error() string { return r.Message }
+
+// UpdateNow ends runID's wait on node for its CI job: it stops the job
+// through the pool's one stop path, then forces the board, which passes the
+// start point once the job's end is seen, or at once when that end cannot be
+// confirmed. A node the run is not waiting on, or a runner still starting,
+// is an *UpdateNowRefusal and changes nothing.
+func UpdateNow(ctx context.Context, d FleetWaitingDeps, runID, node string) error {
+	view, err := FleetWaiting(ctx, d, runID)
+	if err != nil {
+		return err
+	}
+	waiting := false
+	for _, b := range view.Boards {
+		waiting = waiting || b.NodeID == node
+	}
+	if !waiting {
+		return &UpdateNowRefusal{Message: fmt.Sprintf(msgNotWaiting, node)}
+	}
+	out, err := d.Holds.StopJobs(ctx, node, runID)
+	if err != nil {
+		return fmt.Errorf("stop the CI job on %s: %w", node, err)
+	}
+	if out.Pending {
+		return &UpdateNowRefusal{Message: fmt.Sprintf(msgStillStarting, node)}
+	}
+	if !d.Holds.Force(runID, node) {
+		// The run released the board between the view and here.
+		return &UpdateNowRefusal{Message: fmt.Sprintf(msgNotWaiting, node)}
+	}
+	return nil
 }
 
 // previewSentence is the preview's sentence for a target that would wait.

@@ -104,7 +104,7 @@ func TestRunnerPoolWiring_TC1228_26(t *testing.T) {
 		"withRunnerPoolGrant(appIdentity, runnerPoolGrant, catalogStore)",
 		"newRunnerPoolService(ctx, runnerPoolDeps{",
 		"runner.Recover(ctx)",
-		"startRunnerPools(ctx, runnerPools, busSrv.Conn(), logger, cryptorand.Text)",
+		"startRunnerPools(ctx, runnerPool, busSrv.Conn(), logger, cryptorand.Text)",
 		"defer stopRunnerPools()",
 		"admitAgents(ctx, logger, os.Exit,",
 	}
@@ -134,13 +134,13 @@ func TestRunnerPoolWiring_TC1228_26(t *testing.T) {
 	for _, want := range []string{
 		"Pending: cat.PendingVersions", "identity.WithGrant(grant.Granted, grant.Held, cat.RetryPending)",
 		"Ledger: ledger", "GitHub: &http.Client{Timeout: githubCallTimeout}", "Sleep: runnerstart.SleepContext",
-		"svc.ReconcileStarts(ctx)",
+		"rp.Service.ReconcileStarts(ctx)",
 	} {
 		if !strings.Contains(string(w), want) {
 			t.Errorf("TC-1228-26 runnerpool_wiring.go has no %q", want)
 		}
 	}
-	if i, j := strings.Index(string(w), "svc.ReconcileStarts(ctx)"), strings.Index(string(w), "h.Subscribe(conn)"); i < 0 || j < 0 || i > j {
+	if i, j := strings.Index(string(w), "rp.Service.ReconcileStarts(ctx)"), strings.Index(string(w), "h.Subscribe(conn)"); i < 0 || j < 0 || i > j {
 		t.Error("TC-1228-26 ReconcileStarts does not run before the pool endpoint subscribes")
 	}
 }
@@ -207,19 +207,19 @@ func TestRunnerPoolWiring_TC1228_26_Built(t *testing.T) {
 	t.Cleanup(func() { _ = setupStore.Close() })
 	deps := runnerPoolDeps{DBPath: db, Store: store, Grant: grant, Apps: appsStore, Inventory: inv,
 		Tokens: noTokens{}, Bus: nc, Runner: runner, Jobs: js, Setup: setupStore, Log: slog.New(slog.DiscardHandler)}
-	svc, holds, ledger, err := newRunnerPoolService(ctx, deps)
+	rp, err := newRunnerPoolService(ctx, deps)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = ledger.Close() })
-	// TC-1229-29: the holds come back for main, and a constructor's refusal
-	// is newRunnerPoolService's error.
-	if holds == nil {
-		t.Error("TC-1229-29 newRunnerPoolService returned no holds")
+	t.Cleanup(func() { _ = rp.Attempts.Close() })
+	// TC-1229-29: the holds and the recoverer come back for main, and a
+	// constructor's refusal is newRunnerPoolService's error.
+	if rp.Holds == nil || rp.Recoverer == nil || rp.Cleanup == nil || rp.Service == nil {
+		t.Errorf("TC-1229-29 newRunnerPoolService returned %+v", rp)
 	}
 	refused := deps
 	refused.Store = nil
-	if _, _, _, err := newRunnerPoolService(ctx, refused); err == nil {
+	if _, err := newRunnerPoolService(ctx, refused); err == nil {
 		t.Error("TC-1229-29 a refused constructor was not newRunnerPoolService's error")
 	}
 	// With NoWorkerPath the pool reserves nothing: Reserve answers
@@ -228,12 +228,13 @@ func TestRunnerPoolWiring_TC1228_26_Built(t *testing.T) {
 		t.Error("TC-1229-29 MsgUnsupported is gone")
 	}
 	errPrepared := errors.New("prepared")
-	for _, kind := range []string{runnerpools.SetMembersKind, runnerpools.SetNetworkKind, runnerpools.SetLimitKind, runnerpools.StartKind} {
+	for _, kind := range []string{runnerpools.SetMembersKind, runnerpools.SetNetworkKind, runnerpools.SetLimitKind, runnerpools.StartKind,
+		runnerpools.ReleaseKind, runnerpools.RetireKind} {
 		if _, err := runner.SubmitPrepared(ctx, kind, map[string]string{}, "test", func(string) error { return errPrepared }); !errors.Is(err, errPrepared) {
 			t.Errorf("TC-1228-26 %s: %v, want it registered", kind, err)
 		}
 	}
-	stop, err := startRunnerPools(ctx, svc, nc, slog.New(slog.DiscardHandler), func() string { return "cid" })
+	stop, err := startRunnerPools(ctx, rp, nc, slog.New(slog.DiscardHandler), func() string { return "cid" })
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -391,9 +391,10 @@ func newPoolRig(t *testing.T) *poolRig {
 	if r.runner, err = jobs.NewRecordedRunner(r.jobStore, r.srv.Conn(), kinds, auditRec, r.log); err != nil {
 		t.Fatal(err)
 	}
+	mem := &memLedger{rows: map[string]runnerpools.StartRecord{}}
 	if r.svc, err = runnerpools.New(runnerpools.Deps{Store: pools, Apps: r.appStore, Nodes: inv, BMC: noBMCHost{}, Workers: readyWorkers{},
 		Grant: grant, Jobs: r.runner, JobStatus: r.jobStore,
-		Ledger: spyLedger{&memLedger{rows: map[string]runnerpools.StartRecord{}}, r.spy}, Starter: spyStarter{okStarter{}, r.spy}, NewID: func() string { return ulid.Make().String() },
+		Ledger: spyLedger{mem, r.spy}, Cleanup: spyCleaner{spyLedger{mem, r.spy}}, Starter: spyStarter{okStarter{}, r.spy}, NewID: func() string { return ulid.Make().String() },
 		Now: time.Now, Log: r.log}); err != nil {
 		t.Fatal(err)
 	}
@@ -883,6 +884,21 @@ func (s spyLedger) Retire(ctx context.Context, pool, id string) (uint64, error) 
 func (s spyLedger) List(ctx context.Context, pool string, after uint64) (uint64, []proto.RunnerPoolReservation, error) {
 	s.c.note("ledger.List")
 	return s.l.List(ctx, pool, after)
+}
+
+// spyCleaner is the rig's Cleaner: release and retire through the spied
+// in-memory ledger, with nothing kept to resubmit.
+type spyCleaner struct{ l spyLedger }
+
+func (s spyCleaner) Release(ctx context.Context, pool, id string) (uint64, error) {
+	return s.l.Release(ctx, pool, id)
+}
+func (s spyCleaner) Retire(ctx context.Context, pool, id string) (uint64, error) {
+	return s.l.Retire(ctx, pool, id)
+}
+func (s spyCleaner) ResubmitKept(context.Context, string) error {
+	s.l.c.note("cleanup.ResubmitKept")
+	return nil
 }
 
 type spyStarter struct {

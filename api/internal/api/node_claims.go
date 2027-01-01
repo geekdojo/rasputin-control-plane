@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -58,16 +59,49 @@ func (s *Server) updaterHolds() updater.PoolHolds {
 	return s.nodeClaims
 }
 
+// The waiting view's and Update now's failures (ERR-BOUNDARY): the cause is
+// logged under the correlation id, and the person reads a fixed sentence.
+const (
+	codeFleetWaitingUnread = "fleet_waiting_unread"
+	msgFleetWaitingUnread  = "The boards this run waits on could not be read. Try again."
+	codeUpdateNowFailed    = "update_now_failed"
+	msgUpdateNowFailed     = "Update now could not stop the CI job on this board. Try again."
+)
+
 // GET /api/updates/system/{id}/waiting — the boards an open fleet run waits
-// on, with what a person reads about each.
+// on, with what a person reads about each (geekdojo/geekdojo-brain#1229).
 func (s *Server) handleFleetWaiting(w http.ResponseWriter, r *http.Request) {
-	v, err := updater.FleetWaiting(r.Context(), updater.FleetWaitingDeps{Jobs: s.store, Nodes: s.inv,
-		Holds: s.updaterHolds(), SelfNodeID: s.selfNodeID}, r.PathValue("id"))
+	runID := r.PathValue("id")
+	v, err := updater.FleetWaiting(r.Context(), s.fleetWaitingDeps(), runID)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		s.writeCodedFailure(w, r, http.StatusInternalServerError, codeFleetWaitingUnread, msgFleetWaitingUnread,
+			slog.String("run_id", runID), slog.String("err", err.Error()))
 		return
 	}
 	writeJSON(w, http.StatusOK, v)
+}
+
+// POST /api/updates/system/{id}/nodes/{nodeId}/update-now — Update now:
+// stop the CI job a waiting board waits for, then update it. A board the
+// run is not waiting on, or a runner still starting, is a 409 that changes
+// nothing.
+func (s *Server) handleUpdateNow(w http.ResponseWriter, r *http.Request) {
+	runID, node := r.PathValue("id"), r.PathValue("nodeId")
+	err := updater.UpdateNow(r.Context(), s.fleetWaitingDeps(), runID, node)
+	var refused *updater.UpdateNowRefusal
+	switch {
+	case err == nil:
+		w.WriteHeader(http.StatusNoContent)
+	case errors.As(err, &refused):
+		writeError(w, http.StatusConflict, refused.Message)
+	default:
+		s.writeCodedFailure(w, r, http.StatusInternalServerError, codeUpdateNowFailed, msgUpdateNowFailed,
+			slog.String("run_id", runID), slog.String("node_id", node), slog.String("err", err.Error()))
+	}
+}
+
+func (s *Server) fleetWaitingDeps() updater.FleetWaitingDeps {
+	return updater.FleetWaitingDeps{Jobs: s.store, Nodes: s.inv, Holds: s.updaterHolds(), SelfNodeID: s.selfNodeID}
 }
 
 // hostJobWarnings is the BMC settings' warning for each of nodes running a

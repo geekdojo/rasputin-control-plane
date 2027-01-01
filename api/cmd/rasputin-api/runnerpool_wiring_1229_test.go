@@ -25,7 +25,10 @@ func TestRunnerPoolWiring_TC1229_29(t *testing.T) {
 	}
 	for _, want := range []string{
 		"runnerpools.NewLedger(runnerpools.LedgerDeps{Store: d.Store, Held: holds, NewID: newID, Now: time.Now, Hold: ledgerHold, Log: d.Log})",
-		"runnerpools.NewHolds(runnerpools.HoldsDeps{Store: d.Store, Apps: d.Apps, BMC: bmcHost, Grant: d.Grant, Log: d.Log})",
+		"runnerpools.NewHolds(runnerpools.HoldsDeps{Store: d.Store, Apps: d.Apps, BMC: bmcHost, Grant: d.Grant, Stop: cleanup, Log: d.Log})",
+		"runnerpools.NewCleanup(runnerpools.CleanupDeps{Ledger: d.Store, Jobs: d.Runner, JobStatus: d.Jobs, Teardown: starter, Log: d.Log})",
+		"runnerpools.NewRecoverer(runnerpools.RecovererDeps{Recover: cleanup.Recover, Ctx: ctx, Log: d.Log})",
+		"Cleanup: cleanup,", "cleanup.Workflows()",
 		"Workers: runnerpools.NoWorkerPath{}", "BMC: bmcHost,", "bmcHostSetting{store: d.Setup}", "ulid.Make().String()",
 	} {
 		if !strings.Contains(string(w), want) {
@@ -62,7 +65,7 @@ func TestRunnerPoolWiring_TC1229_29(t *testing.T) {
 			case ident(sel.X) == "srv" && sel.Sel.Name == "SetNodeClaims" && len(x.Args) == 1 && ident(x.Args[0]) == "runnerPoolHolds":
 				claims++
 			case ident(sel.X) == "bmc" && sel.Sel.Name == "ConfigureWorkflow":
-				if ident(x.Args[len(x.Args)-1]) == "runnerPoolHolds" {
+				if len(x.Args) >= 2 && ident(x.Args[len(x.Args)-2]) == "runnerPoolHolds" {
 					bmcHolds++
 				}
 			}
@@ -75,6 +78,32 @@ func TestRunnerPoolWiring_TC1229_29(t *testing.T) {
 	src, _ := os.ReadFile("main.go")
 	if n := strings.Count(string(src), "SetOnRegistered("); n != 1 {
 		t.Errorf("TC-1229-29 main.go has %d SetOnRegistered calls, want 1", n)
+	}
+	// Part B: the one registration closure calls the recoverer last.
+	hook := string(src)[strings.Index(string(src), "SetOnRegistered("):]
+	hook = hook[:strings.Index(hook, "\n\t})")]
+	if !strings.HasSuffix(strings.TrimSpace(hook), "runnerPool.Recoverer.OnRegistered(hookCtx, n)") {
+		t.Errorf("TC-1229-29 the registration hook does not call the recoverer last:\n%s", hook)
+	}
+	// TC-1229-60 (d): the relay's pool endpoint starts after runner.Recover.
+	if i, j := strings.Index(string(src), "runner.Recover(ctx)"), strings.Index(string(src), "startRunnerPools(ctx, runnerPool,"); i < 0 || j < 0 || i > j {
+		t.Errorf("TC-1229-60 (d) runner.Recover at %d, startRunnerPools at %d", i, j)
+	}
+	// startRunnerPools: ReconcileStarts, the start pass, the recoverer
+	// started, the exit subscription, then the relay handler.
+	order := []string{"rp.Service.ReconcileStarts(ctx)", "rp.Cleanup.RecoverAll(ctx)", "rp.Recoverer.Start()",
+		"conn.Subscribe(proto.RunnerWorkerExitedFilter", "h.Subscribe(conn)"}
+	start := string(w)[strings.Index(string(w), "func startRunnerPools("):]
+	last := -1
+	for _, step := range order {
+		i := strings.Index(start, step)
+		if i <= last {
+			t.Errorf("TC-1229-29 startRunnerPools: %q is missing or out of order", step)
+		}
+		last = i
+	}
+	if strings.Contains(start, "Reconcile(ctx)") {
+		t.Error("TC-1229-29 startRunnerPools runs a Reconcile")
 	}
 	// No alert of the fleet wait's own (F-1229-44), and no step without a
 	// bound.

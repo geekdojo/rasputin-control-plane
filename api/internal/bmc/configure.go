@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -56,12 +57,18 @@ type RunningPowerJobsFn func(ctx context.Context) (bool, error)
 //
 // holds are the runner-pool holds (geekdojo/geekdojo-brain#1229): validate
 // holds the new host so no runner pool reserves it while it becomes the BMC
-// host, and the hold ends with the job. Nil holds nothing.
-func ConfigureWorkflow(svc *Service, inv *inventory.Store, st *setup.Store, sessions *SessionManager, powerRunning RunningPowerJobsFn, holds PoolHolds) jobs.Workflow {
+// host, stop_ci_job ends a CI job running on it before anything is pushed,
+// and the hold ends with the job. Nil holds nothing. log takes the stop
+// step's events; nil discards them.
+func ConfigureWorkflow(svc *Service, inv *inventory.Store, st *setup.Store, sessions *SessionManager, powerRunning RunningPowerJobsFn, holds PoolHolds, log *slog.Logger) jobs.Workflow {
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
+	}
 	return jobs.Workflow{
 		Kind: "bmc.configure",
 		Steps: []jobs.WorkflowStep{
 			{Name: "validate", Timeout: 3 * time.Second, Do: configureValidate(inv, sessions, powerRunning, holds)},
+			{Name: "stop_ci_job", Timeout: stopCIJobTimeout, Do: configureStopCIJob(holds, log)},
 			{Name: "push", Timeout: 15 * time.Second, Do: configurePush(st)},
 			{Name: "record", Timeout: 3 * time.Second, Do: configureRecord(st)},
 		},
@@ -77,7 +84,72 @@ func ConfigureWorkflow(svc *Service, inv *inventory.Store, st *setup.Store, sess
 // (ARCH-ISP): *runnerpools.Holds.
 type PoolHolds interface {
 	HoldForBMC(ctx context.Context, node, jobID string) (map[string]runnerpools.BoardUse, error)
+	StopJobs(ctx context.Context, node, byJob string) (runnerpools.StopOutcome, error)
+	Changed() <-chan struct{}
 	Release(jobID string, nodes ...string)
+}
+
+// stopCIJobTimeout bounds stop_ci_job. A normal stop is far inside it;
+// reaching it means the board never freed, and nothing is pushed.
+const stopCIJobTimeout = 10 * time.Minute
+
+// The stop step's refusals.
+const (
+	msgStopUnconfirmable = "The CI job on %s could not be confirmed stopped (reference %s); nothing was changed. Try again, or resolve it on the runner pool's page."
+	msgStopTimedOut      = "The CI job on %s did not stop within 10 minutes; nothing was changed. Try again."
+	msgStopUnread        = "The control plane could not stop the CI job on %s; nothing was changed. Try again."
+)
+
+// configureStopCIJob ends the runner-pool job on the new host before push:
+// each pass takes Changed(), then asks StopJobs. A free board goes on at
+// once; a runner still starting waits for the next change; a row whose end
+// cannot be confirmed refuses. There is no timer: the step's 10-minute
+// bound is the only limit.
+func configureStopCIJob(holds PoolHolds, log *slog.Logger) jobs.DoFn {
+	return func(sc *jobs.StepCtx) (json.RawMessage, error) {
+		spec, err := parseConfigureSpec(sc.Spec)
+		if err != nil {
+			return nil, err
+		}
+		if spec.Kind == "none" || holds == nil {
+			return nil, nil
+		}
+		host := spec.HostNodeID
+		asked := false
+		for {
+			ch := holds.Changed()
+			out, err := holds.StopJobs(sc.Ctx, host, sc.JobID)
+			if err != nil {
+				if sc.Ctx.Err() != nil {
+					return nil, fmt.Errorf(msgStopTimedOut, host)
+				}
+				return nil, fmt.Errorf(msgStopUnread+": %w", host, err)
+			}
+			switch {
+			case out.Freed:
+				if asked {
+					sc.Log("info", fmt.Sprintf("the CI job on %s was stopped", host))
+					log.LogAttrs(sc.Ctx, slog.LevelInfo, "bmc: the CI job on the new host was stopped", slog.String("component", "bmc"),
+						slog.String("event", "bmc.stop_ci_job_done"), slog.String("job_id", sc.JobID), slog.String("node_id", host))
+				}
+				return nil, nil
+			case out.Unconfirmable:
+				log.LogAttrs(sc.Ctx, slog.LevelWarn, "bmc: the CI job on the new host could not be confirmed stopped", slog.String("component", "bmc"),
+					slog.String("event", "bmc.stop_ci_job_refused"), slog.String("job_id", sc.JobID), slog.String("node_id", host),
+					slog.String("code", out.Code), slog.String("correlation_id", out.CorrelationID))
+				return nil, fmt.Errorf(msgStopUnconfirmable, host, out.CorrelationID)
+			}
+			if !asked {
+				sc.Log("info", fmt.Sprintf("stopping the CI job on %s before it becomes the BMC host", host))
+				asked = true
+			}
+			select {
+			case <-ch:
+			case <-sc.Ctx.Done():
+				return nil, fmt.Errorf(msgStopTimedOut, host)
+			}
+		}
+	}
 }
 
 // msgHoldUnread is validate's refusal when the new host's runner pool use

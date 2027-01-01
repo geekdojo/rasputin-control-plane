@@ -85,8 +85,6 @@ type Ledger interface {
 	FinishStart(ctx context.Context, attemptID string, res *runnerstart.Result, refusal *runnerstart.Refusal) error
 	FinishStartByJob(ctx context.Context, jobID, code string) error
 	Starting(ctx context.Context) ([]StartRecord, error)
-	Release(ctx context.Context, poolID, attemptID string) (uint64, error)
-	Retire(ctx context.Context, poolID, attemptID string) (uint64, error)
 	List(ctx context.Context, poolID string, afterSeq uint64) (uint64, []proto.RunnerPoolReservation, error)
 }
 

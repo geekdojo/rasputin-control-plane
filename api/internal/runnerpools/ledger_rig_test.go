@@ -3,6 +3,7 @@ package runnerpools
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"sync"
@@ -10,6 +11,8 @@ import (
 	"time"
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/apps"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/jobs"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/runnerstart"
 	"github.com/geekdojo/rasputin-control-plane/proto"
 	"github.com/oklog/ulid/v2"
 )
@@ -23,9 +26,115 @@ var rigBoards = []string{"arm-c", "arm-d", "arm-e", "arm-f", "arm-g", "arm-h"}
 
 type rig struct {
 	*harness
-	holds *Holds
-	led   *SQLLedger
-	clock *fakeClock
+	holds   *Holds
+	led     *SQLLedger
+	cleanup *Cleanup
+	td      *fakeTeardown
+	jstat   *syncJobStatus
+	clock   *fakeClock
+}
+
+// syncJobStatus is a JobReader over a map guarded for concurrent use; an
+// absent ID is (nil, nil).
+type syncJobStatus struct {
+	mu sync.Mutex
+	m  map[string]jobs.Status
+}
+
+func (f *syncJobStatus) GetJob(_ context.Context, id string) (*jobs.Job, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	s, ok := f.m[id]
+	if !ok {
+		return nil, nil
+	}
+	return &jobs.Job{ID: id, Status: s}, nil
+}
+
+func (f *syncJobStatus) set(id string, s jobs.Status) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.m[id] = s
+}
+
+// tdAnswer is one teardown answer.
+type tdAnswer struct {
+	res runnerstart.TeardownResult
+	err error
+}
+
+// fakeTeardown answers each teardown op from its queue (the last answer
+// repeats; none is a clean, removed result), List from list/listErr, and
+// decodes exit events as runnerstart does: the node from the subject only.
+type fakeTeardown struct {
+	mu      sync.Mutex
+	answers map[string][]tdAnswer
+	calls   []string
+	reqs    []runnerstart.TeardownRequest
+	owned   []proto.RunnerWorkerOwned
+	listErr error
+	lists   int
+	block   chan struct{} // when set, List waits for it
+}
+
+func newFakeTeardown() *fakeTeardown { return &fakeTeardown{answers: map[string][]tdAnswer{}} }
+
+func (f *fakeTeardown) on(op string, a ...tdAnswer) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.answers[op] = a
+}
+
+func (f *fakeTeardown) answer(op string, r runnerstart.TeardownRequest) (runnerstart.TeardownResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls, f.reqs = append(f.calls, op), append(f.reqs, r)
+	q := f.answers[op]
+	if len(q) == 0 {
+		return runnerstart.TeardownResult{TargetKey: r.TargetKey, NodeClean: true, RegistrationRemoved: r.RunnerID != 0}, nil
+	}
+	a := q[0]
+	if len(q) > 1 {
+		f.answers[op] = q[1:]
+	}
+	return a.res, a.err
+}
+
+func (f *fakeTeardown) Release(_ context.Context, r runnerstart.TeardownRequest) (runnerstart.TeardownResult, error) {
+	return f.answer("Release", r)
+}
+func (f *fakeTeardown) Retire(_ context.Context, r runnerstart.TeardownRequest) (runnerstart.TeardownResult, error) {
+	return f.answer("Retire", r)
+}
+func (f *fakeTeardown) Stop(_ context.Context, r runnerstart.TeardownRequest) (runnerstart.TeardownResult, error) {
+	return f.answer("Stop", r)
+}
+func (f *fakeTeardown) RemoveRegistration(_ context.Context, r runnerstart.TeardownRequest) (runnerstart.TeardownResult, error) {
+	return f.answer("RemoveRegistration", r)
+}
+func (f *fakeTeardown) List(context.Context, string) ([]proto.RunnerWorkerOwned, error) {
+	f.mu.Lock()
+	f.lists++
+	block, owned, err := f.block, f.owned, f.listErr
+	f.mu.Unlock()
+	if block != nil {
+		<-block
+	}
+	return owned, err
+}
+func (f *fakeTeardown) DecodeExited(subject string, data []byte) (runnerstart.ExitReport, error) {
+	node, ok := proto.RunnerWorkerExitedNode(subject)
+	var ev proto.RunnerWorkerExited
+	if !ok || json.Unmarshal(data, &ev) != nil || ev.NodeID != node {
+		return runnerstart.ExitReport{}, &runnerstart.Refusal{Code: runnerstart.CodeMalformed, Message: "malformed"}
+	}
+	return runnerstart.ExitReport{NodeID: node, Scope: ev.Scope, CorrelationID: ev.CorrelationID, Exit: ev.Exit}, nil
+}
+
+func (f *fakeTeardown) callLog() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.calls...)
 }
 
 // fakeClock is a settable clock.
@@ -51,14 +160,18 @@ func newRig(t *testing.T) *rig {
 	h := newHarness(t, standardFloor())
 	r := &rig{harness: h, clock: &fakeClock{now: time.Now()}}
 	var err error
-	if r.holds, err = NewHolds(HoldsDeps{Store: h.store, Apps: h.apps, BMC: h.bmc, Grant: h.grant, Log: h.log.logger()}); err != nil {
+	r.td, r.jstat = newFakeTeardown(), &syncJobStatus{m: map[string]jobs.Status{}}
+	if r.cleanup, err = NewCleanup(CleanupDeps{Ledger: h.store, Jobs: h.jobs, JobStatus: r.jstat, Teardown: r.td, Log: h.log.logger()}); err != nil {
+		t.Fatal(err)
+	}
+	if r.holds, err = NewHolds(HoldsDeps{Store: h.store, Apps: h.apps, BMC: h.bmc, Grant: h.grant, Stop: r.cleanup, Log: h.log.logger()}); err != nil {
 		t.Fatal(err)
 	}
 	if r.led, err = NewLedger(LedgerDeps{Store: h.store, Held: r.holds, NewID: func() string { return ulid.Make().String() },
 		Now: r.clock.Now, Hold: 300 * time.Millisecond, Log: h.log.logger()}); err != nil {
 		t.Fatal(err)
 	}
-	h.svc.d.Ledger = r.led
+	h.svc.d.Ledger, h.svc.d.Cleanup = r.led, r.cleanup
 	ctx := context.Background()
 	for _, id := range rigBoards {
 		if err := h.inv.Insert(ctx, &proto.Node{ID: id, Role: proto.RoleCompute, Architecture: "arm64", Hostname: id + ".test",
@@ -176,6 +289,55 @@ func (r *rig) row(a *apps.App, node, phase string, nodeClean bool, code, corr st
 		r.t.Fatal(err)
 	}
 	return id
+}
+
+// set writes col = v on attemptID's row, as a later phase leaves it.
+func (r *rig) set(attemptID, col string, v any) {
+	r.t.Helper()
+	switch col {
+	case "runner_id", "stop_requested", "cleanup_job_id", "phase", "node_clean", "refusal_code":
+	default:
+		r.t.Fatalf("set %s", col)
+	}
+	if _, err := r.store.db.Exec(`UPDATE runner_pool_reservations SET `+col+` = ? WHERE attempt_id = ?`, v, attemptID); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+// get is attemptID's row, and false when it is gone.
+func (r *rig) get(attemptID string) (resRow, bool) {
+	r.t.Helper()
+	row, ok, err := rowByID(context.Background(), r.store.db, attemptID)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return row, ok
+}
+
+// lastJob is the last job the fake runner created, or "".
+func (r *rig) lastJob() string {
+	r.jobs.mu.Lock()
+	defer r.jobs.mu.Unlock()
+	if len(r.jobs.created) == 0 {
+		return ""
+	}
+	return r.jobs.created[len(r.jobs.created)-1]
+}
+
+func (r *rig) jobCount() int {
+	r.jobs.mu.Lock()
+	defer r.jobs.mu.Unlock()
+	return len(r.jobs.created)
+}
+
+// runJob runs the cleanup job jobID's step on attemptID, as the runner does,
+// and marks it succeeded.
+func (r *rig) runJob(jobID, attemptID string) {
+	r.t.Helper()
+	if err := r.cleanup.teardown(context.Background(), jobID, attemptID); err != nil {
+		r.t.Fatal(err)
+	}
+	r.jstat.set(jobID, jobs.StatusSucceeded)
 }
 
 // free sets node's unfreed row to node_clean = 1, as the cleanup job does

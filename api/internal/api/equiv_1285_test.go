@@ -210,6 +210,9 @@ var frozenConsoleLabels = map[string]string{
 	// Not at 496f2170: geekdojo/geekdojo-brain#1229's fleet run waiting
 	// view, deciding as its 496f2170 neighbour GET /api/updates.
 	"GET /api/updates/system/{id}/waiting": "view",
+	// Update now decides as its 496f2170 neighbour POST
+	// /api/updates/system/plan.
+	"POST /api/updates/system/{id}/nodes/{nodeId}/update-now": "control:updates",
 }
 
 // frozenAccountLabels is every rule the account mux recorded at 496f2170.
@@ -437,6 +440,8 @@ var frozenConsoleAudit = []frozenAuditRow{
 	// Not at 496f2170: geekdojo/geekdojo-brain#1229's fleet run waiting
 	// view, recorded as GET /api/updates is.
 	{"GET /api/updates/system/{id}/waiting", "GET", false, "", false},
+	// Update now is recorded as POST /api/updates/system/plan is.
+	{"POST /api/updates/system/{id}/nodes/{nodeId}/update-now", "POST", true, "actions", false},
 }
 
 var frozenAccountAudit = []frozenAuditRow{

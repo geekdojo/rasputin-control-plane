@@ -55,6 +55,14 @@ type JobReader interface {
 	GetJob(ctx context.Context, id string) (*jobs.Job, error)
 }
 
+// Cleaner takes reservations' runners down (*Cleanup): the relay's release
+// and retire, and the resubmission of freed rows GitHub still counts.
+type Cleaner interface {
+	Release(ctx context.Context, poolID, attemptID string) (uint64, error)
+	Retire(ctx context.Context, poolID, attemptID string) (uint64, error)
+	ResubmitKept(ctx context.Context, poolID string) error
+}
+
 // Starter starts one runner (*runnerstart.Service).
 type Starter interface {
 	Start(ctx context.Context, req runnerstart.Request) (runnerstart.Result, error)
@@ -72,6 +80,7 @@ type Deps struct {
 	Jobs      JobSubmitter
 	JobStatus JobReader
 	Ledger    Ledger
+	Cleanup   Cleaner
 	Starter   Starter
 	NewID     func() string
 	Now       func() time.Time
@@ -106,6 +115,8 @@ func New(d Deps) (*Service, error) {
 		return nil, errors.New("runnerpools: New: Deps.JobStatus is nil")
 	case d.Ledger == nil:
 		return nil, errors.New("runnerpools: New: Deps.Ledger is nil")
+	case d.Cleanup == nil:
+		return nil, errors.New("runnerpools: New: Deps.Cleanup is nil")
 	case d.Starter == nil:
 		return nil, errors.New("runnerpools: New: Deps.Starter is nil")
 	case d.NewID == nil:
@@ -528,11 +539,18 @@ func staleGeneration(current uint64) *Refusal {
 }
 
 // Capacity is the pool's limit and its eligible boards. A limit of 0 is
-// paused.
+// paused. Each call first resubmits the pool's freed rows GitHub still
+// counts a runner for, whose job has ended (hand-off item 5); a failure
+// there is logged and the answer stands.
 func (s *Service) Capacity(ctx context.Context, c Caller) (proto.RunnerPoolReply, error) {
 	app, p, err := s.identify(ctx, c, "", false)
 	if err != nil {
 		return proto.RunnerPoolReply{}, err
+	}
+	if err := s.d.Cleanup.ResubmitKept(ctx, p.ID); err != nil {
+		s.d.Log.LogAttrs(ctx, slog.LevelWarn, "kept runner registrations could not be resubmitted",
+			slog.String("component", "runnerpools"), slog.String("event", "runnerpools.resubmit_failed"),
+			slog.String("pool_id", p.ID), slog.String("err", err.Error()))
 	}
 	b, err := s.granted(ctx, app)
 	if err != nil {
@@ -693,12 +711,12 @@ func (s *Service) Start(ctx context.Context, c Caller, poolID string, generation
 // Release gives a reservation back. It needs no grant: cleanup works after a
 // grant is lost (F-1228-01).
 func (s *Service) Release(ctx context.Context, c Caller, poolID, attemptID string) (proto.RunnerPoolReply, error) {
-	return s.cleanup(ctx, c, poolID, attemptID, s.d.Ledger.Release)
+	return s.cleanup(ctx, c, poolID, attemptID, s.d.Cleanup.Release)
 }
 
 // Retire removes a reservation's runner. It needs no grant.
 func (s *Service) Retire(ctx context.Context, c Caller, poolID, attemptID string) (proto.RunnerPoolReply, error) {
-	return s.cleanup(ctx, c, poolID, attemptID, s.d.Ledger.Retire)
+	return s.cleanup(ctx, c, poolID, attemptID, s.d.Cleanup.Retire)
 }
 
 func (s *Service) cleanup(ctx context.Context, c Caller, poolID, attemptID string, op func(ctx context.Context, poolID, attemptID string) (uint64, error)) (proto.RunnerPoolReply, error) {

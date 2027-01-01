@@ -70,20 +70,28 @@ type AppLister interface {
 	List(ctx context.Context) ([]*apps.App, error)
 }
 
+// JobStopper is the one stop path (*Cleanup).
+type JobStopper interface {
+	StopJobs(ctx context.Context, node, byJob string) (StopOutcome, error)
+}
+
 // HoldsDeps is everything Holds needs; every field is required. Apps, BMC
-// and Grant serve ApplyRunning.
+// and Grant serve ApplyRunning; Stop serves StopJobs.
 type HoldsDeps struct {
 	Store *Store
 	Apps  AppLister
 	BMC   BMCHost
 	Grant GrantChecker
+	Stop  JobStopper
 	Log   *slog.Logger
 }
 
-// holdEntry is one job's hold.
+// holdEntry is one job's hold. forced is the boards Update now ended the
+// CI job wait of.
 type holdEntry struct {
-	kind  HoldKind
-	nodes map[string]bool
+	kind   HoldKind
+	nodes  map[string]bool
+	forced map[string]bool
 }
 
 // Holds is every running job's hold, and the fleet start point: starting
@@ -111,6 +119,8 @@ func NewHolds(d HoldsDeps) (*Holds, error) {
 		return nil, errors.New("runnerpools: NewHolds: BMC is nil")
 	case d.Grant == nil:
 		return nil, errors.New("runnerpools: NewHolds: Grant is nil")
+	case d.Stop == nil:
+		return nil, errors.New("runnerpools: NewHolds: Stop is nil")
 	case d.Log == nil:
 		return nil, errors.New("runnerpools: NewHolds: Log is nil")
 	}
@@ -203,6 +213,7 @@ func (h *Holds) Release(jobID string, nodes ...string) {
 		} else {
 			for _, n := range nodes {
 				delete(e.nodes, n)
+				delete(e.forced, n)
 			}
 			if len(e.nodes) == 0 {
 				delete(h.holds, jobID)
@@ -220,6 +231,39 @@ func (h *Holds) Release(jobID string, nodes ...string) {
 	}
 	h.mu.Unlock()
 	h.d.Store.note.signal()
+}
+
+// StopJobs stops the pool job on node for the job byJob, through the one
+// stop path: Update now's and the BMC host change's.
+func (h *Holds) StopJobs(ctx context.Context, node, byJob string) (StopOutcome, error) {
+	return h.d.Stop.StopJobs(ctx, node, byJob)
+}
+
+// Force marks node, which jobID holds, as one whose CI job wait Update now
+// ended, and signals Changed. It answers false when jobID does not hold it.
+func (h *Holds) Force(jobID, node string) bool {
+	h.mu.Lock()
+	e := h.holds[jobID]
+	ok := e != nil && e.nodes[node]
+	if ok {
+		if e.forced == nil {
+			e.forced = map[string]bool{}
+		}
+		e.forced[node] = true
+	}
+	h.mu.Unlock()
+	if ok {
+		h.d.Store.note.signal()
+	}
+	return ok
+}
+
+// Forced is whether Update now ended jobID's CI job wait on node.
+func (h *Holds) Forced(jobID, node string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	e := h.holds[jobID]
+	return e != nil && e.forced[node]
 }
 
 // Held is every held board with its reason: one per board, a fleet hold's

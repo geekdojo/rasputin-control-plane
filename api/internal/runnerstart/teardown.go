@@ -4,13 +4,14 @@ package runnerstart
 // reservation ledger makes to take an attempt off a node and off GitHub.
 // This package removes and reports; #1229 writes every phase of the row.
 //
-// Release and Retire remove the attempt's worker through the node's
+// Release, Retire and Stop remove the attempt's worker through the node's
 // runner.worker.remove, which answers OK only once it verified nothing of
 // the attempt is left. Removing GitHub's record never stands in for stopping
 // the worker: the node's answer alone sets NodeClean. A running worker is
 // stopped only after GitHub agrees to drop its runner, because GitHub
 // refuses while it still counts a job on it (ErrRunnerBusy), and that busy
-// job is the one the board must not lose. RemoveRegistration is one DELETE
+// job is the one the board must not lose; only Stop, which an owner's
+// action asks for, ends a running job, node first. RemoveRegistration is one DELETE
 // of the runner id recorded at mint, with no timer and no retry: the next
 // fact (the job's completion through Capacity, a node registration, the api
 // starting) drives the next attempt. List reads what a node owns, and
@@ -105,6 +106,17 @@ func (s *Service) Release(ctx context.Context, r TeardownRequest) (TeardownResul
 // anything. A request with no runner is malformed.
 func (s *Service) Retire(ctx context.Context, r TeardownRequest) (TeardownResult, error) {
 	return s.teardownRun(ctx, "retire", r, (*teardown).retire)
+}
+
+// Stop takes down an attempt that must end now, running job and all
+// (geekdojo/geekdojo-brain#1229: Update now and a BMC host change): the node
+// is asked to stop and remove the worker first, and only once it verified
+// the removal is the runner's registration removed, once. GitHub still
+// counting the stopped job sets RegistrationBusy with NodeClean true and a
+// nil error: the board is free, and GitHub fails the job on its own. A node
+// that cannot verify the removal sends nothing to GitHub.
+func (s *Service) Stop(ctx context.Context, r TeardownRequest) (TeardownResult, error) {
+	return s.teardownRun(ctx, "stop", r, (*teardown).stop)
 }
 
 // RemoveRegistration removes the runner's registration once, with no node
@@ -214,6 +226,19 @@ func (t *teardown) retire(ctx context.Context, res *TeardownResult) error {
 	}
 	if !res.NodeClean {
 		return refusal(CodeNodeRefused, false, errors.New("the node still reports the worker running"))
+	}
+	return nil
+}
+
+func (t *teardown) stop(ctx context.Context, res *TeardownResult) error {
+	if _, err := t.nodeRemove(ctx, true, res); err != nil {
+		return err
+	}
+	if !res.NodeClean {
+		return refusal(CodeNodeRefused, false, errors.New("the node still reports the worker running"))
+	}
+	if t.req.RunnerID != 0 {
+		return t.deregister(ctx, res)
 	}
 	return nil
 }

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"testing"
@@ -559,4 +560,63 @@ func TestList(t *testing.T) {
 	wantCode(t, err, CodeNodeRefused)
 	_, err = r.svc.List(ctx(), "")
 	wantCode(t, err, CodeMalformed)
+}
+
+// TC-1229-67: Stop is the node's remove with StopRunning, then one DELETE
+// of the recorded runner, through the same nodeRemove and deregister as
+// Release and Retire.
+func TestStop_TC1229_67(t *testing.T) {
+	t.Run("removed", func(t *testing.T) {
+		r := teardownRig(t, removeOK)
+		r.gh.seq[opRemoveRunner] = []answer{removed}
+		res, err := r.svc.Stop(ctx(), testTeardown(tRunnerID))
+		if err != nil || !res.NodeClean || !res.RegistrationRemoved || res.RegistrationBusy {
+			t.Fatalf("result %+v, %v", res, err)
+		}
+		d := r.deletes()
+		if !eqBools(r.stops(), []bool{true}) || r.bus.ghSeen[0] != 0 || len(d) != 1 ||
+			!strings.HasSuffix(d[0], "/_apis/distributedtask/pools/0/agents/9123") {
+			t.Errorf("stops %v, gh calls before the node %v, deletes %v", r.stops(), r.bus.ghSeen, d)
+		}
+		r.allDestroyed()
+	})
+	t.Run("busy DELETE", func(t *testing.T) {
+		r := teardownRig(t, removeOK)
+		r.gh.seq[opRemoveRunner] = []answer{busy}
+		res, err := r.svc.Stop(ctx(), testTeardown(tRunnerID))
+		if err != nil || !res.NodeClean || !res.RegistrationBusy || res.RegistrationRemoved || len(r.deletes()) != 1 {
+			t.Errorf("result %+v, %v, deletes %v", res, err, r.deletes())
+		}
+	})
+	t.Run("cleanup unresolved", func(t *testing.T) {
+		r := teardownRig(t, unresolved)
+		res, err := r.svc.Stop(ctx(), testTeardown(tRunnerID))
+		ref := wantCode(t, err, CodeCleanupUnresolved)
+		if ref.CorrelationID != "corr-node-77" || res.NodeClean || len(r.gh.snapshot()) != 0 {
+			t.Errorf("refusal %+v, result %+v, gh %v", ref, res, r.gh.ops())
+		}
+	})
+	t.Run("no runner", func(t *testing.T) {
+		r := teardownRig(t, removeOK)
+		res, err := r.svc.Stop(ctx(), testTeardown(0))
+		if err != nil || !res.NodeClean || len(r.gh.snapshot()) != 0 || r.tokens.calls != 0 || !eqBools(r.stops(), []bool{true}) {
+			t.Errorf("result %+v, %v, gh %v, stops %v", res, err, r.gh.ops(), r.stops())
+		}
+	})
+	t.Run("one request path", func(t *testing.T) {
+		src, err := os.ReadFile("teardown.go")
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := string(src)
+		i := strings.Index(body, "func (t *teardown) stop(")
+		if i < 0 {
+			t.Fatal("no stop")
+		}
+		fn := body[i : i+strings.Index(body[i:], "\n}\n")]
+		if !strings.Contains(fn, "t.nodeRemove(ctx, true, res)") || !strings.Contains(fn, "t.deregister(ctx, res)") ||
+			strings.Contains(fn, "s.request(") || strings.Contains(fn, "removeRunner(") {
+			t.Errorf("stop does not reuse nodeRemove and deregister alone:\n%s", fn)
+		}
+	})
 }

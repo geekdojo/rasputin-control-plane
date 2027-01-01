@@ -3,14 +3,19 @@ package updater
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"log/slog"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/apps"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/jobs"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/runnerpools"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/runnerstart"
+	"github.com/geekdojo/rasputin-control-plane/proto"
 	"github.com/oklog/ulid/v2"
 	_ "modernc.org/sqlite"
 )
@@ -20,9 +25,35 @@ import (
 // pool writes are put in with SQL, as the cleanup job would leave them.
 type poolHolds struct {
 	*runnerpools.Holds
-	t   *testing.T
-	db  *sql.DB
-	log *logCapture
+	t      *testing.T
+	db     *sql.DB
+	log    *logCapture
+	td     *stopTeardown
+	runner *jobs.Runner
+}
+
+// stopTeardown is the cleanup's Teardown here: Stop frees the board with
+// the registration still busy at GitHub, so the row stays counted.
+type stopTeardown struct{ stops atomic.Int32 }
+
+func (s *stopTeardown) Stop(context.Context, runnerstart.TeardownRequest) (runnerstart.TeardownResult, error) {
+	s.stops.Add(1)
+	return runnerstart.TeardownResult{NodeClean: true, RegistrationBusy: true}, nil
+}
+func (*stopTeardown) Release(context.Context, runnerstart.TeardownRequest) (runnerstart.TeardownResult, error) {
+	return runnerstart.TeardownResult{}, errors.New("not in these tests")
+}
+func (*stopTeardown) Retire(context.Context, runnerstart.TeardownRequest) (runnerstart.TeardownResult, error) {
+	return runnerstart.TeardownResult{}, errors.New("not in these tests")
+}
+func (*stopTeardown) RemoveRegistration(context.Context, runnerstart.TeardownRequest) (runnerstart.TeardownResult, error) {
+	return runnerstart.TeardownResult{RegistrationBusy: true}, nil
+}
+func (*stopTeardown) List(context.Context, string) ([]proto.RunnerWorkerOwned, error) {
+	return nil, nil
+}
+func (*stopTeardown) DecodeExited(string, []byte) (runnerstart.ExitReport, error) {
+	return runnerstart.ExitReport{}, errors.New("not in these tests")
 }
 
 type noApps struct{}
@@ -49,7 +80,22 @@ func newPoolHolds(t *testing.T) *poolHolds {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	h, err := runnerpools.NewHolds(runnerpools.HoldsDeps{Store: store, Apps: noApps{}, BMC: noBMCHost{}, Grant: noGrant{}, Log: lc.logger()})
+	jst, err := jobs.OpenStore(ctx, filepath.Join(t.TempDir(), "cleanup-jobs.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = jst.Close() })
+	runner := jobs.NewRunner(jst, nil)
+	td := &stopTeardown{}
+	cleanup, err := runnerpools.NewCleanup(runnerpools.CleanupDeps{Ledger: store, Jobs: runner, JobStatus: jst, Teardown: td, Log: lc.logger()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range cleanup.Workflows() {
+		runner.Register(w)
+	}
+	t.Cleanup(runner.Wait)
+	h, err := runnerpools.NewHolds(runnerpools.HoldsDeps{Store: store, Apps: noApps{}, BMC: noBMCHost{}, Grant: noGrant{}, Stop: cleanup, Log: lc.logger()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +104,7 @@ func newPoolHolds(t *testing.T) *poolHolds {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	return &poolHolds{Holds: h, t: t, db: db, log: lc}
+	return &poolHolds{Holds: h, t: t, db: db, log: lc, td: td, runner: runner}
 }
 
 // row puts an unfreed pool row in phase on node, with code and corr.

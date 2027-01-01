@@ -11,7 +11,8 @@ package runnerpools
 // release starts, free boards (kept rows) and delete freed rows, take and
 // release bmc, update and multi-board fleet holds (two fleet holds on one
 // board among them), race Holds.BeginUpdate for two runs on one board, and
-// lower a pool's limit, leave after every round:
+// call StopJobs and run the cleanup jobs, and lower a pool's limit, leave
+// after every round:
 //   - no node in two rows with node_clean = 0;
 //   - each pool at or below the limit it admitted rows under, and a lowered
 //     limit refusing the next Reserve once it is reached;
@@ -20,12 +21,18 @@ package runnerpools
 //   - at most one BeginUpdate per board answering true between releases;
 //   - every commit its own seq, and List's seq never going back;
 //   - no SQLITE_BUSY;
-//   - no Reserve, BeginStart, hold or BeginUpdate call over 1 s (F-1229-39).
+//   - every attempt the fake reports registered keeping its row;
+//   - no Reserve, BeginStart, hold, BeginUpdate or StopJobs call over 1 s
+//     (F-1229-39).
 //
-// What it does not prove: the Part B paths (StopJobs, RegistrationRemoved,
-// and the registrations the fakes report), which land after
-// geekdojo/geekdojo-brain#1220; a freed row is deleted here by SQL, as that
-// job will. The updater store is not opened: updater imports runnerpools, so
+// It also runs the Part B paths: started runners released and settled kept
+// (board freed, row counted), kept rows resubmitted by ResubmitKept and
+// deleted on RegistrationRemoved, and StopJobs on the members, each through
+// the cleanup job's real step over a fake Teardown; every attempt the fake
+// reports registered keeps its row until its registration is removed.
+//
+// What it does not prove: the teardown itself (#1220's runnerstart, over a
+// fake here). The updater store is not opened: updater imports runnerpools, so
 // this package's test cannot import it. Nothing below the ledger's SQL (the
 // agent, GitHub) is in it.
 //
@@ -43,6 +50,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/geekdojo/rasputin-control-plane/api/internal/jobs"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/runnerstart"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/setup"
 	"github.com/geekdojo/rasputin-control-plane/proto"
 )
@@ -72,6 +81,16 @@ func (c *recorder) timed(name string, fn func() error) error {
 		c.fail("%s: %v", name, err)
 	}
 	return err
+}
+
+// timedSeq is timed for a call that commits: its seq is recorded.
+func (c *recorder) timedSeq(name string, fn func() (uint64, error)) (uint64, error) {
+	var seq uint64
+	err := c.timed(name, func() (err error) { seq, err = fn(); return err })
+	if err == nil {
+		c.commit(seq, name)
+	}
+	return seq, err
 }
 
 func (c *recorder) fail(f string, args ...any) {
@@ -157,7 +176,7 @@ func TestReservationsFunctional_TC1229_31(t *testing.T) {
 				}
 				var seq uint64
 				err = rec.timed("Release", func() (err error) {
-					seq, err = r.led.Release(ctx, poolID, attempt)
+					seq, err = r.cleanup.Release(ctx, poolID, attempt)
 					return err
 				})
 				switch {
@@ -175,23 +194,87 @@ func TestReservationsFunctional_TC1229_31(t *testing.T) {
 			go reserver(b.ID, pb.ID, w)
 		}
 
-		// The cleanup's stand-in: frees a started board's row (kept) and
-		// deletes freed rows.
+		// The cleanup, through the real jobs' step over the fake Teardown:
+		// a starting row is started (its runner registered), released, and
+		// settled kept (GitHub busy), which frees its board; each kept row
+		// is then resubmitted and its registration removed, deleting it.
+		// Each attempt registered keeps its row until that removal.
+		registered := map[string]bool{}
+		var regMu sync.Mutex
+		r.td.on("Release", tdCleanBusy)
+		runJob := func(attempt string) {
+			row, ok, err := r.store.cleanupRow(ctx, attempt)
+			if err != nil || !ok || row.CleanupJobID == "" {
+				return
+			}
+			if err := rec.timed("teardown", func() error { return r.cleanup.teardown(ctx, row.CleanupJobID, attempt) }); err != nil {
+				rec.fail("teardown %s: %v", attempt, err)
+			}
+			r.jstat.set(row.CleanupJobID, jobs.StatusSucceeded)
+		}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for range 6 {
-				if _, err := r.store.db.Exec(`UPDATE runner_pool_reservations SET node_clean = 1
-                    WHERE attempt_id = (SELECT attempt_id FROM runner_pool_reservations WHERE node_clean = 0 AND phase = 'starting' LIMIT 1)`); err != nil {
-					rec.fail("free: %v", err)
+				starting, err := queryRows(ctx, r.store.db, rowsStarting)
+				if err != nil {
+					rec.fail("starting rows: %v", err)
 				}
-				r.store.note.signal()
-				if _, err := r.store.db.Exec(`DELETE FROM runner_pool_reservations WHERE node_clean = 1 AND attempt_id IN
-                    (SELECT attempt_id FROM runner_pool_reservations WHERE node_clean = 1 LIMIT 1)`); err != nil {
-					rec.fail("delete freed: %v", err)
+				for _, row := range starting {
+					if err := r.led.FinishStart(ctx, row.AttemptID, &runnerstart.Result{RunnerID: 7, ScaleSetID: 1}, nil); err != nil {
+						continue // released or finished by another goroutine
+					}
+					regMu.Lock()
+					registered[row.AttemptID] = true
+					regMu.Unlock()
+					if _, err := rec.timedSeq("Release started", func() (uint64, error) { return r.cleanup.Release(ctx, row.PoolID, row.AttemptID) }); err != nil {
+						rec.fail("release started %s: %v", row.AttemptID, err)
+					}
+					runJob(row.AttemptID)
+					break
 				}
-				r.store.note.signal()
+				for _, p := range []string{pa.ID, pb.ID} {
+					kept, err := r.store.keptRows(ctx, p)
+					if err != nil {
+						rec.fail("kept rows: %v", err)
+					}
+					if err := r.cleanup.ResubmitKept(ctx, p); err != nil {
+						rec.fail("resubmit: %v", err)
+					}
+					for _, k := range kept {
+						runJob(k.AttemptID)
+						if _, ok, err := r.store.cleanupRow(ctx, k.AttemptID); err == nil && !ok {
+							regMu.Lock()
+							delete(registered, k.AttemptID)
+							regMu.Unlock()
+						}
+					}
+				}
 				time.Sleep(time.Millisecond)
+			}
+		}()
+
+		// StopJobs on the members, as Update now and a BMC host change do.
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range 6 {
+				node := members[rand.IntN(len(members))]
+				var out StopOutcome
+				if err := rec.timed("StopJobs", func() (err error) {
+					out, err = r.holds.StopJobs(ctx, node, fmt.Sprintf("stop-%d-%d", round, i))
+					return err
+				}); err != nil {
+					rec.fail("StopJobs %s: %v", node, err)
+				}
+				if out.AttemptID != "" && !out.Pending && !out.Unconfirmable {
+					runJob(out.AttemptID)
+					if _, ok, err := r.store.cleanupRow(ctx, out.AttemptID); err == nil && !ok {
+						regMu.Lock()
+						delete(registered, out.AttemptID)
+						regMu.Unlock()
+					}
+				}
 			}
 		}()
 
@@ -368,6 +451,12 @@ func TestReservationsFunctional_TC1229_31(t *testing.T) {
 				}
 			}
 		}
+		// Every attempt the fakes report registered still has its row.
+		for attempt := range registered {
+			if _, ok := r.get(attempt); !ok {
+				t.Errorf("TC-1229-31 round %d: registered attempt %s has no row", round, attempt)
+			}
+		}
 		// The lowered limit holds: once A is at it, the next Reserve refuses.
 		if n := len(r.rowsOf(a)); n >= lowered {
 			if _, err := r.reserve(a, "group:1"); codeOf(err) != proto.RunnerPoolAtLimit {
@@ -398,6 +487,9 @@ func TestReservationsFunctional_TC1229_31(t *testing.T) {
 	}
 	if reserved < functionalRounds || begun == 0 {
 		t.Errorf("TC-1229-31 only %d reservations and %d starts committed: the race did not run", reserved, begun)
+	}
+	if len(r.log.events("runnerpools.kept")) == 0 || len(r.log.events("runnerpools.cleaned")) == 0 {
+		t.Errorf("TC-1229-31 no row was kept and then cleaned: the Part B paths did not run")
 	}
 	for _, f := range rec.fails {
 		t.Errorf("TC-1229-31 %s", f)

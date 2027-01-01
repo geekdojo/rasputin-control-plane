@@ -737,6 +737,9 @@ type childDriver struct {
 	// waitCtx is the fleet wait's context; nil is the run's context with
 	// a deadline fleetWaitLimit from the cascade's start.
 	waitCtx func(sc *jobs.StepCtx) (context.Context, context.CancelFunc)
+	// after is the re-read schedule of a waiter whose last read of its
+	// board failed (F-1229-56); nil is time.After.
+	after func(d time.Duration) <-chan time.Time
 }
 
 func liveChildDriver(jobStore *jobs.Store, runner *jobs.Runner, nc *nats.Conn) childDriver {

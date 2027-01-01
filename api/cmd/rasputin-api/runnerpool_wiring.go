@@ -16,6 +16,7 @@ import (
 	"github.com/geekdojo/rasputin-control-plane/api/internal/runnerpools"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/runnerstart"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/setup"
+	"github.com/geekdojo/rasputin-control-plane/proto"
 	"github.com/nats-io/nats.go"
 	"github.com/oklog/ulid/v2"
 )
@@ -68,73 +69,110 @@ type runnerPoolDeps struct {
 // change before it answers with what it has.
 const ledgerHold = 10 * time.Second
 
+// runnerPool is the runner pool's parts main wires: the service, the holds
+// (for the updater, the BMC change and the api), the cleanup and the
+// recoverer (for the start pass, the exit events and node registrations),
+// and the attempt ledger for main to close.
+type runnerPool struct {
+	Service   *runnerpools.Service
+	Holds     *runnerpools.Holds
+	Cleanup   *runnerpools.Cleanup
+	Recoverer *runnerpools.Recoverer
+	Attempts  *runnerstart.Ledger
+}
+
 // newRunnerPoolService builds runnerstart over its attempt ledger and a
-// plain GitHub client, the holds and the reservation ledger
-// (geekdojo/geekdojo-brain#1229), and the pool service over them. No board
-// has a worker path yet (NoWorkerPath), so the pool has no eligible board
-// and every reservation answers unsupported. It returns the holds for the
-// updater, the BMC change and the api, and the attempt ledger for main to
-// close.
-func newRunnerPoolService(ctx context.Context, d runnerPoolDeps) (*runnerpools.Service, *runnerpools.Holds, *runnerstart.Ledger, error) {
+// plain GitHub client, the cleanup over its teardown, the holds and the
+// reservation ledger (geekdojo/geekdojo-brain#1229), and the pool service
+// over them, and registers the pool's job kinds. No board has a worker path
+// yet (NoWorkerPath), so the pool has no eligible board and every
+// reservation answers unsupported. ctx is the api's lifetime, which each
+// node's recovery runs under.
+func newRunnerPoolService(ctx context.Context, d runnerPoolDeps) (runnerPool, error) {
 	newID := func() string { return ulid.Make().String() }
 	bmcHost := bmcHostSetting{store: d.Setup}
-	holds, err := runnerpools.NewHolds(runnerpools.HoldsDeps{Store: d.Store, Apps: d.Apps, BMC: bmcHost, Grant: d.Grant, Log: d.Log})
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	ledger, err := runnerpools.NewLedger(runnerpools.LedgerDeps{Store: d.Store, Held: holds, NewID: newID, Now: time.Now, Hold: ledgerHold, Log: d.Log})
-	if err != nil {
-		return nil, nil, nil, err
-	}
 	attempts, err := runnerstart.OpenLedger(ctx, d.DBPath, time.Now)
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("runner start ledger: %w", err)
+		return runnerPool{}, fmt.Errorf("runner start ledger: %w", err)
+	}
+	fail := func(err error) (runnerPool, error) {
+		_ = attempts.Close()
+		return runnerPool{}, err
 	}
 	base, err := url.Parse(githubWebBase)
 	if err != nil {
-		_ = attempts.Close()
-		return nil, nil, nil, err
+		return fail(err)
 	}
 	starter, err := runnerstart.New(runnerstart.Deps{Tokens: d.Tokens, Apps: d.Apps, GitHub: &http.Client{Timeout: githubCallTimeout},
 		GitHubBase: base, Bus: d.Bus, Explain: d.Inventory, Ledger: attempts, Now: time.Now, Sleep: runnerstart.SleepContext, Log: d.Log})
 	if err != nil {
-		_ = attempts.Close()
-		return nil, nil, nil, err
+		return fail(err)
+	}
+	cleanup, err := runnerpools.NewCleanup(runnerpools.CleanupDeps{Ledger: d.Store, Jobs: d.Runner, JobStatus: d.Jobs, Teardown: starter, Log: d.Log})
+	if err != nil {
+		return fail(err)
+	}
+	holds, err := runnerpools.NewHolds(runnerpools.HoldsDeps{Store: d.Store, Apps: d.Apps, BMC: bmcHost, Grant: d.Grant, Stop: cleanup, Log: d.Log})
+	if err != nil {
+		return fail(err)
+	}
+	ledger, err := runnerpools.NewLedger(runnerpools.LedgerDeps{Store: d.Store, Held: holds, NewID: newID, Now: time.Now, Hold: ledgerHold, Log: d.Log})
+	if err != nil {
+		return fail(err)
+	}
+	recoverer, err := runnerpools.NewRecoverer(runnerpools.RecovererDeps{Recover: cleanup.Recover, Ctx: ctx, Log: d.Log})
+	if err != nil {
+		return fail(err)
 	}
 	svc, err := runnerpools.New(runnerpools.Deps{Store: d.Store, Apps: d.Apps, Nodes: d.Inventory, BMC: bmcHost,
-		Workers: runnerpools.NoWorkerPath{}, Grant: d.Grant, Jobs: d.Runner, JobStatus: d.Jobs, Ledger: ledger, Starter: starter,
-		NewID: newID, Now: time.Now, Log: d.Log})
+		Workers: runnerpools.NoWorkerPath{}, Grant: d.Grant, Jobs: d.Runner, JobStatus: d.Jobs, Ledger: ledger, Cleanup: cleanup,
+		Starter: starter, NewID: newID, Now: time.Now, Log: d.Log})
 	if err != nil {
-		_ = attempts.Close()
-		return nil, nil, nil, err
+		return fail(err)
 	}
-	for _, w := range runnerpools.Workflows(svc) {
+	for _, w := range append(runnerpools.Workflows(svc), cleanup.Workflows()...) {
 		d.Runner.Register(w)
 	}
-	return svc, holds, attempts, nil
+	return runnerPool{Service: svc, Holds: holds, Cleanup: cleanup, Recoverer: recoverer, Attempts: attempts}, nil
 }
 
-// startRunnerPools finishes the starts an earlier run left behind, then
-// subscribes the relay's pool endpoint on conn. main calls it after
-// runner.Recover and before agents are admitted to the bus. The returned
-// stop unsubscribes and waits for the calls in flight.
-func startRunnerPools(ctx context.Context, svc *runnerpools.Service, conn *nats.Conn, logger *slog.Logger, ids func() string) (func(), error) {
-	if err := svc.ReconcileStarts(ctx); err != nil {
+// startRunnerPools finishes the starts an earlier run left behind, runs the
+// recovery of every node with a row (no agent is admitted yet, so each
+// resubmits the cleanup whose job the restart ended), lets registrations
+// recover, subscribes the worker exit events, and last subscribes the
+// relay's pool endpoint on conn. main calls it after runner.Recover and
+// before agents are admitted to the bus. The returned stop unsubscribes and
+// waits for the calls in flight.
+func startRunnerPools(ctx context.Context, rp runnerPool, conn *nats.Conn, logger *slog.Logger, ids func() string) (func(), error) {
+	if err := rp.Service.ReconcileStarts(ctx); err != nil {
 		// Not fatal: each row left is finished by the next start's reconcile,
 		// and a reservation left starting only holds its board.
 		logger.LogAttrs(ctx, slog.LevelError, "runner pool: starts left by an earlier run could not all be finished",
 			slog.String("component", "runnerpools"), slog.String("event", "runnerpools.reconcile_failed"), slog.String("err", err.Error()))
 	}
-	h, err := apprelay.NewPoolHandler(apprelay.PoolHandlerDeps{Service: svc, Log: logger, IDs: ids})
+	if err := rp.Cleanup.RecoverAll(ctx); err != nil {
+		// Not fatal: each node's next registration recovers it.
+		logger.LogAttrs(ctx, slog.LevelWarn, "runner pool: the start pass could not read the nodes with rows",
+			slog.String("component", "runnerpools"), slog.String("event", "runnerpools.recover_failed"), slog.String("err", err.Error()))
+	}
+	rp.Recoverer.Start()
+	exits, err := conn.Subscribe(proto.RunnerWorkerExitedFilter, func(m *nats.Msg) { rp.Cleanup.OnExit(ctx, m.Subject, m.Data) })
 	if err != nil {
+		return nil, err
+	}
+	h, err := apprelay.NewPoolHandler(apprelay.PoolHandlerDeps{Service: rp.Service, Log: logger, IDs: ids})
+	if err != nil {
+		_ = exits.Unsubscribe()
 		return nil, err
 	}
 	sub, err := h.Subscribe(conn)
 	if err != nil {
+		_ = exits.Unsubscribe()
 		return nil, err
 	}
 	return func() {
 		_ = sub.Unsubscribe()
+		_ = exits.Unsubscribe()
 		h.Close()
 	}, nil
 }

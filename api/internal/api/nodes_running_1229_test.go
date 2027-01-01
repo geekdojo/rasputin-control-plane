@@ -197,7 +197,7 @@ func TestNodesRunning_TC1229_42_NoPool(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = store.Close() })
 	holds, err := runnerpools.NewHolds(runnerpools.HoldsDeps{Store: store, Apps: f.appsStore, BMC: noHost{},
-		Grant: notPool{}, Log: slog.New(slog.DiscardHandler)})
+		Grant: notPool{}, Stop: noStops{}, Log: slog.New(slog.DiscardHandler)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -226,6 +226,13 @@ func TestNodesRunning_TC1229_42_NoPool(t *testing.T) {
 }
 
 type noHost struct{}
+
+// noStops is a stop path these tests never take.
+type noStops struct{}
+
+func (noStops) StopJobs(context.Context, string, string) (runnerpools.StopOutcome, error) {
+	return runnerpools.StopOutcome{}, errors.New("not in this test")
+}
 
 func (noHost) Host(context.Context) (string, error) { return "", nil }
 
@@ -259,7 +266,7 @@ func TestSystemUpdatePlan_TC1229_48_PreviewMarksBusy(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = store.Close() })
 	holds, err := runnerpools.NewHolds(runnerpools.HoldsDeps{Store: store, Apps: f.appsStore, BMC: noHost{},
-		Grant: notPool{}, Log: slog.New(slog.DiscardHandler)})
+		Grant: notPool{}, Stop: noStops{}, Log: slog.New(slog.DiscardHandler)})
 	if err != nil {
 		t.Fatal(err)
 	}

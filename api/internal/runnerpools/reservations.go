@@ -217,13 +217,18 @@ func logChange(ctx context.Context, log *slog.Logger, msg string, c change, extr
 	log.LogAttrs(ctx, slog.LevelInfo, msg, append(attrs, extra...)...)
 }
 
-// write runs fn in one IMMEDIATE transaction. fn returns the row changes it
-// made and the error to return; a change commits the transaction (even with
-// an error, which is then a refusal about a row fn changed), bumps seq once,
-// signals the notifier and is logged. With no change the transaction is
-// rolled back.
+// write is the Store's writeRows, logged to the ledger's logger.
 func (l *SQLLedger) write(ctx context.Context, msg string, fn func(tx *sql.Tx) ([]change, error)) (uint64, error) {
-	tx, err := l.d.Store.db.BeginTx(ctx, nil)
+	return l.d.Store.writeRows(ctx, l.d.Log, msg, fn)
+}
+
+// writeRows runs fn in one IMMEDIATE transaction. fn returns the row changes
+// it made and the error to return; a change commits the transaction (even
+// with an error, which is then a refusal about a row fn changed), bumps seq
+// once, signals the notifier and is logged to log. With no change the
+// transaction is rolled back.
+func (s *Store) writeRows(ctx context.Context, log *slog.Logger, msg string, fn func(tx *sql.Tx) ([]change, error)) (uint64, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, fmt.Errorf("runnerpools: ledger: %w", err)
 	}
@@ -246,10 +251,10 @@ func (l *SQLLedger) write(ctx context.Context, msg string, fn func(tx *sql.Tx) (
 	if err := tx.Commit(); err != nil {
 		return 0, fmt.Errorf("runnerpools: ledger: %w", err)
 	}
-	l.d.Store.note.signal()
+	s.note.signal()
 	for _, c := range changes {
 		c.seq = seq
-		logChange(ctx, l.d.Log, msg, c)
+		logChange(ctx, log, msg, c)
 	}
 	return seq, ferr
 }
@@ -385,58 +390,6 @@ func (r resRow) startRecord() (StartRecord, error) {
 	}
 	return StartRecord{PoolID: r.PoolID, NodeID: r.NodeID, TargetKey: r.TargetKey, JobID: r.JobID, Phase: r.Phase,
 		ComposeSHA256: r.ComposeSHA256, Generation: r.Generation, Admission: adm}, nil
-}
-
-// Release gives a reservation back. A reserved row is deleted; a starting
-// row answers starting; a releasing or retiring row is already on its way.
-// A started, exited or start_refused row needs its runner removed first,
-// which is geekdojo/geekdojo-brain#1229's release job, built after #1220
-// lands: until then this control plane starts no runner (NoWorkerPath), so
-// no such row exists, and one answers unsupported.
-func (l *SQLLedger) Release(ctx context.Context, poolID, attemptID string) (uint64, error) {
-	return l.write(ctx, "runner reservation released", func(tx *sql.Tx) ([]change, error) {
-		r, ok, err := rowByID(ctx, tx, attemptID)
-		switch {
-		case err != nil:
-			return nil, fmt.Errorf("runnerpools: release: %w", err)
-		case !ok || r.PoolID != poolID:
-			return nil, ErrNoReservation
-		}
-		switch r.Phase {
-		case proto.RunnerPoolPhaseReserved:
-			if _, err := tx.ExecContext(ctx, `DELETE FROM runner_pool_reservations WHERE attempt_id = ?`, attemptID); err != nil {
-				return nil, fmt.Errorf("runnerpools: release: %w", err)
-			}
-			return []change{{event: "runnerpools.released", row: r}}, nil
-		case proto.RunnerPoolPhaseStarting:
-			return nil, ErrAlreadyStarting
-		case proto.RunnerPoolPhaseReleasing, proto.RunnerPoolPhaseRetiring:
-			return nil, nil
-		}
-		return nil, refusal(proto.RunnerPoolUnsupported, MsgUnsupported, "removing a started runner is not handled yet")
-	})
-}
-
-// Retire removes a started runner: geekdojo/geekdojo-brain#1229's retire
-// job, built after #1220 lands (see Release). A retiring row is already on
-// its way; any other phase answers conflict.
-func (l *SQLLedger) Retire(ctx context.Context, poolID, attemptID string) (uint64, error) {
-	return l.write(ctx, "runner reservation retired", func(tx *sql.Tx) ([]change, error) {
-		r, ok, err := rowByID(ctx, tx, attemptID)
-		switch {
-		case err != nil:
-			return nil, fmt.Errorf("runnerpools: retire: %w", err)
-		case !ok || r.PoolID != poolID:
-			return nil, ErrNoReservation
-		}
-		switch r.Phase {
-		case proto.RunnerPoolPhaseRetiring:
-			return nil, nil
-		case proto.RunnerPoolPhaseStarted:
-			return nil, refusal(proto.RunnerPoolUnsupported, MsgUnsupported, "retiring a started runner is not handled yet")
-		}
-		return nil, refusal(proto.RunnerPoolConflict, msgRetireStarted, "the row is "+r.Phase)
-	})
 }
 
 // List is every row of the pool and the ledger's seq, at once when seq is
