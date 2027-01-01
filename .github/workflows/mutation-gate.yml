@@ -18,8 +18,11 @@ name: mutation-gate
 # in one 45-minute job until PR 765 (run 53182683336) was cancelled at that
 # limit inside the agent module: 83 agent mutants, 74 of them in
 # agent/internal/runnerworker, whose first test starts a real Docker daemon
-# (~215 s), so every mutant paid a multi-minute package run. Volume, not a
-# hang. Each part is the same gremlins run on its whole module with the
+# (~215 s), so every mutant paid a multi-minute package run. Mostly volume,
+# plus four hangs: the mutants at runnerworker/observe.go:105 and :124 make
+# tests wait on receives that have no deadline, so each runs to gremlins'
+# per-mutant timeout and is TIMED OUT (see the part's bound below). Each part
+# is the same gremlins run on its whole module with the
 # module's OTHER changed files excluded, so the parts hold exactly the
 # mutants one run would, each once; the aggregate proves it
 # (scripts/mutation-plan.sh, scripts/mutation-aggregate.sh) and posts the one
@@ -112,6 +115,7 @@ jobs:
       - name: test the plan, the part exclusions and the aggregate
         run: |
           ./scripts/test-mutation-plan.sh
+          ./scripts/test-mutation-plan-check.sh
           ./scripts/test-mutation-part-excludes.sh
           ./scripts/test-mutation-aggregate.sh
 
@@ -127,12 +131,16 @@ jobs:
           # every module costs nothing, and none can be missed by not being named.
           modules="$(./scripts/workspace-modules.sh)"
           # The exact diff gremlins runs (--merge-base "origin/$BASE"), at the
-          # repo root, so paths are repo-relative. Deleted files have no lines to
-          # mutate. The part jobs derive their module's list again from the
-          # module dir; the aggregate compares the two.
-          git diff --name-only --diff-filter=d --merge-base "origin/$BASE" -- '*.go' \
+          # repo root, so paths are repo-relative, read NUL-separated so no
+          # path is C-quoted. Deleted files have no lines to mutate.
+          ./scripts/mutation-changed.sh "origin/$BASE" \
             | ./scripts/mutation-plan.sh "$modules" > "$RUNNER_TEMP/plan.json"
           jq . "$RUNNER_TEMP/plan.json"
+          # PLAN CHECK: every go.work module's changed files, derived again
+          # from the module dir with the command the parts run, must equal the
+          # plan's. A file or module the plan dropped fails here, instead of
+          # being reported unchanged with nothing mutated.
+          ./scripts/mutation-plan-check.sh "$RUNNER_TEMP/plan.json" "origin/$BASE"
           {
             echo "plan=$(jq -c . "$RUNNER_TEMP/plan.json")"
             echo "matrix=$(jq -c '{include: .parts}' "$RUNNER_TEMP/plan.json")"
@@ -149,8 +157,10 @@ jobs:
     name: mutation part ${{ matrix.index }} ${{ matrix.module }}/${{ matrix.file }}
     runs-on: ubuntu-latest
     # The bound marks a part dead; the gremlins run below is bounded first,
-    # at 40, so a part that runs long still reports a result saying so.
-    timeout-minutes: 45
+    # at 70, so a part that runs long still reports a result saying so.
+    # 80 = 70 + timeout's 2m kill-after + setup and upload (about 20 s
+    # measured on run 53193904212, ~8 min allowed for a cold cache).
+    timeout-minutes: 80
     strategy:
       # Every part runs to its own end: one part's failure must not cancel the
       # others, or their results would be lost too.
@@ -253,10 +263,10 @@ jobs:
           : > "$out/artifacts.txt"
 
           # The module's changed files, derived again from the module dir
-          # (--relative), the second derivation beside the plan's repo-root one.
-          # The aggregate fails the gate when the two differ.
-          changed=$(cd "$MODULE" && git diff --name-only --relative --diff-filter=d --merge-base "origin/$BASE" -- '*.go' \
-                      | grep -v -E '(_test\.go|\.pb\.go|_gen\.go)$' || true)
+          # (mutation-changed.sh, the plan check's command), the second
+          # derivation beside the plan's repo-root one. The aggregate fails
+          # the gate when the two differ.
+          changed="$(./scripts/mutation-changed.sh "origin/$BASE" "$MODULE")"
           {
             echo "index=$INDEX"
             echo "module=$MODULE"
@@ -283,8 +293,24 @@ jobs:
           # job's limit (exit 124), far outside the normal bound: it only marks
           # a part dead, with a result, instead of the job being cancelled
           # with none.
+          #
+          # SIZING THE BOUND (70m). gremlins' per-mutant timeout stays its
+          # default, 3 x the module's coverage time C: lowering it could turn
+          # a slow surviving mutant into TIMED OUT, which gremlins counts as
+          # detected. The slowest part, runnerworker/observe.go on PR 765
+          # (run 53193904212, part 007: C 5m08s, gremlins 34m37s), holds four
+          # hanging mutants. The last one started 12.4 min after coverage
+          # (when its worker freed from earlier kills), so the run lasts about
+          # C + 12.4 + 3C, plus a ~1.6 min kill after it: 4C + 14 min.
+          #   - slowest coverage seen (C 7m44s), kills as fast: 4 x 7.73 + 14
+          #     = 44.9 min; 70/44.9 = 1.56x, 25 min spare. The bound is only
+          #     reached at C = (70 - 14) / 4 = 14 min, 1.8x the slowest seen.
+          #   - the whole runner 1.51x slower (7m44s / 5m08s), kills too:
+          #     34.6 x 1.51 = 52.2 min; 70/52.2 = 1.34x, 17.8 min spare. The
+          #     bound is only reached on a runner 70/34.6 = 2.0x slower.
+          # A part that finishes early never uses the extra time.
           set +e
-          (cd "$MODULE" && timeout --signal=INT --kill-after=2m 40m \
+          (cd "$MODULE" && timeout --signal=INT --kill-after=2m 70m \
              gremlins unleash --diff "origin/$BASE" -S lctkv \
                -E '\.pb\.go$' -E '_gen\.go$' "${excl[@]}") 2>&1 | tee "$out/gremlins.txt"
           rc=${PIPESTATUS[0]}

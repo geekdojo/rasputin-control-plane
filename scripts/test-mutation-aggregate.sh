@@ -158,6 +158,67 @@ fi
 if ! has '✅ No surviving mutants'; then pass "no all-clear while a part has no result"; else fail "all-clear printed with a part missing"; fi
 selfcheck_ok "a part with no result"
 
+# ── A part that stopped mid-run, or any file a part may lack (F-1219-46) ─────
+# The upload step runs always(), so a part job cancelled or timed out during
+# its mutation step uploads a directory with `part`, the streamed
+# gremlins.txt and the empty survivors/artifacts files, but no `result`. That
+# and every other file a part may lack must fail the gate by name (or, for
+# optional files, pass), never stop the aggregate under `set -e`.
+# stopped_case NAME — part 002 must fail by name, with a report written.
+stopped_case() {
+	aggregate
+	if [ "$STATUS" -eq 1 ] &&
+		out_has "::error::mutation-gate: part 002 (api/internal/b.go) did not finish — no result: the part's job stopped (cancelled, timed out or failed) before writing its result" &&
+		has "- **api** — NOT MUTATED: 1 of 2 parts have no result (\`internal/b.go\`: no result: the part's job stopped" &&
+		has '<!-- mutation-gate-marker -->' && ! has 'self-check FAILED'; then
+		pass "$1: exit 1, part 002 named, report written, no union failure"
+	else
+		fail "$1: status $STATUS: $OUT"$'\n'"$REPORT"
+	fi
+	selfcheck_ok "$1"
+}
+
+fresh
+mkpart 001 api internal/a.go "internal/a.go internal/b.go" 1 0 0 0 0
+mkpart 002 api internal/b.go "internal/a.go internal/b.go" 1 0 0 0 0
+mkpart 003 proto x.go "x.go" 1 0 0 0 0
+rm "$tmp/parts/mutation-part-002/result"
+sed -i.bak '/^Mutation testing completed/,$d' "$tmp/parts/mutation-part-002/gremlins.txt"
+stopped_case "a part directory with no result file (job stopped mid-mutation)"
+
+fresh
+mkpart 001 api internal/a.go "internal/a.go internal/b.go" 1 0 0 0 0
+mkpart 003 proto x.go "x.go" 1 0 0 0 0
+mkdir -p "$tmp/parts/mutation-part-002"
+stopped_case "an empty part directory"
+
+fresh
+mkpart 001 api internal/a.go "internal/a.go internal/b.go" 1 0 0 0 0
+mkpart 002 api internal/b.go "internal/a.go internal/b.go" 1 0 0 0 0
+mkpart 003 proto x.go "x.go" 1 0 0 0 0
+rm "$tmp/parts/mutation-part-002/part"
+stopped_case "a part directory with no part file"
+
+fresh
+mkpart 001 api internal/a.go "internal/a.go internal/b.go" 1 0 0 0 0
+mkpart 002 api internal/b.go "internal/a.go internal/b.go" 1 0 0 0 0
+mkpart 003 proto x.go "x.go" 1 0 0 0 0
+: >"$tmp/parts/mutation-part-002/result"
+stopped_case "a part with an empty result file"
+
+fresh
+mkpart 001 api internal/a.go "internal/a.go internal/b.go" 1 0 0 0 0
+mkpart 002 api internal/b.go "internal/a.go internal/b.go" 1 0 0 0 0
+mkpart 003 proto x.go "x.go" 1 0 0 0 0
+rm "$tmp/parts/mutation-part-002/survivors.txt" "$tmp/parts/mutation-part-003/artifacts.txt"
+printf '\n\n' >"$tmp/parts/mutation-part-001/artifacts.txt"
+aggregate
+if [ "$STATUS" -eq 0 ] && [ -z "$OUT" ] && has '- **api** — mutated:' && ! has 'false positives'; then
+	pass "no survivors.txt or artifacts.txt, or a blank one: optional, exit 0"
+else
+	fail "optional files missing: status $STATUS: $OUT"$'\n'"$REPORT"
+fi
+
 # ── A part gremlins did not mutate fails the gate, with gremlins' reason ─────
 fresh
 mkpart 001 api internal/a.go "internal/a.go internal/b.go" 1 0 0 0 0
@@ -219,6 +280,14 @@ mkpart 002 api internal/c.go "internal/a.go internal/b.go" 2 0 0 0 0
 mkpart 003 proto x.go "x.go" 1 0 0 0 0
 union_case "a result naming a different file than the plan gave its part" \
 	"part 002 was planned as api/internal/b.go, but its result is for api/internal/c.go"
+
+# F-1219-46: a missing gremlins.txt reads as no mutants printed.
+fresh
+mkpart 001 api internal/a.go "internal/a.go internal/b.go" 1 0 0 0 0
+mkpart 002 api internal/b.go "internal/a.go internal/b.go" 1 0 0 0 0
+mkpart 003 proto x.go "x.go" 1 0 0 0 0
+rm "$tmp/parts/mutation-part-002/gremlins.txt"
+union_case "a mutated part with no gremlins.txt" "part 002 (api/internal/b.go) printed 0 mutants, but its summary counts 1"
 
 # ── Real part results ────────────────────────────────────────────────────────
 # testdata/mutation-gate/4f56327e-proto-parts: the gate's own part step run

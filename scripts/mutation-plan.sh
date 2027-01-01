@@ -22,11 +22,13 @@
 #
 # IN SCOPE. A changed file is in scope when it is a .go file, not a _test.go
 # (gremlins never mutates tests), not .pb.go or _gen.go (the gate's -E
-# patterns), and lies under a go.work module. The caller passes the names git
-# prints for `git diff --name-only --diff-filter=d --merge-base <base>` at the
-# repo root: the diff gremlins itself runs. Deleted files are left out there
-# because they have no lines to mutate. A path under no go.work module (for
-# example runnerpool/, outside go.work) is out of scope, as it always was.
+# patterns), and lies under a go.work module. The caller passes
+# `mutation-changed.sh <base>` run at the repo root: the diff gremlins itself
+# runs, every path unquoted. Deleted files are left out there because they
+# have no lines to mutate. A path under no go.work module (for example
+# runnerpool/, outside go.work) is out of scope, as it always was.
+# mutation-plan-check.sh then checks the plan against each module's own
+# derivation, so a path this script drops fails the gate instead of passing.
 #
 # CONTRACT
 # --------

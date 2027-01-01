@@ -14,9 +14,13 @@
 # the parts' uploaded results and nothing else.
 #
 # PART CHECKS. The report fails the gate when:
-#   - a planned part has no result (its job was cancelled, timed out or failed
-#     before uploading), or gremlins did not mutate it (NOT MUTATED,
-#     mutation-gremlins-result.sh). Each one is named.
+#   - a planned part has no result: its job was cancelled, timed out or failed
+#     before uploading (no directory), or it uploaded a partial directory with
+#     no `part` or `result` file (the upload runs always(), so a job stopped
+#     during its mutation step leaves one); or gremlins did not mutate it (NOT
+#     MUTATED, mutation-gremlins-result.sh). Each one is named.
+#     No file a part may lack is read in a way that can stop this script
+#     under `set -e`: every missing file reads as empty.
 #   - the union check fails (a bug in the gate, not in the PR):
 #       * a result is for a part the plan does not hold, or names a different
 #         module or file than the plan gave that part;
@@ -62,7 +66,8 @@ here="$(cd "$(dirname "$0")" && pwd)"
 SECTION="${SECTION:-$here/mutation-survivors-section.sh}"
 esc="$(printf '\033')"
 
-kv() { sed -n "s/^$2=//p" "$1" 2>/dev/null | head -1; }
+# kv FILE KEY — the first KEY=value line's value; empty when FILE is missing.
+kv() { [ -f "$1" ] || return 0; awk -v k="$2=" 'index($0, k) == 1 { print substr($0, length(k) + 1); exit }' "$1"; }
 num() { case "$1" in '' | *[!0-9]*) echo 0 ;; *) echo "$1" ;; esac; }
 pct() { awk -v a="$1" -v b="$2" 'BEGIN { if (b > 0) printf "%.2f%%", a / b * 100; else printf "0.00%%" }'; }
 # shellcheck disable=SC2016 # the backticks are literal markdown code spans
@@ -103,8 +108,13 @@ while IFS= read -r m; do
 	while IFS=$'\t' read -r idx f; do
 		nparts=$((nparts + 1))
 		dir="$parts_dir/mutation-part-$idx"
+		why=""
 		if [ ! -d "$dir" ]; then
 			why="no result: the part's job was cancelled, timed out or failed before uploading one"
+		elif [ ! -s "$dir/part" ] || [ ! -s "$dir/result" ]; then
+			why="no result: the part's job stopped (cancelled, timed out or failed) before writing its result"
+		fi
+		if [ -n "$why" ]; then
 			nfailed=$((nfailed + 1))
 			failed="${failed}\`${f}\`: ${why}; "
 			table="${table}| ${idx} | ${m} | \`${f}\` | ⛔ ${why} | | | | | |"$'\n'
@@ -115,13 +125,13 @@ while IFS= read -r m; do
 			[ "$(kv "$dir/part" file)" != "$f" ]; then
 			union "part ${idx} was planned as ${m}/${f}, but its result is for $(kv "$dir/part" module)/$(kv "$dir/part" file)"
 		fi
-		part_changed="$(sed -n 's/^changed=//p' "$dir/part" 2>/dev/null | LC_ALL=C sort -u)"
+		part_changed="$(sed -n 's/^changed=//p' "$dir/part" | LC_ALL=C sort -u)"
 		if [ "$part_changed" != "$plan_changed" ]; then
 			union "part ${idx} (${m}/${f}) derived ${m}'s changed files as [$(printf '%s' "$part_changed" | paste -sd' ' -)], the plan as [$(printf '%s' "$plan_changed" | paste -sd' ' -)]"
 		fi
 		if [ "$(kv "$dir/result" result)" != mutated ]; then
 			why="$(kv "$dir/result" reason)"
-			[ -n "$why" ] || why="no result file"
+			[ -n "$why" ] || why="its result file gives no reason"
 			nfailed=$((nfailed + 1))
 			failed="${failed}\`${f}\`: ${why}; "
 			table="${table}| ${idx} | ${m} | \`${f}\` | ⛔ NOT MUTATED: ${why} | | | | | |"$'\n'
@@ -132,7 +142,7 @@ while IFS= read -r m; do
 		pn="$(num "$(kv "$dir/result" notcov)")" pt="$(num "$(kv "$dir/result" timedout)")"
 		pv="$(num "$(kv "$dir/result" notviable)")"
 		# Every mutant gremlins printed, by file. -S lctkv prints each run mutant.
-		printed="$(sed "s/${esc}\[[0-9;]*m//g" "$dir/gremlins.txt" 2>/dev/null |
+		printed="$( [ -f "$dir/gremlins.txt" ] && sed "s/${esc}\[[0-9;]*m//g" "$dir/gremlins.txt" |
 			sed -n -E 's/^ *(KILLED|LIVED|NOT COVERED|TIMED OUT|NOT VIABLE) [A-Z_]+ at (.*):[0-9]+:[0-9]+$/\2/p')" || true
 		nprinted=0
 		[ -n "$printed" ] && nprinted="$(printf '%s\n' "$printed" | grep -c .)"
@@ -145,12 +155,13 @@ while IFS= read -r m; do
 		fi
 		k=$((k + pk)) l=$((l + pl)) nc=$((nc + pn)) to=$((to + pt)) nv=$((nv + pv))
 		table="${table}| ${idx} | ${m} | \`${f}\` | mutated | ${pk} | ${pl} | ${pn} | ${pt} | ${pv} |"$'\n'
-		if [ -s "$dir/survivors.txt" ]; then
-			survivors="${survivors}$(sed '/^$/d' "$dir/survivors.txt")"$'\n'
-		fi
-		if [ -s "$dir/artifacts.txt" ]; then
-			artifacts="${artifacts}$(sed '/^$/d' "$dir/artifacts.txt")"$'\n'
-			nart=$((nart + $(sed '/^$/d' "$dir/artifacts.txt" | grep -c .)))
+		# Optional: a missing or blank file is no lines.
+		ps="$( [ -f "$dir/survivors.txt" ] && sed '/^$/d' "$dir/survivors.txt" || true)"
+		[ -n "$ps" ] && survivors="${survivors}${ps}"$'\n'
+		pa="$( [ -f "$dir/artifacts.txt" ] && sed '/^$/d' "$dir/artifacts.txt" || true)"
+		if [ -n "$pa" ]; then
+			artifacts="${artifacts}${pa}"$'\n'
+			nart=$((nart + $(printf '%s\n' "$pa" | grep -c .)))
 		fi
 	done < <(jq -r --arg m "$m" '.parts[] | select(.module == $m) | .index + "\t" + .file' "$plan")
 
