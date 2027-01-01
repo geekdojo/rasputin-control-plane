@@ -8,21 +8,36 @@ name: mutation-gate
 #
 # Tool: gremlins v0.6.0 (go-gremlins/gremlins). Its --diff mode mutates
 # ONLY the code a PR changes vs the base branch, so a run is tens of
-# mutants (a few minutes) instead of the ~2600 repo-wide mutants that make
+# mutants instead of the ~2600 repo-wide mutants that make
 # full-module mutation infeasible per-PR. A PR that changes no Go code
-# short-circuits in under a second. (Only NON-TEST Go files count: tests are
+# stops at the plan job. (Only NON-TEST Go files count: tests are
 # never mutated, so a test-only change is not "changed Go code" here.)
 #
-# PHASE: ADVISORY (calibration). This job posts the mutation result as a PR
-# comment and ALWAYS succeeds on the mutation result — it does not block
-# merges yet. (Two things fail it: the scoping self-check at the bottom — a
-# comment that misdescribes which modules it mutated is a CI bug — and an
-# in-scope module gremlins did not actually mutate, because it errored, could
-# not gather coverage, or ended without its results summary. Those are checked
-# by scripts/mutation-gremlins-result.sh; geekdojo/geekdojo-brain#1219.)
-# Once we've
-# seen what real PRs score, flip it to blocking (see "TO MAKE BLOCKING"
-# below) and add it to branch-protection required checks.
+# SHAPE: plan -> one part per changed file, in parallel -> one aggregate
+# (geekdojo/geekdojo-brain#1219). The gate ran every module one after another
+# in one 45-minute job until PR 765 (run 53182683336) was cancelled at that
+# limit inside the agent module: 83 agent mutants, 74 of them in
+# agent/internal/runnerworker, whose first test starts a real Docker daemon
+# (~215 s), so every mutant paid a multi-minute package run. Mostly volume,
+# plus four hangs: the mutants at runnerworker/observe.go:105 and :124 make
+# tests wait on receives that have no deadline, so each runs to gremlins'
+# per-mutant timeout and is TIMED OUT (see the part's bound below). Each part
+# is the same gremlins run on its whole module with the
+# module's OTHER changed files excluded, so the parts hold exactly the
+# mutants one run would, each once; the aggregate proves it
+# (scripts/mutation-plan.sh, scripts/mutation-aggregate.sh) and posts the one
+# PR comment.
+#
+# PHASE: ADVISORY (calibration). The gate posts the mutation result as a PR
+# comment and does not fail on the mutation result — it does not block
+# merges yet. What fails it: a part with no result (its job was cancelled,
+# timed out or failed, or gremlins errored, could not gather coverage, ran
+# past its limit or ended without its results summary; each part is named),
+# the union check (the parts did not mutate exactly the planned files, each
+# once), and the scoping self-check (a comment that misdescribes which
+# modules it mutated is a CI bug). Once we've seen what real PRs score, flip
+# it to blocking (see "TO MAKE BLOCKING" below) and add it to
+# branch-protection required checks.
 #
 #   WHAT IT WILL ASSERT (decided on #59): a NO-REGRESSION RATCHET — efficacy on
 #   the PR's changed code must not fall below main's. It catches test rot, needs
@@ -38,7 +53,8 @@ name: mutation-gate
 #        --threshold-efficacy is the cruder fallback, not the plan.
 #     2. Fail the job on the ratchet's verdict. (gremlins' exit status is
 #        already captured and a failed run already fails the job.)
-#     3. Add "mutation-gate" to the repo's required status checks.
+#     3. Add "mutation" (the aggregate job) to the repo's required status
+#        checks.
 #
 #   PRECONDITION: the NOT COVERED cross-check below (scripts/
 #   mutation-notcovered-classify.sh) must stay in place — the ratchet is only
@@ -52,9 +68,10 @@ on:
     types: [opened, synchronize, reopened]
     branches: [main]
 
+# Read-only by default; only the aggregate, which comments, can write to the
+# PR. The parts run the PR's own tests and get no write token.
 permissions:
   contents: read
-  pull-requests: write
 
 concurrency:
   group: mutation-gate-${{ github.event.pull_request.number }}
@@ -65,17 +82,19 @@ env:
   GREMLINS_VERSION: v0.6.0
 
 jobs:
-  mutation:
+  # PLAN: which files are in scope, one part each. Also runs the gate's own
+  # script tests, once, before any part starts.
+  plan:
     if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
-    # 45, not 30: the modules are mutated one after another, and a PR that
-    # changes agent and api together (PR 761: agent ~17-21 min, api ~7 min,
-    # each including gremlins' own coverage run) passed in 28m40s, too close
-    # to 30 to finish reliably. The bound still ends a run a mutant hangs.
-    timeout-minutes: 45
+    timeout-minutes: 10
+    outputs:
+      plan: ${{ steps.plan.outputs.plan }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+      count: ${{ steps.plan.outputs.count }}
     steps:
-      # fetch-depth: 0 so gremlins can diff the PR head against the base
-      # branch (origin/<base>). Required by gremlins --diff.
+      # fetch-depth: 0 so the diff against the base branch (origin/<base>)
+      # works. Required by gremlins --diff, and by the plan's own diff.
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
@@ -83,6 +102,77 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           # go.work's toolchain line is the one Go version pin; see AGENTS.md.
+          # Only `go work edit` runs here, so no module cache.
+          go-version-file: go.work
+          cache: false
+
+      - name: test the gremlins result check
+        run: ./scripts/test-mutation-gremlins-result.sh
+
+      - name: test the scoping self-check and the survivors section
+        run: ./scripts/test-mutation-scope-selfcheck.sh
+
+      - name: test the plan, the part exclusions and the aggregate
+        run: |
+          ./scripts/test-mutation-plan.sh
+          ./scripts/test-mutation-plan-check.sh
+          ./scripts/test-mutation-part-excludes.sh
+          ./scripts/test-mutation-aggregate.sh
+
+      - name: plan the parts
+        id: plan
+        env:
+          BASE: ${{ github.event.pull_request.base.ref }}
+        run: |
+          set -euo pipefail
+          # MODULES: every go.work module, derived by scripts/workspace-modules.sh
+          # like every other Go gate in this repo, never a hand-written subset:
+          # a module with no changed non-test Go files gets no part, so naming
+          # every module costs nothing, and none can be missed by not being named.
+          modules="$(./scripts/workspace-modules.sh)"
+          # The exact diff gremlins runs (--merge-base "origin/$BASE"), at the
+          # repo root, so paths are repo-relative, read NUL-separated so no
+          # path is C-quoted. Deleted files have no lines to mutate.
+          ./scripts/mutation-changed.sh "origin/$BASE" \
+            | ./scripts/mutation-plan.sh "$modules" > "$RUNNER_TEMP/plan.json"
+          jq . "$RUNNER_TEMP/plan.json"
+          # PLAN CHECK: every go.work module's changed files, derived again
+          # from the module dir with the command the parts run, must equal the
+          # plan's. A file or module the plan dropped fails here, instead of
+          # being reported unchanged with nothing mutated.
+          ./scripts/mutation-plan-check.sh "$RUNNER_TEMP/plan.json" "origin/$BASE"
+          {
+            echo "plan=$(jq -c . "$RUNNER_TEMP/plan.json")"
+            echo "matrix=$(jq -c '{include: .parts}' "$RUNNER_TEMP/plan.json")"
+            echo "count=$(jq '.parts | length' "$RUNNER_TEMP/plan.json")"
+          } >> "$GITHUB_OUTPUT"
+
+  # PART: gremlins on one changed file. The module is mutated exactly as the
+  # single-job gate did (same flags, the module's whole coverage run, so the
+  # same per-mutant timeout), with every OTHER changed file of the module
+  # excluded; those are other parts' files.
+  part:
+    needs: plan
+    if: needs.plan.outputs.count != '0'
+    name: mutation part ${{ matrix.index }} ${{ matrix.module }}/${{ matrix.file }}
+    runs-on: ubuntu-latest
+    # The bound marks a part dead; the gremlins run below is bounded first,
+    # at 70, so a part that runs long still reports a result saying so.
+    # 80 = 70 + timeout's 2m kill-after + setup and upload (about 20 s
+    # measured on run 53193904212, ~8 min allowed for a cold cache).
+    timeout-minutes: 80
+    strategy:
+      # Every part runs to its own end: one part's failure must not cancel the
+      # others, or their results would be lost too.
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v7
+        with:
           go-version-file: go.work
           # Glob, not a literal list: every go.work module's go.sum keys the
           # cache, so adding a module cannot silently leave it out.
@@ -138,17 +228,12 @@ jobs:
             exit 1
           fi
 
-      - name: test the gremlins result check
-        run: ./scripts/test-mutation-gremlins-result.sh
-
-      - name: test the scoping self-check and the survivors section
-        run: ./scripts/test-mutation-scope-selfcheck.sh
-
-      - name: mutation test (diff-scoped, advisory)
+      - name: mutation test (one file, advisory)
         env:
-          GH_TOKEN: ${{ github.token }}
           BASE: ${{ github.event.pull_request.base.ref }}
-          PR: ${{ github.event.pull_request.number }}
+          INDEX: ${{ matrix.index }}
+          MODULE: ${{ matrix.module }}
+          FILE: ${{ matrix.file }}
         run: |
           set -euo pipefail
 
@@ -156,216 +241,196 @@ jobs:
           # `git diff --merge-base <ref>` and matches the result against
           # module-relative mutant paths (internal/...). But git, run from a
           # module subdir, prints REPO-relative paths (api/internal/...) by
-          # default, so nothing matches and every mutant is silently SKIPPED —
-          # the gate would report "no Go changes" on every PR. Setting
+          # default, so nothing matches and every mutant is silently SKIPPED.
           # diff.relative makes git emit paths relative to the CWD (the module
-          # dir), which is exactly what gremlins expects. Verified: without
-          # this, a known-covered change reports 0 mutants run; with it, the
-          # mutant is found and KILLED.
+          # dir), which is exactly what gremlins expects.
           git config diff.relative true
 
           # HUNK-RANGE FIX (load-bearing): gremlins v0.6.0 turns each diff hunk
           # into ONE line range, [new_start + leading_context, + lines_added),
           # i.e. it assumes every added line in a hunk sits in a single block
           # right after the leading context (internal/diff/diff.go, newChanges).
-          # With git's default 3 lines of context that assumption fails for the
-          # ordinary shape of a change — an edited line plus a new function a
-          # few lines below it share one hunk, with unchanged lines BETWEEN the
-          # added ones. The range then lands short and shifted: the last N added
-          # lines of the hunk (N = unchanged lines inside the hunk) are never
-          # mutated, silently SKIPPED, while N unchanged lines are treated as
-          # changed instead. Seen on #242: agent/internal/host/network.go hunk
-          # `@@ -84,12 +85,24 @@` became range 88–100 although the added lines
-          # were 88 and 94–105, so a mutable line placed at the block's tail was
-          # SKIPPED. With ZERO context every hunk is exactly its added lines and
-          # the arithmetic is exact (verified: the same mutant is reported).
-          # diff.context is honoured by the `git diff` gremlins runs itself.
+          # With git's default 3 lines of context, a hunk with unchanged lines
+          # BETWEEN added ones gets a short, shifted range: its last added lines
+          # are never mutated (seen on #242, agent/internal/host/network.go).
+          # With ZERO context every hunk is exactly its added lines. diff.context
+          # is honoured by the `git diff` gremlins runs itself.
           git config diff.context 0
 
-          # MODULES: every go.work module, derived by scripts/workspace-modules.sh
-          # like every other Go gate in this repo. This replaced a hand-written
-          # `api agent artifactsig` subset, kept then on the argument that
-          # mutation minutes are bought per module. They are not: the diff
-          # scoping below means a module with no changed non-test Go files is
-          # never handed to gremlins at all, and one with changes is mutated only
-          # on its changed lines. What the subset did buy was a way for a module
-          # to be silently missed by not being named — the failure the
-          # self-check at the bottom now guards against.
-          modules="$(./scripts/workspace-modules.sh)"
+          out="$RUNNER_TEMP/mutation-part"
+          mkdir -p "$out"
+          : > "$out/survivors.txt"
+          : > "$out/artifacts.txt"
 
-          # IN-SCOPE MODULES, derived ONCE at the repo root so the self-check
-          # below has a second, independent answer to compare the per-module
-          # loop against. A module is in scope when it has at least one changed
-          # NON-TEST Go file that gremlins would not exclude anyway:
-          #   - --merge-base "origin/$BASE": the exact diff gremlins runs, so the
-          #     two cannot disagree about what "changed" means;
-          #   - _test.go excluded: gremlins never mutates tests, so a test-only
-          #     change would run gremlins to find nothing;
-          #   - .pb.go / _gen.go excluded: mirrors the -E patterns given to
-          #     gremlins below.
-          # (Paths here are repo-relative because this runs at the root; the
-          # loop's per-module `cd` + --relative is the other derivation.)
-          changed_files=$(git diff --name-only --merge-base "origin/$BASE" -- '*.go' \
-                            | grep -v -E '(_test\.go|\.pb\.go|_gen\.go)$' || true)
-          in_scope=""
-          for m in $modules; do
-            if printf '%s\n' "$changed_files" | grep -q "^${m}/"; then
-              in_scope="${in_scope}${m}"$'\n'
-            fi
-          done
-          echo "modules with changed non-test Go code: $(echo $in_scope)"
-
-          summary=""      # per-module one-liners for the comment/summary
-          survivors=""    # real survivors: LIVED + genuinely-not-covered lines
-          artifacts=""    # NOT COVERED lines that are actually on covered code
-          total=0         # total mutants actually run (killed+lived+notcov)
-          not_mutated=""  # in-scope modules gremlins did not actually mutate
-
-          for m in $modules; do
-            # EMPTY-DIFF GUARD (load-bearing): gremlins treats an empty diff as
-            # "everything changed" and mutates the WHOLE module — so a PR that
-            # touches only one module would trigger a full (minutes-long,
-            # hundreds-of-mutants) scan of every other module and flood the
-            # comment. Only invoke gremlins when THIS module actually has
-            # changed non-test .go files vs the base (same filters as the
-            # in-scope derivation above; --relative scopes the path list to
-            # the module dir, matching gremlins' own path handling).
-            changed=$(cd "$m" && git diff --name-only --relative --merge-base "origin/$BASE" -- '*.go' \
-                        | grep -v -E '(_test\.go|\.pb\.go|_gen\.go)$' || true)
-            if [ -z "$changed" ]; then
-              summary="${summary}- **${m}** — no changed non-test Go code"$'\n'
-              continue
-            fi
-
-            echo "::group::gremlins $m"
-            # -S lc  -> stdout shows only LIVED and NOT COVERED mutants
-            # The exit status is kept, not swallowed: no threshold is set, so
-            # surviving mutants never make gremlins exit non-zero — only an
-            # error does (cmd/gremlins/main.go). Surviving mutants stay advisory.
-            rc=0
-            out=$(cd "$m" && gremlins unleash --diff "origin/$BASE" -S lc \
-                    -E '\.pb\.go$' -E '_gen\.go$' 2>&1) || rc=$?
-            echo "$out"
-            echo "::endgroup::"
-
-            # DID IT MUTATE? (geekdojo/geekdojo-brain#1219) A run that errored, failed to gather
-            # coverage or ended without its results summary used to read as
-            # "0 mutants" and pass. The check decides, and reads the counts.
-            parsed=$(printf '%s\n' "$out" | ./scripts/mutation-gremlins-result.sh "$rc")
-            field() { printf '%s\n' "$parsed" | sed -n "s/^$1=//p"; }
-            files=$(echo "$changed" | sed 's/^/`/; s/$/`/' | paste -sd, - | sed 's/,/, /g')
-            if [ "$(field result)" != mutated ]; then
-              why=$(field reason)
-              summary="${summary}- **${m}** — NOT MUTATED: ${why} · changed: ${files}"$'\n'
-              not_mutated="${not_mutated}${m}"$'\n'
-              echo "::error::mutation-gate: ${m} was not mutated — ${why}"
-              continue
-            fi
-            killed=$(field killed); lived=$(field lived); notcov=$(field notcov)
-            eff=$(field eff); mcov=$(field mcov)
-
-            run=$((killed + lived + notcov))
-            total=$((total + run))
-            if [ "$run" -eq 0 ]; then
-              # Changed lines exist but carry no operator gremlins can mutate
-              # (a call, an assignment, a comment). Say exactly that — this used
-              # to read "no changed Go code", which on #242 hid that the agent
-              # module WAS in scope and WAS scanned.
-              summary="${summary}- **${m}** — mutated: changed lines have no mutable sites (0 mutants) · changed: ${files}"$'\n'
-            else
-              # Split gremlins' surviving-mutant lines by verdict.
-              lived_raw=$(echo "$out"  | grep -E '^\s*LIVED' || true)
-              notcov_raw=$(echo "$out" | grep -E '^\s*NOT COVERED' || true)
-
-              # NOT-COVERED CROSS-CHECK (#59): gremlins mislabels any mutant
-              # inside a `switch { case <expr>: }` as NOT COVERED, because Go
-              # opens the coverage block at the case *body* column, not the case
-              # *expression* column where the mutant sits — so it's published
-              # under "a fault the tests did not catch" when the line is in fact
-              # executed and the mutant killed. Re-check each NOT COVERED mutant
-              # against a real coverage profile: REAL = a genuine gap, ARTIFACT =
-              # a covered line that gremlins mislabeled.
-              real_notcov=""
-              art_notcov=""
-              nart=0
-              if [ -n "$notcov_raw" ]; then
-                classified=$(echo "$notcov_raw" | ./scripts/mutation-notcovered-classify.sh "$m")
-                real_notcov=$(echo "$classified" | sed -n 's/^REAL'$'\t''//p')
-                art_notcov=$(echo "$classified"  | sed -n 's/^ARTIFACT'$'\t''//p')
-                [ -n "$art_notcov" ] && nart=$(echo "$art_notcov" | grep -c . || true)
-              fi
-
-              # Per-module summary — flag mislabeled not-covered so the number
-              # can't be misread as "N faults your tests miss".
-              notcov_disp="$notcov"
-              [ "$nart" -gt 0 ] && notcov_disp="${notcov} (${nart} on covered lines — see note)"
-              summary="${summary}- **${m}** — mutated: efficacy ${eff:-n/a} · coverage ${mcov:-n/a} · killed ${killed} / lived ${lived} / not-covered ${notcov_disp}"$'\n'
-
-              # Real survivors (LIVED + genuinely-not-covered), module-qualified.
-              real_surv=$(printf '%s\n' "$lived_raw" "$real_notcov" | grep -E '^\s*(LIVED|NOT COVERED)' | sed "s#at #at ${m}/#" || true)
-              [ -n "$real_surv" ] && survivors="${survivors}${real_surv}"$'\n'
-              # Mislabeled not-covered, module-qualified, reported separately.
-              if [ -n "$art_notcov" ]; then
-                artifacts="${artifacts}$(echo "$art_notcov" | sed "s#at #at ${m}/#")"$'\n'
-              fi
-            fi
-          done
-
-          # Build the report body.
+          # The module's changed files, derived again from the module dir
+          # (mutation-changed.sh, the plan check's command), the second
+          # derivation beside the plan's repo-root one. The aggregate fails
+          # the gate when the two differ.
+          changed="$(./scripts/mutation-changed.sh "origin/$BASE" "$MODULE")"
           {
-            echo "## Mutation gate (advisory)"
-            echo "<!-- mutation-gate-marker -->"
-            echo
-            echo "Diff-scoped mutation testing on this PR's changed Go code — gremlins \`${GREMLINS_VERSION}\`, \`--diff origin/${BASE}\`. **Advisory during calibration: this does not block merge.**"
-            echo
-            echo "$summary"
-            if [ -n "$not_mutated" ]; then
-              echo "### ⛔ Not mutated: $(printf '%s' "$not_mutated" | paste -sd' ' -) — this job fails"
-              echo
-              echo "gremlins did not mutate these modules, so their changed code has **no mutation result**: it errored, could not gather coverage (a test failed under gremlins' coverage run), or ended without its results summary. The job log's \`gremlins <module>\` group has its output. Fix the cause and re-run; a zero here is not a pass."
-              echo
-            fi
-            # Survivors, or the all-clear only when every in-scope module was
-            # mutated (geekdojo/geekdojo-brain#1219).
-            printf '%s' "$survivors" | ./scripts/mutation-survivors-section.sh "$total" "$not_mutated"
-            if [ -n "$artifacts" ]; then
-              echo
-              echo "> **These \`NOT COVERED\` labels are false positives — the line *is* covered.** gremlins looks up coverage at the mutant's exact column, but Go opens the coverage block for a \`switch { case <expr>: }\` at the case *body* column, not the case *expression* column. No test is needed for these. ([#59](https://github.com/${GITHUB_REPOSITORY}/issues/59))"
-              echo
-              echo '```'
-              echo "$artifacts"
-              echo '```'
-            fi
-            echo
-            echo "<sub>Mutation testing checks whether tests *catch* faults, not just *execute* lines. LIVED = a code change the tests still passed on. Once calibrated, this becomes a required check.</sub>"
-          } > /tmp/mutation-report.md
+            echo "index=$INDEX"
+            echo "module=$MODULE"
+            echo "file=$FILE"
+            printf '%s\n' "$changed" | sed '/^$/d; s/^/changed=/'
+          } > "$out/part"
+
+          # Every OTHER changed file of the module is excluded; refuses when this
+          # part's file is not among them.
+          patterns="$(printf '%s\n' "$changed" | ./scripts/mutation-part-excludes.sh "$FILE")"
+          excl=()
+          while IFS= read -r p; do
+            [ -n "$p" ] && excl+=(-E "$p")
+          done <<<"$patterns"
+          echo "part $INDEX: $MODULE/$FILE; excluding $(( ${#excl[@]} / 2 )) other changed file(s) of $MODULE"
+
+          # -S lctkv prints every mutant that ran (LIVED, NOT COVERED, TIMED OUT,
+          # KILLED, NOT VIABLE) as it finishes: the log line's timestamp is the
+          # mutant's completion time, and the aggregate checks each one's file.
+          # Streamed through tee, not captured, so a part cut off still shows
+          # how far it got. The exit status is kept: no threshold is set, so
+          # surviving mutants never make gremlins exit non-zero, only an error
+          # does (cmd/gremlins/main.go). timeout(1) bounds the run below the
+          # job's limit (exit 124), far outside the normal bound: it only marks
+          # a part dead, with a result, instead of the job being cancelled
+          # with none.
+          #
+          # SIZING THE BOUND (70m). gremlins' per-mutant timeout stays its
+          # default, 3 x the module's coverage time C: lowering it could turn
+          # a slow surviving mutant into TIMED OUT, which gremlins counts as
+          # detected. The slowest part, runnerworker/observe.go on PR 765
+          # (run 53193904212, part 007: C 5m08s, gremlins 34m37s), holds four
+          # hanging mutants. The last one started 12.4 min after coverage
+          # (when its worker freed from earlier kills), so the run lasts about
+          # C + 12.4 + 3C, plus a ~1.6 min kill after it: 4C + 14 min.
+          #   - slowest coverage seen (C 7m44s), kills as fast: 4 x 7.73 + 14
+          #     = 44.9 min; 70/44.9 = 1.56x, 25 min spare. The bound is only
+          #     reached at C = (70 - 14) / 4 = 14 min, 1.8x the slowest seen.
+          #   - the whole runner 1.51x slower (7m44s / 5m08s), kills too:
+          #     34.6 x 1.51 = 52.2 min; 70/52.2 = 1.34x, 17.8 min spare. The
+          #     bound is only reached on a runner 70/34.6 = 2.0x slower.
+          # A part that finishes early never uses the extra time.
+          set +e
+          (cd "$MODULE" && timeout --signal=INT --kill-after=2m 70m \
+             gremlins unleash --diff "origin/$BASE" -S lctkv \
+               -E '\.pb\.go$' -E '_gen\.go$' "${excl[@]}") 2>&1 | tee "$out/gremlins.txt"
+          rc=${PIPESTATUS[0]}
+          set -e
+
+          # DID IT MUTATE? The check decides, and reads the counts.
+          ./scripts/mutation-gremlins-result.sh "$rc" < "$out/gremlins.txt" > "$out/result"
+          cat "$out/result"
+          if [ "$(sed -n 's/^result=//p' "$out/result")" != mutated ]; then
+            echo "::error::mutation-gate: part $INDEX ($MODULE/$FILE) was not mutated — $(sed -n 's/^reason=//p' "$out/result")"
+            exit 1
+          fi
+
+          # Surviving-mutant lines by verdict, module-qualified.
+          lived_raw=$(grep -E '^\s*LIVED' "$out/gremlins.txt" || true)
+          notcov_raw=$(grep -E '^\s*NOT COVERED' "$out/gremlins.txt" || true)
+
+          # NOT-COVERED CROSS-CHECK (#59): gremlins mislabels any mutant inside a
+          # `switch { case <expr>: }` as NOT COVERED, because Go opens the
+          # coverage block at the case *body* column, not the case *expression*
+          # column where the mutant sits. Re-check each NOT COVERED mutant
+          # against a real coverage profile: REAL = a genuine gap, ARTIFACT = a
+          # covered line that gremlins mislabeled.
+          real_notcov=""
+          art_notcov=""
+          if [ -n "$notcov_raw" ]; then
+            classified=$(echo "$notcov_raw" | ./scripts/mutation-notcovered-classify.sh "$MODULE")
+            real_notcov=$(echo "$classified" | sed -n 's/^REAL'$'\t''//p')
+            art_notcov=$(echo "$classified"  | sed -n 's/^ARTIFACT'$'\t''//p')
+          fi
+          printf '%s\n' "$lived_raw" "$real_notcov" | grep -E '^\s*(LIVED|NOT COVERED)' \
+            | sed "s#at #at ${MODULE}/#" > "$out/survivors.txt" || true
+          if [ -n "$art_notcov" ]; then
+            printf '%s\n' "$art_notcov" | sed '/^$/d' | sed "s#at #at ${MODULE}/#" > "$out/artifacts.txt"
+          fi
+
+      # Always, so a part that failed still hands its result to the aggregate.
+      # A part cancelled before this step has no artifact; the aggregate fails
+      # the gate for it by name.
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: mutation-part-${{ matrix.index }}
+          path: ${{ runner.temp }}/mutation-part/
+          retention-days: 14
+
+  # AGGREGATE: the one PR comment, the union check and the scoping self-check.
+  # Its check name, "mutation", is the single-job gate's.
+  mutation:
+    needs: [plan, part]
+    # always(): a part that failed or was cancelled must fail the gate here,
+    # by name, not skip it.
+    if: always() && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v7
+
+      # A part with no artifact shows up as a missing result, which fails the
+      # gate; a failed download therefore cannot pass it.
+      - uses: actions/download-artifact@v8
+        if: needs.plan.outputs.count != '0' && needs.plan.outputs.count != ''
+        continue-on-error: true
+        with:
+          pattern: mutation-part-*
+          path: ${{ runner.temp }}/parts
+
+      - name: combine the parts and comment (advisory)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ github.event.pull_request.base.ref }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PLAN_RESULT: ${{ needs.plan.result }}
+          PLAN: ${{ needs.plan.outputs.plan }}
+        run: |
+          set -euo pipefail
+          if [ "$PLAN_RESULT" != success ] || [ -z "$PLAN" ]; then
+            echo "::error::mutation-gate: the plan job did not succeed ($PLAN_RESULT), so nothing was mutated"
+            exit 1
+          fi
+          printf '%s\n' "$PLAN" > "$RUNNER_TEMP/plan.json"
+          mkdir -p "$RUNNER_TEMP/parts"
+          report="$RUNNER_TEMP/mutation-report.md"
+
+          # Every part mutated, and the union check passed? Writes the report.
+          parts=ok
+          ./scripts/mutation-aggregate.sh "$RUNNER_TEMP/plan.json" "$RUNNER_TEMP/parts" "$report" || parts=failed
 
           # SCOPING SELF-CHECK: the comment must name every go.work module, and
-          # give every module with changed non-test Go code (derived at the repo
-          # root above) exactly one result, mutated or NOT MUTATED. It reads the
-          # report TEXT, not the loop's variables; see the script. A NOT MUTATED
-          # module fails the job below on its own path, not here. The gate is
-          # advisory about MUTATION RESULTS; a comment that misdescribes its own
-          # scope is a CI bug and fails the job outright.
+          # give every module with changed non-test Go code exactly one result,
+          # mutated or NOT MUTATED. It reads the report TEXT; see the script.
+          modules="$(jq -r '.modules[]' "$RUNNER_TEMP/plan.json")"
+          in_scope="$(jq -r '.in_scope[]' "$RUNNER_TEMP/plan.json")"
           selfcheck=ok
-          ./scripts/mutation-scope-selfcheck.sh /tmp/mutation-report.md "$modules" "$in_scope" || selfcheck=failed
+          ./scripts/mutation-scope-selfcheck.sh "$report" "$modules" "$in_scope" || selfcheck=failed
 
-          cat /tmp/mutation-report.md >> "$GITHUB_STEP_SUMMARY"
+          cat "$report" >> "$GITHUB_STEP_SUMMARY"
 
           # Only comment when some module had non-test Go code in scope — no
-          # noise on docs/ui/test-only PRs — or when the self-check failed
-          # (that must be seen). Update our previous comment in place if present.
-          if [ -n "$in_scope" ] || [ "$selfcheck" = failed ]; then
+          # noise on docs/ui/test-only PRs — or when a check failed (that must be
+          # seen). Not when the PR has moved on to a newer head: that run posts
+          # its own. Update our previous comment in place if present.
+          head_now="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR}" --jq .head.sha)"
+          if [ "$head_now" != "$HEAD_SHA" ]; then
+            echo "The PR's head moved on to ${head_now}; not commenting for ${HEAD_SHA}."
+          elif [ -n "$in_scope" ] || [ "$selfcheck" = failed ] || [ "$parts" = failed ]; then
             existing=$(gh api "repos/${GITHUB_REPOSITORY}/issues/${PR}/comments" \
                         --jq '[.[] | select(.body | contains("mutation-gate-marker"))][0].id' 2>/dev/null || true)
             if [ -n "$existing" ] && [ "$existing" != "null" ]; then
               gh api -X PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${existing}" \
-                -f body="$(cat /tmp/mutation-report.md)" >/dev/null
+                -f body="$(cat "$report")" >/dev/null
             else
-              gh pr comment "$PR" --body-file /tmp/mutation-report.md
+              gh pr comment "$PR" --body-file "$report"
             fi
           else
             echo "No changed non-test Go code to mutate; skipping PR comment."
           fi
 
-          [ "$selfcheck" = ok ] && [ -z "$not_mutated" ]
+          [ "$selfcheck" = ok ] && [ "$parts" = ok ]
