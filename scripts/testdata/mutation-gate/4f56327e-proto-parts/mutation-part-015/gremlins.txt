@@ -1,0 +1,22 @@
+Starting...
+Gathering files diff...
+Gathering coverage... done in 266.900833ms
+ NOT COVERED ARITHMETIC_BASE at runnerworker.go:519:57
+ NOT COVERED ARITHMETIC_BASE at runnerworker.go:542:34
+ NOT COVERED ARITHMETIC_BASE at runnerworker.go:660:130
+ NOT COVERED ARITHMETIC_BASE at runnerworker.go:659:148
+      KILLED ARITHMETIC_BASE at runnerworker.go:525:51
+   TIMED OUT CONDITIONALS_NEGATION at runnerworker.go:393:36
+   TIMED OUT CONDITIONALS_BOUNDARY at runnerworker.go:528:18
+   TIMED OUT CONDITIONALS_NEGATION at runnerworker.go:528:18
+   TIMED OUT ARITHMETIC_BASE at runnerworker.go:528:32
+   TIMED OUT ARITHMETIC_BASE at runnerworker.go:531:44
+   TIMED OUT INVERT_NEGATIVES at runnerworker.go:531:44
+   TIMED OUT CONDITIONALS_NEGATION at runnerworker.go:583:18
+   TIMED OUT CONDITIONALS_NEGATION at runnerworker.go:569:56
+
+Mutation testing completed in 943 milliseconds 90 microseconds
+Killed: 1, Lived: 0, Not covered: 4
+Timed out: 8, Not viable: 0, Skipped: 641
+Test efficacy: 100.00%
+Mutator coverage: 20.00%

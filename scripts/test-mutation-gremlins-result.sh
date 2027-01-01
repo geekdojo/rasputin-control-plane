@@ -97,6 +97,18 @@ check "output cut off before the summary: not mutated" 0 "$tmp/truncated.txt" \
 check "no output at all: not mutated" 0 "$tmp/empty.txt" \
 	result=not-mutated "reason=gremlins ended without its results summary"
 
+# Timed-out and not-viable mutants are read too; a mutant that hangs until
+# its own timeout is a result (gremlins counts it apart from killed and lived).
+check "c0c25752 proto: timed out and not viable read as 0" 0 "$fx/c0c25752-proto.txt" \
+	timedout=0 notviable=0
+sed 's/^Timed out: 0, Not viable: 0,/Timed out: 2, Not viable: 1,/' "$fx/c0c25752-proto.txt" >"$tmp/timed-out.txt"
+check "timed-out and not-viable mutants: mutated, counts read" 0 "$tmp/timed-out.txt" \
+	result=mutated killed=11 timedout=2 notviable=1
+
+# A part cut off by the gate's own timeout(1) bound says so.
+check "timeout(1) exit 124: not mutated, named as the time limit" 124 "$tmp/truncated.txt" \
+	result=not-mutated "reason=gremlins did not finish within the part's time limit (timeout exit 124)"
+
 # A full summary but a non-zero exit is still a failed run.
 check "full summary but exit 2: not mutated" 2 "$fx/c0c25752-proto.txt" \
 	result=not-mutated "reason=gremlins exited with status 2"
