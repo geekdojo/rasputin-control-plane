@@ -3,6 +3,7 @@ package runnerstart
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -103,6 +104,13 @@ func TestStartClosedLedger(t *testing.T) {
 	_, err := r.start(testRequest("group:11"))
 	if err == nil {
 		t.Fatal("a start with a closed ledger succeeded")
+	}
+	// F-1219-21: the api's own database, at ERROR, not GitHub.
+	if ref := wantCode(t, err, CodeDatabaseUnavailable); ref.Message != sentences[CodeDatabaseUnavailable] {
+		t.Errorf("sentence %q", ref.Message)
+	}
+	if r.level("runnerstart.refused") != slog.LevelError {
+		t.Error("a database failure is not ERROR")
 	}
 	if r.gh.count(opRegistrationToken) != 0 || r.gh.count(opGenerateJIT) != 0 || len(r.bus.subj) != 0 {
 		t.Errorf("calls %v, publishes %d", r.gh.ops(), len(r.bus.subj))

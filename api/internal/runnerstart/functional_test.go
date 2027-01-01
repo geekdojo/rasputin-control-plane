@@ -37,7 +37,7 @@ import (
 
 // serve is the fake as an http.Handler.
 func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	resp, err := f.Do(r)
+	resp, err := f.RoundTrip(r)
 	if err != nil {
 		http.Error(w, "", http.StatusBadGateway)
 		return
@@ -100,7 +100,7 @@ func TestFunctionalStart(t *testing.T) {
 			t.Fatal(err)
 		}
 		s, err := New(Deps{Tokens: tokens, Apps: fakeApps{}, GitHub: ts.Client(), GitHubBase: base, Bus: nc,
-			Explain: fakeExplain{}, Ledger: l, Now: time.Now, Log: log})
+			Explain: fakeExplain{}, Ledger: l, Now: time.Now, Sleep: SleepContext, Log: log})
 		if err != nil {
 			t.Fatal(err)
 		}

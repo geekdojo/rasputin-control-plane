@@ -26,6 +26,24 @@ type HTTPDoer interface {
 	Do(req *http.Request) (*http.Response, error)
 }
 
+// errRedirect is a redirect GitHub or the Actions service answered. None is
+// followed (New's client refuses them all): a request carries a token in
+// its Authorization header, which Go's client keeps on a same-host
+// redirect, an https-to-http one included.
+var errRedirect = errors.New("the answer is a redirect, which is never followed")
+
+// refuseRedirect is the client's CheckRedirect: every redirect ends the call
+// with the redirect's own answer, which call reports as a *LookupError.
+func refuseRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
+// noFollow is a copy of c that follows no redirect. Its transport and
+// timeout are c's own.
+func noFollow(c *http.Client) *http.Client {
+	out := *c
+	out.CheckRedirect = refuseRedirect
+	return &out
+}
+
 // maxResponseBytes bounds how much of one answer is read.
 const maxResponseBytes = 1 << 20
 
@@ -95,22 +113,42 @@ func apiBase(web *url.URL) *url.URL {
 }
 
 // registrationTokenPath is the registration-token path for a target's
-// config URL: /orgs/<login>/... for base/<login>, /repos/<owner>/<repo>/...
-// for base/<owner>/<repo>.
-func registrationTokenPath(web *url.URL, configURL string) (string, error) {
+// config URL, as unescaped segments: orgs/<login>/... for base/<login>,
+// repos/<owner>/<repo>/... for base/<owner>/<repo>.
+func registrationTokenPath(web *url.URL, configURL string) ([]string, error) {
 	cu, err := url.Parse(configURL)
 	if err != nil {
-		return "", fmt.Errorf("parse the config URL: %w", err)
+		return nil, fmt.Errorf("parse the config URL: %w", err)
 	}
 	rel := strings.TrimPrefix(cu.Path, strings.TrimRight(web.Path, "/"))
 	parts := strings.Split(strings.Trim(rel, "/"), "/")
+	tail := []string{"actions", "runners", "registration-token"}
 	switch {
 	case len(parts) == 1 && parts[0] != "":
-		return "/orgs/" + url.PathEscape(parts[0]) + "/actions/runners/registration-token", nil
+		return append([]string{"orgs", parts[0]}, tail...), nil
 	case len(parts) == 2 && parts[0] != "" && parts[1] != "":
-		return "/repos/" + url.PathEscape(parts[0]) + "/" + url.PathEscape(parts[1]) + "/actions/runners/registration-token", nil
+		return append([]string{"repos", parts[0], parts[1]}, tail...), nil
 	}
-	return "", errors.New("the config URL names neither an organization nor a repository")
+	return nil, errors.New("the config URL names neither an organization nor a repository")
+}
+
+// joinSegments is u with each segment appended as exactly one path
+// segment: escaped, so it cannot add a "/", "?" or "#" of its own, and
+// refused when empty, "." or "..", which JoinPath would clean into another
+// path.
+func joinSegments(u *url.URL, segs ...string) (*url.URL, error) {
+	if u.Path == "" {
+		root := *u
+		root.Path, root.RawPath = "/", ""
+		u = &root
+	}
+	for _, s := range segs {
+		if s == "" || s == "." || s == ".." {
+			return nil, errors.New("a URL path segment is empty or a dot segment")
+		}
+		u = u.JoinPath(url.PathEscape(s))
+	}
+	return u, nil
 }
 
 // The Authorization schemes: a GitHub or Actions-service token, and a
@@ -145,6 +183,9 @@ func (a *actions) call(ctx context.Context, op, method string, u *url.URL, schem
 	le := &LookupError{Op: op, Status: resp.StatusCode, RequestID: resp.Header.Get("X-GitHub-Request-Id")}
 	if !slices.Contains(want, resp.StatusCode) {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxResponseBytes))
+		if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+			le.Err = errRedirect
+		}
 		return nil, resp.StatusCode, le
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
@@ -178,7 +219,10 @@ func (a *actions) registrationToken(ctx context.Context, web *url.URL, configURL
 	if err != nil {
 		return secret.Value{}, &LookupError{Op: opRegistrationToken, Err: err}
 	}
-	u := apiBase(web).JoinPath(path)
+	u, err := joinSegments(apiBase(web), path...)
+	if err != nil {
+		return secret.Value{}, &LookupError{Op: opRegistrationToken, Err: err}
+	}
 	body, status, err := a.call(ctx, opRegistrationToken, http.MethodPost, u, schemeBearer, installation, nil, http.StatusCreated)
 	if err != nil {
 		return secret.Value{}, err
@@ -204,7 +248,10 @@ func (a *actions) adminConnection(ctx context.Context, web *url.URL, configURL s
 	if err != nil {
 		return nil, secret.Value{}, &LookupError{Op: opAdminConnection, Err: errors.New("the request could not be encoded")}
 	}
-	u := apiBase(web).JoinPath("actions", "runner-registration")
+	u, err := joinSegments(apiBase(web), "actions", "runner-registration")
+	if err != nil {
+		return nil, secret.Value{}, &LookupError{Op: opAdminConnection, Err: err}
+	}
 	body, status, err := a.call(ctx, opAdminConnection, http.MethodPost, u, schemeRemoteAuth, reg, in, http.StatusOK, http.StatusCreated)
 	if err != nil {
 		return nil, secret.Value{}, err
@@ -228,16 +275,21 @@ func (a *actions) adminConnection(ctx context.Context, web *url.URL, configURL s
 	return au, newSecret([]byte(w.Token)), nil
 }
 
-// actionsURL is <admin>/<path>?api-version=...&query.
-func actionsURL(admin *url.URL, query url.Values, path ...string) *url.URL {
-	u := admin.JoinPath(path...)
+// actionsURL is <admin>/<path>?api-version=...&query. Every path segment is
+// a literal or a formatted ID, so joinSegments never refuses one; an error
+// is still returned rather than dropped.
+func actionsURL(admin *url.URL, query url.Values, path ...string) (*url.URL, error) {
+	u, err := joinSegments(admin, path...)
+	if err != nil {
+		return nil, err
+	}
 	q := url.Values{}
 	for k, v := range query {
 		q[k] = v
 	}
 	q.Set("api-version", actionsAPIVersion)
 	u.RawQuery = q.Encode()
-	return u
+	return u, nil
 }
 
 // scaleSet is a scale set as the lookup lists it.
@@ -250,7 +302,10 @@ type scaleSet struct {
 // scaleSets is GET runnerscalesets?runnerGroupId=&name=: every set the
 // Actions service lists for that group and name.
 func (a *actions) scaleSets(ctx context.Context, admin *url.URL, tok secret.Value, groupID int64, name string) ([]scaleSet, error) {
-	u := actionsURL(admin, url.Values{"runnerGroupId": {strconv.FormatInt(groupID, 10)}, "name": {name}}, "_apis", "runtime", "runnerscalesets")
+	u, err := actionsURL(admin, url.Values{"runnerGroupId": {strconv.FormatInt(groupID, 10)}, "name": {name}}, "_apis", "runtime", "runnerscalesets")
+	if err != nil {
+		return nil, &LookupError{Op: opScaleSet, Err: err}
+	}
 	body, status, err := a.call(ctx, opScaleSet, http.MethodGet, u, schemeBearer, tok, nil, http.StatusOK)
 	if err != nil {
 		return nil, err
@@ -284,7 +339,10 @@ func (a *actions) generateJIT(ctx context.Context, admin *url.URL, tok secret.Va
 	if err != nil {
 		return minted{}, &LookupError{Op: opGenerateJIT, Err: errors.New("the request could not be encoded")}
 	}
-	u := actionsURL(admin, nil, "_apis", "runtime", "runnerscalesets", strconv.FormatInt(setID, 10), "generatejitconfig")
+	u, err := actionsURL(admin, nil, "_apis", "runtime", "runnerscalesets", strconv.FormatInt(setID, 10), "generatejitconfig")
+	if err != nil {
+		return minted{}, &LookupError{Op: opGenerateJIT, Err: err}
+	}
 	body, status, err := a.call(ctx, opGenerateJIT, http.MethodPost, u, schemeBearer, tok, in, http.StatusOK)
 	if err != nil {
 		return minted{}, err
@@ -307,7 +365,10 @@ func (a *actions) generateJIT(ctx context.Context, admin *url.URL, tok secret.Va
 // removeRunner is DELETE _apis/distributedtask/pools/0/agents/<id>. 204 and
 // 404 (already gone) both count as removed.
 func (a *actions) removeRunner(ctx context.Context, admin *url.URL, tok secret.Value, runnerID int64) error {
-	u := actionsURL(admin, nil, "_apis", "distributedtask", "pools", "0", "agents", strconv.FormatInt(runnerID, 10))
-	_, _, err := a.call(ctx, opRemoveRunner, http.MethodDelete, u, schemeBearer, tok, nil, http.StatusNoContent, http.StatusNotFound)
+	u, err := actionsURL(admin, nil, "_apis", "distributedtask", "pools", "0", "agents", strconv.FormatInt(runnerID, 10))
+	if err != nil {
+		return &LookupError{Op: opRemoveRunner, Err: err}
+	}
+	_, _, err = a.call(ctx, opRemoveRunner, http.MethodDelete, u, schemeBearer, tok, nil, http.StatusNoContent, http.StatusNotFound)
 	return err
 }

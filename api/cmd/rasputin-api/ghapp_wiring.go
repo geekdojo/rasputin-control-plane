@@ -31,6 +31,13 @@ const githubCallTimeout = 10 * time.Second
 // has ruled on risks R3, R4, R6, R7 and R8.
 const publicRepositoriesEnabled = false
 
+// refuseGitHubRedirect is the GitHub client's CheckRedirect: it follows no
+// redirect and hands the redirect's own answer back, which ghapp reports as
+// a refusal. Go's client keeps the Authorization header on a same-host
+// redirect, an https-to-http one included, so following one could send the
+// App's JWT or an installation token to a URL nobody chose (F-1219-23).
+func refuseGitHubRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
 // newPoolCredentials builds the runner pool GitHub App service over the
 // secrets service and the app rows, granting githubTokenGrants.
 func newPoolCredentials(secretsSvc ghapp.CredentialStore, appsStore ghapp.AppLookup, logger *slog.Logger) (*ghapp.Service, error) {
@@ -38,7 +45,7 @@ func newPoolCredentials(secretsSvc ghapp.CredentialStore, appsStore ghapp.AppLoo
 	if err != nil {
 		return nil, err
 	}
-	gh, err := ghapp.NewGitHub(&http.Client{Timeout: githubCallTimeout}, base)
+	gh, err := ghapp.NewGitHub(&http.Client{Timeout: githubCallTimeout, CheckRedirect: refuseGitHubRedirect}, base)
 	if err != nil {
 		return nil, err
 	}

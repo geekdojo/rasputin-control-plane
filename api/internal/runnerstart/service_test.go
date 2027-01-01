@@ -256,19 +256,50 @@ func TestStartRegistrationDecode(t *testing.T) {
 func b64(b []byte) string { return base64Std(b) }
 
 // TC-1219-28: an issuance failure asks GitHub nothing; a GitHub 500 with
-// the marker in its body leaves it in no error or log.
+// the marker in its body leaves it in no error or log. Each cause has its
+// own code and fixed sentence, and a policy state is WARN, not ERROR
+// (F-1219-21).
 func TestStartTokens(t *testing.T) {
-	for _, e := range []error{ghapp.ErrNotGranted, ghapp.ErrNotBound, ghapp.ErrScopeRefused, ghapp.ErrUnavailable} {
+	for _, c := range []struct {
+		err   error
+		code  Code
+		level slog.Level
+	}{
+		{ghapp.ErrNotGranted, CodeNotGranted, slog.LevelWarn},
+		{ghapp.ErrNotBound, CodeNotGranted, slog.LevelWarn},
+		{ghapp.ErrSuspended, CodeNotGranted, slog.LevelWarn},
+		{&ghapp.ScopeError{}, CodeScopeRefused, slog.LevelWarn},
+		{ghapp.ErrScopeRefused, CodeScopeRefused, slog.LevelWarn},
+		{ghapp.ErrNoApp, CodeAppUnreadable, slog.LevelError},
+		{ghapp.ErrUnavailable, CodeGitHubUnavailable, slog.LevelError},
+		{&ghapp.GitHubError{Op: "create_token", Status: 500, Kind: ghapp.ErrUnavailable}, CodeGitHubUnavailable, slog.LevelError},
+		{ghapp.ErrStoredInvalid, CodeBindingUnreadable, slog.LevelError},
+		{errors.New("secrets: the store is sealed"), CodeBindingUnreadable, slog.LevelError},
+	} {
 		r := newRig(t, orgScope())
-		r.tokens.err = e
+		r.tokens.err = c.err
 		_, err := r.start(testRequest("group:11"))
-		wantCode(t, err, CodeGitHubUnavailable)
+		ref := wantCode(t, err, c.code)
+		if ref.Message != sentences[c.code] || ref.Spent {
+			t.Errorf("%v: sentence %q, spent %v", c.err, ref.Message, ref.Spent)
+		}
+		if lv := r.level("runnerstart.refused"); lv != c.level {
+			t.Errorf("%v: logged at %v, want %v", c.err, lv, c.level)
+		}
 		if len(r.gh.snapshot()) != 0 || len(r.bus.subj) != 0 {
-			t.Errorf("%v: GitHub calls %v, publishes %d", e, r.gh.ops(), len(r.bus.subj))
+			t.Errorf("%v: GitHub calls %v, publishes %d", c.err, r.gh.ops(), len(r.bus.subj))
 		}
 		if _, ok := r.runnerRow(tAttempt); ok {
-			t.Errorf("%v: claimed", e)
+			t.Errorf("%v: claimed", c.err)
 		}
+	}
+	// The app record unreadable is its own cause too, before Issue.
+	r0 := newRig(t, orgScope())
+	r0.svc.d.Apps = fakeApps{err: errors.New("apps: database is locked")}
+	_, err0 := r0.start(testRequest("group:11"))
+	wantCode(t, err0, CodeAppUnreadable)
+	if r0.tokens.calls != 0 || r0.level("runnerstart.refused") != slog.LevelError {
+		t.Errorf("app unreadable: Issue calls %d", r0.tokens.calls)
 	}
 	r := newRig(t, orgScope())
 	r.gh.override[opRegistrationToken] = answer{500, `{"message":"` + tMarker + `"}`}
@@ -315,7 +346,16 @@ func TestStartDuplicate(t *testing.T) {
 }
 
 // TC-1219-29: every refusal after the claim says the attempt is spent.
+// F-1219-21: no two codes share a sentence, so none describes another
+// failure.
 func TestRefusalSentences(t *testing.T) {
+	seen := map[string]Code{}
+	for code, m := range sentences {
+		if other, dup := seen[m]; dup {
+			t.Errorf("%s and %s share the sentence %q", code, other, m)
+		}
+		seen[m] = code
+	}
 	for code := range sentences {
 		after := refusal(code, true, nil)
 		if !strings.HasSuffix(after.Message, spentSentence) || !after.Spent {

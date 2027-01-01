@@ -94,9 +94,9 @@ type answer struct {
 	body   string
 }
 
-// fakeGitHub is GitHub and the Actions service behind one HTTPDoer. It
+// fakeGitHub is GitHub and the Actions service behind one RoundTripper. It
 // knows the sets in sets (keyed group/name), mints runner nextID, and
-// answers with override[op] where one is set.
+// answers with the next of seq[op], else override[op], where one is set.
 type fakeGitHub struct {
 	mu       sync.Mutex
 	calls    []ghCall
@@ -105,6 +105,7 @@ type fakeGitHub struct {
 	jit      func(id int64, name string) string // the minted registration
 	minted   func(id int64, name string, set int64) string
 	override map[string]answer
+	seq      map[string][]answer
 	err      map[string]error
 	// adminURL is the Actions service the admin connection names.
 	adminURL string
@@ -120,6 +121,7 @@ func newFakeGitHub() *fakeGitHub {
 		nextID:   9001,
 		adminURL: tAdminURL,
 		override: map[string]answer{},
+		seq:      map[string][]answer{},
 		err:      map[string]error{},
 	}
 }
@@ -146,7 +148,7 @@ func reply(status int, body string) *http.Response {
 		Body: io.NopCloser(strings.NewReader(body))}
 }
 
-func (f *fakeGitHub) Do(r *http.Request) (*http.Response, error) {
+func (f *fakeGitHub) RoundTrip(r *http.Request) (*http.Response, error) {
 	var body []byte
 	if r.Body != nil {
 		body, _ = io.ReadAll(r.Body)
@@ -157,6 +159,10 @@ func (f *fakeGitHub) Do(r *http.Request) (*http.Response, error) {
 	op := opOf(r)
 	if err := f.err[op]; err != nil {
 		return nil, err
+	}
+	if q := f.seq[op]; len(q) > 0 {
+		f.seq[op] = q[1:]
+		return reply(q[0].status, q[0].body), nil
 	}
 	if a, ok := f.override[op]; ok {
 		return reply(a.status, a.body), nil
@@ -280,9 +286,27 @@ func (f fakeExplain) ExplainNoResponder(_ context.Context, subject string) inven
 	return inventory.ExplainNoResponder(f.node, subject)
 }
 
+// fakeSleep records each wait and returns at once, or err.
+type fakeSleep struct {
+	mu    sync.Mutex
+	waits []time.Duration
+	err   error
+}
+
+func (f *fakeSleep) Sleep(ctx context.Context, d time.Duration) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.waits = append(f.waits, d)
+	if f.err != nil {
+		return f.err
+	}
+	return ctx.Err()
+}
+
 type rig struct {
 	t      *testing.T
 	svc    *Service
+	sleep  *fakeSleep
 	gh     *fakeGitHub
 	tokens *fakeTokens
 	bus    *spyBus
@@ -297,7 +321,7 @@ var tNow = time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
 
 func newRig(t *testing.T, scope proto.GitHubScope) *rig {
 	t.Helper()
-	r := &rig{t: t, gh: newFakeGitHub(), tokens: &fakeTokens{scope: scope}, bus: &spyBus{ack: proto.RunnerWorkerStartAck{OK: true}}}
+	r := &rig{t: t, gh: newFakeGitHub(), tokens: &fakeTokens{scope: scope}, bus: &spyBus{ack: proto.RunnerWorkerStartAck{OK: true}}, sleep: &fakeSleep{}}
 	orig := newSecret
 	newSecret = func(b []byte) secret.Value {
 		v := orig(b)
@@ -314,8 +338,8 @@ func newRig(t *testing.T, scope proto.GitHubScope) *rig {
 	r.ledger = l
 	log, rec := logkittest.New()
 	r.rec = rec
-	svc, err := New(Deps{Tokens: r.tokens, Apps: fakeApps{}, GitHub: r.gh, GitHubBase: tBase, Bus: r.bus,
-		Explain: fakeExplain{}, Ledger: l, Now: func() time.Time { return tNow }, Log: log})
+	svc, err := New(Deps{Tokens: r.tokens, Apps: fakeApps{}, GitHub: &http.Client{Transport: r.gh}, GitHubBase: tBase, Bus: r.bus,
+		Explain: fakeExplain{}, Ledger: l, Now: func() time.Time { return tNow }, Sleep: r.sleep.Sleep, Log: log})
 	if err != nil {
 		t.Fatal(err)
 	}

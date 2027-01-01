@@ -26,6 +26,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"net/url"
 	"strings"
 	"time"
@@ -68,15 +69,34 @@ type RegistrationLedger interface {
 type Deps struct {
 	Tokens Tokens
 	Apps   Apps
-	// GitHub sends the GitHub and Actions-service requests.
-	GitHub HTTPDoer
+	// GitHub is the client the GitHub and Actions-service requests use: its
+	// transport and timeout. New takes its own copy, which follows no
+	// redirect, so a token set on one request never reaches another URL
+	// (F-1219-23); the caller's client is left as it was.
+	GitHub *http.Client
 	// GitHubBase is GitHub's web base, https://github.com in production.
 	GitHubBase *url.URL
 	Bus        Requester
 	Explain    SilenceExplainer
 	Ledger     RegistrationLedger
 	Now        func() time.Time
-	Log        *slog.Logger
+	// Sleep waits d, or until ctx ends, and then returns ctx's error:
+	// the wait between admin-connection attempts. SleepContext in
+	// production.
+	Sleep func(ctx context.Context, d time.Duration) error
+	Log   *slog.Logger
+}
+
+// SleepContext is Deps.Sleep on the real clock.
+func SleepContext(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // Service is Start.
@@ -88,10 +108,10 @@ type Service struct {
 // New builds the Service.
 func New(d Deps) (*Service, error) {
 	if d.Tokens == nil || d.Apps == nil || d.GitHub == nil || d.GitHubBase == nil || d.Bus == nil || d.Explain == nil ||
-		d.Ledger == nil || d.Now == nil || d.Log == nil {
+		d.Ledger == nil || d.Now == nil || d.Sleep == nil || d.Log == nil {
 		return nil, errors.New("runnerstart: New: every dependency is required")
 	}
-	return &Service{d: d, gh: &actions{doer: d.GitHub}}, nil
+	return &Service{d: d, gh: &actions{doer: noFollow(d.GitHub)}}, nil
 }
 
 // Request is one start. AppID, PoolID, NodeID and Admission come only from
@@ -132,19 +152,61 @@ const (
 	CodeAgentUnavailable  Code = "agent_unavailable"
 	CodeNodeRefused       Code = "node_refused"
 	CodeCleanupFailed     Code = "cleanup_failed"
+	// The api's own states and failures, each apart from GitHub's
+	// (F-1219-21).
+	CodeNotGranted          Code = "not_granted"
+	CodeScopeRefused        Code = "scope_refused"
+	CodeAppUnreadable       Code = "app_unreadable"
+	CodeBindingUnreadable   Code = "binding_unreadable"
+	CodeDatabaseUnavailable Code = "database_unavailable"
+	CodeNotRecorded         Code = "runner_not_recorded"
+	CodeEncodeFailed        Code = "encode_failed"
 )
 
 // sentences is each code's fixed sentence. None holds a value from GitHub.
 var sentences = map[Code]string{
-	CodeMalformed:         "The start request is malformed.",
-	CodeOtherScope:        "The runner scale set is not one of this pool's.",
-	CodeDuplicate:         "This attempt has already been started.",
-	CodeUnbound:           "The pool's runner scale set was not found on GitHub.",
-	CodeGitHubUnavailable: "GitHub could not register the runner.",
-	CodeNotEphemeral:      "GitHub registered a runner that is not single-use.",
-	CodeAgentUnavailable:  "The node's agent did not answer the start.",
-	CodeNodeRefused:       "The node refused the start.",
-	CodeCleanupFailed:     "The runner GitHub registered could not be removed.",
+	CodeMalformed:           "The start request is malformed.",
+	CodeOtherScope:          "The runner scale set is not one of this pool's.",
+	CodeDuplicate:           "This attempt has already been started.",
+	CodeUnbound:             "The pool's runner scale set was not found on GitHub.",
+	CodeGitHubUnavailable:   "GitHub could not register the runner.",
+	CodeNotEphemeral:        "GitHub registered a runner that is not single-use.",
+	CodeAgentUnavailable:    "The node's agent did not answer the start.",
+	CodeNodeRefused:         "The node refused the start.",
+	CodeCleanupFailed:       "The runner GitHub registered could not be removed.",
+	CodeNotGranted:          "The pool's app is not granted GitHub tokens, or its GitHub App binding is missing or suspended.",
+	CodeScopeRefused:        "GitHub reports a runner scope that this pool's policy refuses.",
+	CodeAppUnreadable:       "The pool's app record could not be read.",
+	CodeBindingUnreadable:   "The api could not read the pool's stored GitHub App binding.",
+	CodeDatabaseUnavailable: "The api's database could not record the attempt.",
+	CodeNotRecorded:         "GitHub registered the runner, but the api could not record it.",
+	CodeEncodeFailed:        "The api could not encode the start command.",
+}
+
+// errorCodes are the refusals logged at ERROR: a failure of GitHub, the
+// bus, the node or the api itself. Every other code is a policy state or a
+// refused request, logged at WARN.
+var errorCodes = map[Code]bool{
+	CodeGitHubUnavailable: true, CodeAgentUnavailable: true, CodeNodeRefused: true, CodeCleanupFailed: true,
+	CodeAppUnreadable: true, CodeBindingUnreadable: true, CodeDatabaseUnavailable: true,
+	CodeNotRecorded: true, CodeEncodeFailed: true,
+}
+
+// issueRefusal is the code for an Issue failure: a policy state, GitHub's
+// own failure, or the api's failure to read the stored binding.
+func issueRefusal(err error) Code {
+	var ge *ghapp.GitHubError
+	switch {
+	case errors.Is(err, ghapp.ErrNotGranted), errors.Is(err, ghapp.ErrNotBound), errors.Is(err, ghapp.ErrSuspended):
+		return CodeNotGranted
+	case errors.Is(err, ghapp.ErrScopeRefused):
+		return CodeScopeRefused
+	case errors.Is(err, ghapp.ErrNoApp):
+		return CodeAppUnreadable
+	case errors.As(err, &ge), errors.Is(err, ghapp.ErrRefused), errors.Is(err, ghapp.ErrUnavailable):
+		return CodeGitHubUnavailable
+	}
+	return CodeBindingUnreadable
 }
 
 // spentSentence ends every refusal after the claim.
@@ -224,8 +286,7 @@ func (s *Service) Start(ctx context.Context, req Request) (Result, error) {
 		}
 	}
 	level := slog.LevelWarn
-	switch ref.Code {
-	case CodeGitHubUnavailable, CodeAgentUnavailable, CodeNodeRefused:
+	if errorCodes[ref.Code] {
 		level = slog.LevelError
 	}
 	r.log(ctx, level, "runner start refused", slog.String("event", "runnerstart.refused"), slog.String("reason", string(ref.Code)),
@@ -269,11 +330,11 @@ func (r *run) start(ctx context.Context, res *Result) error {
 	// 2. Issue.
 	app, err := r.s.d.Apps.Get(ctx, req.AppID)
 	if err != nil {
-		return refusal(CodeGitHubUnavailable, false, fmt.Errorf("read the app: %w", err))
+		return refusal(CodeAppUnreadable, false, fmt.Errorf("read the app: %w", err))
 	}
 	issued, err := r.s.d.Tokens.Issue(ctx, app)
 	if err != nil {
-		return refusal(CodeGitHubUnavailable, false, fmt.Errorf("issue the installation token: %w", err))
+		return refusal(issueRefusal(err), false, fmt.Errorf("issue the installation token: %w", err))
 	}
 	inst, err := installationToken(issued.Reply)
 	issued.Reply.Destroy()
@@ -303,7 +364,7 @@ func (r *run) start(ctx context.Context, res *Result) error {
 		if errors.Is(err, ErrDuplicate) {
 			return refusal(CodeDuplicate, true, err)
 		}
-		return refusal(CodeGitHubUnavailable, false, fmt.Errorf("claim the attempt: %w", err))
+		return refusal(CodeDatabaseUnavailable, false, fmt.Errorf("claim the attempt: %w", err))
 	}
 
 	// 5. Registration token, 6. admin connection.
@@ -311,7 +372,7 @@ func (r *run) start(ctx context.Context, res *Result) error {
 	if err != nil {
 		return r.githubFailure(err)
 	}
-	admin, tok, err := r.s.gh.adminConnection(ctx, r.s.d.GitHubBase, target.ConfigURL, reg)
+	admin, tok, err := r.adminConnection(ctx, target.ConfigURL, reg)
 	reg.Destroy()
 	if err != nil {
 		return r.githubFailure(err)
@@ -359,12 +420,48 @@ func (r *run) start(ctx context.Context, res *Result) error {
 	}
 	// 10. Record.
 	if err := r.s.d.Ledger.SetRunner(ctx, req.AttemptID, m.RunnerID); err != nil {
-		return refusal(CodeGitHubUnavailable, true, err)
+		return refusal(CodeNotRecorded, true, fmt.Errorf("record the runner: %w", err))
 	}
 	// 11. Deliver.
 	ack, err := r.deliver(ctx, jit)
 	res.Ack = ack
 	return err
+}
+
+// The admin connection's retry of a refused fresh registration token: the
+// scale set client's default policy (github.com/actions/scaleset v0.5.0,
+// http_client.go DefaultRetryMax, DefaultRetryWaitMin and
+// DefaultRetryWaitMax), which its client.go:1015-1018 applies to 401 and 403
+// on this call alone, because "a freshly minted registration token is not
+// always usable immediately". GitHub gives no fact to wait on: nothing says
+// when the token becomes usable.
+const (
+	adminRetries = 4
+	adminWaitMin = time.Second
+	adminWaitMax = 30 * time.Second
+)
+
+// adminConnection opens the admin connection with reg, retrying only a 401
+// or 403, at most adminRetries times, with waits from adminWaitMin doubling
+// to adminWaitMax. The start's own deadline bounds it: a wait the context
+// ends returns the last refusal.
+func (r *run) adminConnection(ctx context.Context, configURL string, reg secret.Value) (*url.URL, secret.Value, error) {
+	wait := adminWaitMin
+	for attempt := 1; ; attempt++ {
+		admin, tok, err := r.s.gh.adminConnection(ctx, r.s.d.GitHubBase, configURL, reg)
+		var le *LookupError
+		if err == nil || attempt > adminRetries || !errors.As(err, &le) ||
+			(le.Status != http.StatusUnauthorized && le.Status != http.StatusForbidden) {
+			return admin, tok, err
+		}
+		r.log(ctx, slog.LevelInfo, "the admin connection refused a fresh registration token; retrying",
+			slog.String("event", "runnerstart.admin_retry"), slog.Int("status", le.Status), slog.Int("attempt", attempt),
+			slog.Duration("wait", wait))
+		if r.s.d.Sleep(ctx, wait) != nil {
+			return nil, secret.Value{}, err
+		}
+		wait = min(wait*2, adminWaitMax)
+	}
 }
 
 // githubFailure is a failed GitHub or Actions-service call after the claim,
@@ -434,7 +531,7 @@ func decodeRunner(jit proto.RunnerJIT) (runnerSettings, error) {
 func (r *run) deliver(ctx context.Context, jit proto.RunnerJIT) (proto.RunnerWorkerStartAck, error) {
 	body, err := json.Marshal(proto.RunnerWorkerStartCmd{Version: 1, Admission: r.req.Admission, EncodedJITConfig: jit})
 	if err != nil {
-		return proto.RunnerWorkerStartAck{}, refusal(CodeGitHubUnavailable, true, errors.New("the start command could not be encoded"))
+		return proto.RunnerWorkerStartAck{}, refusal(CodeEncodeFailed, true, errors.New("the start command could not be encoded"))
 	}
 	subject := proto.RunnerWorkerStartSubject(r.req.NodeID)
 	msg, err := r.s.d.Bus.RequestWithContext(ctx, subject, body)
