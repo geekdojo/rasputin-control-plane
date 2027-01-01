@@ -554,28 +554,40 @@ func (s *Scheduler) publishAll() {
 }
 
 // nextSetLocked is the index of the first set with need after the set
-// launched for last, wrapping around; -1 when none has need.
-func (s *Scheduler) nextSetLocked() int {
+// launched for last, wrapping around, passing over the sets in skip; -1 when
+// none has need.
+func (s *Scheduler) nextSetLocked(skip map[int]bool) int {
 	n := len(s.sets)
 	for i := 1; i <= n; i++ {
 		j := (s.last + i + n) % n
-		if st := s.sets[j]; !st.down && s.needLocked(st) > 0 {
+		if st := s.sets[j]; !skip[j] && !st.down && s.needLocked(st) > 0 {
 			return j
 		}
 	}
 	return -1
 }
 
+// poolWideReserveCodes are the Reserve refusals that hold for every set:
+// they end the round. Any other Reserve refusal is the set's own (forbidden,
+// other_scope, invalid, unbound, or a code the coordinator does not know):
+// that set is passed over for the rest of the round and the next set is
+// tried, so one refused set never starves another.
+var poolWideReserveCodes = map[string]bool{
+	CodeAtLimit: true, CodeNoEligibleNode: true, CodeStaleGeneration: true, CodePaused: true, CodeUnavailable: true, CodeUnsupported: true,
+}
+
 // launch fills the free boards in rotation: Admit, Reserve, Start for each.
-// The first refusal of any kind, or a transport error, ends it.
+// A Reserve refusal for one set's target passes that set over for the rest
+// of the round; any other refusal, or a transport error, ends it.
 func (s *Scheduler) launch(ctx context.Context) {
+	skip := map[int]bool{}
 	for ctx.Err() == nil {
 		s.mu.Lock()
 		if !s.haveSnap || s.latched || s.effectiveLocked()-s.occupiedLocked("") <= 0 {
 			s.mu.Unlock()
 			return
 		}
-		idx := s.nextSetLocked()
+		idx := s.nextSetLocked(skip)
 		if idx < 0 {
 			s.mu.Unlock()
 			return
@@ -590,6 +602,11 @@ func (s *Scheduler) launch(ctx context.Context) {
 		r, seq, err := s.d.Pool.Reserve(ctx, ReserveRequest{PoolID: capc.PoolID, Generation: capc.Generation, TargetKey: st.set.Key})
 		if err != nil {
 			s.reserveFailed(ctx, st.set.Key, err)
+			var rf *Refusal
+			if errors.As(err, &rf) && !poolWideReserveCodes[rf.Code] {
+				skip[idx] = true
+				continue
+			}
 			return
 		}
 		s.mu.Lock()

@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/actions/scaleset"
@@ -479,6 +480,60 @@ func TestScheduler_ExtraJobsWait_TC1225_45(t *testing.T) {
 	}
 	if h.pool.maxLive > 1 {
 		t.Fatalf("%d live at once", h.pool.maxLive)
+	}
+}
+
+// TC-1225-46, F-1225-28: a set whose Reserve is always refused for its own
+// target (forbidden) never holds the rotation: the healthy set with waiting
+// jobs gets every free board, in the same round as the refusal. A pool-wide
+// refusal (at_limit) still ends the round with no further Reserve.
+func TestScheduler_RefusedSetNotStarving_TC1225_46(t *testing.T) {
+	h := newHarness(t, 2, 2, privSet, pubSet)
+	a, b := privSet.Key, pubSet.Key
+	h.pool.reserve = func(key string) (error, bool) {
+		if key == b {
+			return refuse("reserve", "forbidden"), false
+		}
+		return nil, true
+	}
+	h.assign(b, 1)
+	h.assign(a, 2)
+	h.cycle()
+	if got := h.reserves(); !slices.Equal(got, []string{a, b, a}) {
+		t.Fatalf("reserves %v, want [A B A]: the refused set passed over, not ending the round", got)
+	}
+	h.startWorkers()
+	// Each time one of A's boards frees (A always has another job waiting),
+	// the rotation's pointer sits on A, so B is tried first, refused, and A
+	// still gets the board in that round.
+	for i := 0; i < 5; i++ {
+		h.exit(h.pool.ids(PhaseStarted)[0])
+		h.assign(a, 1)
+		mark := len(h.calls)
+		h.cycle()
+		var got []string
+		for _, c := range h.callsSince(mark) {
+			if k, ok := strings.CutPrefix(c, "Reserve "); ok {
+				got = append(got, k)
+			}
+		}
+		if !slices.Equal(got, []string{b, a}) {
+			t.Fatalf("free board %d: reserves %v, want [B A]", i, got)
+		}
+		h.startWorkers()
+	}
+	if r := h.events("demand.reserve_refused"); len(r) != 6 || r[0].Level != slog.LevelWarn {
+		t.Fatalf("%d reserve_refused records, want one WARN per refusal (6)", len(r))
+	}
+
+	// A pool-wide refusal ends the round: B is not tried after A's at_limit.
+	h = newHarness(t, 2, 2, privSet, pubSet)
+	h.pool.reserve = func(string) (error, bool) { return refuse("reserve", CodeAtLimit), false }
+	h.assign(a, 1)
+	h.assign(b, 1)
+	h.cycle()
+	if got := h.reserves(); !slices.Equal(got, []string{a}) {
+		t.Fatalf("reserves %v, want only A's: at_limit ends the round", got)
 	}
 }
 
