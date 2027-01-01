@@ -89,7 +89,11 @@ type attempt struct {
 	adopted        bool // learned from a snapshot, not from this scheduler's Reserve
 	retireOnSettle bool // an admission was refused while it was admitted or starting
 	retired        bool // Retire was called; it is never called again
-	logged         bool // its start outcome or unknown phase was logged
+	// releaseDue: a Start refusal or an admission refusal spent it; every
+	// snapshot that still shows it reserved releases it again, until the
+	// ledger no longer holds it.
+	releaseDue bool
+	logged     bool // its start outcome or unknown phase was logged
 }
 
 // NewScheduler builds a Scheduler over d. Every set starts with no session:
@@ -337,9 +341,10 @@ func (s *Scheduler) merge(ctx context.Context, snap Snapshot) {
 		case PhaseExited:
 			ops = append(ops, op{a: a})
 		case PhaseReserved:
-			// A lost Reserve (adopted), a lost Start, or a reservation no
-			// Start followed: released. Needs 3 makes this safe.
-			if a.adopted || a.startLost || !a.startCalled {
+			// A lost Reserve (adopted), a lost Start, a reservation no
+			// Start followed, or one a refusal spent whose Release has not
+			// yet taken: released. Needs 3 makes this safe.
+			if a.adopted || a.startLost || !a.startCalled || a.releaseDue {
 				ops = append(ops, op{a: a})
 			}
 		case PhaseStarted:
@@ -599,6 +604,7 @@ func (s *Scheduler) launch(ctx context.Context) {
 		case errors.As(err, &rf):
 			// Any Start refusal spends the attempt (#1219, F-1219-16).
 			s.mu.Lock()
+			a.releaseDue = true
 			s.startRefusedLocked(ctx, a, rf.Code, rf.CorrelationID)
 			s.mu.Unlock()
 			s.release(ctx, a)
@@ -673,6 +679,7 @@ func (s *Scheduler) admitRefused(ctx context.Context, err error) {
 				ops = append(ops, op{retire: true, a: a})
 			}
 		case PhaseReserved:
+			a.releaseDue = true
 			ops = append(ops, op{a: a})
 		case PhaseAdmitted, PhaseStarting:
 			a.retireOnSettle = true

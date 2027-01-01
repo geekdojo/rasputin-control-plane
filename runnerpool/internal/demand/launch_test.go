@@ -232,6 +232,79 @@ func TestScheduler_AnyStartRefusal_TC1225_50(t *testing.T) {
 	}
 }
 
+// TC-1225-11 and TC-1225-14, F-1225-25: a Start refused as unavailable
+// whose Release then fails (both mean the api's ledger is down) keeps the
+// attempt counted, and every later snapshot retries the Release until one
+// takes; only then is the board free for the next job. At limit 1 a lost
+// retry would stall the whole pool. A later snapshot that still shows the
+// row reserved is released again: the retry ends on the ledger's word, not
+// on an ok reply alone.
+func TestScheduler_StartRefusalReleaseRetried_TC1225_11(t *testing.T) {
+	h := newHarness(t, 1, 1, privSet)
+	h.pool.start = func(id string) (error, bool) {
+		if id == "att-001" {
+			return refuse("start", CodeUnavailable), false
+		}
+		return nil, true
+	}
+	fails := []error{errTransport, refuse("release", CodeUnavailable), errTransport}
+	h.pool.release = func(string) (error, bool) {
+		if len(fails) > 0 {
+			err := fails[0]
+			fails = fails[1:]
+			return err, false
+		}
+		return nil, true
+	}
+	h.assign(privSet.Key, 2)
+	h.cycle()
+	if got := h.calls[len(h.calls)-3:]; !slices.Equal(got, []string{"Reserve group:7", "Start att-001", "Release att-001"}) {
+		t.Fatalf("calls %v, want the refused Start then its Release", h.calls)
+	}
+	for i := 0; i < 2; i++ {
+		h.cycle()
+		if h.occupied() != 1 || h.pool.live() != 1 {
+			t.Fatalf("after failed Release %d: occupied %d, ledger %d, want 1 and 1", i+1, h.occupied(), h.pool.live())
+		}
+	}
+	if n := h.count("Release att-001"); n != 3 {
+		t.Fatalf("%d Releases after three snapshots, want 3 (one per snapshot)", n)
+	}
+	if n := len(h.reserves()); n != 1 {
+		t.Fatalf("%d Reserves while the spent attempt held the board, want 1", n)
+	}
+	if r := h.events("demand.release_failed"); len(r) != 3 {
+		t.Fatalf("%d release_failed records, want 3", len(r))
+	}
+	// The fourth snapshot's Release takes; the board goes to the next job
+	// in the same round.
+	h.cycle()
+	if n := h.count("Release att-001"); n != 4 {
+		t.Fatalf("%d Releases, want 4", n)
+	}
+	if a := h.attempt("att-001"); a != nil && a.phase != PhaseReleased {
+		t.Fatalf("att-001 is %q after its Release took, want released", a.phase)
+	}
+	if got := h.reserves(); len(got) != 2 || h.pool.starts["att-002"] != 1 {
+		t.Fatalf("reserves %v, starts %v: want the next job on the freed board", got, h.pool.starts)
+	}
+	// The ledger still showing the row (at a newer seq) brings it back into
+	// the count and releases it again.
+	h.pool.mu.Lock()
+	h.pool.rows["att-001"] = &Reservation{AttemptID: "att-001", TargetKey: privSet.Key, NodeID: "node-1", Phase: PhaseReserved}
+	h.pool.touch()
+	h.pool.mu.Unlock()
+	h.cycle()
+	if n := h.count("Release att-001"); n != 5 || h.pool.live() != 1 {
+		t.Fatalf("%d Releases, ledger %d: want the row still shown released again", n, h.pool.live())
+	}
+	h.cycle()
+	if h.attempt("att-001") != nil || h.occupied() != 1 || h.count("Release att-001") != 5 {
+		t.Fatalf("att-001 %v, occupied %d, %d Releases: want it gone, only att-002 counted, no further Release",
+			h.attempt("att-001"), h.occupied(), h.count("Release att-001"))
+	}
+}
+
 // TC-1225-12: a lost Start keeps the attempt counted and is never re-sent;
 // the next snapshot settles it.
 func TestScheduler_LostStart_TC1225_12(t *testing.T) {
