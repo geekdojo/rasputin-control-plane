@@ -597,6 +597,7 @@ const (
 // fleet is a running simulated cluster plus the real control-plane machinery
 // driving it.
 type fleet struct {
+	holds    *poolHolds // the real runner-pool holds both sagas take
 	t        *testing.T
 	nc       *nats.Conn
 	store    *Store
@@ -769,12 +770,16 @@ func newFleetWithMemory(t *testing.T, nodes []simNodeSpec, bundles []bundleSpec,
 	// Retries exist in the saga for genuinely transient RPC failures; a
 	// second-long backoff in a harness is just dead time.
 	runner.SetBackoff(func(int) time.Duration { return 10 * time.Millisecond })
+	// The real runner-pool holds, as main wires them
+	// (geekdojo/geekdojo-brain#1229): the net runs the path production runs.
+	f.holds = newPoolHolds(t)
 	runner.Register(cappedTimeouts(UpdateWorkflow(store, inv, nc, Config{
 		PublicBaseURL: "http://localhost:8080",
 		Memory:        mem,
+		Holds:         f.holds,
 	}), nodeStepCap))
 	runner.Register(cappedTimeouts(SystemUpdateWorkflow(store, inv, jobStore, runner, nc,
-		SystemUpdateConfig{Memory: mem}), systemStepCap))
+		SystemUpdateConfig{Memory: mem, Holds: f.holds}), systemStepCap))
 	f.runner = runner
 	t.Cleanup(runner.Wait)
 
@@ -1002,6 +1007,11 @@ func (f *fleet) run(spec proto.SystemUpdateSpec) fleetRun {
 		f.t.Fatalf("system.update %s: the runner is idle but the job is not terminal (%+v)", job.ID, j)
 	}
 	run.Status, run.Error = j.Status, j.Error
+	// TC-1229-60 (a): every run, on every path the net drives, ends with no
+	// hold and no start mark left (geekdojo/geekdojo-brain#1229).
+	if held := f.holds.Held(); len(held) != 0 {
+		f.t.Errorf("TC-1229-60(a) holds left after system.update %s: %v", job.ID, held)
+	}
 
 	// Fact 2: this subscription has delivered everything published before the
 	// run ended. The saga publishes on f.nc, the barrier goes out on f.nc

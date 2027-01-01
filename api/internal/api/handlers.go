@@ -152,6 +152,7 @@ func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 	// heartbeat lapsed while its mesh device is online is off-bus, not
 	// offline, and the row carries the mesh block that says so.
 	inventory.ApplyMesh(nodes, s.meshMembership(r.Context()))
+	s.applyRunning(r, nodes)
 	writeJSON(w, http.StatusOK, nodes)
 }
 

@@ -17,6 +17,9 @@ import (
 	"github.com/nats-io/nats.go"
 )
 
+// updateHoldRead bounds validate's read of the held board's pool use.
+const updateHoldRead = time.Second
+
 // UpdateSpec is the spec body the api accepts for a node.update job.
 type UpdateSpec struct {
 	NodeID       string `json:"nodeId"`
@@ -63,6 +66,10 @@ type Config struct {
 	// update of a control plane to a bundle that states a floor; any other
 	// update never reads it.
 	Memory NodeMemory
+	// Holds are the runner-pool holds (geekdojo/geekdojo-brain#1229):
+	// validate holds the target so no runner pool reserves it while it
+	// updates, and the hold ends with the job. Nil holds nothing.
+	Holds PoolHolds
 }
 
 // StoreCopier is the secret store's copy before an OS update, as the
@@ -126,7 +133,10 @@ func UpdateWorkflow(store *Store, inv *inventory.Store, nc *nats.Conn, cfg Confi
 			{Name: "wait_online_and_verify_slot", Timeout: 5 * time.Minute, Do: updateWaitOnlineAndVerifySlot(store, inv)},
 			{Name: "health_check_and_commit", Timeout: 30 * time.Second, Retries: 1, Do: updateHealthCheckAndCommit(store, inv, cfg)},
 		},
-		OnTerminal: finalizeNodeUpdateRow(store),
+		OnTerminal: func(ctx context.Context, jobID string, success bool, errMsg string) {
+			finalizeNodeUpdateRow(store)(ctx, jobID, success, errMsg)
+			releaseRunHolds(cfg.Holds)(ctx, jobID, success, errMsg)
+		},
 	}
 }
 
@@ -259,6 +269,14 @@ func updateValidate(store *Store, inv *inventory.Store, cfg Config) jobs.DoFn {
 		}
 		if err := store.CreateNodeUpdate(sc.Ctx, row); err != nil {
 			return nil, fmt.Errorf("persist update row: %w", err)
+		}
+		if cfg.Holds != nil {
+			// The hold is in place before its read, which has its own
+			// second: a read that fails is logged by the holds, and the
+			// update goes ahead (the reboot ends any job on the board).
+			hctx, cancel := context.WithTimeout(sc.Ctx, updateHoldRead)
+			_, _ = cfg.Holds.HoldForUpdate(hctx, spec.NodeID, sc.JobID)
+			cancel()
 		}
 		// The memory-floor backstop, after the row exists so the refusal is
 		// recorded on it (finalizeNodeUpdateRow) and before anything reaches

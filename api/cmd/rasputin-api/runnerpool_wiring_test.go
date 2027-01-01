@@ -21,6 +21,7 @@ import (
 	"github.com/geekdojo/rasputin-control-plane/api/internal/inventory"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/jobs"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/runnerpools"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/setup"
 	"github.com/geekdojo/rasputin-control-plane/logkit/logkittest"
 	"github.com/geekdojo/rasputin-control-plane/proto"
 	"github.com/geekdojo/rasputin-control-plane/tileschema"
@@ -85,7 +86,8 @@ func mainSource(t *testing.T) (string, func(s string) int) {
 // the catalog store and is its recorder; the grant reads the catalog's
 // pending set and the identity retries it; ghapp's grant is the runner-pool
 // grant and githubTokenGrants is gone; the identity carries WithGrant with
-// Any() false; the ledger is LedgerUnsupported; runnerstart gets a plain
+// Any() false; the ledger is the real one (geekdojo/geekdojo-brain#1229,
+// TC-1229-29); runnerstart gets a plain
 // client with a timeout; the four kinds are registered; ReconcileStarts runs
 // after Recover and before the pool endpoint subscribes, which is before
 // agents are admitted, and it is closed at shutdown; public repositories stay
@@ -131,7 +133,7 @@ func TestRunnerPoolWiring_TC1228_26(t *testing.T) {
 	w, _ := os.ReadFile("runnerpool_wiring.go")
 	for _, want := range []string{
 		"Pending: cat.PendingVersions", "identity.WithGrant(grant.Granted, grant.Held, cat.RetryPending)",
-		"Ledger: runnerpools.LedgerUnsupported{}", "GitHub: &http.Client{Timeout: githubCallTimeout}", "Sleep: runnerstart.SleepContext",
+		"Ledger: ledger", "GitHub: &http.Client{Timeout: githubCallTimeout}", "Sleep: runnerstart.SleepContext",
 		"svc.ReconcileStarts(ctx)",
 	} {
 		if !strings.Contains(string(w), want) {
@@ -198,12 +200,33 @@ func TestRunnerPoolWiring_TC1228_26_Built(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	svc, ledger, err := newRunnerPoolService(ctx, runnerPoolDeps{DBPath: db, Store: store, Grant: grant, Apps: appsStore, Inventory: inv,
-		Tokens: noTokens{}, Bus: nc, Runner: runner, Jobs: js, Log: slog.New(slog.DiscardHandler)})
+	setupStore, err := setup.OpenStore(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = setupStore.Close() })
+	deps := runnerPoolDeps{DBPath: db, Store: store, Grant: grant, Apps: appsStore, Inventory: inv,
+		Tokens: noTokens{}, Bus: nc, Runner: runner, Jobs: js, Setup: setupStore, Log: slog.New(slog.DiscardHandler)}
+	svc, holds, ledger, err := newRunnerPoolService(ctx, deps)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = ledger.Close() })
+	// TC-1229-29: the holds come back for main, and a constructor's refusal
+	// is newRunnerPoolService's error.
+	if holds == nil {
+		t.Error("TC-1229-29 newRunnerPoolService returned no holds")
+	}
+	refused := deps
+	refused.Store = nil
+	if _, _, _, err := newRunnerPoolService(ctx, refused); err == nil {
+		t.Error("TC-1229-29 a refused constructor was not newRunnerPoolService's error")
+	}
+	// With NoWorkerPath the pool reserves nothing: Reserve answers
+	// unsupported (TC-1229-34 proves it over the service).
+	if runnerpools.MsgUnsupported == "" {
+		t.Error("TC-1229-29 MsgUnsupported is gone")
+	}
 	errPrepared := errors.New("prepared")
 	for _, kind := range []string{runnerpools.SetMembersKind, runnerpools.SetNetworkKind, runnerpools.SetLimitKind, runnerpools.StartKind} {
 		if _, err := runner.SubmitPrepared(ctx, kind, map[string]string{}, "test", func(string) error { return errPrepared }); !errors.Is(err, errPrepared) {

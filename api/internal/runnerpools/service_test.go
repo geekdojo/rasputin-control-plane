@@ -21,7 +21,7 @@ import (
 func TestService_TC1228_26_NewRefusesEachNil(t *testing.T) {
 	h := newHarness(t, standardFloor())
 	full := h.svc.d
-	for _, f := range []string{"Store", "Apps", "Nodes", "Grant", "Jobs", "JobStatus", "Ledger", "Starter", "NewID", "Now", "Log"} {
+	for _, f := range []string{"Store", "Apps", "Nodes", "BMC", "Workers", "Grant", "Jobs", "JobStatus", "Ledger", "Starter", "NewID", "Now", "Log"} {
 		d := full
 		reflect.ValueOf(&d).Elem().FieldByName(f).SetZero()
 		if _, err := New(d); err == nil || !strings.Contains(err.Error(), f) {
@@ -129,11 +129,12 @@ func TestService_TC1228_05_Capacity(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(again, got) {
 		t.Errorf("TC-1228-05 after a newer catalog: %+v, %v; want %+v", again, err, got)
 	}
-	// Under LedgerUnsupported eligible is 0.
-	h.svc.d.Ledger = LedgerUnsupported{}
+	// Under NoWorkerPath eligible is 0 (TC-1229-34 covers the off switch).
+	h.svc.d.Workers = NoWorkerPath{}
 	if r, err := h.svc.Capacity(ctx, callerOf(app)); err != nil || r.Capacity.Eligible != 0 {
-		t.Errorf("TC-1228-05 LedgerUnsupported capacity: %+v, %v; want eligible 0", r.Capacity, err)
+		t.Errorf("TC-1228-05 NoWorkerPath capacity: %+v, %v; want eligible 0", r.Capacity, err)
 	}
+	h.svc.d.Workers = h.workers
 	// An app of T at an unrecorded compose is forbidden.
 	edited := h.upgrade(app, "services:\n  x:\n    image: y\n", 6)
 	if _, err := h.svc.Capacity(ctx, callerOf(edited)); codeOf(err) != proto.RunnerPoolForbidden {
@@ -232,46 +233,6 @@ func TestService_TC1228_08_TargetKeys(t *testing.T) {
 		if want == "invalid" && len(h.ledger.callList()) != before {
 			t.Errorf("TC-1228-08 %q reached the ledger", key)
 		}
-	}
-}
-
-// TC-1228-10: under LedgerUnsupported every ledger op answers unsupported
-// with its sentence; Eligible is 0 and Starting has no rows.
-func TestService_TC1228_10_Unsupported(t *testing.T) {
-	ctx := context.Background()
-	h := newHarness(t, standardFloor())
-	h.svc.d.Ledger = LedgerUnsupported{}
-	app := h.install(poolTileT)
-	p := h.pool(app, 2)
-	att := ulid.Make().String()
-	for name, call := range map[string]func() error{
-		"reserve": func() error { _, err := h.svc.Reserve(ctx, callerOf(app), p.ID, p.Generation, "group:1"); return err },
-		"start":   func() error { _, err := h.svc.Start(ctx, callerOf(app), p.ID, p.Generation, att); return err },
-		"release": func() error { _, err := h.svc.Release(ctx, callerOf(app), p.ID, att); return err },
-		"retire":  func() error { _, err := h.svc.Retire(ctx, callerOf(app), p.ID, att); return err },
-		"list":    func() error { _, err := h.svc.Reservations(ctx, callerOf(app), p.ID, 0); return err },
-	} {
-		err := call()
-		var r *Refusal
-		if !errors.As(err, &r) || r.Code != proto.RunnerPoolUnsupported || r.Message != "This control plane does not handle runner reservations yet." {
-			t.Errorf("TC-1228-10 %s: %v, want unsupported with its sentence", name, err)
-		}
-	}
-	var l LedgerUnsupported
-	if n, err := l.Eligible(ctx, Settings{}); n != 0 || err != nil {
-		t.Errorf("TC-1228-10 Eligible = %d, %v", n, err)
-	}
-	if rows, err := l.Starting(ctx); len(rows) != 0 || err != nil {
-		t.Errorf("TC-1228-10 Starting = %v, %v", rows, err)
-	}
-	if err := l.FinishStart(ctx, att, nil, nil); !errors.Is(err, ErrUnsupported) {
-		t.Errorf("TC-1228-10 FinishStart = %v", err)
-	}
-	if err := l.FinishStartByJob(ctx, "j", CodeJobFailed); !errors.Is(err, ErrUnsupported) {
-		t.Errorf("TC-1228-10 FinishStartByJob = %v", err)
-	}
-	if _, err := l.BeginStart(ctx, "", "", ""); !errors.Is(err, ErrUnsupported) {
-		t.Errorf("TC-1228-10 BeginStart = %v", err)
 	}
 }
 

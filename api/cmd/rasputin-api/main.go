@@ -1231,7 +1231,7 @@ func main() {
 	// The runner pool's service and its four job kinds, registered before
 	// runner.Recover so a start job left running is finished by its hook
 	// (geekdojo/geekdojo-brain#1228).
-	runnerPools, runnerStartLedger, err := newRunnerPoolService(ctx, runnerPoolDeps{DBPath: dbPath, Store: runnerPoolStore,
+	runnerPools, runnerPoolHolds, runnerStartLedger, err := newRunnerPoolService(ctx, runnerPoolDeps{DBPath: dbPath, Store: runnerPoolStore,
 		Grant: runnerPoolGrant, Apps: appsStore, Inventory: invStore, Setup: setupStore, Tokens: poolCreds, Bus: busSrv.Conn(), Runner: runner, Jobs: jobStore, Log: logger})
 	if err != nil {
 		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: runner pools", "err", err.Error())
@@ -1265,6 +1265,7 @@ func main() {
 		SelfNodeID: selfNodeID,
 		Memory:     metricsStore,
 		Log:        logger,
+		Holds:      runnerPoolHolds,
 	}))
 	// The console root password reaches every node in inventory, the
 	// controlplane included, over that node's own command lane (#587).
@@ -1790,6 +1791,7 @@ func main() {
 		MeshCopy:      meshUpd.copier,
 		Log:           logger,
 		CommitChecks:  selfChecks,
+		Holds:         runnerPoolHolds,
 		Memory:        metricsStore,
 	}))
 	// storage.reconcile — #398: every five minutes, storage.inspect plus a
@@ -2311,6 +2313,10 @@ func main() {
 	srv.SetPoolCredentials(poolCreds)
 	// GET /api/apps/{id}/runner-pool (geekdojo/geekdojo-brain#1228).
 	srv.SetRunnerPools(runnerPools)
+	// What runs on each board, the BMC warning, the fleet preview's waits
+	// and the waiting view read the runner-pool holds
+	// (geekdojo/geekdojo-brain#1229).
+	srv.SetNodeClaims(runnerPoolHolds)
 	// GET /api/roles reads the role table (geekdojo/geekdojo-brain#1286).
 	srv.SetRoles(rolesW.roles)
 	// The issuer the app drawer shows a manual sign-in app's owner (#1027):
@@ -2435,7 +2441,7 @@ func main() {
 			}
 		}
 		return false, nil
-	}))
+	}, runnerPoolHolds))
 	// Event-driven reconcile: re-push the selection when the host
 	// re-registers stale (reflash / missed push). No ticker
 	// (bmc-settings.md §4).

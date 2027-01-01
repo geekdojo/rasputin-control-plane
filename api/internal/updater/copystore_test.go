@@ -61,6 +61,9 @@ type sagaRig struct {
 	installs atomic.Int32
 	rec      *logkittest.Recorder
 	dir      string
+	// onInstall, when set, runs as the fake agent takes the install
+	// (geekdojo/geekdojo-brain#1229: what the holds say mid-update).
+	onInstall func()
 }
 
 const (
@@ -114,6 +117,9 @@ func (r *sagaRig) fakeAgent(t *testing.T, id string) {
 	})
 	respond(proto.UpdateInstallSubject(id), func(*nats.Msg) any {
 		r.installs.Add(1)
+		if r.onInstall != nil {
+			r.onInstall()
+		}
 		return proto.UpdateInstallAck{OK: false, Detail: "the test stops the saga at install"}
 	})
 }

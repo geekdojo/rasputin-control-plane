@@ -10,6 +10,7 @@ import (
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/inventory"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/jobs"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/runnerpools"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/setup"
 	"github.com/geekdojo/rasputin-control-plane/proto"
 	"github.com/geekdojo/rasputin-control-plane/secret"
@@ -52,16 +53,36 @@ type RunningPowerJobsFn func(ctx context.Context) (bool, error)
 // agent and records it in settings. The settings write happens in the
 // record step — after a successful push — so config state and the job
 // audit trail can't diverge (a failed push leaves settings untouched).
-func ConfigureWorkflow(svc *Service, inv *inventory.Store, st *setup.Store, sessions *SessionManager, powerRunning RunningPowerJobsFn) jobs.Workflow {
+//
+// holds are the runner-pool holds (geekdojo/geekdojo-brain#1229): validate
+// holds the new host so no runner pool reserves it while it becomes the BMC
+// host, and the hold ends with the job. Nil holds nothing.
+func ConfigureWorkflow(svc *Service, inv *inventory.Store, st *setup.Store, sessions *SessionManager, powerRunning RunningPowerJobsFn, holds PoolHolds) jobs.Workflow {
 	return jobs.Workflow{
 		Kind: "bmc.configure",
 		Steps: []jobs.WorkflowStep{
-			{Name: "validate", Timeout: 3 * time.Second, Do: configureValidate(inv, sessions, powerRunning)},
+			{Name: "validate", Timeout: 3 * time.Second, Do: configureValidate(inv, sessions, powerRunning, holds)},
 			{Name: "push", Timeout: 15 * time.Second, Do: configurePush(st)},
 			{Name: "record", Timeout: 3 * time.Second, Do: configureRecord(st)},
 		},
+		OnTerminal: func(_ context.Context, jobID string, _ bool, _ string) {
+			if holds != nil {
+				holds.Release(jobID)
+			}
+		},
 	}
 }
+
+// PoolHolds is what bmc.configure takes from the runner-pool holds
+// (ARCH-ISP): *runnerpools.Holds.
+type PoolHolds interface {
+	HoldForBMC(ctx context.Context, node, jobID string) (map[string]runnerpools.BoardUse, error)
+	Release(jobID string, nodes ...string)
+}
+
+// msgHoldUnread is validate's refusal when the new host's runner pool use
+// could not be read.
+const msgHoldUnread = "The control plane could not check whether a CI job is running on %s; nothing was changed. Try again."
 
 func parseConfigureSpec(raw json.RawMessage) (*ConfigureSpec, error) {
 	var spec ConfigureSpec
@@ -303,7 +324,7 @@ func RedetectNeeded(kind string, config json.RawMessage) string {
 	return sel.unusable()
 }
 
-func configureValidate(inv *inventory.Store, sessions *SessionManager, powerRunning RunningPowerJobsFn) jobs.DoFn {
+func configureValidate(inv *inventory.Store, sessions *SessionManager, powerRunning RunningPowerJobsFn, holds PoolHolds) jobs.DoFn {
 	return func(sc *jobs.StepCtx) (json.RawMessage, error) {
 		spec, err := parseConfigureSpec(sc.Spec)
 		if err != nil {
@@ -336,6 +357,11 @@ func configureValidate(inv *inventory.Store, sessions *SessionManager, powerRunn
 			}
 			if running {
 				return nil, errors.New("a bmc.power job is running — retry when it finishes")
+			}
+		}
+		if spec.Kind != "none" && holds != nil {
+			if _, err := holds.HoldForBMC(sc.Ctx, spec.HostNodeID, sc.JobID); err != nil {
+				return nil, fmt.Errorf(msgHoldUnread, spec.HostNodeID)
 			}
 		}
 		sc.Log("info", fmt.Sprintf("bmc.configure kind=%s host=%s hash=%s", spec.Kind, spec.HostNodeID, spec.ConfigHash))

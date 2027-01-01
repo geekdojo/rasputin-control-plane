@@ -12,9 +12,10 @@
 // Layers (ARCH-BL): the relay's pool handler (api/internal/apprelay) and the
 // owner jobs are the endpoints; Service is the business service; Store is
 // the model service for the settings and the recorded versions. The
-// reservation ledger is geekdojo/geekdojo-brain#1229's: this package declares
-// what it needs of it (Ledger), and until #1229 lands the composition root
-// wires LedgerUnsupported, so every call that needs it answers unsupported.
+// reservation ledger (SQLLedger) and the holds (Holds) are
+// geekdojo/geekdojo-brain#1229's. Until #1230 supplies a WorkerPath, the
+// composition root wires NoWorkerPath, so no pool has usable capacity and no
+// runner is started.
 package runnerpools
 
 import (
@@ -48,11 +49,14 @@ type Settings struct {
 	Binding    Binding
 }
 
-// ReserveRequest is one reservation the coordinator asked for.
+// ReserveRequest is one reservation the coordinator asked for. Candidates
+// are the pool's members that passed every check made before the
+// transaction, in the order they are tried.
 type ReserveRequest struct {
-	AppID     string
-	TargetKey string
-	Settings  Settings
+	AppID      string
+	TargetKey  string
+	Settings   Settings
+	Candidates []string
 }
 
 // StartRecord is what the ledger holds of an admitted reservation: everything
@@ -69,10 +73,12 @@ type StartRecord struct {
 	Admission     proto.RunnerWorkerAdmitCmd
 }
 
-// Ledger is the reservation ledger (geekdojo/geekdojo-brain#1229). Every
-// method that changes a row returns the ledger's sequence number after it.
+// Ledger is the reservation ledger (geekdojo/geekdojo-brain#1229, SQLLedger).
+// Every method that changes a row returns the ledger's sequence number after
+// it. Eligible is the free candidates plus the pool's own rows, each counted
+// once, with why each other candidate is not free.
 type Ledger interface {
-	Eligible(ctx context.Context, s Settings) (int, error)
+	Eligible(ctx context.Context, poolID string, candidates []string) (int, []Exclusion, error)
 	Reserve(ctx context.Context, r ReserveRequest) (proto.RunnerPoolReservation, uint64, error)
 	StartRecord(ctx context.Context, attemptID string) (StartRecord, error)
 	BeginStart(ctx context.Context, poolID, attemptID, jobID string) (uint64, error)
@@ -86,10 +92,8 @@ type Ledger interface {
 
 // The errors a Ledger returns that the service maps to a code. A Ledger may
 // also return a *Refusal for its own policy codes (at_limit,
-// no_eligible_node, other_scope), which passes through as is.
+// no_eligible_node, paused, stale_generation), which passes through as is.
 var (
-	// ErrUnsupported: the control plane does not handle reservations yet.
-	ErrUnsupported = errors.New("runnerpools: the reservation ledger is not available")
 	// ErrNoReservation: the attempt names no reservation of the pool.
 	ErrNoReservation = errors.New("runnerpools: no such reservation")
 	// ErrAlreadyStarting: BeginStart found the row already starting.
@@ -115,45 +119,12 @@ const (
 	CodeJobFailed = "job_failed"
 )
 
-// LedgerUnsupported is the Ledger until geekdojo/geekdojo-brain#1229 lands:
-// every call answers ErrUnsupported, except Eligible, which counts no
-// eligible board, and Starting, which has no rows.
-type LedgerUnsupported struct{}
-
-var _ Ledger = LedgerUnsupported{}
-
-func (LedgerUnsupported) Eligible(context.Context, Settings) (int, error) { return 0, nil }
-
-func (LedgerUnsupported) Reserve(context.Context, ReserveRequest) (proto.RunnerPoolReservation, uint64, error) {
-	return proto.RunnerPoolReservation{}, 0, ErrUnsupported
-}
-
-func (LedgerUnsupported) StartRecord(context.Context, string) (StartRecord, error) {
-	return StartRecord{}, ErrUnsupported
-}
-
-func (LedgerUnsupported) BeginStart(context.Context, string, string, string) (uint64, error) {
-	return 0, ErrUnsupported
-}
-
-func (LedgerUnsupported) FinishStart(context.Context, string, *runnerstart.Result, *runnerstart.Refusal) error {
-	return ErrUnsupported
-}
-
-func (LedgerUnsupported) FinishStartByJob(context.Context, string, string) error {
-	return ErrUnsupported
-}
-
-func (LedgerUnsupported) Starting(context.Context) ([]StartRecord, error) { return nil, nil }
-
-func (LedgerUnsupported) Release(context.Context, string, string) (uint64, error) {
-	return 0, ErrUnsupported
-}
-
-func (LedgerUnsupported) Retire(context.Context, string, string) (uint64, error) {
-	return 0, ErrUnsupported
-}
-
-func (LedgerUnsupported) List(context.Context, string, uint64) (uint64, []proto.RunnerPoolReservation, error) {
-	return 0, nil, ErrUnsupported
-}
+// The refusal codes a row's cleanup records that leave its board unfreed
+// with no way to tell when it is free (hand-off item 8 of
+// geekdojo/geekdojo-brain#1220): the agent could not verify the worker
+// removed, did not answer, or does not have the removal verbs.
+const (
+	CodeCleanupUnresolved = "cleanup_unresolved"
+	CodeAgentUnavailable  = "agent_unavailable"
+	CodeAgentUnsupported  = "unsupported"
+)

@@ -233,6 +233,14 @@ type Node struct {
 	// unconfigured or may never have reconciled. Consumers must render nil as
 	// unknown and never as agreement, exactly as with ImageVersionConfirmedAt.
 	Mesh *MeshMembership `json:"mesh,omitempty"`
+	// Running is what else runs on the node: its apps, a runner pool
+	// coordinator, the runner pools it belongs to and the BMC host
+	// (geekdojo/geekdojo-brain#1229). Only GET /api/nodes fills it, for a
+	// caller who may read apps. An absent value means "not listed", never
+	// "nothing runs here": GET /api/nodes/{id}, inventory change events on
+	// the bus, a caller without apps.read and a read that failed all leave it
+	// unset.
+	Running []NodeWorkload `json:"running,omitempty"`
 }
 
 // MeshState is a node's tailnet membership, kept deliberately separate from

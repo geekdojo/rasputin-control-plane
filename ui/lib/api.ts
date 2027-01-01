@@ -57,6 +57,7 @@ import type {
   InstallReportDecision,
   SystemUpdateChangeEvent,
   SystemUpdatePlan,
+  FleetWaiting,
   UpdateChangeEvent,
   UpdateCheckResult,
 } from './types';
@@ -930,6 +931,12 @@ export function previewSystemUpdatePlan(input: {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(input),
   });
+}
+
+// getFleetWaiting reads the boards an open fleet run waits on, with what a
+// person reads about each (geekdojo/geekdojo-brain#1229).
+export function getFleetWaiting(runId: string): Promise<FleetWaiting> {
+  return jsonFetch<FleetWaiting>(`/api/updates/system/${encodeURIComponent(runId)}/waiting`);
 }
 
 // listChildJobs returns the children of a given parent job (used for the

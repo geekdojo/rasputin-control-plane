@@ -92,7 +92,7 @@ func TestConfigureJob_CredentialReachesOnlyTheBus(t *testing.T) {
 			}
 			t.Cleanup(func() { _ = jst.Close() })
 			runner := jobs.NewRunner(jst, f.nc)
-			runner.Register(ConfigureWorkflow(f.svc, inv, st, NewSessionManager(f.svc), nil))
+			runner.Register(ConfigureWorkflow(f.svc, inv, st, NewSessionManager(f.svc), nil, nil))
 			j, err := runner.Submit(f.ctx, "bmc.configure", ConfigureSpec{
 				Kind: tc.kind, HostNodeID: "host-1", Config: json.RawMessage(tc.config), ConfigHash: "h",
 			}, "test")

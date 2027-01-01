@@ -64,38 +64,54 @@ type runnerPoolDeps struct {
 	Log       *slog.Logger
 }
 
+// ledgerHold is how long a coordinator's reservations long poll waits for a
+// change before it answers with what it has.
+const ledgerHold = 10 * time.Second
+
 // newRunnerPoolService builds runnerstart over its attempt ledger and a
-// plain GitHub client, and the pool service over it. The reservation ledger
-// is LedgerUnsupported until geekdojo/geekdojo-brain#1229 lands, so every
-// reservation call answers unsupported. It returns the attempt ledger for
-// main to close.
-func newRunnerPoolService(ctx context.Context, d runnerPoolDeps) (*runnerpools.Service, *runnerstart.Ledger, error) {
+// plain GitHub client, the holds and the reservation ledger
+// (geekdojo/geekdojo-brain#1229), and the pool service over them. No board
+// has a worker path yet (NoWorkerPath), so the pool has no eligible board
+// and every reservation answers unsupported. It returns the holds for the
+// updater, the BMC change and the api, and the attempt ledger for main to
+// close.
+func newRunnerPoolService(ctx context.Context, d runnerPoolDeps) (*runnerpools.Service, *runnerpools.Holds, *runnerstart.Ledger, error) {
+	newID := func() string { return ulid.Make().String() }
+	bmcHost := bmcHostSetting{store: d.Setup}
+	holds, err := runnerpools.NewHolds(runnerpools.HoldsDeps{Store: d.Store, Apps: d.Apps, BMC: bmcHost, Grant: d.Grant, Log: d.Log})
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	ledger, err := runnerpools.NewLedger(runnerpools.LedgerDeps{Store: d.Store, Held: holds, NewID: newID, Now: time.Now, Hold: ledgerHold, Log: d.Log})
+	if err != nil {
+		return nil, nil, nil, err
+	}
 	attempts, err := runnerstart.OpenLedger(ctx, d.DBPath, time.Now)
 	if err != nil {
-		return nil, nil, fmt.Errorf("runner start ledger: %w", err)
+		return nil, nil, nil, fmt.Errorf("runner start ledger: %w", err)
 	}
 	base, err := url.Parse(githubWebBase)
 	if err != nil {
 		_ = attempts.Close()
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	starter, err := runnerstart.New(runnerstart.Deps{Tokens: d.Tokens, Apps: d.Apps, GitHub: &http.Client{Timeout: githubCallTimeout},
 		GitHubBase: base, Bus: d.Bus, Explain: d.Inventory, Ledger: attempts, Now: time.Now, Sleep: runnerstart.SleepContext, Log: d.Log})
 	if err != nil {
 		_ = attempts.Close()
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	svc, err := runnerpools.New(runnerpools.Deps{Store: d.Store, Apps: d.Apps, Nodes: d.Inventory, BMC: bmcHostSetting{store: d.Setup}, Grant: d.Grant, Jobs: d.Runner,
-		JobStatus: d.Jobs, Ledger: runnerpools.LedgerUnsupported{}, Starter: starter, NewID: func() string { return ulid.Make().String() },
-		Now: time.Now, Log: d.Log})
+	svc, err := runnerpools.New(runnerpools.Deps{Store: d.Store, Apps: d.Apps, Nodes: d.Inventory, BMC: bmcHost,
+		Workers: runnerpools.NoWorkerPath{}, Grant: d.Grant, Jobs: d.Runner, JobStatus: d.Jobs, Ledger: ledger, Starter: starter,
+		NewID: newID, Now: time.Now, Log: d.Log})
 	if err != nil {
 		_ = attempts.Close()
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	for _, w := range runnerpools.Workflows(svc) {
 		d.Runner.Register(w)
 	}
-	return svc, attempts, nil
+	return svc, holds, attempts, nil
 }
 
 // startRunnerPools finishes the starts an earlier run left behind, then

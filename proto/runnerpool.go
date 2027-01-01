@@ -48,19 +48,27 @@ type RunnerPoolCapacity struct {
 
 // RunnerPoolReservation is one row of the pool's reservation ledger.
 // Generation is the settings generation it was reserved under.
+//
+// NodeClean is whether the row's board is free again: a row with NodeClean
+// is kept only until GitHub stops counting its runner, and still counts
+// against the pool's limit (geekdojo/geekdojo-brain#1229). CorrelationID
+// names the cleanup record when RefusalCode is cleanup_unresolved.
 type RunnerPoolReservation struct {
-	AttemptID   string `json:"attemptId"`
-	NodeID      string `json:"nodeId"`
-	TargetKey   string `json:"targetKey"`
-	Phase       string `json:"phase"`
-	RefusalCode string `json:"refusalCode,omitempty"`
-	Generation  uint64 `json:"generation"`
-	RunnerID    int64  `json:"runnerId,omitempty"`
-	ScaleSetID  int64  `json:"scaleSetId,omitempty"`
+	AttemptID     string `json:"attemptId"`
+	NodeID        string `json:"nodeId"`
+	TargetKey     string `json:"targetKey"`
+	Phase         string `json:"phase"`
+	RefusalCode   string `json:"refusalCode,omitempty"`
+	CorrelationID string `json:"correlationId,omitempty"`
+	NodeClean     bool   `json:"nodeClean"`
+	Generation    uint64 `json:"generation"`
+	RunnerID      int64  `json:"runnerId,omitempty"`
+	ScaleSetID    int64  `json:"scaleSetId,omitempty"`
 }
 
 // The phases of a reservation, by name and never by position (ARCH-ID).
-// geekdojo/geekdojo-brain#1229 writes all but exited; #1220 writes exited.
+// geekdojo/geekdojo-brain#1229 writes every phase but admitted, which
+// #1230's admit step writes; exited is written from #1220's exit facts.
 const (
 	RunnerPoolPhaseReserved     = "reserved"
 	RunnerPoolPhaseAdmitted     = "admitted"
@@ -141,3 +149,24 @@ func RunnerPoolCallNode(subject string) (nodeID string, ok bool) {
 // and the agent parse them with ParseRunnerSwitchEntry and
 // ParseRunnerEgressEntry.
 func (r RunnerWorkerReach) Validate() error { return r.validate() }
+
+// NodeWorkload is one thing that runs on a node, as the app pickers show it
+// (geekdojo/geekdojo-brain#1229): an app, a runner pool's coordinator, a
+// runner pool the node belongs to, or the BMC host. It is information only:
+// nothing is refused because of it. AppID and Name name the app, or the
+// pool's app; JobRunning is set on a runner-pool entry while one of that
+// pool's CI jobs runs on the node.
+type NodeWorkload struct {
+	Kind       string `json:"kind"`
+	AppID      string `json:"appId,omitempty"`
+	Name       string `json:"name,omitempty"`
+	JobRunning bool   `json:"jobRunning,omitempty"`
+}
+
+// The kinds of a NodeWorkload, by name (ARCH-ID).
+const (
+	NodeWorkloadApp                   = "app"
+	NodeWorkloadRunnerPoolCoordinator = "runner-pool-coordinator"
+	NodeWorkloadRunnerPool            = "runner-pool"
+	NodeWorkloadBMCHost               = "bmc-host"
+)

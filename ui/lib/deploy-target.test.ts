@@ -102,3 +102,36 @@ describe('the picker', () => {
     assert.equal(offMeshTargetWarning(undefined, { exposeLan: false, route: 'custom' }), null);
   });
 });
+
+// TC-1229-56: what runs on a node follows its label in the picker.
+describe('deployTargetLabel with running (geekdojo/geekdojo-brain#1229)', () => {
+  test("the plan's example", () => {
+    const n = { ...node('c6'), running: [
+      { kind: 'app' as const, appId: 'a1', name: 'gitea' },
+      { kind: 'runner-pool' as const, appId: 'a2', name: 'ci-runners', jobRunning: true },
+    ] };
+    assert.equal(deployTargetLabel(n), 'c6 (compute, arm64, online): gitea, runner pool ci-runners (job running)');
+  });
+
+  test('a coordinator, a pool with no job and the BMC host', () => {
+    const n = { ...node('c1'), running: [
+      { kind: 'bmc-host' as const },
+      { kind: 'runner-pool-coordinator' as const, appId: 'a2', name: 'ci-runners' },
+      { kind: 'runner-pool' as const, appId: 'a2', name: 'ci-runners' },
+    ] };
+    assert.equal(deployTargetLabel(n), 'c1 (compute, arm64, online): BMC host, runner pool coordinator ci-runners, runner pool ci-runners');
+  });
+
+  test('OFF MESH stays inside the brackets', () => {
+    const n = { ...node('c2', { mesh: ABSENT }), running: [{ kind: 'app' as const, name: 'gitea' }] };
+    assert.equal(deployTargetLabel(n), 'c2 (compute, arm64, online, OFF MESH): gitea');
+  });
+
+  test("no or empty running is today's label, and the default is unchanged", () => {
+    assert.equal(deployTargetLabel(node('c3')), 'c3 (compute, arm64, online)');
+    assert.equal(deployTargetLabel({ ...node('c3'), running: [] }), 'c3 (compute, arm64, online)');
+    const plain = [node('c1', { mesh: ABSENT }), node('c2')];
+    const withRunning = plain.map((n) => ({ ...n, running: [{ kind: 'app' as const, name: 'x' }] }));
+    assert.equal(defaultDeployTarget(withRunning), defaultDeployTarget(plain));
+  });
+});

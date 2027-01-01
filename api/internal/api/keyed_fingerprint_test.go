@@ -245,7 +245,7 @@ func TestConfigureLedger_OnlyKeyedValues(t *testing.T) {
 		}
 	}
 	st := f.setupSvc.Store()
-	f.runner.Register(bmc.ConfigureWorkflow(f.bmcSvc, f.inv, st, f.srv.BMCSessions(), nil))
+	f.runner.Register(bmc.ConfigureWorkflow(f.bmcSvc, f.inv, st, f.srv.BMCSessions(), nil, nil))
 
 	pushed := make(chan proto.BMCConfigureCmd, 4)
 	sub, err := f.nc.Subscribe(proto.BMCConfigureSubject("self-node"), func(m *nats.Msg) {

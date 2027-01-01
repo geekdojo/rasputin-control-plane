@@ -49,6 +49,9 @@ type Server struct {
 	// (geekdojo/geekdojo-brain#1228); nil answers 503. Set by
 	// SetRunnerPools.
 	runnerPools runnerPoolViewer
+	// nodeClaims are the runner-pool holds (geekdojo/geekdojo-brain#1229);
+	// nil reads nothing. Set by SetNodeClaims.
+	nodeClaims nodeClaims
 	// nodeApps removes a removed node's apps and their secrets
 	// (geekdojo/geekdojo-brain#783).
 	nodeApps nodeAppRemover
@@ -630,6 +633,7 @@ func (s *Server) routes() *routeMux {
 	gate("POST /api/updates", job("node.update"), s.handleCreateUpdate)
 	gate("POST /api/updates/system", job("system.update"), s.handleCreateSystemUpdate)
 	gate("POST /api/updates/system/plan", needs("updates.plan_system"), s.handleSystemUpdatePlan)
+	gate("GET /api/updates/system/{id}/waiting", needs("updates.read"), s.handleFleetWaiting)
 	gate("GET /api/updates", needs("updates.read"), s.handleListUpdates)
 	gate("POST /api/updates/check", needs("updates.check"), s.handleCheckUpdates)
 	gate("POST /api/updates/pull", needs("updates.pull"), s.handlePullUpdate)

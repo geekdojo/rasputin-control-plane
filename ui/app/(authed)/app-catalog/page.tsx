@@ -133,6 +133,19 @@ export default function AppCatalogPage() {
     return () => closeInv();
   }, []);
 
+  // What runs on each node changes without an inventory event (an app
+  // installed, a pool's CI job started), so the picker's labels are read
+  // again as a drawer opens (geekdojo/geekdojo-brain#1229).
+  const refreshNodes = () => listNodes().then(setNodes).catch(() => {});
+  const openTile = (t: CatalogTile) => {
+    setSelected(t);
+    refreshNodes();
+  };
+  const openCustom = () => {
+    setCustomOpen(true);
+    refreshNodes();
+  };
+
   const deployTargets = nodes.filter(targetable);
   const canInstall = (t: CatalogTile) => !isPreview(t) && deployTargets.some((n) => archOK(t, n));
 
@@ -144,7 +157,7 @@ export default function AppCatalogPage() {
   );
 
   const card = (t: CatalogTile) => (
-    <CatalogCard key={t.id} tile={t} installable={canInstall(t)} preview={isPreview(t)} onOpen={() => setSelected(t)} />
+    <CatalogCard key={t.id} tile={t} installable={canInstall(t)} preview={isPreview(t)} onOpen={() => openTile(t)} />
   );
 
   return (
@@ -213,7 +226,7 @@ export default function AppCatalogPage() {
               <SectionLabel>CUSTOM</SectionLabel>
               <Hint style={{ marginTop: -4, marginBottom: 12 }}>Bring your own Docker Compose stack.</Hint>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12 }}>
-                <CustomCard onOpen={() => setCustomOpen(true)} />
+                <CustomCard onOpen={openCustom} />
               </div>
             </div>
           </>

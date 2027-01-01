@@ -152,8 +152,8 @@ type memLedger struct {
 
 func (l *memLedger) next() uint64 { l.seq++; return l.seq }
 
-func (l *memLedger) Eligible(_ context.Context, s runnerpools.Settings) (int, error) {
-	return len(s.Members), nil
+func (l *memLedger) Eligible(context.Context, string, []string) (int, []runnerpools.Exclusion, error) {
+	return 1, nil, nil
 }
 func (l *memLedger) Reserve(_ context.Context, r runnerpools.ReserveRequest) (proto.RunnerPoolReservation, uint64, error) {
 	l.mu.Lock()
@@ -224,6 +224,18 @@ func (l *memLedger) List(context.Context, string, uint64) (uint64, []proto.Runne
 type noBMCHost struct{}
 
 func (noBMCHost) Host(context.Context) (string, error) { return "", nil }
+
+// readyWorkers is a WorkerPath on which every board is ready
+// (geekdojo/geekdojo-brain#1229); the rig's ledger decides nothing from it.
+type readyWorkers struct{}
+
+func (readyWorkers) Ready(_ context.Context, _ proto.RunnerWorkerImage, nodes []string) (map[string]bool, error) {
+	out := map[string]bool{}
+	for _, n := range nodes {
+		out[n] = true
+	}
+	return out, nil
+}
 
 type okStarter struct{}
 
@@ -379,7 +391,8 @@ func newPoolRig(t *testing.T) *poolRig {
 	if r.runner, err = jobs.NewRecordedRunner(r.jobStore, r.srv.Conn(), kinds, auditRec, r.log); err != nil {
 		t.Fatal(err)
 	}
-	if r.svc, err = runnerpools.New(runnerpools.Deps{Store: pools, Apps: r.appStore, Nodes: inv, BMC: noBMCHost{}, Grant: grant, Jobs: r.runner, JobStatus: r.jobStore,
+	if r.svc, err = runnerpools.New(runnerpools.Deps{Store: pools, Apps: r.appStore, Nodes: inv, BMC: noBMCHost{}, Workers: readyWorkers{},
+		Grant: grant, Jobs: r.runner, JobStatus: r.jobStore,
 		Ledger: spyLedger{&memLedger{rows: map[string]runnerpools.StartRecord{}}, r.spy}, Starter: spyStarter{okStarter{}, r.spy}, NewID: func() string { return ulid.Make().String() },
 		Now: time.Now, Log: r.log}); err != nil {
 		t.Fatal(err)
@@ -831,9 +844,9 @@ type spyLedger struct {
 	c *spyCalls
 }
 
-func (s spyLedger) Eligible(ctx context.Context, st runnerpools.Settings) (int, error) {
+func (s spyLedger) Eligible(ctx context.Context, pool string, candidates []string) (int, []runnerpools.Exclusion, error) {
 	s.c.note("ledger.Eligible")
-	return s.l.Eligible(ctx, st)
+	return s.l.Eligible(ctx, pool, candidates)
 }
 func (s spyLedger) Reserve(ctx context.Context, r runnerpools.ReserveRequest) (proto.RunnerPoolReservation, uint64, error) {
 	s.c.note("ledger.Reserve")

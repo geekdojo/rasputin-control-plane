@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/apps"
@@ -23,6 +24,16 @@ import (
 // rasputin.db. Nothing here is secret: IDs, an architecture, integers, the
 // reach's JSON, tile IDs, compose hashes, the signed RunnerPool block's JSON
 // and timestamps (Unix seconds).
+//
+// runner_pool_reservations is the reservation ledger
+// (geekdojo/geekdojo-brain#1229): one row per attempt, from Reserve until the
+// row is deleted. Only a row with node_clean = 0 holds its board, and the
+// partial unique index allows one such row per board across every pool; a
+// freed row is kept until GitHub stops counting its runner, and still counts
+// against the pool's limit. runner_pool_node_generations is each board's
+// last node generation, and runner_pool_ledger_seq the one sequence number
+// every row change bumps. The admission is the worker admission's JSON,
+// which carries the pool's reach entries but no secret.
 //
 // runner_pool_bindings holds one row per (tile, compose hash) a catalog this
 // control plane put into effect carried as an Available runner-pool tile:
@@ -54,6 +65,43 @@ CREATE TABLE IF NOT EXISTS runner_pool_members (
     added_at INTEGER NOT NULL,
     PRIMARY KEY (pool_id, node_id)
 );
+CREATE TABLE IF NOT EXISTS runner_pool_reservations (
+    attempt_id      TEXT    PRIMARY KEY,
+    pool_id         TEXT    NOT NULL,
+    app_id          TEXT    NOT NULL,
+    node_id         TEXT    NOT NULL,
+    target_key      TEXT    NOT NULL,
+    phase           TEXT    NOT NULL,
+    refusal_code    TEXT    NOT NULL DEFAULT '',
+    correlation_id  TEXT    NOT NULL DEFAULT '',
+    node_clean      INTEGER NOT NULL DEFAULT 0,
+    cleanup_job_id  TEXT    NOT NULL DEFAULT '',
+    stop_requested  INTEGER NOT NULL DEFAULT 0,
+    generation      INTEGER NOT NULL,
+    node_generation INTEGER NOT NULL,
+    compose_sha256  TEXT    NOT NULL,
+    admission       TEXT    NOT NULL,
+    job_id          TEXT    NOT NULL DEFAULT '',
+    runner_id       INTEGER NOT NULL DEFAULT 0,
+    scale_set_id    INTEGER NOT NULL DEFAULT 0,
+    exit_code       INTEGER,
+    oom_killed      INTEGER NOT NULL DEFAULT 0,
+    refusal_reason  TEXT    NOT NULL DEFAULT '',
+    created_at      INTEGER NOT NULL,
+    updated_at      INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS runner_pool_reservations_one_unfreed
+    ON runner_pool_reservations (node_id) WHERE node_clean = 0;
+CREATE INDEX IF NOT EXISTS runner_pool_reservations_by_pool ON runner_pool_reservations (pool_id);
+CREATE TABLE IF NOT EXISTS runner_pool_node_generations (
+    node_id    TEXT    PRIMARY KEY,
+    generation INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS runner_pool_ledger_seq (
+    id  INTEGER PRIMARY KEY CHECK (id = 1),
+    seq INTEGER NOT NULL
+);
+INSERT OR IGNORE INTO runner_pool_ledger_seq (id, seq) VALUES (1, 0);
 `
 
 // The store's refusals.
@@ -81,11 +129,36 @@ func DefaultReach() proto.RunnerWorkerReach {
 	return proto.RunnerWorkerReach{HomeEntries: []string{}, MeshEntries: []string{}, EgressEntries: []string{}, EgressMode: proto.RunnerEgressGitHub}
 }
 
-// Store is the pool settings and the recorded runner-pool versions.
+// Store is the pool settings, the recorded runner-pool versions and the
+// reservation ledger's tables. note is the ledger's change notifier.
 type Store struct {
-	db  *sql.DB
-	now func() time.Time
-	log *slog.Logger
+	db   *sql.DB
+	now  func() time.Time
+	log  *slog.Logger
+	note *notifier
+}
+
+// notifier is the ledger's change notifier: changed is a channel closed at
+// the next signal, so a waiter that takes it before reading its facts never
+// misses a change made after that read.
+type notifier struct {
+	mu sync.Mutex
+	ch chan struct{}
+}
+
+func newNotifier() *notifier { return &notifier{ch: make(chan struct{})} }
+
+func (n *notifier) changed() <-chan struct{} {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.ch
+}
+
+func (n *notifier) signal() {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	close(n.ch)
+	n.ch = make(chan struct{})
 }
 
 var _ catalogsync.BindingRecorder = (*Store)(nil)
@@ -100,7 +173,7 @@ func OpenStore(ctx context.Context, dbPath string, now func() time.Time, log *sl
 	if err != nil {
 		return nil, err
 	}
-	return &Store{db: db, now: now, log: log}, nil
+	return &Store{db: db, now: now, log: log, note: newNotifier()}, nil
 }
 
 // Close closes the database.
@@ -374,4 +447,102 @@ func (s *Store) Snapshot(ctx context.Context, poolID string) (Settings, error) {
 		return Settings{}, ErrNoPool
 	}
 	return Settings{PoolID: p.ID, Arch: p.Arch, Generation: p.Generation, Members: p.Members, Reach: p.Reach, Limit: p.MaxRunning}, nil
+}
+
+// PoolRef is one pool as "what runs here" names it: its ID, its app and its
+// boards.
+type PoolRef struct {
+	PoolID  string
+	AppID   string
+	Members []string
+}
+
+// Pools is every pool, with its members, in pool ID order.
+func (s *Store) Pools(ctx context.Context) ([]PoolRef, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT p.pool_id, p.app_id, m.node_id FROM runner_pools p
+        LEFT JOIN runner_pool_members m ON m.pool_id = p.pool_id ORDER BY p.pool_id, m.node_id`)
+	if err != nil {
+		return nil, fmt.Errorf("runnerpools: list pools: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []PoolRef
+	for rows.Next() {
+		var pid, aid string
+		var node sql.NullString
+		if err := rows.Scan(&pid, &aid, &node); err != nil {
+			return nil, fmt.Errorf("runnerpools: list pools: %w", err)
+		}
+		if len(out) == 0 || out[len(out)-1].PoolID != pid {
+			out = append(out, PoolRef{PoolID: pid, AppID: aid})
+		}
+		if node.Valid {
+			out[len(out)-1].Members = append(out[len(out)-1].Members, node.String)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("runnerpools: list pools: %w", err)
+	}
+	return out, nil
+}
+
+// boardUse is the one read of every board's unfreed row that is past
+// reserved (at most one per board, by the partial unique index), by board.
+func (s *Store) boardUse(ctx context.Context, q querier) (map[string]BoardUse, error) {
+	rows, err := queryRows(ctx, q, rowsUnfreed)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]BoardUse{}
+	for _, r := range rows {
+		if r.Phase == proto.RunnerPoolPhaseReserved {
+			continue
+		}
+		out[r.NodeID] = BoardUse{PoolID: r.PoolID, AppID: r.AppID, AttemptID: r.AttemptID, Phase: r.Phase,
+			RefusalCode: r.RefusalCode, CorrelationID: r.CorrelationID}
+	}
+	return out, nil
+}
+
+// freeIdle deletes, in one IMMEDIATE transaction, every reserved row on
+// nodes, and reads their use. It answers the use, the rows it deleted and
+// the seq after them (seq bumped and the notifier signalled only when it
+// deleted one).
+func (s *Store) freeIdle(ctx context.Context, nodes []string) (map[string]BoardUse, []resRow, uint64, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, nil, 0, fmt.Errorf("runnerpools: hold: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	unfreed, err := unfreedByNode(ctx, tx)
+	if err != nil {
+		return nil, nil, 0, fmt.Errorf("runnerpools: hold: %w", err)
+	}
+	use := map[string]BoardUse{}
+	var freed []resRow
+	for _, n := range nodes {
+		r, ok := unfreed[n]
+		switch {
+		case !ok:
+		case r.Phase == proto.RunnerPoolPhaseReserved:
+			if _, err := tx.ExecContext(ctx, `DELETE FROM runner_pool_reservations WHERE attempt_id = ?`, r.AttemptID); err != nil {
+				return nil, nil, 0, fmt.Errorf("runnerpools: hold: %w", err)
+			}
+			freed = append(freed, r)
+		default:
+			use[n] = BoardUse{PoolID: r.PoolID, AppID: r.AppID, AttemptID: r.AttemptID, Phase: r.Phase,
+				RefusalCode: r.RefusalCode, CorrelationID: r.CorrelationID}
+		}
+	}
+	if len(freed) == 0 {
+		return use, nil, 0, nil
+	}
+	seq, err := bumpSeq(ctx, tx)
+	if err != nil {
+		return nil, nil, 0, fmt.Errorf("runnerpools: hold: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, nil, 0, fmt.Errorf("runnerpools: hold: %w", err)
+	}
+	s.note.signal()
+	return use, freed, seq, nil
 }

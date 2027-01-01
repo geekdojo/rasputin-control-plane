@@ -510,6 +510,34 @@ type PlanTarget struct {
 	Tier       NodeRole `json:"tier"`
 	Compatible string   `json:"compatible"`
 	Canary     bool     `json:"canary"`
+	// WaitsForJob marks a target a runner pool's CI job is running on, or
+	// whose use could not be read: the run holds it and updates it once the
+	// job has ended (geekdojo/geekdojo-brain#1229). WaitDetail is the
+	// sentence saying why. Both are absent for every other target.
+	WaitsForJob bool   `json:"waitsForJob,omitempty"`
+	WaitDetail  string `json:"waitDetail,omitempty"`
+}
+
+// FleetWaiting is what GET /api/updates/system/{id}/waiting answers: the
+// boards an open run is waiting on, each with its sentence, and the note
+// saying the control plane updates after them
+// (geekdojo/geekdojo-brain#1229). A closed run, or one with no waits, has
+// no boards and no note.
+type FleetWaiting struct {
+	Boards           []FleetWaitingBoard `json:"boards"`
+	ControlPlaneNote string              `json:"controlPlaneNote,omitempty"`
+}
+
+// FleetWaitingBoard is one board an open run waits on. Confirmable is false
+// when Rasputin cannot tell when the board's job ends (its cleanup is
+// unresolved, its agent is not answering, or its use could not be read).
+// UpdateNowNote is what the owner reads before choosing Update now.
+type FleetWaitingBoard struct {
+	NodeID        string `json:"nodeId"`
+	Canary        bool   `json:"canary"`
+	Sentence      string `json:"sentence"`
+	Confirmable   bool   `json:"confirmable"`
+	UpdateNowNote string `json:"updateNowNote"`
 }
 
 // SystemUpdateChangeType enumerates lifecycle events the api publishes on
