@@ -205,17 +205,24 @@ type querier interface {
 
 // Pool is appID's pool; ok is false when it has none.
 func (s *Store) Pool(ctx context.Context, appID string) (Pool, bool, error) {
-	p, ok, err := readPool(ctx, s.db, `app_id = ?`, appID)
+	p, ok, err := readPool(ctx, s.db, poolByAppID, appID)
 	if err != nil {
 		return Pool{}, false, fmt.Errorf("runnerpools: read the pool of %s: %w", appID, err)
 	}
 	return p, ok, nil
 }
 
-func readPool(ctx context.Context, q querier, where, arg string) (Pool, bool, error) {
+// The two pool lookups, each a complete literal statement (SEC-INPUT).
+const (
+	poolByAppID  = `SELECT pool_id, app_id, arch, generation, max_running, reach FROM runner_pools WHERE app_id = ?`
+	poolByPoolID = `SELECT pool_id, app_id, arch, generation, max_running, reach FROM runner_pools WHERE pool_id = ?`
+)
+
+// readPool reads the pool query (poolByAppID or poolByPoolID) finds for arg.
+func readPool(ctx context.Context, q querier, query, arg string) (Pool, bool, error) {
 	var p Pool
 	var reach string
-	err := q.QueryRowContext(ctx, `SELECT pool_id, app_id, arch, generation, max_running, reach FROM runner_pools WHERE `+where, arg).
+	err := q.QueryRowContext(ctx, query, arg).
 		Scan(&p.ID, &p.AppID, &p.Arch, &p.Generation, &p.MaxRunning, &reach)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Pool{}, false, nil
@@ -264,7 +271,7 @@ func (s *Store) SetMembers(ctx context.Context, appID, newPoolID, arch string, m
 		return Pool{}, fmt.Errorf("runnerpools: set members: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	p, ok, err := readPool(ctx, tx, `app_id = ?`, appID)
+	p, ok, err := readPool(ctx, tx, poolByAppID, appID)
 	if err != nil {
 		return Pool{}, fmt.Errorf("runnerpools: set members: %w", err)
 	}
@@ -310,20 +317,23 @@ func (s *Store) SetReach(ctx context.Context, appID string, reach proto.RunnerWo
 	if err != nil {
 		return 0, fmt.Errorf("runnerpools: set reach: %w", err)
 	}
-	return s.update(ctx, appID, `reach = ?`, string(b), now)
+	return s.update(ctx, appID, `UPDATE runner_pools SET reach = ?, generation = generation + 1, updated_at = ?
+        WHERE app_id = ? RETURNING generation`, string(b), now)
 }
 
 // SetMaxRunning replaces appID's running-job limit, adding 1 to the
 // generation in the same statement, and returns the new generation.
 // ErrNoPool when it has none.
 func (s *Store) SetMaxRunning(ctx context.Context, appID string, n int, now time.Time) (uint64, error) {
-	return s.update(ctx, appID, `max_running = ?`, n, now)
+	return s.update(ctx, appID, `UPDATE runner_pools SET max_running = ?, generation = generation + 1, updated_at = ?
+        WHERE app_id = ? RETURNING generation`, n, now)
 }
 
-func (s *Store) update(ctx context.Context, appID, set string, v any, now time.Time) (uint64, error) {
+// update runs stmt, a complete literal UPDATE whose placeholders are the new
+// value, the time and appID, in that order, and returns the new generation.
+func (s *Store) update(ctx context.Context, appID, stmt string, v any, now time.Time) (uint64, error) {
 	var gen uint64
-	err := s.db.QueryRowContext(ctx, `UPDATE runner_pools SET `+set+`, generation = generation + 1, updated_at = ?
-        WHERE app_id = ? RETURNING generation`, v, now.Unix(), appID).Scan(&gen)
+	err := s.db.QueryRowContext(ctx, stmt, v, now.Unix(), appID).Scan(&gen)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, ErrNoPool
 	}
@@ -341,7 +351,7 @@ func (s *Store) Snapshot(ctx context.Context, poolID string) (Settings, error) {
 		return Settings{}, fmt.Errorf("runnerpools: snapshot: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	p, ok, err := readPool(ctx, tx, `pool_id = ?`, poolID)
+	p, ok, err := readPool(ctx, tx, poolByPoolID, poolID)
 	if err != nil {
 		return Settings{}, fmt.Errorf("runnerpools: snapshot: %w", err)
 	}
