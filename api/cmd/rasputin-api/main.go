@@ -384,6 +384,15 @@ func main() {
 	}
 	defer appsStore.Close()
 
+	// The runner pool's settings and the runner-pool versions recorded from
+	// signed catalogs (geekdojo/geekdojo-brain#1228). Opened before the
+	// catalog store, which records every catalog it puts into effect here.
+	runnerPoolStore, err := openRunnerPoolStore(ctx, dbPath, logger)
+	if err != nil {
+		log.Fatalf("rasputin-api: runner pool store: %v", err)
+	}
+	defer runnerPoolStore.Close()
+
 	updaterStore, err := updater.OpenStore(ctx, dbPath)
 	if err != nil {
 		log.Fatalf("rasputin-api: updater store: %v", err)
@@ -717,13 +726,6 @@ func main() {
 	secretsSvc, err := secretsWiring(heldSession, heldKeySession, appsStore, storeSwitchFor(storeBackend, storeSwitch), logger)
 	if err != nil {
 		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: secrets service", "err", err.Error())
-		os.Exit(1)
-	}
-	// The runner pool's GitHub App binding (geekdojo/geekdojo-brain#1223):
-	// the console routes and the relay's github.token both use it.
-	poolCreds, err := newPoolCredentials(secretsSvc, appsStore, logger)
-	if err != nil {
-		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: runner pool credentials", "err", err.Error())
 		os.Exit(1)
 	}
 	// What every path that destroys an app's secrets needs of the store
@@ -1098,9 +1100,24 @@ func main() {
 	if err != nil {
 		log.Fatalf("rasputin-api: %v", err)
 	}
-	catalogStore, err := catalogsync.New(dataDir, catalogVerifier, catalogFloor)
+	catalogStore, err := catalogsync.New(dataDir, catalogVerifier, catalogFloor, runnerPoolStore)
 	if err != nil {
 		log.Fatalf("rasputin-api: catalog store: %v", err)
+	}
+	// The runner-pool grant (geekdojo/geekdojo-brain#1228), over the recorded
+	// versions and the catalog's pending set.
+	runnerPoolGrant, err := newRunnerPoolGrant(runnerPoolStore, catalogStore, logger)
+	if err != nil {
+		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: runner pool grant", "err", err.Error())
+		os.Exit(1)
+	}
+	// The runner pool's GitHub App binding (geekdojo/geekdojo-brain#1223):
+	// the console routes and the relay's github.token both use it, for a
+	// coordinator the runner-pool grant grants.
+	poolCreds, err := newPoolCredentials(secretsSvc, appsStore, runnerPoolGrant, logger)
+	if err != nil {
+		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: runner pool credentials", "err", err.Error())
+		os.Exit(1)
 	}
 	// Every job is decided by kind before anything exists
 	// (geekdojo/geekdojo-brain#1001): the kind table, reading an app job's
@@ -1196,14 +1213,31 @@ func main() {
 	// (#783), and refuses up front when the store cannot take the deletes.
 	//
 	// The app-identity switch (geekdojo/geekdojo-brain#1080, #1081): one value
-	// for the push sagas, the delete saga and the relay service. It grants no
-	// tile (appIdentityGrants), so the delete keeps its four steps and the
-	// relay answers every call with a refusal.
+	// for the push sagas, the delete saga and the relay service. Its tile list
+	// (appIdentityGrants) is empty, so the delete keeps its four steps; a
+	// runner-pool coordinator the runner-pool grant grants is issued its
+	// socket (geekdojo/geekdojo-brain#1228).
 	appIdentity, err := newAppIdentity(cpCA, busSrv.Conn(), invStore)
+	if err == nil {
+		// The runner-pool grant (geekdojo/geekdojo-brain#1228): a coordinator
+		// whose compose is a recorded runner-pool version gets its relay
+		// socket. Any() stays false, so the delete keeps its steps.
+		appIdentity, err = withRunnerPoolGrant(appIdentity, runnerPoolGrant, catalogStore)
+	}
 	if err != nil {
 		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: app identity", "err", err.Error())
 		os.Exit(1)
 	}
+	// The runner pool's service and its four job kinds, registered before
+	// runner.Recover so a start job left running is finished by its hook
+	// (geekdojo/geekdojo-brain#1228).
+	runnerPools, runnerStartLedger, err := newRunnerPoolService(ctx, runnerPoolDeps{DBPath: dbPath, Store: runnerPoolStore,
+		Grant: runnerPoolGrant, Apps: appsStore, Inventory: invStore, Tokens: poolCreds, Bus: busSrv.Conn(), Runner: runner, Jobs: jobStore, Log: logger})
+	if err != nil {
+		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: runner pools", "err", err.Error())
+		os.Exit(1)
+	}
+	defer runnerStartLedger.Close()
 	runner.Register(must(apps.DeleteWorkflow(appsStore, invStore, busSrv.Conn(), removeAppLeaf, appSecretDeps, appIdentity, appSSOW.clients)))
 	// app.sso_reopen_window (#1028): reopen an app's administrators-first
 	// window.
@@ -1835,6 +1869,16 @@ func main() {
 	if err := runner.Recover(ctx); err != nil {
 		log.Fatalf("rasputin-api: recover in-flight jobs: %v", err)
 	}
+	// The runner pool's starts an earlier run left starting are finished,
+	// then its relay endpoint subscribes: after Recover, before agents are
+	// admitted (geekdojo/geekdojo-brain#1228, #623). Deferred here, it stops
+	// after admission has stopped.
+	stopRunnerPools, err := startRunnerPools(ctx, runnerPools, busSrv.Conn(), logger, cryptorand.Text)
+	if err != nil {
+		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: runner pool relay", "err", err.Error())
+		os.Exit(1)
+	}
+	defer stopRunnerPools()
 	// Clear per-node update rows stranded in_progress by a job that already
 	// reached a terminal state (#53). The OnTerminal hook closes this path
 	// going forward; this one-shot sweep is what reaches back to rows stranded
@@ -2265,6 +2309,8 @@ func main() {
 	// the case that matters, an offline node.
 	srv.SetAppLeafRotator(rotateAppLeaf)
 	srv.SetPoolCredentials(poolCreds)
+	// GET /api/apps/{id}/runner-pool (geekdojo/geekdojo-brain#1228).
+	srv.SetRunnerPools(runnerPools)
 	// GET /api/roles reads the role table (geekdojo/geekdojo-brain#1286).
 	srv.SetRoles(rolesW.roles)
 	// The issuer the app drawer shows a manual sign-in app's owner (#1027):

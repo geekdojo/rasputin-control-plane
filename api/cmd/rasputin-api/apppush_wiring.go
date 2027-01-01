@@ -82,10 +82,12 @@ func newPlatformValues(doorsOn bool, table doors.Table, clusterID string, cpCA *
 }
 
 // appIdentityGrants are the catalog tiles granted a runtime identity
-// (geekdojo/geekdojo-brain#1081). Empty: no tile is granted, so no app is
-// issued a relay socket, every deploy sends the agent what it always has,
-// and the delete saga keeps its four steps. A grant is a change to this list
-// in an api release, never a setting (ADR-0011).
+// (geekdojo/geekdojo-brain#1081). Empty: no tile is granted by this list,
+// so Any() is false and the delete saga keeps its four steps. A grant is a
+// change to this list in an api release, never a setting (ADR-0011). The one
+// other grant is the runner-pool grant (geekdojo/geekdojo-brain#1228), which
+// main adds with withRunnerPoolGrant: a coordinator whose compose is a
+// runner-pool version recorded from a signed catalog is issued its socket.
 var appIdentityGrants = []string{}
 
 // newAppIdentity builds the app-identity switch over appIdentityGrants and an

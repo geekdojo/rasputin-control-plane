@@ -137,7 +137,9 @@ func (noRuntimeSecrets) Encrypt(context.Context, secrets.Actor, secrets.Ref, sec
 func (noRuntimeSecrets) Decrypt(context.Context, secrets.Actor, secrets.Ref, secret.Value) (secret.Value, error) {
 	return secret.Value{}, errNoStore
 }
-func (noRuntimeSecrets) DestroyKey(context.Context, secrets.Actor, secrets.Ref) error { return errNoStore }
+func (noRuntimeSecrets) DestroyKey(context.Context, secrets.Actor, secrets.Ref) error {
+	return errNoStore
+}
 
 // memLedger is an in-memory reservation ledger standing in for #1229's: it
 // reserves, begins and finishes, and records what it was told.

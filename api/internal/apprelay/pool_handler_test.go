@@ -199,7 +199,9 @@ func TestPoolHandler_TC1228_04_28_CodesAndLevels(t *testing.T) {
 		{"accepted", nil, proto.RunnerPoolReply{Code: proto.RunnerPoolAccepted, JobID: "j1", Seq: 3}, proto.RunnerPoolAccepted, slog.LevelInfo, "apprelay.pool_start_accepted"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			svc := &fakePool{answer: func(context.Context, string, runnerpools.Caller) (proto.RunnerPoolReply, error) { return c.reply, c.err }}
+			svc := &fakePool{answer: func(context.Context, string, runnerpools.Caller) (proto.RunnerPoolReply, error) {
+				return c.reply, c.err
+			}}
 			h, rec := newPoolHandler(t, svc)
 			pub := &capture{}
 			h.Handle(ctx, pub, proto.RunnerPoolCallSubject(poolNode), poolReply(),

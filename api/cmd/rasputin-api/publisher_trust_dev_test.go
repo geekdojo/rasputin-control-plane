@@ -29,18 +29,18 @@ func catalogStoreOn(t *testing.T, v catalogsync.Verifier) (*catalogsync.Store, i
 	if err != nil {
 		t.Fatalf("floor.Load: %v", err)
 	}
-	s, err := catalogsync.New(t.TempDir(), v, fl, recordNothing{})
+	s, err := catalogsync.New(t.TempDir(), v, fl, noPoolVersions{})
 	if err != nil {
 		t.Fatalf("catalogsync.New: %v", err)
 	}
 	return s, fl.Version
 }
 
-// recordNothing is the runner-pool recorder catalogsync.New requires; these
+// noPoolVersions is the runner-pool recorder catalogsync.New requires; these
 // tests are about the verifier, and record nothing.
-type recordNothing struct{}
+type noPoolVersions struct{}
 
-func (recordNothing) RecordRunnerPoolVersions(context.Context, []catalogsync.RunnerPoolVersion) error {
+func (noPoolVersions) RecordRunnerPoolVersions(context.Context, []catalogsync.RunnerPoolVersion) error {
 	return nil
 }
 

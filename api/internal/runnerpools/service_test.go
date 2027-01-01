@@ -48,7 +48,10 @@ func TestService_TC1228_04_IdentityChecks(t *testing.T) {
 		call func() error
 		want string
 	}{
-		{"absent app", func() error { _, err := h.svc.Capacity(ctx, Caller{Node: coordNode, AppID: ulid.Make().String()}); return err }, proto.RunnerPoolForbidden},
+		{"absent app", func() error {
+			_, err := h.svc.Capacity(ctx, Caller{Node: coordNode, AppID: ulid.Make().String()})
+			return err
+		}, proto.RunnerPoolForbidden},
 		{"another node", func() error { _, err := h.svc.Capacity(ctx, Caller{Node: armNodeA, AppID: app.ID}); return err }, proto.RunnerPoolForbidden},
 		{"custom app capacity", func() error { _, err := h.svc.Capacity(ctx, callerOf(custom)); return err }, proto.RunnerPoolUnbound},
 		{"another app's pool, reserve", func() error {
@@ -76,8 +79,11 @@ func TestService_TC1228_04_IdentityChecks(t *testing.T) {
 	cp, _, _ := h.store.Pool(ctx, custom.ID)
 	for name, call := range map[string]func() error{
 		"capacity": func() error { _, err := h.svc.Capacity(ctx, callerOf(custom)); return err },
-		"reserve":  func() error { _, err := h.svc.Reserve(ctx, callerOf(custom), cp.ID, cp.Generation, "group:1"); return err },
-		"start":    func() error { _, err := h.svc.Start(ctx, callerOf(custom), cp.ID, cp.Generation, att); return err },
+		"reserve": func() error {
+			_, err := h.svc.Reserve(ctx, callerOf(custom), cp.ID, cp.Generation, "group:1")
+			return err
+		},
+		"start": func() error { _, err := h.svc.Start(ctx, callerOf(custom), cp.ID, cp.Generation, att); return err },
 	} {
 		err := call()
 		var r *Refusal
@@ -313,7 +319,9 @@ func TestService_TC1228_11_32_StartAndSeqs(t *testing.T) {
 		call func() (proto.RunnerPoolReply, error)
 		seq  uint64
 	}{
-		"reserve": {func() (proto.RunnerPoolReply, error) { return h.svc.Reserve(ctx, callerOf(app), p.ID, p.Generation, "group:1") }, seqReserve},
+		"reserve": {func() (proto.RunnerPoolReply, error) {
+			return h.svc.Reserve(ctx, callerOf(app), p.ID, p.Generation, "group:1")
+		}, seqReserve},
 		"release": {func() (proto.RunnerPoolReply, error) { return h.svc.Release(ctx, callerOf(app), p.ID, att) }, seqRelease},
 		"retire":  {func() (proto.RunnerPoolReply, error) { return h.svc.Retire(ctx, callerOf(app), p.ID, att) }, seqRetire},
 		"list":    {func() (proto.RunnerPoolReply, error) { return h.svc.Reservations(ctx, callerOf(app), p.ID, 7) }, seqList},
@@ -593,11 +601,13 @@ func TestService_TC1228_17_SetNetwork(t *testing.T) {
 		"mesh outside range": on(func(r *proto.RunnerWorkerReach) { r.Mesh, r.MeshEntries = true, []string{"100.128.0.0/24"} }),
 		"egress with a port": on(func(r *proto.RunnerWorkerReach) { r.EgressEntries = []string{"example.com:443"} }),
 		"* in github":        on(func(r *proto.RunnerWorkerReach) { r.EgressEntries = []string{"*"} }),
-		"* in registries":    on(func(r *proto.RunnerWorkerReach) { r.EgressMode, r.EgressEntries = proto.RunnerEgressRegistries, []string{"*"} }),
-		"a.*.com":            on(func(r *proto.RunnerWorkerReach) { r.EgressEntries = []string{"a.*.com"} }),
-		"1.2.3.999":          on(func(r *proto.RunnerWorkerReach) { r.EgressEntries = []string{"1.2.3.999"} }),
-		"example.123":        on(func(r *proto.RunnerWorkerReach) { r.EgressEntries = []string{"example.123"} }),
-		"home on, no ack":    on(func(r *proto.RunnerWorkerReach) { r.Home = true }),
+		"* in registries": on(func(r *proto.RunnerWorkerReach) {
+			r.EgressMode, r.EgressEntries = proto.RunnerEgressRegistries, []string{"*"}
+		}),
+		"a.*.com":         on(func(r *proto.RunnerWorkerReach) { r.EgressEntries = []string{"a.*.com"} }),
+		"1.2.3.999":       on(func(r *proto.RunnerWorkerReach) { r.EgressEntries = []string{"1.2.3.999"} }),
+		"example.123":     on(func(r *proto.RunnerWorkerReach) { r.EgressEntries = []string{"example.123"} }),
+		"home on, no ack": on(func(r *proto.RunnerWorkerReach) { r.Home = true }),
 	}
 	for _, e := range []string{"10.0.0.0/33", "1.2.3", "fd00::1", "10.0.0.1:0", "10.0.0.1:65536", ""} {
 		refused["home "+e] = on(func(r *proto.RunnerWorkerReach) { r.Home, r.HomeEntries = true, []string{e} })
@@ -642,7 +652,9 @@ func TestService_TC1228_17_SetNetwork(t *testing.T) {
 			r.Home, r.Mesh, r.MeshEntries = true, true, []string{"100.64.0.0/24:22", "100.127.255.0/24"}
 		}), false},
 		{on(func(r *proto.RunnerWorkerReach) { r.EgressEntries = []string{"*.example.com", "192.0.2.0/24"} }), false},
-		{on(func(r *proto.RunnerWorkerReach) { r.EgressMode, r.EgressEntries = proto.RunnerEgressOpen, []string{"*"} }), false},
+		{on(func(r *proto.RunnerWorkerReach) {
+			r.EgressMode, r.EgressEntries = proto.RunnerEgressOpen, []string{"*"}
+		}), false},
 	}
 	for i, c := range accepted {
 		g, err := h.svc.SetReach(ctx, app.ID, c.r, c.ack)

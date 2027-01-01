@@ -15,23 +15,22 @@ import (
 	"github.com/geekdojo/rasputin-control-plane/secret"
 )
 
-// TC-1223-18 (4): the shipped wiring grants no tile GitHub tokens: Bind and
-// Issue answer ErrNotGranted for an app of any tile, with no store or GitHub
-// call (the store here refuses every call, and api.github.com is never
-// reached).
+// TC-1223-18 (4), as geekdojo/geekdojo-brain#1228 changes it (TC-1228-03
+// (c)): the shipped wiring grants GitHub tokens only through the runner-pool
+// grant, so an app whose compose is no recorded runner-pool version is
+// refused ErrNotGranted by Bind and Issue, with no store or GitHub call (the
+// store here refuses every call, and api.github.com is never reached).
 func TestNewPoolCredentials_ShippedWiringGrantsNothing_TC1223_18(t *testing.T) {
-	if len(githubTokenGrants) != 0 {
-		t.Fatalf("githubTokenGrants = %v, want none shipped", githubTokenGrants)
-	}
 	log, rec := logkittest.New()
 	store := openAppsStore(t)
+	grant := wiredGrant(t)
 	now := time.Now().UTC()
 	const id = "01J9ZK3Q0M8X7Y6W5V4T3S2R9Z"
 	if err := store.Create(t.Context(), &apps.App{ID: id, Name: "pool", ComposeYAML: "services: {}\n", TargetNode: "n",
 		SourceTile: "runner-pool", LastStatus: proto.AppStatusRunning, CreatedAt: now, UpdatedAt: now}); err != nil {
 		t.Fatal(err)
 	}
-	svc, err := newPoolCredentials(untouchedStore{t}, store, log)
+	svc, err := newPoolCredentials(untouchedStore{t}, store, grant, log)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +54,7 @@ func TestPublicRepositoriesSwitchShipsOff_TC1224_52(t *testing.T) {
 	if publicRepositoriesEnabled {
 		t.Fatal("publicRepositoriesEnabled ships true; public runner groups must stay off in this release")
 	}
-	d := poolCredentialsDeps(untouchedStore{t}, openAppsStore(t), &ghapp.GitHub{}, slog.New(slog.DiscardHandler))
+	d := poolCredentialsDeps(untouchedStore{t}, openAppsStore(t), wiredGrant(t), &ghapp.GitHub{}, slog.New(slog.DiscardHandler))
 	if d.PublicRepositories != publicRepositoriesEnabled || d.PublicRepositories {
 		t.Errorf("Deps.PublicRepositories = %t, want the switch (false)", d.PublicRepositories)
 	}
