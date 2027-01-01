@@ -76,8 +76,8 @@ runnerpool/test/functional.sh runnerpool/dist/runner-pool-images.json
 ```
 
 It also runs the board check's hook case (TC-1224-50): the runner image's hook variables, the
-hook admitting and refusing fixture events against a stand-in PID 1, and the files' owner and
-mode.
+hook admitting and refusing fixture events against the image's real command under `--read-only`
+(TC-1219-51, through the Go harness in `agent/internal/runnerworker`), and the files' owner and mode.
 
 The coordinator's scale set connection has its own functional test, run by `go test` in the `go`
 job: `TestCoordinator_Functional_TC1224_35` in

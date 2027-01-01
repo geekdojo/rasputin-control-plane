@@ -8,9 +8,11 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -35,6 +37,8 @@ type Engine interface {
 	Up(ctx context.Context, project, composePath string) error
 	Down(ctx context.Context, project string) error
 	WaitReady(ctx context.Context, container string) error
+	CreateNetwork(ctx context.Context, name string, labels map[string]string) error
+	RemoveNetwork(ctx context.Context, name string) error
 	Leftovers(ctx context.Context, id UnitID) ([]string, error)
 }
 
@@ -85,6 +89,8 @@ type unitState struct {
 	rendered    bool  // rules match what was installed
 	preparing   bool  // inside Prepare
 	broken      error // non-nil: never confirmed again
+	// att is what Prepare returned; nil for a unit this Service reloaded.
+	att *Attachment
 }
 
 // Service prepares, verifies, rechecks and removes egress units.
@@ -255,13 +261,38 @@ func (s *Service) logRefusal(msg string, id UnitID, f failure) {
 	s.o.Logger.Error(msg, args...)
 }
 
+// proxyLabelPrefix is the one prefix a proxy label may carry: the worker's
+// scope labels (proto.RunnerWorkerScopeLabels).
+const proxyLabelPrefix = "io.rasputin.runner."
+
+// workerLabel is the label that marks a worker; a proxy never carries it.
+const workerLabel = "io.rasputin.runner.worker"
+
+// checkProxyLabels refuses a key outside proxyLabelPrefix, the worker label,
+// and the unit label. Its errors name the key, never its value.
+func checkProxyLabels(labels map[string]string) error {
+	for _, k := range slices.Sorted(maps.Keys(labels)) {
+		switch {
+		case k == LabelUnit:
+			return sentencef("The proxy label %q would override the unit label.", k)
+		case k == workerLabel:
+			return sentencef("The proxy may not carry the worker label %q.", k)
+		case !strings.HasPrefix(k, proxyLabelPrefix):
+			return sentencef("The proxy label %q is outside %s.", k, proxyLabelPrefix)
+		}
+	}
+	return nil
+}
+
 // Prepare builds and confirms the unit for one worker and returns how the
-// worker attaches to it. It refuses before running any command when the
-// Service is not watching, the unit exists, the policy or the LAN prefix is
-// missing or invalid, or the roster cannot be read. Every rule is installed
-// and confirmed before any bridge exists; on any later failure the unit is
-// torn down and the teardown's error joined.
-func (s *Service) Prepare(ctx context.Context, id UnitID, spec *Spec) (Attachment, error) {
+// worker attaches to it. labels go on the proxy beside LabelUnit: the
+// worker's scope labels, so the agent's exclusivity check counts the proxy as
+// the worker's own. It refuses before running any command when the labels
+// are not scope labels, the Service is not watching, the unit exists, the
+// policy or the LAN prefix is missing or invalid, or the roster cannot be
+// read. Every rule is installed and confirmed before any bridge exists; on
+// any later failure the unit is torn down and the teardown's error joined.
+func (s *Service) Prepare(ctx context.Context, id UnitID, spec *Spec, labels map[string]string) (Attachment, error) {
 	start := s.o.Now()
 	refused := func(f failure) (Attachment, error) {
 		s.logRefusal("worker network not prepared", id, f)
@@ -269,6 +300,9 @@ func (s *Service) Prepare(ctx context.Context, id UnitID, spec *Spec) (Attachmen
 	}
 	if !id.valid() {
 		return refused(failure{reason: ReasonUnknownUnit, step: "unit", err: sentencef("The worker network unit ID %q is not valid.", string(id))})
+	}
+	if err := checkProxyLabels(labels); err != nil {
+		return refused(failure{reason: ReasonInvalidLabels, step: "labels", err: err})
 	}
 	s.mu.Lock()
 	watching, exists := s.watching, s.units[id] != nil
@@ -325,7 +359,7 @@ func (s *Service) Prepare(ctx context.Context, id UnitID, spec *Spec) (Attachmen
 
 	dir := unitDir(s.o.RunDir, id)
 	composePath := filepath.Join(dir, composeName)
-	if f, ok := s.writeFiles(id, pol, inv, dir, composePath); !ok {
+	if f, ok := s.writeFiles(id, pol, inv, dir, composePath, labels); !ok {
 		return failed(f)
 	}
 
@@ -341,6 +375,11 @@ func (s *Service) Prepare(ctx context.Context, id UnitID, spec *Spec) (Attachmen
 	if err != nil {
 		return failed(failure{reason: ReasonProxy, step: "ready", err: err})
 	}
+	if pol.anySwitch() {
+		if err := s.o.Engine.CreateNetwork(ctx, names(id).Switch, map[string]string{LabelUnit: string(id)}); err != nil {
+			return failed(failure{reason: ReasonProxy, step: "switch network", err: err})
+		}
+	}
 
 	s.nfMu.Lock()
 	f, ok := s.verifyRules(ctx, rs)
@@ -349,8 +388,10 @@ func (s *Service) Prepare(ctx context.Context, id UnitID, spec *Spec) (Attachmen
 		return failed(f)
 	}
 
+	att := attachment(id, pol, inv, composePath)
+	kept := att.clone()
 	s.mu.Lock()
-	s.units[id] = &unitState{policy: pol, fingerprint: inv.Fingerprint, rules: rs, rendered: true}
+	s.units[id] = &unitState{policy: pol, fingerprint: inv.Fingerprint, rules: rs, rendered: true, att: &kept}
 	s.mu.Unlock()
 
 	s.o.Logger.Info("worker network prepared",
@@ -362,7 +403,21 @@ func (s *Service) Prepare(ctx context.Context, id UnitID, spec *Spec) (Attachmen
 		"fingerprint", inv.Fingerprint[:12],
 		"rules", len(rs.Checks),
 		"duration", s.o.Now().Sub(start))
-	return attachment(id, pol, inv, composePath), nil
+	return att, nil
+}
+
+// Attachment is what Prepare returned for id, read-only: a copy, with no
+// command run. A unit that is not prepared by this Service (never prepared,
+// torn down, broken, or reloaded from the run directory by a new Service) is
+// unknown_unit.
+func (s *Service) Attachment(id UnitID) (Attachment, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st := s.units[id]
+	if st == nil || st.att == nil || st.broken != nil {
+		return Attachment{}, refuse(ReasonUnknownUnit, id, sentencef("The worker network unit %q is not prepared.", string(id)))
+	}
+	return st.att.clone(), nil
 }
 
 // install commits both families and confirms every rule.
@@ -391,7 +446,7 @@ func (s *Service) confirm(ctx context.Context, rs RuleSet, step string) (failure
 	return failure{}, true
 }
 
-func (s *Service) writeFiles(id UnitID, pol Policy, inv Inventory, dir, composePath string) (failure, bool) {
+func (s *Service) writeFiles(id UnitID, pol Policy, inv Inventory, dir, composePath string, labels map[string]string) (failure, bool) {
 	fail := func(err error) (failure, bool) {
 		return failure{reason: ReasonProxy, step: "files", err: err}, false
 	}
@@ -404,7 +459,7 @@ func (s *Service) writeFiles(id UnitID, pol Policy, inv Inventory, dir, composeP
 	if err := atrest.WritePublicFile(filepath.Join(dir, squidConfName), RenderSquidConf(pol, inv)); err != nil {
 		return fail(err)
 	}
-	cj, err := RenderCompose(id, pol, s.o.ProxyImage, s.o.RunDir)
+	cj, err := RenderCompose(id, pol, s.o.ProxyImage, s.o.RunDir, labels)
 	if err != nil {
 		return fail(err)
 	}
@@ -568,8 +623,9 @@ func (s *Service) breakUnit(id UnitID, f failure) brokenUnit {
 	return brokenUnit{id, r}
 }
 
-// Teardown removes a unit: the Compose project first, and only when nothing
-// of the unit remains, every exact rule, its chains and its directory. While
+// Teardown removes a unit: the Compose project first, then the switch
+// network (one that does not exist is fine), and only when nothing of the
+// unit remains, every exact rule, its chains and its directory. While
 // anything remains it keeps every rule and returns residue naming it. It is
 // idempotent and needs no state, so it removes a unit Prepare never finished.
 func (s *Service) Teardown(ctx context.Context, id UnitID) error {
@@ -580,6 +636,9 @@ func (s *Service) Teardown(ctx context.Context, id UnitID) error {
 	var remain []string
 	if err := s.o.Engine.Down(ctx, n.Project); err != nil {
 		remain = append(remain, "compose project "+n.Project+" ("+err.Error()+")")
+	}
+	if err := s.o.Engine.RemoveNetwork(ctx, n.Switch); err != nil {
+		remain = append(remain, "network "+n.Switch+" ("+err.Error()+")")
 	}
 	left, err := s.o.Engine.Leftovers(ctx, id)
 	if err != nil {

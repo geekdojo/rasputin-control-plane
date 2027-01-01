@@ -7,20 +7,17 @@ import (
 	"runtime"
 
 	"github.com/geekdojo/rasputin-control-plane/agent/internal/docker"
+	"github.com/geekdojo/rasputin-control-plane/agent/internal/runnernet"
 	"github.com/geekdojo/rasputin-control-plane/agent/internal/runnerworker"
 	"github.com/geekdojo/rasputin-control-plane/proto"
 	"github.com/nats-io/nats.go"
 	"github.com/shirou/gopsutil/v4/mem"
 )
 
-// runnerWorkerPolicy is the worker network policy this release wires: none,
-// so no worker can be created and no runner image pulled.
-// geekdojo/geekdojo-brain#1218 swaps its policy in here.
-func runnerWorkerPolicy() runnerworker.NetworkPolicy { return runnerworker.Unavailable{} }
-
 // runnerWorkerEnabled is whether this node answers the runner-worker verbs:
 // only a compute node on the real Docker backend, with a worker network
-// policy wired.
+// policy wired (runnerWorkerPolicy, in runnernet_wiring.go, answers
+// Unavailable when it cannot build one).
 func runnerWorkerEnabled(role proto.NodeRole, backendChoice string, policy runnerworker.NetworkPolicy) bool {
 	if role != proto.RoleCompute || backendChoice != "docker" || policy == nil {
 		return false
@@ -58,6 +55,7 @@ func wireRunnerWorker(role proto.NodeRole, backendChoice string, policy runnerwo
 		Runtime: docker.NewWorkerRuntime(), Puller: puller,
 		Store:   runnerworker.NewFileGenerationStore(runnerWorkerStateDir(stateDir)),
 		Network: policy, MemAvailable: memAvailable, DiskFree: diskFree, Log: logger,
+		NetworkMemoryBytes: runnernet.ProxyMemoryBytes,
 	})
 	if err != nil {
 		logger.Error("rasputin-agent: runner worker off: the service could not be built", "event", "runnerworker.off", "node_id", nodeID, "err", err.Error())

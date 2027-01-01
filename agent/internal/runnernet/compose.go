@@ -3,7 +3,9 @@ package runnernet
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -75,11 +77,20 @@ type composeNetwork struct {
 	Labels     map[string]string `json:"labels"`
 }
 
+// ProxyMemoryBytes is the proxy's memory limit, which a worker's admission
+// adds to the worker's own budget (geekdojo/geekdojo-brain#1219).
+const ProxyMemoryBytes = 96 << 20
+
+// proxyMemLimit is ProxyMemoryBytes in Compose's notation.
+const proxyMemLimit = "96m"
+
 // RenderCompose is the unit's Compose project as JSON, which Compose reads as
 // YAML. Every value goes through encoding/json, so a runDir holding quotes or
-// newlines stays one string. The proxy carries the spike's hardening; the
-// switch network is declared only when a switch is on.
-func RenderCompose(id UnitID, p Policy, proxyImage, runDir string) ([]byte, error) {
+// newlines stays one string. The proxy carries the spike's hardening, and
+// proxyLabels (the worker's scope labels, checked by Prepare) beside
+// LabelUnit. The switch network is never declared here: Prepare creates it
+// itself, so the worker, which is not a Compose service, can join it.
+func RenderCompose(id UnitID, p Policy, proxyImage, runDir string, proxyLabels map[string]string) ([]byte, error) {
 	if !id.valid() {
 		return nil, fmt.Errorf("compose: invalid unit id %q", id)
 	}
@@ -99,8 +110,9 @@ func RenderCompose(id UnitID, p Policy, proxyImage, runDir string) ([]byte, erro
 		n.Internal: network(n.Internal, true),
 		n.Egress:   network(n.Egress, false),
 	}
-	if p.anySwitch() {
-		nets[n.Switch] = network(n.Switch, false)
+	proxy := map[string]string{LabelUnit: string(id)}
+	for k, v := range proxyLabels {
+		proxy[k] = v
 	}
 	f := composeFile{
 		Name: n.Project,
@@ -114,8 +126,8 @@ func RenderCompose(id UnitID, p Policy, proxyImage, runDir string) ([]byte, erro
 			ReadOnly:      true,
 			CapDrop:       []string{"ALL"},
 			SecurityOpt:   []string{"no-new-privileges:true"},
-			MemLimit:      "96m",
-			MemswapLimit:  "96m",
+			MemLimit:      proxyMemLimit,
+			MemswapLimit:  proxyMemLimit,
 			PidsLimit:     64,
 			Ulimits:       map[string]int{"core": 0},
 			Sysctls:       map[string]string{sysctlNoIPv6: "1"},
@@ -128,7 +140,7 @@ func RenderCompose(id UnitID, p Policy, proxyImage, runDir string) ([]byte, erro
 				n.Internal: {Aliases: []string{ProxyAlias}},
 				n.Egress:   {},
 			},
-			Labels:     labels,
+			Labels:     proxy,
 			PullPolicy: "missing",
 		}},
 		Networks: nets,
@@ -140,18 +152,27 @@ func RenderCompose(id UnitID, p Policy, proxyImage, runDir string) ([]byte, erro
 	return append(b, '\n'), nil
 }
 
-// Attachment is how the worker joins its unit.
+// Attachment is how the worker joins its unit: a plain container on these
+// networks with this environment, never a Compose service.
 type Attachment struct {
 	// Project is the unit's Compose project, and ComposePath its file.
 	Project, ComposePath string
-	// Networks are the worker's networks: rrpi<id>, plus rrps<id> with a
-	// switch on.
+	// Networks are the worker's networks, in order: rrpi<id>, plus rrps<id>
+	// with a switch on. The first is its NetworkMode.
 	Networks []string
 	// Env holds the proxy variables, and with a switch on NO_PROXY and
 	// no_proxy for exactly what the switches open (F-1218-04).
 	Env map[string]string
 	// Sysctls disables IPv6 in the worker.
 	Sysctls map[string]string
+}
+
+// clone is a copy that shares no map or slice with a.
+func (a Attachment) clone() Attachment {
+	a.Networks = slices.Clone(a.Networks)
+	a.Env = maps.Clone(a.Env)
+	a.Sysctls = maps.Clone(a.Sysctls)
+	return a
 }
 
 // attachment builds the Attachment for a prepared unit.

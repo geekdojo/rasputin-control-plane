@@ -65,7 +65,11 @@ jobs:
   mutation:
     if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # 45, not 30: the modules are mutated one after another, and a PR that
+    # changes agent and api together (PR 761: agent ~17-21 min, api ~7 min,
+    # each including gremlins' own coverage run) passed in 28m40s, too close
+    # to 30 to finish reliably. The bound still ends a run a mutant hangs.
+    timeout-minutes: 45
     steps:
       # fetch-depth: 0 so gremlins can diff the PR head against the base
       # branch (origin/<base>). Required by gremlins --diff.

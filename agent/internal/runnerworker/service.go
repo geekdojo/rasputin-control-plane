@@ -1,10 +1,13 @@
-// Package runnerworker admits runner-pool workers on a compute node
-// (geekdojo/geekdojo-brain#1217). The api sends a typed, versioned command on
-// the node's own command lane; the Service checks it against this node, the
-// persisted reservation fence, the runtime's isolation, every other workload
-// on the node, local capacity and the image store, and only then creates one
-// worker container, not started, whose limits it reads back from Docker and
-// checks. Every refusal leaves no container behind.
+// Package runnerworker admits and starts runner-pool workers on a compute
+// node (geekdojo/geekdojo-brain#1217, #1219). The api sends a typed,
+// versioned command on the node's own command lane; the Service checks it
+// against this node, the persisted reservation fence, the runtime's
+// isolation, every other workload on the node, local capacity and the image
+// store, and only then creates one worker container, not started, whose
+// limits it reads back from Docker and checks. Every refusal leaves no
+// container behind. Start repeats those checks, verifies the worker's
+// network, records the start and writes the registration on the worker's
+// stdin, once.
 //
 // The handler (handler.go) is the endpoint, the Service the business layer,
 // and FileGenerationStore (generation.go) the model layer.
@@ -32,6 +35,8 @@ type Runtime interface {
 	Create(ctx context.Context, spec docker.WorkerSpec) (string, error)
 	Inspect(ctx context.Context, id string) (docker.ObservedWorker, error)
 	Remove(ctx context.Context, idOrName string) error
+	StartWithStdin(ctx context.Context, id string, line []byte, ready string) error
+	Kill(ctx context.Context, id string) error
 }
 
 // Puller fetches the images a compose names; *docker.ComposeBackend
@@ -59,7 +64,11 @@ type Options struct {
 	MemAvailable func() (uint64, error)
 	// DiskFree reads the free bytes on the filesystem holding dir.
 	DiskFree func(dir string) (uint64, error)
-	Log      *slog.Logger
+	// NetworkMemoryBytes is what the worker network's own containers (its
+	// egress proxy) take, added to the budget when an admission checks the
+	// node's memory. A recheck does not add it: the proxy is running by then.
+	NetworkMemoryBytes uint64
+	Log                *slog.Logger
 }
 
 // Service is the runner-worker business layer.
@@ -73,7 +82,7 @@ type Service struct {
 // NewService builds the Service; every collaborator is required.
 func NewService(o Options) (*Service, error) {
 	if o.NodeID == "" || o.Arch == "" || o.Repository == "" || o.Runtime == nil || o.Puller == nil ||
-		o.Store == nil || o.Network == nil || o.MemAvailable == nil || o.DiskFree == nil || o.Log == nil {
+		o.Store == nil || o.Network == nil || o.MemAvailable == nil || o.DiskFree == nil || o.NetworkMemoryBytes == 0 || o.Log == nil {
 		return nil, errors.New("runnerworker: every option is required")
 	}
 	return &Service{o: o}, nil
@@ -119,6 +128,8 @@ var messages = map[proto.RunnerWorkerRefusal]string{
 	proto.RunnerWorkerNetworkPolicyUnavailable:   "This node cannot prepare the worker's network.",
 	proto.RunnerWorkerLimitNotEnforced:           "The container runtime did not apply the worker's limits.",
 	proto.RunnerWorkerRuntimeError:               "The node's container runtime failed.",
+	proto.RunnerWorkerAlreadyStarted:             "This worker has already been started; admit a new worker for a new attempt.",
+	proto.RunnerWorkerStartFailed:                "The worker did not start.",
 }
 
 // Sentences for refusals whose code's own sentence would mislead.
@@ -146,7 +157,8 @@ func (r *Refusal) message() string {
 // doing its job (WARN).
 func errorLevel(code proto.RunnerWorkerRefusal) bool {
 	switch code {
-	case proto.RunnerWorkerLimitNotEnforced, proto.RunnerWorkerGenerationRecordUnreadable, proto.RunnerWorkerRuntimeError:
+	case proto.RunnerWorkerLimitNotEnforced, proto.RunnerWorkerGenerationRecordUnreadable, proto.RunnerWorkerRuntimeError,
+		proto.RunnerWorkerStartFailed:
 		return true
 	}
 	return false
@@ -252,7 +264,7 @@ func (s *Service) admit(ctx context.Context, cmd proto.RunnerWorkerAdmitCmd, att
 	if r := s.exclusive(ctx, cmd); r != nil {
 		return "", false, r
 	}
-	if r := s.capacity(info, cmd.Budget); r != nil {
+	if r := s.capacity(info, cmd.Budget, s.o.NetworkMemoryBytes); r != nil {
 		return "", false, r
 	}
 	if r := s.image(ctx, cmd.Image); r != nil {
@@ -263,7 +275,15 @@ func (s *Service) admit(ctx context.Context, cmd proto.RunnerWorkerAdmitCmd, att
 	if err != nil {
 		return "", false, refuse(proto.RunnerWorkerNetworkPolicyUnavailable, "prepare: %s", err.Error())
 	}
-	spec := buildSpec(s.o.NodeID, cmd, att.Network)
+	spec, r := specFor(s.o.NodeID, cmd, att)
+	if r != nil {
+		// Nothing was created; the prepared network is released.
+		if err := s.o.Network.Release(ctx, ref); err != nil {
+			s.o.Log.Error("rasputin-agent: runnerworker: a refused worker's network could not be released",
+				append(attrs, "event", "runnerworker.rollback_failed", "reason", "release", "detail", err.Error())...)
+		}
+		return "", false, r
+	}
 	id, err := s.o.Runtime.Create(ctx, spec)
 	if err != nil {
 		// A failed create can still leave the named container; remove it by
@@ -351,51 +371,60 @@ func (s *Service) replay(ctx context.Context, cmd proto.RunnerWorkerAdmitCmd, re
 func (s *Service) Recheck(ctx context.Context, cmd proto.RunnerWorkerAdmitCmd) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if r := s.recheck(ctx, cmd); r != nil {
+	if _, r := s.recheck(ctx, cmd); r != nil {
 		s.logRefusal(ctx, append(s.logAttrs(cmd), "check", "recheck"), r)
 		return r
 	}
 	return nil
 }
 
-func (s *Service) recheck(ctx context.Context, cmd proto.RunnerWorkerAdmitCmd) *Refusal {
+// recheck is Recheck's check, under mu; it returns the worker it checked.
+func (s *Service) recheck(ctx context.Context, cmd proto.RunnerWorkerAdmitCmd) (docker.WorkerContainer, *Refusal) {
+	none := docker.WorkerContainer{}
 	if r := s.checkCommand(cmd.Version, cmd.Validate, cmd.NodeID, cmd.Image); r != nil {
-		return r
+		return none, r
 	}
 	rec, err := s.o.Store.Load()
 	if err != nil {
-		return refuse(proto.RunnerWorkerGenerationRecordUnreadable, "%s", err.Error())
+		return none, refuse(proto.RunnerWorkerGenerationRecordUnreadable, "%s", err.Error())
 	}
-	if rec.Generation != cmd.Scope.Generation || rec.PoolID != cmd.Scope.PoolID || rec.AttemptID != cmd.Scope.AttemptID {
-		return s.stale(rec, "the persisted reservation is generation %d", rec.Generation)
+	if !rec.holds(cmd.Scope) {
+		return none, s.stale(rec, "the persisted reservation is generation %d", rec.Generation)
 	}
 	info, r := s.isolation(ctx)
 	if r != nil {
-		return r
+		return none, r
 	}
 	cs, r := s.containers(ctx)
 	if r != nil {
-		return r
+		return none, r
 	}
 	if r := s.conflicts(cs, cmd); r != nil {
-		return r
+		return none, r
 	}
-	if r := s.capacity(info, cmd.Budget); r != nil {
-		return r
+	if r := s.capacity(info, cmd.Budget, 0); r != nil {
+		return none, r
 	}
 	w, r := s.ownWorker(cs, cmd)
 	if r != nil {
-		return r
+		return none, r
 	}
-	return s.verifyExisting(ctx, cmd, w)
+	if r := s.verifyExisting(ctx, cmd, w); r != nil {
+		return none, r
+	}
+	return w, nil
 }
 
 // verifyExisting checks an existing worker against the spec rebuilt from cmd
-// on the network the policy reports for it.
+// on the attachment the policy reports for it.
 func (s *Service) verifyExisting(ctx context.Context, cmd proto.RunnerWorkerAdmitCmd, w docker.WorkerContainer) *Refusal {
 	att, err := s.o.Network.Lookup(ctx, workerRef(s.o.NodeID, cmd))
 	if err != nil {
 		return refuse(proto.RunnerWorkerNetworkPolicyUnavailable, "lookup: %s", err.Error())
+	}
+	spec, r := specFor(s.o.NodeID, cmd, att)
+	if r != nil {
+		return r
 	}
 	obs, err := s.o.Runtime.Inspect(ctx, w.ID)
 	if err != nil {
@@ -403,7 +432,7 @@ func (s *Service) verifyExisting(ctx context.Context, cmd proto.RunnerWorkerAdmi
 		r.ContainerID = w.ID
 		return r
 	}
-	if bad := verify(buildSpec(s.o.NodeID, cmd, att.Network), obs); len(bad) > 0 {
+	if bad := verify(spec, obs); len(bad) > 0 {
 		r := refuse(proto.RunnerWorkerLimitNotEnforced, "fields differ: %v", bad)
 		r.ContainerID = w.ID
 		return r
@@ -544,9 +573,10 @@ func (s *Service) ownWorker(cs []docker.WorkerContainer, cmd proto.RunnerWorkerA
 }
 
 // capacity refuses a budget the node cannot hold now: more CPU than it has,
-// more memory than it has available less the headroom, or less free space on
-// Docker's root than the budget's floor. A reading that fails refuses.
-func (s *Service) capacity(info docker.WorkerInfo, b proto.RunnerWorkerBudget) *Refusal {
+// more memory than it has available less the headroom and extra (what the
+// worker's network will take), or less free space on Docker's root than the
+// budget's floor. A reading that fails refuses.
+func (s *Service) capacity(info docker.WorkerInfo, b proto.RunnerWorkerBudget, extra uint64) *Refusal {
 	if b.CPUMillis > uint64(max(info.NCPU, 0))*1000 {
 		return refuse(proto.RunnerWorkerInsufficientCapacity, "cpu %d millis on %d CPUs", b.CPUMillis, info.NCPU)
 	}
@@ -555,8 +585,9 @@ func (s *Service) capacity(info docker.WorkerInfo, b proto.RunnerWorkerBudget) *
 		return refuse(proto.RunnerWorkerRuntimeError, "read available memory: %s", err.Error()).
 			said("This node could not read its available memory.")
 	}
-	if b.MemoryBytes > avail || avail-b.MemoryBytes < memoryHeadroom {
-		return refuse(proto.RunnerWorkerInsufficientCapacity, "memory %d with %d available", b.MemoryBytes, avail)
+	need := b.MemoryBytes + extra // a sum that wraps is refused below
+	if need < b.MemoryBytes || need > avail || avail-need < memoryHeadroom {
+		return refuse(proto.RunnerWorkerInsufficientCapacity, "memory %d plus %d for the network with %d available", b.MemoryBytes, extra, avail)
 	}
 	return s.disk(info, b.MinFreeDiskBytes)
 }

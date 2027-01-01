@@ -49,7 +49,7 @@ func testWorkerSpec() WorkerSpec {
 			"io.rasputin.runner.worker": "v1", "io.rasputin.runner.pool": "P",
 			"io.rasputin.runner.generation": "5", "io.rasputin.runner.attempt": "A", "io.rasputin.runner.node": "n1",
 		},
-		Network:     "n1",
+		Networks:    []string{"n1"},
 		MemoryBytes: 536870912,
 		NanoCPUs:    1500000000,
 		PidsLimit:   256,
@@ -217,6 +217,7 @@ func TestWorkerInspectFixture(t *testing.T) {
 		RestartPolicy: "no", LogConfig: map[string]string{"max-size": "10m"}, NetworkMode: "none",
 		Devices: []json.RawMessage{}, Mounts: []json.RawMessage{}, PortBindings: map[string]json.RawMessage{},
 		IpcMode: "private", CgroupnsMode: "private",
+		Networks: []string{"none"}, Env: []string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"},
 	}
 	if !reflect.DeepEqual(o, want) {
 		t.Errorf("observed\n got %+v\nwant %+v", o, want)
@@ -267,7 +268,7 @@ func TestWorkerRemove(t *testing.T) {
 }
 
 func TestNewWorkerRuntimeUsesTheCLI(t *testing.T) {
-	if NewWorkerRuntime().exec == nil {
+	if w := NewWorkerRuntime(); w.exec == nil || w.attach == nil {
 		t.Fatal("no exec")
 	}
 }

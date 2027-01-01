@@ -20,6 +20,10 @@ type HTTPDoer interface {
 	Do(req *http.Request) (*http.Response, error)
 }
 
+// errMoved is a redirect GitHub answered, which is never followed: for a
+// lookup by name, the account or repository was renamed or moved.
+var errMoved = errors.New("GitHub answered with a redirect, which is not followed: the account or repository may have been renamed or moved, so bind it again under its current name")
+
 // maxResponseBytes bounds how much of one GitHub answer is read.
 const maxResponseBytes = 1 << 20
 
@@ -209,8 +213,10 @@ func (g *GitHub) list(ctx context.Context, op, path string, tok secret.Value) (R
 }
 
 // call sends one request, authorized with bearer (an App JWT or an
-// installation token), and returns the body of an answer with status want. Any other answer is a *GitHubError: ErrRefused for 401, 403, 404 and
-// 422, ErrUnavailable for everything else and for a transport failure. Its
+// installation token), and returns the body of an answer with status want.
+// Any other answer is a *GitHubError: ErrRefused for a redirect (errMoved),
+// 401, 403, 404 and 422, ErrUnavailable for everything else and for a
+// transport failure. Its
 // body is never kept.
 func (g *GitHub) call(ctx context.Context, op, method, path string, bearer secret.Value, in []byte, want int) ([]byte, error) {
 	u, err := g.base.Parse(path)
@@ -239,8 +245,15 @@ func (g *GitHub) call(ctx context.Context, op, method, path string, bearer secre
 	ge := &GitHubError{Op: op, Status: resp.StatusCode, RequestID: resp.Header.Get("X-GitHub-Request-Id")}
 	if resp.StatusCode != want {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxResponseBytes))
-		switch resp.StatusCode {
-		case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusUnprocessableEntity:
+		switch {
+		case resp.StatusCode >= 300 && resp.StatusCode < 400:
+			// The api's client follows no redirect (ghapp_wiring.go), so a
+			// token never reaches the redirect's target. GitHub answers 301
+			// for an account or repository looked up by a name it has
+			// renamed; that is a refusal naming the cause, not an outage.
+			ge.Kind, ge.Err = ErrRefused, errMoved
+		case resp.StatusCode == http.StatusUnauthorized, resp.StatusCode == http.StatusForbidden,
+			resp.StatusCode == http.StatusNotFound, resp.StatusCode == http.StatusUnprocessableEntity:
 			ge.Kind = ErrRefused
 		default:
 			ge.Kind = ErrUnavailable

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -20,6 +21,14 @@ type recordingVerbs struct {
 	mu       sync.Mutex
 	admits   []proto.RunnerWorkerAdmitCmd
 	preloads []proto.RunnerWorkerPreloadCmd
+	starts   []proto.RunnerWorkerStartCmd
+}
+
+func (r *recordingVerbs) Start(_ context.Context, c proto.RunnerWorkerStartCmd) proto.RunnerWorkerStartAck {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.starts = append(r.starts, c)
+	return proto.RunnerWorkerStartAck{OK: true}
 }
 
 func (r *recordingVerbs) Admit(_ context.Context, c proto.RunnerWorkerAdmitCmd) proto.RunnerWorkerAdmitAck {
@@ -175,7 +184,7 @@ func TestHandlerStrictDecode(t *testing.T) {
 		}
 	})
 	v := &recordingVerbs{}
-	if a := handleAdmit(ctx, tNode, v, discardLog(), admitBody(t, nil)); !a.OK || len(v.admits) != 1 || v.admits[0] != testCmd(5) {
+	if a := handleAdmit(ctx, tNode, v, discardLog(), admitBody(t, nil)); !a.OK || len(v.admits) != 1 || !reflect.DeepEqual(v.admits[0], testCmd(5)) {
 		t.Fatalf("a valid body: %+v, %v", a, v.admits)
 	}
 	if p := handlePreload(ctx, tNode, v, discardLog(), preloadBody(t, nil)); !p.OK || len(v.preloads) != 1 {
@@ -200,7 +209,7 @@ func TestRegisterHandlers(t *testing.T) {
 	t.Cleanup(nc.Close)
 	v := &recordingVerbs{}
 	subs, err := RegisterHandlers(nc, tNode, v, discardLog())
-	if err != nil || len(subs) != 2 {
+	if err != nil || len(subs) != 3 {
 		t.Fatalf("RegisterHandlers = %v, %v", subs, err)
 	}
 	msg, err := nc.Request(proto.RunnerWorkerAdmitSubject(tNode), admitBody(t, nil), 2*time.Second)

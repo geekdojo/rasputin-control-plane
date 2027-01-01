@@ -343,14 +343,18 @@ func (f *fakeNF) ruleCount() int {
 }
 
 type fakeEngine struct {
-	log       *callLog
-	mu        sync.Mutex
-	errUp     error
-	errDown   error
-	errReady  error
-	errLeft   error
-	leftovers []string
-	readyHook func(ctx context.Context) error
+	log      *callLog
+	mu       sync.Mutex
+	errUp    error
+	errDown  error
+	errReady error
+	errLeft  error
+	// errCreateNet and errRemoveNet fail the switch network's create and
+	// remove.
+	errCreateNet error
+	errRemoveNet error
+	leftovers    []string
+	readyHook    func(ctx context.Context) error
 }
 
 func (e *fakeEngine) Up(_ context.Context, project, path string) error {
@@ -369,6 +373,21 @@ func (e *fakeEngine) WaitReady(ctx context.Context, container string) error {
 		return e.readyHook(ctx)
 	}
 	return e.errReady
+}
+
+func (e *fakeEngine) CreateNetwork(_ context.Context, name string, labels map[string]string) error {
+	keys := make([]string, 0, len(labels))
+	for k, v := range labels {
+		keys = append(keys, k+"="+v)
+	}
+	sort.Strings(keys)
+	e.log.add("create network " + name + " " + strings.Join(keys, ","))
+	return e.errCreateNet
+}
+
+func (e *fakeEngine) RemoveNetwork(_ context.Context, name string) error {
+	e.log.add("remove network " + name)
+	return e.errRemoveNet
 }
 
 func (e *fakeEngine) Leftovers(_ context.Context, id UnitID) ([]string, error) {
@@ -484,7 +503,7 @@ func newRig(t *testing.T, mod func(*rig, *Options)) *rig {
 
 func (r *rig) prepare(id string, spec Spec) (Attachment, error) {
 	r.t.Helper()
-	return r.s.Prepare(context.Background(), UnitID(id), &spec)
+	return r.s.Prepare(context.Background(), UnitID(id), &spec, testScopeLabels)
 }
 
 func (r *rig) mustPrepare(id string, spec Spec) Attachment {
@@ -499,6 +518,12 @@ func (r *rig) mustPrepare(id string, spec Spec) Attachment {
 // unitFile is a path in the unit's directory.
 func (r *rig) unitFile(id, name string) string {
 	return filepath.Join(r.runDir, "rrp-"+id, name)
+}
+
+// testScopeLabels are a worker's scope labels, as the agent passes them.
+var testScopeLabels = map[string]string{
+	"io.rasputin.runner.pool": "01ARZ3NDEKTSV4RRFFQ69G5FAV", "io.rasputin.runner.generation": "7",
+	"io.rasputin.runner.attempt": "01BX5ZZKBKACTAV9WEVGEMMVRZ", "io.rasputin.runner.node": testNode,
 }
 
 var specAllOff = Spec{EgressMode: ModeGitHub}

@@ -1,11 +1,15 @@
 package proto
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
+	"log/slog"
 	"reflect"
 	"sort"
 	"strings"
 	"testing"
+	"time"
 )
 
 const (
@@ -23,6 +27,7 @@ func validAdmitCmd() RunnerWorkerAdmitCmd {
 			CPUMillis: 1000, MemoryBytes: 512 << 20, Pids: 256, MinFreeDiskBytes: 1 << 30,
 			Scratch: RunnerWorkerScratch{HomeBytes: 64 << 20, WorkBytes: 128 << 20, TmpBytes: 64 << 20, DiagBytes: 16 << 20, CredBytes: 1 << 20},
 		},
+		Reach: RunnerWorkerReach{EgressMode: "github"},
 	}
 }
 
@@ -218,6 +223,9 @@ func TestRunnerWorkerCommandFieldSet(t *testing.T) {
 		"budget.scratch", "budget.scratch.credBytes", "budget.scratch.diagBytes", "budget.scratch.homeBytes",
 		"budget.scratch.tmpBytes", "budget.scratch.workBytes",
 		"correlationId", "image", "image.arch", "image.digest", "image.repository", "nodeId",
+		// TC-1219-01: the #1217 list plus exactly the reach paths.
+		"reach", "reach.console", "reach.egressEntries", "reach.egressMode", "reach.home", "reach.homeEntries",
+		"reach.mesh", "reach.meshEntries",
 		"scope", "scope.attemptId", "scope.generation", "scope.poolId", "version",
 	}
 	if !reflect.DeepEqual(admit, wantAdmit) {
@@ -240,14 +248,17 @@ func TestRunnerWorkerCommandFieldSet(t *testing.T) {
 	}
 }
 
-// TC-1217-04: the subjects, their parse, and no floor in this story.
+// TC-1217-04 and TC-1219-05: the subjects, their parse, and one
+// next-release floor shared by all three verbs.
 func TestRunnerWorkerSubjects(t *testing.T) {
 	cases := map[string]struct{ subject, verb string }{
 		"preload": {RunnerWorkerPreloadSubject("node-1"), RunnerWorkerPreloadVerb},
 		"admit":   {RunnerWorkerAdmitSubject("node-1"), RunnerWorkerAdmitVerb},
+		"start":   {RunnerWorkerStartSubject("node-1"), RunnerWorkerStartVerb},
 	}
 	if cases["preload"].subject != "rasputin.node.node-1.cmd.runner.worker.preload" ||
-		cases["admit"].subject != "rasputin.node.node-1.cmd.runner.worker.admit" {
+		cases["admit"].subject != "rasputin.node.node-1.cmd.runner.worker.admit" ||
+		cases["start"].subject != "rasputin.node.node-1.cmd.runner.worker.start" {
 		t.Fatalf("subjects = %v", cases)
 	}
 	for name, c := range cases {
@@ -255,8 +266,8 @@ func TestRunnerWorkerSubjects(t *testing.T) {
 		if !ok || node != "node-1" || verb != c.verb {
 			t.Errorf("%s: CmdSubjectVerb = (%q, %q, %v)", name, node, verb, ok)
 		}
-		if v, ok := VerbMinAgentVersion(c.verb); ok {
-			t.Errorf("%s: a floor %q exists; #1218 adds it", name, v)
+		if v, ok := VerbMinAgentVersion(c.verb); !ok || v != "2026.12.2-dev.255" {
+			t.Errorf("%s: floor = %q, %v; want the next release, 2026.12.2-dev.255", name, v, ok)
 		}
 	}
 }
@@ -265,5 +276,155 @@ func TestRunnerWorkerImageRef(t *testing.T) {
 	i := RunnerWorkerImage{Repository: "r", Digest: rwTestDigest}
 	if i.Ref() != "r@"+rwTestDigest {
 		t.Errorf("Ref = %q", i.Ref())
+	}
+}
+
+// TC-1219-01: the start verb's literals and field set.
+func TestRunnerWorkerStartLiterals(t *testing.T) {
+	if RunnerWorkerStartVerb != "runner.worker.start" {
+		t.Errorf("RunnerWorkerStartVerb = %q", RunnerWorkerStartVerb)
+	}
+	if got := RunnerWorkerStartSubject("n9"); got != NodeCmdSubject("n9", RunnerWorkerStartVerb) {
+		t.Errorf("RunnerWorkerStartSubject = %q", got)
+	}
+	if RunnerWorkerAlreadyStarted != "runner_worker.already_started" || RunnerWorkerStartFailed != "runner_worker.start_failed" {
+		t.Errorf("start refusals = %q, %q", RunnerWorkerAlreadyStarted, RunnerWorkerStartFailed)
+	}
+	if RunnerWorkerStartWork != 2*time.Minute {
+		t.Errorf("RunnerWorkerStartWork = %s", RunnerWorkerStartWork)
+	}
+	if RunnerWorkerShimReadyLine != "rasputin-runner-pool: rrp-shim: registration received" {
+		t.Errorf("RunnerWorkerShimReadyLine = %q", RunnerWorkerShimReadyLine)
+	}
+	typ := reflect.TypeOf(RunnerWorkerStartCmd{})
+	var top []string
+	for i := 0; i < typ.NumField(); i++ {
+		top = append(top, strings.Split(typ.Field(i).Tag.Get("json"), ",")[0])
+	}
+	sort.Strings(top)
+	if want := []string{"admission", "encodedJITConfig", "version"}; !reflect.DeepEqual(top, want) {
+		t.Errorf("start fields = %v, want %v", top, want)
+	}
+	if BusReplyGrantTTL <= RunnerWorkerStartWork {
+		t.Errorf("BusReplyGrantTTL %s must outlive RunnerWorkerStartWork %s", BusReplyGrantTTL, RunnerWorkerStartWork)
+	}
+}
+
+const rwMarker = "UkFTUFVUSU4tTUFSS0VSLTEyMTk=" // base64 of a synthetic marker
+
+// TC-1219-02: the registration renders nowhere but JSON.
+func TestRunnerJITRedaction(t *testing.T) {
+	j := RunnerJIT(rwMarker)
+	cmd := RunnerWorkerStartCmd{Version: 1, Admission: validAdmitCmd(), EncodedJITConfig: j}
+	var outs []string
+	for _, f := range []string{"%v", "%s", "%+v", "%#v", "%q", "%x", "%d"} {
+		outs = append(outs, fmt.Sprintf(f, j), fmt.Sprintf(f, cmd), fmt.Sprintf(f, &cmd))
+	}
+	outs = append(outs, j.String(), j.GoString())
+	var buf bytes.Buffer
+	for _, h := range []slog.Handler{slog.NewTextHandler(&buf, nil), slog.NewJSONHandler(&buf, nil)} {
+		l := slog.New(h)
+		l.Info("jit", "jit", j)
+		l.Info("cmd", "cmd", cmd)
+		l.Info("cmdptr", "cmd", &cmd)
+		l.Info("any", slog.Any("jit", j))
+	}
+	outs = append(outs, buf.String())
+	for _, o := range outs {
+		if strings.Contains(o, rwMarker) {
+			t.Fatalf("the marker leaked: %s", o)
+		}
+	}
+	b, err := json.Marshal(cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var back RunnerWorkerStartCmd
+	if err := json.Unmarshal(b, &back); err != nil {
+		t.Fatal(err)
+	}
+	if back.EncodedJITConfig.Reveal() != rwMarker {
+		t.Fatalf("JSON round trip = %q", back.EncodedJITConfig.Reveal())
+	}
+}
+
+// TC-1219-03: the start command's registration shape.
+func TestRunnerWorkerStartValidate(t *testing.T) {
+	long := strings.Repeat("QUFB", RunnerJITMaxLen/4) + "QQ=="
+	rows := []struct {
+		name string
+		jit  string
+		ok   bool
+	}{
+		{"empty", "", false},
+		{"64 KiB + 1", long[:RunnerJITMaxLen+1], false},
+		{"64 KiB + 4, valid base64", long, false},
+		{"URL alphabet", "-_-_", false},
+		{"unpadded", "QQ", false},
+		{"holds a newline", "QUFB\nQUFB", false},
+		{"holds a carriage return", "QUFB\rQUFB", false},
+		{"one byte", "QQ==", true},
+	}
+	for _, r := range rows {
+		t.Run(r.name, func(t *testing.T) {
+			err := RunnerWorkerStartCmd{Version: 1, Admission: validAdmitCmd(), EncodedJITConfig: RunnerJIT(r.jit)}.Validate()
+			if r.ok {
+				if err != nil {
+					t.Fatalf("refused: %v", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatal("accepted")
+			}
+			if !strings.Contains(err.Error(), "encodedJITConfig") {
+				t.Errorf("error %q does not name the field", err)
+			}
+			if r.jit != "" && strings.Contains(err.Error(), r.jit[:min(len(r.jit), 8)]) {
+				t.Errorf("error %q holds the registration", err)
+			}
+		})
+	}
+	c := RunnerWorkerStartCmd{Version: 1, Admission: validAdmitCmd(), EncodedJITConfig: "QQ=="}
+	c.Admission.CorrelationID = ""
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "admission") {
+		t.Errorf("a bad admission = %v", err)
+	}
+}
+
+// TC-1219-04: the reach's shape, naming the field and never the entry.
+func TestRunnerWorkerReachValidate(t *testing.T) {
+	many := make([]string, RunnerWorkerMaxReachEntries+1)
+	for i := range many {
+		many[i] = "10.0.0.1"
+	}
+	secretish := strings.Repeat("z", RunnerWorkerMaxReachEntryLen+1)
+	rows := []struct {
+		name, field string
+		break_      func(*RunnerWorkerReach)
+	}{
+		{"empty mode", "reach.egressMode", func(r *RunnerWorkerReach) { r.EgressMode = "" }},
+		{"65 home entries", "reach.homeEntries", func(r *RunnerWorkerReach) { r.HomeEntries = many }},
+		{"65 mesh entries", "reach.meshEntries", func(r *RunnerWorkerReach) { r.MeshEntries = many }},
+		{"65 egress entries", "reach.egressEntries", func(r *RunnerWorkerReach) { r.EgressEntries = many }},
+		{"a 65-character entry", "reach.egressEntries", func(r *RunnerWorkerReach) { r.EgressEntries = []string{secretish} }},
+	}
+	for _, r := range rows {
+		t.Run(r.name, func(t *testing.T) {
+			c := validAdmitCmd()
+			r.break_(&c.Reach)
+			err := c.Validate()
+			if err == nil {
+				t.Fatal("accepted")
+			}
+			if !strings.Contains(err.Error(), r.field) || strings.Contains(err.Error(), "10.0.0.1") || strings.Contains(err.Error(), secretish) {
+				t.Errorf("error %q: want the field %s and no entry value", err, r.field)
+			}
+		})
+	}
+	c := validAdmitCmd()
+	c.Reach = RunnerWorkerReach{Home: true, HomeEntries: many[:64], EgressEntries: []string{strings.Repeat("a", 64)}, EgressMode: "open"}
+	if err := c.Validate(); err != nil {
+		t.Errorf("a valid reach was refused: %v", err)
 	}
 }

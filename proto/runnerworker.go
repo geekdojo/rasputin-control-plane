@@ -1,12 +1,14 @@
 package proto
 
-// The runner-pool worker's node verbs (geekdojo/geekdojo-brain#1217): the
-// api asks a compute node's agent to preload the pinned runner image, and to
-// admit one worker for a reservation. Admission ends with a created, never
-// started, container whose limits the agent has read back from Docker and
-// checked. Neither verb carries a command, an entry point, an environment, a
-// mount, a device, a port, a network, a user, a privilege or a host
-// namespace: the agent builds every one of those itself, from constants.
+// The runner-pool worker's node verbs (geekdojo/geekdojo-brain#1217,
+// #1219): the api asks a compute node's agent to preload the pinned runner
+// image, to admit one worker for a reservation, and to start it. Admission
+// ends with a created, never started, container whose limits the agent has
+// read back from Docker and checked. Start writes the runner's single-use
+// registration on the worker's stdin, and nowhere else. No verb carries a
+// command, an entry point, an environment, a mount, a device, a port, a
+// network, a user, a privilege or a host namespace: the agent builds every
+// one of those itself, from constants and the reach the owner chose.
 //
 // The generation in a RunnerWorkerScope is node-scoped: one counter per node,
 // across every pool, issued by the service's reservation ledger, and it never
@@ -16,8 +18,11 @@ package proto
 // RunnerWorkerAdmitAck.CurrentGeneration so the service can jump past it.
 
 import (
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"strconv"
 	"strings"
 	"time"
@@ -31,9 +36,9 @@ import (
 const RunnerWorkerOpVersion = 1
 
 // CapabilityRunnerWorker is advertised in NodeRegisteredEvt.Capabilities by an
-// agent that answers both runner-worker verbs. No agent of the release that
-// adds the verbs advertises it: the capability waits for the worker network
-// policy (geekdojo/geekdojo-brain#1218).
+// agent that answers the three runner-worker verbs: a compute node on the
+// Docker backend whose worker network service was built
+// (geekdojo/geekdojo-brain#1219).
 const CapabilityRunnerWorker = "runner-worker.v1"
 
 // RunnerWorkerRepository is the one image repository a worker may run: what
@@ -42,12 +47,14 @@ const CapabilityRunnerWorker = "runner-worker.v1"
 // repository and never accepts a tag.
 const RunnerWorkerRepository = "ghcr.io/geekdojo/rasputin-runner-pool-runner"
 
-// The two verbs, as NodeCmdSubject's dotted verb. No floor is recorded for
-// either in verbMinAgentVersion: the first release that subscribes them
-// (geekdojo/geekdojo-brain#1218) records it.
+// The three verbs, as NodeCmdSubject's dotted verb. Their floor in
+// verbMinAgentVersion is the first release that subscribes them
+// (geekdojo/geekdojo-brain#1219): the release that added preload and admit
+// never subscribed them.
 const (
 	RunnerWorkerPreloadVerb = "runner.worker.preload"
 	RunnerWorkerAdmitVerb   = "runner.worker.admit"
+	RunnerWorkerStartVerb   = "runner.worker.start"
 )
 
 // RunnerWorkerPreloadSubject is the cmd subject for preloading the runner
@@ -62,12 +69,30 @@ func RunnerWorkerAdmitSubject(nodeID string) string {
 	return NodeCmdSubject(nodeID, RunnerWorkerAdmitVerb)
 }
 
+// RunnerWorkerStartSubject is the cmd subject for starting an admitted
+// worker on nodeID.
+func RunnerWorkerStartSubject(nodeID string) string {
+	return NodeCmdSubject(nodeID, RunnerWorkerStartVerb)
+}
+
 // RunnerWorkerAdmitWork bounds one admission on the agent. It is set far
 // outside normal (an admission is a handful of local Docker calls and no
 // pull), so its only job is to mark a hung admission dead rather than leave it
 // in progress for ever (ARCH-FACTS, clarified 2026-11-14). Preload is bounded
 // by AppDeployWorkFor(0), the same as docker.pull.
 const RunnerWorkerAdmitWork = 10 * time.Minute
+
+// RunnerWorkerStartWork bounds one start on the agent: the checks, the
+// docker start and the wait for RunnerWorkerShimReadyLine. A start is a few
+// local calls and a shell decode, so the bound only marks a hung start dead
+// (ARCH-FACTS, clarified 2026-11-14).
+const RunnerWorkerStartWork = 2 * time.Minute
+
+// RunnerWorkerShimReadyLine is the line the runner image's PID 1 (rrp-shim)
+// prints on stdout once it has read the registration from stdin and written
+// its files: the fact the agent's start waits on. The image prints this exact
+// text; it holds nothing from the registration.
+const RunnerWorkerShimReadyLine = "rasputin-runner-pool: rrp-shim: registration received"
 
 // The labels a worker container carries. RunnerWorkerLabel marks it as a
 // worker; the scope labels say which reservation it belongs to.
@@ -171,6 +196,134 @@ type RunnerWorkerAdmitCmd struct {
 	Scope         RunnerWorkerScope  `json:"scope"`
 	Image         RunnerWorkerImage  `json:"image"`
 	Budget        RunnerWorkerBudget `json:"budget"`
+	Reach         RunnerWorkerReach  `json:"reach"`
+}
+
+// RunnerWorkerReach is what the pool's owner lets a worker reach beyond its
+// egress mode: the three switches, their entries and the internet mode. It is
+// the wire form of the agent's worker network policy (runnernet.Spec), which
+// parses it in full; Validate checks only its shape.
+type RunnerWorkerReach struct {
+	Home          bool     `json:"home"`
+	Mesh          bool     `json:"mesh"`
+	Console       bool     `json:"console"`
+	HomeEntries   []string `json:"homeEntries"`
+	MeshEntries   []string `json:"meshEntries"`
+	EgressEntries []string `json:"egressEntries"`
+	EgressMode    string   `json:"egressMode"`
+}
+
+// Shape limits on a reach.
+const (
+	// RunnerWorkerMaxReachEntries is the most entries one reach list holds.
+	RunnerWorkerMaxReachEntries = 64
+	// RunnerWorkerMaxReachEntryLen is the longest one entry may be.
+	RunnerWorkerMaxReachEntryLen = 64
+)
+
+func (r RunnerWorkerReach) validate() error {
+	if r.EgressMode == "" {
+		return errors.New("runnerworker: reach.egressMode is empty")
+	}
+	for _, l := range []struct {
+		name    string
+		entries []string
+	}{{"homeEntries", r.HomeEntries}, {"meshEntries", r.MeshEntries}, {"egressEntries", r.EgressEntries}} {
+		if len(l.entries) > RunnerWorkerMaxReachEntries {
+			return fmt.Errorf("runnerworker: reach.%s holds more than %d entries", l.name, RunnerWorkerMaxReachEntries)
+		}
+		for i, e := range l.entries {
+			if len(e) > RunnerWorkerMaxReachEntryLen {
+				return fmt.Errorf("runnerworker: reach.%s entry %d is longer than %d characters", l.name, i+1, RunnerWorkerMaxReachEntryLen)
+			}
+		}
+	}
+	if len(r.EgressMode) > RunnerWorkerMaxReachEntryLen {
+		return fmt.Errorf("runnerworker: reach.egressMode is longer than %d characters", RunnerWorkerMaxReachEntryLen)
+	}
+	return nil
+}
+
+// RunnerJIT is a runner's single-use registration, GitHub's encoded JIT
+// configuration: standard padded base64 of a JSON map of base64 files. It
+// renders as a fixed placeholder everywhere except JSON (LOG-SECRETS): fmt's
+// verbs, %#v, slog's handlers. JSON carries it as a plain string, because the
+// start command's body is the one place it travels.
+type RunnerJIT string
+
+// runnerJITRedacted is what every rendering but JSON shows.
+const runnerJITRedacted = "[runner registration redacted]"
+
+// RunnerJITMaxLen is the longest encoded registration accepted: one stdin
+// line the agent reads in a bounded buffer.
+const RunnerJITMaxLen = 64 << 10
+
+// String hides the registration.
+func (RunnerJIT) String() string { return runnerJITRedacted }
+
+// GoString hides the registration from %#v.
+func (RunnerJIT) GoString() string { return runnerJITRedacted }
+
+// Format hides the registration from every fmt verb, %d and %x included.
+func (RunnerJIT) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, runnerJITRedacted) }
+
+// LogValue hides the registration from slog.
+func (RunnerJIT) LogValue() slog.Value { return slog.StringValue(runnerJITRedacted) }
+
+// Reveal is the registration itself: for the agent's one write to the
+// worker's stdin, and for the api, which decodes it once to check its
+// .runner (the runner's ID and that it is ephemeral) before delivery.
+func (j RunnerJIT) Reveal() string { return string(j) }
+
+// Validate checks the registration's shape: 1 byte to RunnerJITMaxLen of
+// standard padded base64, with no line break. Its errors never hold the text.
+func (j RunnerJIT) Validate() error {
+	if len(j) == 0 || len(j) > RunnerJITMaxLen {
+		return fmt.Errorf("runnerworker: encodedJITConfig is not 1 to %d bytes", RunnerJITMaxLen)
+	}
+	if strings.ContainsAny(string(j), "\r\n") {
+		return errors.New("runnerworker: encodedJITConfig holds a line break")
+	}
+	if _, err := base64.StdEncoding.Strict().DecodeString(string(j)); err != nil {
+		return errors.New("runnerworker: encodedJITConfig is not standard padded base64")
+	}
+	return nil
+}
+
+// RunnerWorkerStartCmd is the request body on RunnerWorkerStartSubject: the
+// admission the worker was created for, repeated whole so the agent can
+// recheck it, and the registration to write on the worker's stdin.
+type RunnerWorkerStartCmd struct {
+	Version          int                  `json:"version"`
+	Admission        RunnerWorkerAdmitCmd `json:"admission"`
+	EncodedJITConfig RunnerJIT            `json:"encodedJITConfig"`
+}
+
+// LogValue renders the start command without its registration.
+func (c RunnerWorkerStartCmd) LogValue() slog.Value {
+	a := c.Admission
+	return slog.GroupValue(slog.Int("version", c.Version), slog.String("nodeId", a.NodeID),
+		slog.String("correlationId", a.CorrelationID), slog.String("poolId", a.Scope.PoolID),
+		slog.Uint64("generation", a.Scope.Generation), slog.String("attemptId", a.Scope.AttemptID),
+		slog.String("encodedJITConfig", runnerJITRedacted))
+}
+
+// Validate checks the admission's shape and the registration's.
+func (c RunnerWorkerStartCmd) Validate() error {
+	if err := c.Admission.Validate(); err != nil {
+		return fmt.Errorf("admission: %w", err)
+	}
+	return c.EncodedJITConfig.Validate()
+}
+
+// RunnerWorkerStartAck is the reply to a RunnerWorkerStartCmd. It never
+// holds the registration or the worker's output.
+type RunnerWorkerStartAck struct {
+	OK                bool                `json:"ok"`
+	Refusal           RunnerWorkerRefusal `json:"refusal,omitempty"`
+	Message           string              `json:"message,omitempty"`
+	SupportedVersions []int               `json:"supportedVersions,omitempty"`
+	CurrentGeneration uint64              `json:"currentGeneration,omitempty"`
 }
 
 // RunnerWorkerAdmitAck is the reply to a RunnerWorkerAdmitCmd. Replayed is
@@ -209,6 +362,8 @@ const (
 	RunnerWorkerNetworkPolicyUnavailable   RunnerWorkerRefusal = "runner_worker.network_policy_unavailable"
 	RunnerWorkerLimitNotEnforced           RunnerWorkerRefusal = "runner_worker.limit_not_enforced"
 	RunnerWorkerRuntimeError               RunnerWorkerRefusal = "runner_worker.runtime_error"
+	RunnerWorkerAlreadyStarted             RunnerWorkerRefusal = "runner_worker.already_started"
+	RunnerWorkerStartFailed                RunnerWorkerRefusal = "runner_worker.start_failed"
 )
 
 // Shape limits Validate applies.
@@ -240,7 +395,10 @@ func (c RunnerWorkerAdmitCmd) Validate() error {
 	if err := c.Image.validate(); err != nil {
 		return err
 	}
-	return c.Budget.validate()
+	if err := c.Budget.validate(); err != nil {
+		return err
+	}
+	return c.Reach.validate()
 }
 
 // Validate checks the preload command's shape, as RunnerWorkerAdmitCmd's

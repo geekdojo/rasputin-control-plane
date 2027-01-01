@@ -103,6 +103,39 @@ func (e *DockerEngine) WaitReady(ctx context.Context, container string) error {
 	return fmt.Errorf("proxy %s exited before it logged %q", container, readyLine)
 }
 
+// CreateNetwork creates the bridge network name: docker network create with
+// the bridge name set to name, IPv6 off and labels. It is the switch network,
+// which the worker joins as a plain container (geekdojo/geekdojo-brain#1219).
+func (e *DockerEngine) CreateNetwork(ctx context.Context, name string, labels map[string]string) error {
+	args := []string{"network", "create", "--driver", "bridge", "--ipv6=false",
+		"--opt", "com.docker.network.bridge.name=" + name}
+	keys := make([]string, 0, len(labels))
+	for k := range labels {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		args = append(args, "--label", k+"="+labels[k])
+	}
+	if _, err := e.run(ctx, nil, "docker", append(args, "--", name)...); err != nil {
+		return fmt.Errorf("docker network create %s: %w", name, err)
+	}
+	return nil
+}
+
+// RemoveNetwork removes the network name. One that does not exist is
+// success; one a container is still attached to is an error.
+func (e *DockerEngine) RemoveNetwork(ctx context.Context, name string) error {
+	if _, err := e.run(ctx, nil, "docker", "network", "rm", "--", name); err != nil {
+		var x *ExecError
+		if errors.As(err, &x) && (strings.Contains(x.Stderr, "not found") || strings.Contains(x.Stderr, "No such network")) {
+			return nil
+		}
+		return fmt.Errorf("docker network rm %s: %w", name, err)
+	}
+	return nil
+}
+
 // Leftovers names every container and network of the unit that still exists:
 // containers attached to one of its networks, named as its proxy or carrying
 // its label, and networks named as its bridges or carrying its label.

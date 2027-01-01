@@ -8,7 +8,13 @@ import (
 
 // TC-1218-10: the compose JSON: project, networks, the hardened proxy with
 // its fixed container name (F-1218-14), and a runDir that stays one string.
+// TC-1219-07: no switch combination declares rrps<id>; Prepare creates it.
+// TC-1219-06 (i): the proxy carries exactly the scope labels and LabelUnit.
 func TestTC1218_10_RenderCompose(t *testing.T) {
+	wantProxyLabels := map[string]any{LabelUnit: "7"}
+	for k, v := range testScopeLabels {
+		wantProxyLabels[k] = v
+	}
 	for _, c := range []struct {
 		name   string
 		spec   Spec
@@ -16,14 +22,17 @@ func TestTC1218_10_RenderCompose(t *testing.T) {
 	}{
 		{"alloff", specAllOff, "/run"},
 		{"home", specHome, "/run"},
+		{"mesh", Spec{Mesh: true, EgressMode: ModeGitHub}, "/run"},
+		{"console", Spec{Console: true, EgressMode: ModeGitHub}, "/run"},
+		{"allon", Spec{Home: true, Mesh: true, Console: true, EgressMode: ModeGitHub}, "/run"},
 		{"quoted", specAllOff, "/run/a\"b\nc"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			out, err := RenderCompose("7", mustPolicy(t, c.spec), testImage, c.runDir)
+			out, err := RenderCompose("7", mustPolicy(t, c.spec), testImage, c.runDir, testScopeLabels)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if c.name != "quoted" {
+			if c.name == "alloff" || c.name == "home" {
 				golden(t, "compose-"+c.name+".json", out)
 			}
 			var doc map[string]any
@@ -35,8 +44,8 @@ func TestTC1218_10_RenderCompose(t *testing.T) {
 			}
 			nets := doc["networks"].(map[string]any)
 			wantNets := []string{"rrpi7", "rrpe7"}
-			if c.spec.Home {
-				wantNets = append(wantNets, "rrps7")
+			if _, ok := nets["rrps7"]; ok {
+				t.Errorf("the compose declares the switch network")
 			}
 			if len(nets) != len(wantNets) {
 				t.Errorf("networks %v, want %v", nets, wantNets)
@@ -77,7 +86,7 @@ func TestTC1218_10_RenderCompose(t *testing.T) {
 				"sysctls":        map[string]any{"net.ipv6.conf.all.disable_ipv6": "1"},
 				"entrypoint":     []any{"/usr/sbin/squid-gnutls", "-N", "-f", "/etc/squid/rrp.conf"},
 				"networks":       map[string]any{"rrpi7": map[string]any{"aliases": []any{"rrp-proxy"}}, "rrpe7": map[string]any{}},
-				"labels":         map[string]any{LabelUnit: "7"},
+				"labels":         wantProxyLabels,
 			}
 			for k, want := range checks {
 				if !reflect.DeepEqual(p[k], want) {
@@ -95,7 +104,7 @@ func TestTC1218_10_RenderCompose(t *testing.T) {
 			}
 		})
 	}
-	if _, err := RenderCompose("Bad", mustPolicy(t, specAllOff), testImage, "/run"); err == nil {
+	if _, err := RenderCompose("Bad", mustPolicy(t, specAllOff), testImage, "/run", nil); err == nil {
 		t.Errorf("an invalid unit rendered")
 	}
 }

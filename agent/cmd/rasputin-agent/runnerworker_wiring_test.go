@@ -39,17 +39,14 @@ func TestRunnerWorkerEnabled(t *testing.T) {
 			t.Errorf("%s: %v, want %v", r.name, got, r.want)
 		}
 	}
-	if _, off := runnerWorkerPolicy().(runnerworker.Unavailable); !off {
-		t.Fatal("this release must ship the Unavailable policy")
-	}
 }
 
 func TestWireRunnerWorker(t *testing.T) {
 	log := slog.New(slog.DiscardHandler)
 	var subs []func(*nats.Conn) error
 	subscribe := func(fn func(*nats.Conn) error) { subs = append(subs, fn) }
-	if wireRunnerWorker(proto.RoleCompute, "docker", runnerWorkerPolicy(), nopPuller{}, t.TempDir(), "n1", subscribe, log) || len(subs) != 0 {
-		t.Fatalf("the shipped wiring subscribed %d handlers", len(subs))
+	if wireRunnerWorker(proto.RoleCompute, "docker", runnerworker.Unavailable{}, nopPuller{}, t.TempDir(), "n1", subscribe, log) || len(subs) != 0 {
+		t.Fatalf("the Unavailable policy subscribed %d handlers", len(subs))
 	}
 	if !wireRunnerWorker(proto.RoleCompute, "docker", realPolicy{}, nopPuller{}, t.TempDir(), "n1", subscribe, log) || len(subs) != 1 {
 		t.Fatalf("a real policy subscribed %d handlers", len(subs))
@@ -69,7 +66,7 @@ func TestWireRunnerWorker(t *testing.T) {
 }
 
 // TC-1217-24: the registration carries the capability only when the flag is
-// set; the shipped wiring never sets it.
+// set; TC-1219-22 shows the wiring sets it only when runnernet is built.
 func TestPublishRegistered_RunnerWorkerCapability(t *testing.T) {
 	nc := testBus(t)
 	off := registeredEvtFacts(t, nc, "cp-test", nil, nil, registrationFacts{})

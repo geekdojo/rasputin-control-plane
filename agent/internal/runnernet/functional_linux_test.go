@@ -44,11 +44,13 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -58,7 +60,10 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/geekdojo/rasputin-control-plane/agent/internal/docker"
+	"github.com/geekdojo/rasputin-control-plane/agent/internal/runnerworker"
 	"github.com/geekdojo/rasputin-control-plane/logkit/logkittest"
+	"github.com/geekdojo/rasputin-control-plane/proto"
 )
 
 const fnSwitch = "RASPUTIN_RUNNERNET_FUNCTIONAL"
@@ -442,7 +447,7 @@ func (e *fnEnv) prepare(id UnitID, spec Spec) Attachment {
 	e.t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*fnStep)
 	defer cancel()
-	a, err := e.svc.Prepare(ctx, id, &spec)
+	a, err := e.svc.Prepare(ctx, id, &spec, fnScopeLabels)
 	if err != nil {
 		e.t.Fatalf("Prepare %s: %v\n%s", id, err, e.rec.Text())
 	}
@@ -450,38 +455,51 @@ func (e *fnEnv) prepare(id UnitID, spec Spec) Attachment {
 	return a
 }
 
+// teardown removes the unit's worker, as the agent does before it releases
+// the network (geekdojo/geekdojo-brain#1219), then tears the unit down.
 func (e *fnEnv) teardown(id UnitID) error {
+	_, _ = fnRun(e.t, "docker", "rm", "-f", "rrp-"+string(id)+"-worker") // absent when the case started none
 	ctx, cancel := context.WithTimeout(context.Background(), 5*fnStep)
 	defer cancel()
 	return e.svc.Teardown(ctx, id)
 }
 
-// startWorker joins a worker to the unit's project, as #1219 does: a service
-// of an override file listing the Attachment's networks, env and sysctls.
+// fnScopeLabels are a worker's scope labels, which the agent passes to
+// Prepare for the proxy (geekdojo/geekdojo-brain#1219).
+var fnScopeLabels = map[string]string{
+	"io.rasputin.runner.pool": "01ARZ3NDEKTSV4RRFFQ69G5FAV", "io.rasputin.runner.generation": "7",
+	"io.rasputin.runner.attempt": "01BX5ZZKBKACTAV9WEVGEMMVRZ", "io.rasputin.runner.node": "c-1",
+}
+
+// startWorker starts a worker on the unit as #1219's agent does: a plain
+// container, not a Compose service, created on the Attachment's networks in
+// order with its env and sysctls.
 func (e *fnEnv) startWorker(id UnitID, a Attachment, image string, cmd []string) string {
 	e.t.Helper()
 	name := "rrp-" + string(id) + "-worker"
-	nets := map[string]any{}
+	args := []string{"create", "--name", name}
 	for _, n := range a.Networks {
-		nets[n] = map[string]any{}
+		args = append(args, "--network", n)
 	}
-	svc := map[string]any{
-		"image": image, "container_name": name, "networks": nets,
-		"environment": a.Env, "sysctls": a.Sysctls, "pull_policy": "missing",
+	for _, k := range sortedKeys(a.Env) {
+		args = append(args, "--env", k+"="+a.Env[k])
 	}
-	if cmd != nil {
-		svc["command"] = cmd
+	for _, k := range sortedKeys(a.Sysctls) {
+		args = append(args, "--sysctl", k+"="+a.Sysctls[k])
 	}
-	b, err := json.Marshal(map[string]any{"services": map[string]any{"worker": svc}})
-	if err != nil {
-		e.t.Fatal(err)
-	}
-	path := filepath.Join(e.dir, "worker-"+string(id)+".json")
-	if err := os.WriteFile(path, b, 0o600); err != nil {
-		e.t.Fatal(err)
-	}
-	fnMust(e.t, "docker", "compose", "-p", a.Project, "-f", a.ComposePath, "-f", path, "up", "-d", "worker")
+	args = append(append(args, "--", image), cmd...)
+	fnMust(e.t, "docker", args...)
+	fnMust(e.t, "docker", "start", name)
 	return name
+}
+
+func sortedKeys(m map[string]string) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 // probe runs curl in a container and returns its output and exit code.
@@ -745,7 +763,7 @@ func TestRunnernetFunctional(t *testing.T) {
 		e.t = t
 		e.assertBaseline(base, "before")
 		ctx := context.Background()
-		if _, err := e.svc.Prepare(ctx, "t24", nil); ReasonOf(err) != ReasonNoPolicy {
+		if _, err := e.svc.Prepare(ctx, "t24", nil, fnScopeLabels); ReasonOf(err) != ReasonNoPolicy {
 			t.Errorf("nil spec: %v", err)
 		}
 		e.assertBaseline(base, "nil spec")
@@ -753,18 +771,18 @@ func TestRunnernetFunctional(t *testing.T) {
 		if err := os.Remove(e.rosterPath); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := e.svc.Prepare(ctx, "t24", &specAllOff); ReasonOf(err) != ReasonNoInventory {
+		if _, err := e.svc.Prepare(ctx, "t24", &specAllOff, fnScopeLabels); ReasonOf(err) != ReasonNoInventory {
 			t.Errorf("missing roster: %v", err)
 		}
 		e.assertBaseline(base, "missing roster")
 		e.writeRoster([]byte("rasputin-cluster-nodes 1\nnot a line\n"))
-		if _, err := e.svc.Prepare(ctx, "t24", &specAllOff); ReasonOf(err) != ReasonNoInventory {
+		if _, err := e.svc.Prepare(ctx, "t24", &specAllOff, fnScopeLabels); ReasonOf(err) != ReasonNoInventory {
 			t.Errorf("malformed roster: %v", err)
 		}
 		e.assertBaseline(base, "malformed roster")
 		e.writeRoster(good)
 		e.setLAN("")
-		if _, err := e.svc.Prepare(ctx, "t24", &specHome); ReasonOf(err) != ReasonNoLAN {
+		if _, err := e.svc.Prepare(ctx, "t24", &specHome, fnScopeLabels); ReasonOf(err) != ReasonNoLAN {
 			t.Errorf("no LAN: %v", err)
 		}
 		e.setLAN(fnLAN)
@@ -892,7 +910,7 @@ func TestRunnernetFunctional(t *testing.T) {
 		}
 		e.eng.mu.Unlock()
 		defer func() { e.eng.mu.Lock(); e.eng.beforeUp = nil; e.eng.mu.Unlock() }()
-		_, err := e.svc.Prepare(context.Background(), "t27", &specAllOff)
+		_, err := e.svc.Prepare(context.Background(), "t27", &specAllOff, fnScopeLabels)
 		if ReasonOf(err) != ReasonProxy {
 			t.Fatalf("Prepare = %v, want proxy", err)
 		}
@@ -1062,4 +1080,279 @@ func TestRunnernetFunctional(t *testing.T) {
 		e.writeRoster(fnRoster(t))
 		e.assertBaseline(base, "after TC-1218-29")
 	})
+
+	// TC-1219-39: the proxy carries the scope labels, rrps is the agent's
+	// network (not Compose's), a plain worker on rrpi and rrps reaches the
+	// LAN stand-in directly and the internet only through the proxy, and
+	// Teardown removes rrps, keeping every rule while a container is on it.
+	t.Run("TC-1219-39 proxy labels and the switch network", func(t *testing.T) {
+		e.t = t
+		a := e.prepare("t39", specHome)
+		var labels map[string]string
+		if err := json.Unmarshal([]byte(fnMust(t, "docker", "inspect", "-f", "{{json .Config.Labels}}", "rrp-t39-proxy")), &labels); err != nil {
+			t.Fatal(err)
+		}
+		for k, v := range fnScopeLabels {
+			if labels[k] != v {
+				t.Errorf("proxy label %s = %q, want %q", k, labels[k], v)
+			}
+		}
+		for k := range labels {
+			if strings.HasPrefix(k, "io.rasputin.") && fnScopeLabels[k] == "" {
+				t.Errorf("the proxy carries %s", k)
+			}
+		}
+		if labels[LabelUnit] != "t39" {
+			t.Errorf("proxy %s = %q", LabelUnit, labels[LabelUnit])
+		}
+		var netLabels map[string]string
+		if err := json.Unmarshal([]byte(fnMust(t, "docker", "network", "inspect", "-f", "{{json .Labels}}", "rrpst39")), &netLabels); err != nil {
+			t.Fatal(err)
+		}
+		if netLabels[LabelUnit] != "t39" || netLabels["com.docker.compose.project"] != "" {
+			t.Errorf("rrpst39 labels %v", netLabels)
+		}
+		if a.Networks[0] != "rrpit39" || len(a.Networks) != 2 || a.Networks[1] != "rrpst39" {
+			t.Fatalf("Networks %v", a.Networks)
+		}
+		w := e.startWorker("t39", a, fnCurlImage, []string{"sleep", "3600"})
+		if code, rc := probe(t, w, "-o", "/dev/null", "-w", "%{http_code}", "--connect-timeout", "3", "-m", "10", "http://"+fnStandIn+":443/"); rc != 0 || code != "200" {
+			t.Errorf("LAN stand-in through NO_PROXY: exit %d code %s", rc, code)
+		}
+		if code, rc := probe(t, w, "-o", "/dev/null", "-w", "%{http_code}", "-m", "30", "https://api.github.com/"); rc != 0 || code == "000" {
+			t.Errorf("api.github.com through the proxy: exit %d code %s", rc, code)
+		}
+		if _, rc := probe(t, w, "--noproxy", "*", "--connect-timeout", "5", "https://1.1.1.1/"); rc == 0 {
+			t.Errorf("the internet was reachable without the proxy")
+		}
+		// A container left on rrps is residue, and every runnernet rule
+		// stays: each rule the unit renders on this node still answers -C,
+		// and Teardown adds no line for the unit. Docker's own rules for the
+		// egress and internal networks and the proxy go with them, as
+		// compose removes those, so the unit's iptables-save lines are not
+		// compared whole. The rules are rendered from what the Service
+		// itself used: this node's LAN (fnLAN) and the roster on disk, never
+		// the unit tests' testLAN (F-1219-28: a check rendered with testLAN
+		// looked for a rule the Service never created).
+		const outsider = "rnf-outsider-39"
+		_, _ = fnRun(t, "docker", "rm", "-f", outsider) // a previous run's, if any
+		fnMust(t, "docker", "run", "-d", "--name", outsider, "--network", "rrpst39", fnCurlImage, "sleep", "3600")
+		counters := regexp.MustCompile(`\s*\[\d+:\d+\]`)
+		unitLines := func() []string {
+			var l []string
+			for _, fam := range []Family{IPv4, IPv6} {
+				out, err := e.ipt.Save(context.Background(), fam)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, line := range residueIn(out, "t39") {
+					l = append(l, counters.ReplaceAllString(line, ""))
+				}
+			}
+			sort.Strings(l)
+			return l
+		}
+		before := unitLines()
+		err := e.teardown("t39")
+		if ReasonOf(err) != ReasonResidue || !strings.Contains(err.Error(), "rrpst39") {
+			t.Fatalf("Teardown with a container on rrps = %v", err)
+		}
+		for _, l := range unitLines() {
+			if !slices.Contains(before, l) {
+				t.Errorf("Teardown under residue added %q", l)
+			}
+		}
+		roster, rerr := os.ReadFile(e.rosterPath)
+		if rerr != nil {
+			t.Fatal(rerr)
+		}
+		inv, ierr := NewInventory(roster, "c-1")
+		if ierr != nil {
+			t.Fatal(ierr)
+		}
+		pol, perr := ParsePolicy(&specHome, netip.MustParsePrefix(fnLAN))
+		if perr != nil {
+			t.Fatal(perr)
+		}
+		checks := RenderRules("t39", pol, inv).Checks
+		if len(checks) == 0 {
+			t.Fatal("the unit renders no rule to check")
+		}
+		for _, r := range checks {
+			if ok, cerr := e.ipt.Check(context.Background(), r); !ok || cerr != nil {
+				t.Errorf("rule %s %s not kept: %v", r.Table, r.saveLine(), cerr)
+			}
+		}
+		fnMust(t, "docker", "rm", "-f", outsider)
+		if err := e.teardown("t39"); err != nil {
+			t.Fatalf("Teardown: %v", err)
+		}
+		if _, err := fnRun(t, "docker", "network", "inspect", "rrpst39"); err == nil {
+			t.Errorf("rrpst39 survived Teardown")
+		}
+		e.assertBaseline(base, "after TC-1219-39")
+	})
+
+	// TC-1219-40: a worker is admitted beside its own real proxy, and a
+	// Recheck passes: the proxy carries the worker's scope labels, so the
+	// exclusivity scans count it as the worker's own (F-1218-21). Admission
+	// refuses while any other workload runs on the node, and this daemon
+	// also runs whatever else the host does, so the scans read the real
+	// Docker list narrowed to this case's unit (fnUnitRuntime): the real
+	// proxy, with the labels real runnernet gave it, and the worker. A proxy
+	// without the scope labels is still in that list, and still a conflict.
+	t.Run("TC-1219-40 admission with real runnernet", func(t *testing.T) {
+		e.t = t
+		img := fnWorkerImage(t)
+		mem := func() (uint64, error) { return 8 << 30, nil }
+		cb, err := docker.NewComposeBackend(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		const gen = 40
+		svc, err := runnerworker.NewService(runnerworker.Options{
+			NodeID: "c-1", Arch: runtime.GOARCH, Repository: img.Repository, Runtime: fnUnitRuntime{docker.NewWorkerRuntime(), fnUnit(gen)}, Puller: cb,
+			Store: runnerworker.NewFileGenerationStore(filepath.Join(t.TempDir(), "rw")), Network: &fnWorkerNet{s: e.svc, node: "c-1"},
+			MemAvailable: mem, DiskFree: func(string) (uint64, error) { return 1 << 40, nil }, NetworkMemoryBytes: ProxyMemoryBytes,
+			Log: slog.New(slog.NewTextHandler(os.Stderr, nil)),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := proto.RunnerWorkerAdmitCmd{
+			Version: 1, NodeID: "c-1", CorrelationID: "tc-1219-40",
+			Scope: proto.RunnerWorkerScope{PoolID: "01ARZ3NDEKTSV4RRFFQ69G5FAV", Generation: gen, AttemptID: "01BX5ZZKBKACTAV9WEVGEMMVRZ"},
+			Image: img,
+			Budget: proto.RunnerWorkerBudget{CPUMillis: 500, MemoryBytes: 256 << 20, Pids: 256, MinFreeDiskBytes: 1 << 20,
+				Scratch: proto.RunnerWorkerScratch{HomeBytes: 16 << 20, WorkBytes: 32 << 20, TmpBytes: 16 << 20, DiagBytes: 4 << 20, CredBytes: 1 << 20}},
+			Reach: proto.RunnerWorkerReach{Home: true, EgressMode: ModeGitHub},
+		}
+		ack := svc.Admit(context.Background(), cmd)
+		if ack.ContainerID != "" {
+			t.Cleanup(func() { _, _ = fnRun(t, "docker", "rm", "-f", ack.ContainerID) }) // test residue only
+		}
+		if !ack.OK {
+			t.Fatalf("admission beside its own proxy: %+v", ack)
+		}
+		if err := svc.Recheck(context.Background(), cmd); err != nil {
+			t.Fatalf("Recheck: %v", err)
+		}
+		fnMust(t, "docker", "rm", "-f", ack.ContainerID)
+		if err := e.teardown(UnitID(strconv.FormatUint(cmd.Scope.Generation, 36))); err != nil {
+			t.Fatalf("Teardown: %v", err)
+		}
+	})
+}
+
+// fnUnitRuntime is the real worker runtime, with its container list narrowed
+// to one unit: the containers real runnernet labelled with that unit (its
+// proxy) and the runner workers of that generation. Everything else on the
+// daemon is left out, so the admission scans judge only what TC-1219-40
+// created, on the labels real Docker reports for it.
+type fnUnitRuntime struct {
+	*docker.WorkerRuntime
+	unit UnitID
+}
+
+func (r fnUnitRuntime) Containers(ctx context.Context) ([]docker.WorkerContainer, error) {
+	cs, err := r.WorkerRuntime.Containers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []docker.WorkerContainer
+	for _, c := range cs {
+		worker := c.Labels[proto.RunnerWorkerLabel] == proto.RunnerWorkerLabelValue &&
+			fnUnit(mustUint(c.Labels[proto.RunnerWorkerGenerationLabel])) == r.unit
+		if c.Labels[LabelUnit] == string(r.unit) || worker {
+			out = append(out, c)
+		}
+	}
+	return out, nil
+}
+
+func mustUint(s string) uint64 {
+	n, err := strconv.ParseUint(s, 10, 64)
+	if err != nil {
+		return 0
+	}
+	return n
+}
+
+// fnWorkerNet is the agent's adapter (agent/cmd/rasputin-agent,
+// runnernet_wiring.go) in brief: one unit per generation, base 36, with the
+// worker's scope labels on the proxy.
+type fnWorkerNet struct {
+	s    *Service
+	node string
+}
+
+func fnUnit(gen uint64) UnitID { return UnitID(strconv.FormatUint(gen, 36)) }
+
+func (w *fnWorkerNet) Prepare(ctx context.Context, ref runnerworker.WorkerRef) (runnerworker.NetworkAttachment, error) {
+	r := ref.Reach
+	a, err := w.s.Prepare(ctx, fnUnit(ref.Scope.Generation), &Spec{Home: r.Home, Mesh: r.Mesh, Console: r.Console,
+		HomeEntries: r.HomeEntries, MeshEntries: r.MeshEntries, EgressEntries: r.EgressEntries, EgressMode: r.EgressMode},
+		proto.RunnerWorkerScopeLabels(w.node, ref.Scope))
+	return runnerworker.NetworkAttachment{Networks: a.Networks, Env: a.Env}, err
+}
+
+func (w *fnWorkerNet) Lookup(_ context.Context, ref runnerworker.WorkerRef) (runnerworker.NetworkAttachment, error) {
+	a, err := w.s.Attachment(fnUnit(ref.Scope.Generation))
+	return runnerworker.NetworkAttachment{Networks: a.Networks, Env: a.Env}, err
+}
+
+func (w *fnWorkerNet) Verify(ctx context.Context, ref runnerworker.WorkerRef) error {
+	return w.s.Verify(ctx, fnUnit(ref.Scope.Generation))
+}
+
+func (w *fnWorkerNet) Release(ctx context.Context, ref runnerworker.WorkerRef) error {
+	return w.s.Teardown(ctx, fnUnit(ref.Scope.Generation))
+}
+
+// fnRegistryImage is registry 3.0.0's index, by digest.
+const fnRegistryImage = "registry:3.0.0@sha256:6c5666b861f3505b116bb9aa9b25175e71210414bd010d92035ff64018f9457e"
+
+// fnWorkerImage derives a worker image from the curl probe: the runner
+// image's hook environment (which verify requires) and a sleep as its
+// command. It is pushed to a registry of the test's own so it has a
+// repository digest; the registry is removed, the image stays.
+func fnWorkerImage(t *testing.T) proto.RunnerWorkerImage {
+	t.Helper()
+	fnMust(t, "docker", "pull", "-q", fnRegistryImage)
+	reg := fnMust(t, "docker", "run", "-d", "-p", "127.0.0.1::5000", fnRegistryImage)
+	defer func() { _, _ = fnRun(t, "docker", "rm", "-f", reg) }() // test residue only
+	var port string
+	for _, l := range strings.Split(fnMust(t, "docker", "port", reg, "5000"), "\n") {
+		if strings.HasPrefix(l, "127.0.0.1:") {
+			port = strings.TrimPrefix(strings.TrimSpace(l), "127.0.0.1:")
+		}
+	}
+	deadline := time.Now().Add(fnStep)
+	for {
+		resp, err := http.Get("http://127.0.0.1:" + port + "/v2/")
+		if err == nil {
+			_ = resp.Body.Close()
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the registry never served /v2/: %v", err)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	src := fnMust(t, "docker", "create", fnCurlImage)
+	defer func() { _, _ = fnRun(t, "docker", "rm", "-f", src) }() // test residue only
+	repo := "localhost:" + port + "/rrp-fn-worker"
+	fnMust(t, "docker", "commit",
+		"--change", "ENV ACTIONS_RUNNER_HOOK_JOB_STARTED=/usr/local/lib/rasputin-runner-pool/job-started.sh",
+		"--change", "ENV RASPUTIN_JOBGATE_CONTAINER=1",
+		"--change", `CMD ["sleep","3600"]`, src, repo+":1")
+	fnMust(t, "docker", "push", "-q", repo+":1")
+	// The CLI ends its answer with a newline; left on, the digest is 65
+	// characters after "sha256:" and admission refuses it as malformed
+	// (F-1219-29).
+	_, digest, ok := strings.Cut(strings.TrimSpace(fnMust(t, "docker", "image", "inspect", "-f", "{{index .RepoDigests 0}}", repo+":1")), "@")
+	if !ok {
+		t.Fatal("the pushed image has no repository digest")
+	}
+	return proto.RunnerWorkerImage{Repository: repo, Arch: runtime.GOARCH, Digest: digest}
 }

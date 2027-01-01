@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -25,7 +26,18 @@ const (
 	tNet     = "n1-net"
 	tRoot    = "/var/lib/rasputin/docker"
 	gib      = 1 << 30
+	// tNetMem is the worker network's memory, the proxy's 96 MiB.
+	tNetMem = 96 << 20
 )
+
+// testAtt is the attachment the fake policy prepares: one network and the
+// proxy variables.
+func testAtt() NetworkAttachment {
+	return NetworkAttachment{Networks: []string{tNet}, Env: map[string]string{
+		"HTTP_PROXY": "http://rrp-proxy:3128", "HTTPS_PROXY": "http://rrp-proxy:3128",
+		"http_proxy": "http://rrp-proxy:3128", "https_proxy": "http://rrp-proxy:3128",
+	}}
+}
 
 func testCmd(gen uint64) proto.RunnerWorkerAdmitCmd {
 	return proto.RunnerWorkerAdmitCmd{
@@ -36,6 +48,7 @@ func testCmd(gen uint64) proto.RunnerWorkerAdmitCmd {
 			CPUMillis: 2000, MemoryBytes: 512 << 20, Pids: 256, MinFreeDiskBytes: 2 * gib,
 			Scratch: proto.RunnerWorkerScratch{HomeBytes: 64 << 20, WorkBytes: 128 << 20, TmpBytes: 64 << 20, DiagBytes: 16 << 20, CredBytes: 1 << 20},
 		},
+		Reach: proto.RunnerWorkerReach{EgressMode: "github"},
 	}
 }
 
@@ -59,12 +72,24 @@ func goodObserved(spec docker.WorkerSpec, id string) docker.ObservedWorker {
 		labels[k] = v
 	}
 	k, v, _ := strings.Cut(spec.Sysctl, "=")
+	// Docker's Config.Env: the image's own, the hook included, then the
+	// spec's.
+	env := []string{"PATH=/usr/bin", "ACTIONS_RUNNER_HOOK_JOB_STARTED=/usr/local/lib/rasputin-runner-pool/job-started.sh",
+		"RASPUTIN_JOBGATE_CONTAINER=1"}
+	for _, ek := range slices.Sorted(maps.Keys(spec.Env)) {
+		env = append(env, ek+"="+spec.Env[ek])
+	}
+	mode := ""
+	if len(spec.Networks) > 0 {
+		mode = spec.Networks[0]
+	}
 	return docker.ObservedWorker{
 		ID: id, Name: spec.Name, State: "created", Image: spec.Image, User: spec.User, Labels: labels, OpenStdin: true,
 		ReadonlyRootfs: true, CapDrop: []string{"ALL"}, SecurityOpt: []string{"no-new-privileges"},
 		PidsLimit: &pids, NanoCPUs: int64(spec.NanoCPUs), Memory: int64(spec.MemoryBytes), MemorySwap: int64(spec.MemoryBytes),
 		Tmpfs: tmpfs, Ulimits: []docker.WorkerUlimit{spec.Ulimit}, Sysctls: map[string]string{k: v},
-		RestartPolicy: "no", LogConfig: map[string]string{"max-size": spec.LogMaxSize}, NetworkMode: spec.Network,
+		RestartPolicy: "no", LogConfig: map[string]string{"max-size": spec.LogMaxSize}, NetworkMode: mode,
+		Networks: slices.Sorted(slices.Values(spec.Networks)), Env: env,
 		IpcMode: "private", CgroupnsMode: "private",
 	}
 }
@@ -154,6 +179,32 @@ type fakeRuntime struct {
 	removeErr  error
 	removed    []string
 	listsTaken int
+	// startErr fails StartWithStdin; started records each call's id and
+	// the line it would write.
+	startErr error
+	started  []startCall
+	killErr  error
+	killed   []string
+}
+
+type startCall struct {
+	id, line, ready string
+}
+
+func (f *fakeRuntime) StartWithStdin(_ context.Context, id string, line []byte, ready string) error {
+	defer f.log.enter("StartWithStdin(" + id + ")")()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.started = append(f.started, startCall{id: id, line: string(line), ready: ready})
+	return f.startErr
+}
+
+func (f *fakeRuntime) Kill(_ context.Context, id string) error {
+	defer f.log.enter("Kill(" + id + ")")()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.killed = append(f.killed, id)
+	return f.killErr
 }
 
 func (f *fakeRuntime) Info(context.Context) (docker.WorkerInfo, error) {
@@ -273,7 +324,13 @@ type fakeNet struct {
 	prepareErr error
 	lookup     NetworkAttachment
 	lookupErr  error
+	verifyErr  error
 	releaseErr error
+}
+
+func (n *fakeNet) Verify(context.Context, WorkerRef) error {
+	defer n.log.enter("Verify")()
+	return n.verifyErr
 }
 
 func (n *fakeNet) Prepare(context.Context, WorkerRef) (NetworkAttachment, error) {
@@ -353,7 +410,7 @@ func newHarness(t *testing.T) *harness {
 			info: docker.WorkerInfo{NCPU: 4, DockerRootDir: tRoot, CgroupVersion: "2",
 				SecurityOptions: []string{"name=seccomp,profile=builtin", "name=cgroupns"}}},
 		store:  &fakeStore{log: l},
-		net:    &fakeNet{log: l, att: NetworkAttachment{Network: tNet}, lookup: NetworkAttachment{Network: tNet}},
+		net:    &fakeNet{log: l, att: testAtt(), lookup: testAtt()},
 		puller: &fakePuller{log: l},
 		mem:    8 * gib,
 		disk:   100 * gib,
@@ -367,7 +424,8 @@ func newHarness(t *testing.T) *harness {
 			h.diskArg = dir
 			return h.disk, h.diskErr
 		},
-		Log: slog.New(captureHandler{mu: &h.recsMu, recs: &h.recs}),
+		NetworkMemoryBytes: tNetMem,
+		Log:                slog.New(captureHandler{mu: &h.recsMu, recs: &h.recs}),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -394,7 +452,7 @@ func (h *harness) records(event string) []logRecord {
 func (h *harness) persistWorker(gen uint64) proto.RunnerWorkerAdmitCmd {
 	cmd := testCmd(gen)
 	h.store.rec = Reservation{PoolID: tPool, Generation: gen, AttemptID: tAttempt}
-	spec := buildSpec(tNode, cmd, tNet)
+	spec := buildSpec(tNode, cmd, testAtt())
 	h.rt.lists = [][]docker.WorkerContainer{{{ID: tWorker, Name: spec.Name, Labels: spec.Labels}}}
 	h.rt.inspect = func(id string) (docker.ObservedWorker, error) {
 		if id != tWorker {
