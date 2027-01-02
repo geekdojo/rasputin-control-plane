@@ -286,8 +286,15 @@ func (h *Host) handleConfigure(m *nats.Msg) {
 	if cmd.Kind == "" || cmd.Kind == BackendNone {
 		// Deconfigure: hard off, restored.
 		h.teardownLocked("BMC deconfigured from Settings")
-		if err := clearPersistedSelection(h.stateDir); err != nil {
-			log.Printf("rasputin-agent: bmc: clear persisted selection: %v", err)
+		// The saved selection carries the BMC credentials. A file that
+		// could not be removed answers not-OK with its cause
+		// (geekdojo/geekdojo-brain#1233, F-1233-75), so the off is not
+		// reported done while a reboot would bring the BMC back up from
+		// that file.
+		clearErr := clearPersistedSelection(h.stateDir)
+		if clearErr != nil {
+			h.log.Error("bmc: the saved BMC configuration could not be removed",
+				"path", filepath.Join(h.stateDir, hostConfigFile), "err", clearErr.Error())
 		}
 		h.endpoint, h.addrs = "", nil
 		if err := clearEndpointSet(h.stateDir); err != nil {
@@ -296,6 +303,11 @@ func (h *Host) handleConfigure(m *nats.Msg) {
 		}
 		h.mu.Unlock()
 		h.rereg()
+		if clearErr != nil {
+			respond(m, proto.BMCConfigureAck{OK: false,
+				Detail: "the BMC is off, but its saved configuration could not be removed: " + clearErr.Error()})
+			return
+		}
 		respond(m, proto.BMCConfigureAck{OK: true})
 		log.Printf("rasputin-agent: bmc: deconfigured (off)")
 		return

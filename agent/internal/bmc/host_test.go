@@ -205,3 +205,51 @@ func TestHost_ProbeUsesEndpointFromCommand(t *testing.T) {
 		t.Errorf("result endpoint = %q, want the one from the command (%q)", res.Endpoint, board.URL)
 	}
 }
+
+// TestF1233_BMCCoord_FormerHostFailedDeleteNotOK (F-1233-75): an off whose saved
+// configuration (it carries the BMC credentials) cannot be removed answers
+// not-OK with the cause, so the off is not reported done while the file
+// would bring the BMC back on a reboot. The backend is still torn down. A later off that can remove it answers OK.
+func TestF1233_BMCCoord_FormerHostFailedDeleteNotOK(t *testing.T) {
+	dir := t.TempDir()
+	h, err := NewHost("n1", dir, "", Config{}, discardLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nc, _ := attachHost(t, h)
+
+	var ack proto.BMCConfigureAck
+	request(t, nc, proto.BMCConfigureSubject("n1"), proto.BMCConfigureCmd{
+		Kind: "mock", Config: json.RawMessage(`{"targets":["node-x"]}`), ConfigHash: "h1",
+	}, &ack)
+	if !ack.OK {
+		t.Fatal(ack.Detail)
+	}
+	// A non-empty directory in the file's place makes the remove fail for
+	// any user, root included.
+	path := filepath.Join(dir, hostConfigFile)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(path, "held"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	request(t, nc, proto.BMCConfigureSubject("n1"), proto.BMCConfigureCmd{Kind: BackendNone}, &ack)
+	if ack.OK {
+		t.Fatalf("off with an unremovable saved configuration answered OK: %+v", ack)
+	}
+	if !strings.Contains(ack.Detail, "its saved configuration could not be removed") || !strings.Contains(ack.Detail, hostConfigFile) {
+		t.Errorf("detail does not name the failed delete and its cause: %q", ack.Detail)
+	}
+	if h.Active() || h.Advertisement() != nil {
+		t.Error("the backend must still be torn down")
+	}
+
+	if err := os.RemoveAll(path); err != nil {
+		t.Fatal(err)
+	}
+	request(t, nc, proto.BMCConfigureSubject("n1"), proto.BMCConfigureCmd{Kind: BackendNone}, &ack)
+	if !ack.OK {
+		t.Fatalf("a later off that can remove the file: %+v", ack)
+	}
+}

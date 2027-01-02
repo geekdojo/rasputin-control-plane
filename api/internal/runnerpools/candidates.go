@@ -13,9 +13,12 @@ import (
 // BMCHost reads the cluster's configured BMC host, the setup setting
 // bmc.host_node_id (geekdojo/geekdojo-brain#1233). "" with a nil error is no
 // BMC host configured; an error is a setting that could not be read, which is
-// never taken as "".
+// never taken as "". FormerHosts reads the nodes barred for good for having
+// run a BMC (bmc.former_hosts, parsed by bmc.FormerHosts); an error is a list
+// that could not be read or parsed, never an empty list.
 type BMCHost interface {
 	Host(ctx context.Context) (string, error)
+	FormerHosts(ctx context.Context) ([]string, error)
 }
 
 // hostFacts are the cluster facts neverAllowed reads, gathered before it is
@@ -23,6 +26,117 @@ type BMCHost interface {
 type hostFacts struct {
 	// BMCHost is the configured BMC host, "" when none is configured.
 	BMCHost string
+	// FormerHosts are the nodes barred for good for having been the BMC
+	// host or run a BMC (geekdojo/geekdojo-brain#1233, F-1233-73).
+	FormerHosts []string
+}
+
+// isBMCHost reports whether id is the configured BMC host.
+func (f hostFacts) isBMCHost(id string) bool { return f.BMCHost != "" && id == f.BMCHost }
+
+// isFormerHost reports whether id is on the former-host list.
+func (f hostFacts) isFormerHost(id string) bool { return slices.Contains(f.FormerHosts, id) }
+
+// readHostFacts is the one read of the facts neverAllowed and
+// coordinatorRefusal take: the BMC host, then the former hosts. Either read
+// failing is an error, never "no BMC host" or "no former host" (ERR-CLOSED).
+// The reader's error is returned as it is: each caller wraps it, and
+// bmc.FormerHosts' error already names its setting.
+func readHostFacts(ctx context.Context, b BMCHost) (hostFacts, error) {
+	host, err := b.Host(ctx)
+	if err != nil {
+		return hostFacts{}, err
+	}
+	former, err := b.FormerHosts(ctx)
+	if err != nil {
+		return hostFacts{}, err
+	}
+	return hostFacts{BMCHost: host, FormerHosts: former}, nil
+}
+
+// The sentences for the BMC host kept away from a runner pool, one source
+// for the boards rule and the coordinator's: the node, then what it cannot
+// be. Bryce, 2027-01-01: "keep the bmc host away from the github runners
+// regardless of coordinator or job runner".
+const (
+	msgBMCHostIs          = "Node %s is the cluster's BMC host, so "
+	msgBMCHostBoard       = msgBMCHostIs + "it cannot also be one of its boards."
+	msgBMCHostCoordinator = msgBMCHostIs + "the runner pool's coordinator cannot run on it."
+	// A node on the former-host list is barred for good (F-1233-73, Bryce
+	// 2027-01-01 "go with the cheaper version"), as a board and as the
+	// coordinator's node, so one sentence serves both. There is no remedy
+	// to offer.
+	msgFormerHost = "Node %s has been the cluster's BMC host or runs a BMC, so runner-pool work cannot run on it."
+)
+
+// coordinatorRefusal is why node cannot run a runner pool's coordinator
+// under f, or "" when the BMC host rule allows it.
+func coordinatorRefusal(node string, f hostFacts) string {
+	switch {
+	case f.isBMCHost(node):
+		return fmt.Sprintf(msgBMCHostCoordinator, node)
+	case f.isFormerHost(node):
+		return fmt.Sprintf(msgFormerHost, node)
+	}
+	return ""
+}
+
+// CoordinatorRefusal is why node cannot run a runner pool's coordinator, or
+// "" when it can: the catalog install's check. It reads the BMC host through
+// the same injected reader as the boards rule, so the install, the drawer's
+// CoordinatorExclusion and SetMembers share one reader of it. A BMC host
+// setting or former-host list that cannot be read is an error, never "no BMC
+// host".
+func (h *Holds) CoordinatorRefusal(ctx context.Context, node string) (string, error) {
+	f, err := readHostFacts(ctx, h.d.BMC)
+	if err != nil {
+		return "", fmt.Errorf("runnerpools: read the BMC host: %w", err)
+	}
+	return coordinatorRefusal(node, f), nil
+}
+
+// msgBMCHostRunsCoordinator is why a node running a runner pool's
+// coordinator cannot become the BMC host: the node, then the app.
+const msgBMCHostRunsCoordinator = "Node %s runs the runner pool coordinator %s, so it cannot be the BMC host. Remove the coordinator's app, or choose another node."
+
+// isCoordinator reports whether a is a runner pool's coordinator: the grant
+// grants it, or its version's record is pending. A check that failed is an
+// error, never "not a coordinator".
+func isCoordinator(ctx context.Context, g GrantChecker, a *apps.App) (bool, error) {
+	_, err := g.Check(ctx, a)
+	var gr *GrantRefusal
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.As(err, &gr):
+		return errors.Is(gr.Err, ErrRecordPending), nil
+	}
+	return false, err
+}
+
+// BMCHostRefusals is, for each of nodes that runs a runner pool's
+// coordinator, why it cannot become the BMC host (the other direction of
+// CoordinatorRefusal). An error is an app list or grant check that failed,
+// which the caller refuses on, never "no coordinator".
+func (h *Holds) BMCHostRefusals(ctx context.Context, nodes []string) (map[string]string, error) {
+	all, err := h.d.Apps.List(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("runnerpools: list apps: %w", err)
+	}
+	out := map[string]string{}
+	for _, a := range all {
+		if _, done := out[a.TargetNode]; done || !slices.Contains(nodes, a.TargetNode) {
+			continue
+		}
+		coord, err := isCoordinator(ctx, h.d.Grant, a)
+		if err != nil {
+			return nil, fmt.Errorf("runnerpools: check app %s: %w", a.ID, err)
+		}
+		if coord {
+			out[a.TargetNode] = fmt.Sprintf(msgBMCHostRunsCoordinator, a.TargetNode, a.Name)
+		}
+	}
+	return out, nil
 }
 
 // neverAllowed is the one rule for hosts that may never be a pool's boards:
@@ -40,8 +154,10 @@ func neverAllowed(id string, n *proto.Node, f hostFacts) string {
 		return ""
 	case !proto.AcceptsApps(n.Role):
 		return fmt.Sprintf("Node %s is a %s node; a runner pool takes compute nodes only.", id, n.Role)
-	case f.BMCHost != "" && n.ID == f.BMCHost:
-		return fmt.Sprintf("Node %s is the cluster's BMC host, so it cannot also be one of its boards.", id)
+	case f.isBMCHost(n.ID):
+		return fmt.Sprintf(msgBMCHostBoard, id)
+	case f.isFormerHost(n.ID):
+		return fmt.Sprintf(msgFormerHost, id)
 	}
 	return ""
 }
@@ -91,6 +207,11 @@ type Candidate struct {
 	Member              bool             `json:"member"`
 	Excluded            string           `json:"excluded,omitempty"`
 	NotEligibleNow      string           `json:"notEligibleNow,omitempty"`
+	// CoordinatorExclusion is why the node cannot run the pool's
+	// coordinator ("" when the BMC host rule allows it), set by
+	// NewPoolCandidates for the drawer's coordinator picker
+	// (geekdojo/geekdojo-brain#1233).
+	CoordinatorExclusion string `json:"coordinatorExclusion,omitempty"`
 }
 
 // CandidatesView is what GET /api/apps/{id}/runner-pool/candidates answers:
@@ -141,11 +262,11 @@ func (s *Service) hosts(ctx context.Context) ([]*proto.Node, hostFacts, error) {
 	if err != nil {
 		return nil, hostFacts{}, fmt.Errorf("runnerpools: list nodes: %w", err)
 	}
-	bmc, err := s.d.BMC.Host(ctx)
+	f, err := readHostFacts(ctx, s.d.BMC)
 	if err != nil {
 		return nil, hostFacts{}, errors.Join(errBMCHostRead, err)
 	}
-	return nodes, hostFacts{BMCHost: bmc}, nil
+	return nodes, f, nil
 }
 
 // candidatesOf is every node as a candidate for a pool of arch ("" before a
@@ -197,15 +318,21 @@ type NewPoolView struct {
 // NewPoolCandidates is every node an owner could choose for a new pool,
 // before its app exists: any architecture may still be chosen, so a node is
 // refused only by neverAllowed (the role and the BMC host) or for reporting
-// no architecture. The coordinator's node is not refused (Bryce,
-// 2027-01-01). It writes nothing. A BMC host setting that cannot be read is
-// an error, never "no BMC host".
+// no architecture. The coordinator's node is not refused as a board (Bryce,
+// 2027-01-01); each candidate carries, as CoordinatorExclusion, why it cannot
+// run the coordinator, the sentence the catalog install refuses with. It
+// writes nothing. A BMC host setting that cannot be read is an error, never
+// "no BMC host".
 func (s *Service) NewPoolCandidates(ctx context.Context) (NewPoolView, error) {
 	nodes, f, err := s.hosts(ctx)
 	if err != nil {
 		return NewPoolView{}, err
 	}
-	return NewPoolView{Candidates: candidatesOf(nodes, f, "", nil, nil), Reach: DefaultReach(), EgressModes: EgressModes(),
+	cs := candidatesOf(nodes, f, "", nil, nil)
+	for i := range cs {
+		cs[i].CoordinatorExclusion = coordinatorRefusal(cs[i].NodeID, f)
+	}
+	return NewPoolView{Candidates: cs, Reach: DefaultReach(), EgressModes: EgressModes(),
 		MaxMembers: MaxMembers, MaxMembersSentence: msgMaxMembers}, nil
 }
 

@@ -351,17 +351,32 @@ func (c ledgerCleaner) Retire(ctx context.Context, pool, id string) (uint64, err
 }
 func (ledgerCleaner) ResubmitKept(context.Context, string) error { return nil }
 
-// fakeBMC is the BMC host setting: host, or err when set.
+// fakeBMC is the BMC host setting: host, or err when set; and the former
+// hosts, or formerErr when set.
 type fakeBMC struct {
-	mu   sync.Mutex
-	host string
-	err  error
+	mu        sync.Mutex
+	host      string
+	err       error
+	former    []string
+	formerErr error
 }
 
 func (f *fakeBMC) Host(context.Context) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.host, f.err
+}
+
+func (f *fakeBMC) FormerHosts(context.Context) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.former, f.formerErr
+}
+
+func (f *fakeBMC) setFormer(former []string, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.former, f.formerErr = former, err
 }
 
 func (f *fakeBMC) set(host string, err error) {

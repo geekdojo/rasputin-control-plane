@@ -212,10 +212,11 @@ func (s *Service) SetMembers(ctx context.Context, appID, arch string, nodeIDs []
 	if len(nodeIDs) > MaxMembers {
 		return Pool{}, ownerRefusal("A runner pool takes at most %d boards; %d were listed.", MaxMembers, len(nodeIDs))
 	}
-	bmc, err := s.d.BMC.Host(ctx)
+	f, err := readHostFacts(ctx, s.d.BMC)
 	if err != nil {
-		// Never taken as "no BMC host" (ERR-CLOSED): the owner reads the
-		// plain sentence, and the cause is here, under the job's ID.
+		// Never taken as "no BMC host" or "no former host" (ERR-CLOSED):
+		// the owner reads the plain sentence, and the cause is here, under
+		// the job's ID.
 		s.d.Log.LogAttrs(ctx, slog.LevelError, "runner pool boards not changed: the BMC host setting could not be read",
 			slog.String("component", "runnerpools"),
 			slog.String("event", "runnerpools.bmc_host_unread"),
@@ -224,7 +225,6 @@ func (s *Service) SetMembers(ctx context.Context, appID, arch string, nodeIDs []
 			slog.String("err", err.Error()))
 		return Pool{}, ownerRefusal(msgBMCHostUnread)
 	}
-	f := hostFacts{BMCHost: bmc}
 	seen := map[string]bool{}
 	for _, id := range nodeIDs {
 		if seen[id] {

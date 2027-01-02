@@ -416,15 +416,14 @@ func (h *Holds) ApplyRunning(ctx context.Context, caps authz.Set, nodes []*proto
 	var coords []proto.NodeWorkload
 	var coordNodes []string
 	for _, a := range all {
-		_, gerr := h.d.Grant.Check(ctx, a)
-		var gr *GrantRefusal
+		coord, gerr := isCoordinator(ctx, h.d.Grant, a)
 		switch {
-		case gerr == nil || (errors.As(gerr, &gr) && errors.Is(gr.Err, ErrRecordPending)):
-			coords, coordNodes = append(coords, proto.NodeWorkload{Kind: proto.NodeWorkloadRunnerPoolCoordinator, AppID: a.ID, Name: a.Name}), append(coordNodes, a.TargetNode)
-		case errors.As(gerr, &gr):
-			running[a.TargetNode] = append(running[a.TargetNode], proto.NodeWorkload{Kind: proto.NodeWorkloadApp, AppID: a.ID, Name: a.Name})
-		default:
+		case gerr != nil:
 			return fmt.Errorf("runnerpools: check app %s: %w", a.ID, gerr)
+		case coord:
+			coords, coordNodes = append(coords, proto.NodeWorkload{Kind: proto.NodeWorkloadRunnerPoolCoordinator, AppID: a.ID, Name: a.Name}), append(coordNodes, a.TargetNode)
+		default:
+			running[a.TargetNode] = append(running[a.TargetNode], proto.NodeWorkload{Kind: proto.NodeWorkloadApp, AppID: a.ID, Name: a.Name})
 		}
 	}
 	for i, c := range coords {

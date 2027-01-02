@@ -60,6 +60,17 @@ func (f *fakeNodeClaims) Busy(context.Context, []string) (map[string]runnerpools
 	return f.busy, f.busyErr
 }
 
+// BMCHostRefusals answers no coordinator anywhere
+// (geekdojo/geekdojo-brain#1233; the real rule is tested in bmc_coordinator_1233_test.go).
+func (f *fakeNodeClaims) BMCHostRefusals(context.Context, []string) (map[string]string, error) {
+	return nil, nil
+}
+
+// CoordinatorRefusal answers that no node is the BMC host.
+func (f *fakeNodeClaims) CoordinatorRefusal(context.Context, string) (string, error) {
+	return "", nil
+}
+
 func (f *fakeNodeClaims) calls() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -237,6 +248,8 @@ func (noStops) StopJobs(context.Context, string, string) (runnerpools.StopOutcom
 }
 
 func (noHost) Host(context.Context) (string, error) { return "", nil }
+
+func (noHost) FormerHosts(context.Context) ([]string, error) { return nil, nil }
 
 type notPool struct{}
 

@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -144,6 +145,9 @@ func (s *Server) handleInstallCatalogTile(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusBadRequest, appTargetRoleMsg)
 		return
 	}
+	if tile.RunnerPool != nil && !s.allowCoordinator(w, r, req.TargetNode) {
+		return
+	}
 	// Arch gate: block only on a clear mismatch. An unreported arch ("") is
 	// allowed through — we don't fail on missing inventory data.
 	if tile.Arch != "both" && node.Architecture != "" && node.Architecture != tile.Arch {
@@ -208,4 +212,36 @@ func (s *Server) handleInstallCatalogTile(w http.ResponseWriter, r *http.Request
 		return
 	}
 	writeJSON(w, http.StatusCreated, app)
+}
+
+// The coordinator install's refusals (geekdojo/geekdojo-brain#1233).
+const (
+	codeCoordinatorOnBMCHost = "coordinator_on_bmc_host"
+	codeBMCHostUnread        = "bmc_host_unread"
+	msgCoordinatorBMCUnread  = "The app was not installed, because the cluster's BMC host setting could not be read. Try again; the api log names the cause."
+)
+
+// allowCoordinator reports whether a runner pool's coordinator may be
+// installed on node, answering the request when it may not: 409 with the
+// runner-pool holds' CoordinatorRefusal sentence on the BMC host (WARN), 500
+// when the BMC host setting could not be read, never taken as "no BMC host"
+// (ERROR). The rule and its one reader of the BMC host are the holds'
+// (ARCH-BL). Unwired holds check nothing here, as in allowBMCHost: main
+// always wires them, and a wiring failure stops the api. Install is the only
+// route that places a coordinator: no route moves an app to another node.
+func (s *Server) allowCoordinator(w http.ResponseWriter, r *http.Request, node string) bool {
+	if s.nodeClaims == nil {
+		return true
+	}
+	reason, err := s.nodeClaims.CoordinatorRefusal(r.Context(), node)
+	if err != nil {
+		s.writeCodedFailure(w, r, http.StatusInternalServerError, codeBMCHostUnread, msgCoordinatorBMCUnread,
+			slog.String("node_id", node), slog.String("err", err.Error()))
+		return false
+	}
+	if reason != "" {
+		s.writeCodedError(w, r, http.StatusConflict, codeCoordinatorOnBMCHost, reason, slog.String("node_id", node))
+		return false
+	}
+	return true
 }

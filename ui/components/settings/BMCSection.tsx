@@ -34,6 +34,10 @@ export function parseAddressMap(text: string): { ok: boolean; targets: unknown }
   }
 }
 
+// Shown before a BMC host is chosen or moved (geekdojo/geekdojo-brain#1233).
+export const BMC_HOST_POOL_LINE =
+  'The node you pick as BMC host is kept out of runner pools for good, even if the BMC later moves to another node or is switched off.';
+
 export function BMCSection() {
   const [backends, setBackends] = useState<BMCBackendInfo[]>([]);
   const [current, setCurrent] = useState<BMCConfigView | null>(null);
@@ -333,6 +337,11 @@ export function BMCSection() {
           {/* Read on load, not on select: reload() would reseed the form and
               drop what the owner typed (geekdojo/geekdojo-brain#1229). */}
           {kind && hostNode && current.hostJobWarnings?.[hostNode] && <Hint warn>{current.hostJobWarnings[hostNode]}</Hint>}
+          {kind && hostNode && current.hostRefusals?.[hostNode] && <Hint warn>{current.hostRefusals[hostNode]}</Hint>}
+          {/* Before a host is chosen or moved: the api bars every node that
+              has been the BMC host from runner pools for good
+              (geekdojo/geekdojo-brain#1233). */}
+          {kind && (!current.hostNodeId || hostNode !== current.hostNodeId) && <Hint>{BMC_HOST_POOL_LINE}</Hint>}
 
           {kind === 'mock' && (
             <div>

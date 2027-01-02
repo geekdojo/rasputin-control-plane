@@ -51,7 +51,10 @@ func ConfigHash(mac Fingerprinter, kind string, config json.RawMessage, cred sec
 type RunningPowerJobsFn func(ctx context.Context) (bool, error)
 
 // ConfigureWorkflow delivers the operator's BMC selection to the host
-// agent and records it in settings. The settings write happens in the
+// agent and records it in settings. When the host moves, the old host goes
+// on the former-host list at record and stays barred from runner pools for
+// good; nothing is sent to it (geekdojo/geekdojo-brain#1233, F-1233-73).
+// The settings write happens in the
 // record step — after a successful push — so config state and the job
 // audit trail can't diverge (a failed push leaves settings untouched).
 //
@@ -67,9 +70,9 @@ func ConfigureWorkflow(svc *Service, inv *inventory.Store, st *setup.Store, sess
 	return jobs.Workflow{
 		Kind: "bmc.configure",
 		Steps: []jobs.WorkflowStep{
-			{Name: "validate", Timeout: 3 * time.Second, Do: configureValidate(inv, sessions, powerRunning, holds)},
+			{Name: "validate", Timeout: 3 * time.Second, Do: configureValidate(inv, st, sessions, powerRunning, holds, log)},
 			{Name: "stop_ci_job", Timeout: stopCIJobTimeout, Do: configureStopCIJob(holds, log)},
-			{Name: "push", Timeout: 15 * time.Second, Do: configurePush(st)},
+			{Name: "push", Timeout: 15 * time.Second, Do: configurePush(st, holds, log)},
 			{Name: "record", Timeout: 3 * time.Second, Do: configureRecord(st)},
 		},
 		OnTerminal: func(_ context.Context, jobID string, _ bool, _ string) {
@@ -84,6 +87,7 @@ func ConfigureWorkflow(svc *Service, inv *inventory.Store, st *setup.Store, sess
 // (ARCH-ISP): *runnerpools.Holds.
 type PoolHolds interface {
 	HoldForBMC(ctx context.Context, node, jobID string) (map[string]runnerpools.BoardUse, error)
+	BMCHostRefusals(ctx context.Context, nodes []string) (map[string]string, error)
 	StopJobs(ctx context.Context, node, byJob string) (runnerpools.StopOutcome, error)
 	Changed() <-chan struct{}
 	Release(jobID string, nodes ...string)
@@ -167,6 +171,32 @@ func configureStopCIJob(holds PoolHolds, log *slog.Logger) jobs.DoFn {
 // msgHoldUnread is validate's refusal when the new host's runner pool use
 // could not be read.
 const msgHoldUnread = "The control plane could not check whether a CI job is running on %s; nothing was changed. Try again."
+
+// MsgCoordinatorUnread is the refusal when whether the new host runs a
+// runner pool's coordinator could not be read (ERR-CLOSED).
+const MsgCoordinatorUnread = "The control plane could not check whether %s runs a runner pool's coordinator; nothing was changed. Try again; the api log names the cause."
+
+// refuseCoordinatorHost refuses making node the BMC host while it runs a
+// runner pool's coordinator (geekdojo/geekdojo-brain#1233): the owner's
+// sentence at WARN, or, when the check failed, MsgCoordinatorUnread with the
+// cause at ERROR. nil holds nothing.
+func refuseCoordinatorHost(ctx context.Context, holds PoolHolds, node, jobID string, log *slog.Logger) error {
+	if holds == nil {
+		return nil
+	}
+	refusals, err := holds.BMCHostRefusals(ctx, []string{node})
+	if err != nil {
+		log.LogAttrs(ctx, slog.LevelError, "bmc: whether the new host runs a runner pool coordinator could not be read", slog.String("component", "bmc"),
+			slog.String("event", "bmc.coordinator_unread"), slog.String("job_id", jobID), slog.String("node_id", node), slog.String("err", err.Error()))
+		return sentenceError(fmt.Sprintf(MsgCoordinatorUnread, node))
+	}
+	if r := refusals[node]; r != "" {
+		log.LogAttrs(ctx, slog.LevelWarn, "bmc: the new host runs a runner pool coordinator", slog.String("component", "bmc"),
+			slog.String("event", "bmc.coordinator_host_refused"), slog.String("job_id", jobID), slog.String("node_id", node))
+		return sentenceError(r)
+	}
+	return nil
+}
 
 func parseConfigureSpec(raw json.RawMessage) (*ConfigureSpec, error) {
 	var spec ConfigureSpec
@@ -408,7 +438,31 @@ func RedetectNeeded(kind string, config json.RawMessage) string {
 	return sel.unusable()
 }
 
-func configureValidate(inv *inventory.Store, sessions *SessionManager, powerRunning RunningPowerJobsFn, holds PoolHolds) jobs.DoFn {
+// MsgHostMoveUnread is validate's refusal when the recorded BMC host or the
+// former-host list could not be read: a move could then leave the old host
+// unbarred (F-1233-73). The cause goes to the api log (ERR-MESSAGE).
+const MsgHostMoveUnread = "The control plane could not read the cluster's current BMC host settings; nothing was changed. Try again; the api log names the cause."
+
+// readHostMove reads the recorded BMC host and the former-host list, the
+// facts a move writes at record. Either read failing refuses with
+// MsgHostMoveUnread and logs the cause at ERROR.
+func readHostMove(ctx context.Context, st *setup.Store, jobID string, log *slog.Logger) error {
+	unread := func(what string, err error) error {
+		log.LogAttrs(ctx, slog.LevelError, "bmc: the recorded BMC host settings could not be read", slog.String("component", "bmc"),
+			slog.String("event", "bmc.host_move_unread"), slog.String("job_id", jobID), slog.String("setting", what),
+			slog.String("err", err.Error()))
+		return sentenceError(MsgHostMoveUnread)
+	}
+	if _, err := st.Get(ctx, setup.KeyBMCHostNode); err != nil {
+		return unread(setup.KeyBMCHostNode, err)
+	}
+	if _, err := FormerHosts(ctx, st); err != nil {
+		return unread(KeyFormerHosts, err)
+	}
+	return nil
+}
+
+func configureValidate(inv *inventory.Store, st *setup.Store, sessions *SessionManager, powerRunning RunningPowerJobsFn, holds PoolHolds, log *slog.Logger) jobs.DoFn {
 	return func(sc *jobs.StepCtx) (json.RawMessage, error) {
 		spec, err := parseConfigureSpec(sc.Spec)
 		if err != nil {
@@ -427,6 +481,12 @@ func configureValidate(inv *inventory.Store, sessions *SessionManager, powerRunn
 			}
 			if host == nil {
 				return nil, fmt.Errorf("host node %q is not registered", spec.HostNodeID)
+			}
+			if err := refuseCoordinatorHost(sc.Ctx, holds, spec.HostNodeID, sc.JobID, log); err != nil {
+				return nil, err
+			}
+			if err := readHostMove(sc.Ctx, st, sc.JobID, log); err != nil {
+				return nil, err
 			}
 		}
 		// Don't yank the bus mid-use (bmc-settings.md §8): the operator
@@ -458,11 +518,22 @@ func configureValidate(inv *inventory.Store, sessions *SessionManager, powerRunn
 // served unredacted by the jobs API and persist in the audit trail) —
 // the bitscope unlock lives under its own settings key and is injected
 // into the bus command here, at dispatch time only.
-func configurePush(st *setup.Store) jobs.DoFn {
+//
+// It asks the coordinator rule again first (F-1233-64): stop_ci_job can wait
+// up to 10 minutes, and a coordinator installed on the new host meanwhile
+// passed validate. Asked here, before anything is sent, a refusal leaves the
+// new host's agent unconfigured; asked after the push, it would leave that
+// agent running the BMC while settings name the old host.
+func configurePush(st *setup.Store, holds PoolHolds, log *slog.Logger) jobs.DoFn {
 	return func(sc *jobs.StepCtx) (json.RawMessage, error) {
 		spec, err := parseConfigureSpec(sc.Spec)
 		if err != nil {
 			return nil, err
+		}
+		if spec.Kind != "none" {
+			if err := refuseCoordinatorHost(sc.Ctx, holds, spec.HostNodeID, sc.JobID, log); err != nil {
+				return nil, err
+			}
 		}
 		pushCfg := spec.Config
 		if c, ok := CredentialFor(spec.Kind); ok {
@@ -515,10 +586,23 @@ func configureRecord(st *setup.Store) jobs.DoFn {
 			sc.Log("info", "bmc off — settings cleared")
 			return json.Marshal(spec)
 		}
-		if err := st.Set(sc.Ctx, setup.KeyBMCBackend, spec.Kind); err != nil {
-			return nil, err
+		// The host being replaced goes on the former-host list before the
+		// new host is written, and the new host comes off the list (a move
+		// back, or a mid-job registration) only after it is written, so no
+		// failure between the writes leaves a node running the backend
+		// neither the recorded host nor listed (F-1233-83).
+		old, err := st.Get(sc.Ctx, setup.KeyBMCHostNode)
+		if err != nil {
+			return nil, fmt.Errorf("read the recorded BMC host: %w", err)
 		}
-		if err := st.Set(sc.Ctx, setup.KeyBMCHostNode, spec.HostNodeID); err != nil {
+		// The host is written under the list's lock, so a registration the
+		// reconcile lists during the move is taken off again here, never after.
+		if err := recordHostMove(sc.Ctx, st, old, spec.HostNodeID, func() error {
+			if err := st.Set(sc.Ctx, setup.KeyBMCBackend, spec.Kind); err != nil {
+				return err
+			}
+			return st.Set(sc.Ctx, setup.KeyBMCHostNode, spec.HostNodeID)
+		}); err != nil {
 			return nil, err
 		}
 		if err := st.Set(sc.Ctx, setup.KeyBMCConfig, string(spec.Config)); err != nil {

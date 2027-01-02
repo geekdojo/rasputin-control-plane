@@ -615,7 +615,11 @@ func TestLedger_TC1229_19_StartAgainstRelease(t *testing.T) {
 	t.Logf("TC-1229-19 outcomes: %v", tally)
 }
 
-// TC-1229-20: the reservations long poll.
+// TC-1229-20: the reservations long poll. Each part asserts a fact, not a
+// wall-clock bound (F-1233-84): the ledger's Hold is set to MaxListHold, and
+// a List that returns at Hold answers the seq it read before it waited, so a
+// List that answers the new seq was woken by the commit. hangBound only
+// catches a List that never returns.
 func TestLedger_TC1229_20_LongPoll(t *testing.T) {
 	ctx := context.Background()
 	r := newRig(t)
@@ -624,43 +628,81 @@ func TestLedger_TC1229_20_LongPoll(t *testing.T) {
 	p := r.poolOf(a, 5, armNodeA, armNodeB, "arm-c", "arm-d")
 	r.mustReserve(a, "group:1")
 	seq := r.seq()
-	// (a) seq past after answers at once.
-	start := time.Now()
-	if s, _, err := r.led.List(ctx, p.ID, seq-1); err != nil || s != seq || time.Since(start) > 100*time.Millisecond {
-		t.Errorf("TC-1229-20(a) %d, %v after %s", s, err, time.Since(start))
+	held := r.led.d.Hold
+	r.led.d.Hold = MaxListHold
+	const hangBound = 2 * MaxListHold
+	// list runs List in its own goroutine, and answers a func that waits for
+	// its return.
+	list := func(ctx context.Context, after uint64) func() (uint64, error) {
+		type res struct {
+			s   uint64
+			err error
+		}
+		ch := make(chan res, 1)
+		go func() { s, _, err := r.led.List(ctx, p.ID, after); ch <- res{s, err} }()
+		return func() (uint64, error) {
+			select {
+			case got := <-ch:
+				return got.s, got.err
+			case <-time.After(hangBound):
+				t.Fatalf("TC-1229-20 List(after %d) did not return in %s", after, hangBound)
+				return 0, nil
+			}
+		}
 	}
-	// (b) a commit wakes a waiting List within 100 ms.
-	done := make(chan time.Time, 1)
-	go func() { _, _, _ = r.led.List(ctx, p.ID, seq); done <- time.Now() }()
-	time.Sleep(50 * time.Millisecond)
-	committed := time.Now()
+	waiting := make(chan struct{}, 8)
+	signal := func() {
+		select {
+		case waiting <- struct{}{}:
+		default:
+		}
+	}
+	awaitWait := func(part string) {
+		select {
+		case <-waiting:
+		case <-time.After(hangBound):
+			t.Fatalf("TC-1229-20(%s) List never reached its wait", part)
+		}
+	}
+	// (a) seq past after answers at once: List never reaches its wait.
+	r.led.afterRead = signal
+	if s, err := list(ctx, seq-1)(); err != nil || s != seq || len(waiting) != 0 {
+		t.Errorf("TC-1229-20(a) %d, %v, waited %v", s, err, len(waiting) != 0)
+	}
+	// (b) a commit wakes a waiting List: it answers the commit's seq before
+	// Hold.
+	wait := list(ctx, seq)
+	awaitWait("b")
 	r.mustReserve(a, "group:1")
-	if woke := <-done; woke.Sub(committed) > 100*time.Millisecond {
-		t.Errorf("TC-1229-20(b) woke %s after the commit", woke.Sub(committed))
+	if s, err := wait(); err != nil || s != seq+1 {
+		t.Errorf("TC-1229-20(b) %d, %v, want seq %d: the commit did not wake it", s, err, seq+1)
 	}
 	// (c) a commit between the read and the wait still wakes it.
 	seq = r.seq()
 	r.led.afterRead = func() { r.led.afterRead = nil; r.mustReserve(a, "group:1") }
-	start = time.Now()
-	if s, _, _ := r.led.List(ctx, p.ID, seq); s != seq+1 || time.Since(start) > 200*time.Millisecond {
-		t.Errorf("TC-1229-20(c) seq %d after %s, want %d at once", s, time.Since(start), seq+1)
+	if s, _, _ := r.led.List(ctx, p.ID, seq); s != seq+1 {
+		t.Errorf("TC-1229-20(c) seq %d, want %d: the commit did not wake it", s, seq+1)
 	}
 	// (d) no change returns at Hold with the same seq.
+	r.led.d.Hold = held
 	seq = r.seq()
-	start = time.Now()
+	start := time.Now()
 	if s, _, err := r.led.List(ctx, p.ID, seq); s != seq || err != nil || time.Since(start) < 250*time.Millisecond {
 		t.Errorf("TC-1229-20(d) %d, %v after %s", s, err, time.Since(start))
 	}
-	// (e) it returns on context cancel.
+	r.led.d.Hold = MaxListHold
+	// (e) it returns on context cancel, long before Hold.
 	cctx, cancel := context.WithCancel(ctx)
-	go func() { time.Sleep(30 * time.Millisecond); cancel() }()
-	start = time.Now()
-	if _, _, err := r.led.List(cctx, p.ID, seq); !errors.Is(err, context.Canceled) || time.Since(start) > 200*time.Millisecond {
-		t.Errorf("TC-1229-20(e) %v after %s", err, time.Since(start))
+	r.led.afterRead = cancel
+	if _, err := list(cctx, seq)(); !errors.Is(err, context.Canceled) {
+		t.Errorf("TC-1229-20(e) %v, want context.Canceled", err)
 	}
-	// (f) while a List waits, Reserve, a hold and SetMaxRunning finish fast.
-	go func() { _, _, _ = r.led.List(ctx, p.ID, r.seq()+100) }()
-	time.Sleep(20 * time.Millisecond)
+	// (f) while a List waits, Reserve, a hold and SetMaxRunning finish, and
+	// the List is still waiting: it holds no connection while it waits.
+	fctx, fcancel := context.WithCancel(ctx)
+	r.led.afterRead = signal
+	wait = list(fctx, r.seq()+100)
+	awaitWait("f")
 	for name, op := range map[string]func() error{
 		"Reserve": func() error { _, err := r.reserve(a, "group:1"); return err },
 		"hold":    func() error { _, err := r.holds.HoldForUpdate(ctx, "arm-a", "u"); return err },
@@ -669,10 +711,13 @@ func TestLedger_TC1229_20_LongPoll(t *testing.T) {
 			return err
 		},
 	} {
-		start := time.Now()
-		if err := op(); err != nil || time.Since(start) > time.Second {
-			t.Errorf("TC-1229-20(f) %s: %v after %s", name, err, time.Since(start))
+		if err := op(); err != nil {
+			t.Errorf("TC-1229-20(f) %s: %v", name, err)
 		}
+	}
+	fcancel()
+	if _, err := wait(); !errors.Is(err, context.Canceled) {
+		t.Errorf("TC-1229-20(f) the List returned %v before the calls finished, want it still waiting", err)
 	}
 }
 

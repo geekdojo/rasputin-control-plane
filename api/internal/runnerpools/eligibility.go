@@ -122,8 +122,9 @@ func eligible(pass []string, ready map[string]bool) ([]string, []Exclusion) {
 
 // candidates is the pool's members that are eligible before the
 // transaction, and why each other member is not. It reads inventory with
-// Presence and the BMC host once; a failed read of either, or of
-// WorkerPath.Ready, is an error, never "eligible" (ERR-CLOSED).
+// Presence and the BMC host facts (the host and the former hosts) once; a
+// failed read of any, or of WorkerPath.Ready, is an error, never "eligible"
+// (ERR-CLOSED).
 // ErrNoWorkerPath and errNoWorkerImage pass through.
 func (s *Service) candidates(ctx context.Context, set Settings) ([]string, []Exclusion, error) {
 	image, ok := workerImage(set.Binding, set.Arch)
@@ -135,11 +136,11 @@ func (s *Service) candidates(ctx context.Context, set Settings) ([]string, []Exc
 		return nil, nil, fmt.Errorf("runnerpools: list nodes: %w", err)
 	}
 	s.d.Nodes.Presence(ctx, nodes)
-	bmc, err := s.d.BMC.Host(ctx)
+	f, err := readHostFacts(ctx, s.d.BMC)
 	if err != nil {
 		return nil, nil, fmt.Errorf("runnerpools: read the BMC host setting: %w", err)
 	}
-	pass, excl := preEligible(set.Members, nodes, hostFacts{BMCHost: bmc}, set.Arch)
+	pass, excl := preEligible(set.Members, nodes, f, set.Arch)
 	ready, err := s.d.Workers.Ready(ctx, image, pass)
 	if errors.Is(err, ErrNoWorkerPath) {
 		return nil, nil, err

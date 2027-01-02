@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -36,8 +37,16 @@ type BusyFn func(ctx context.Context) (bool, error)
 // makes the host re-register BEFORE the job's record step updates
 // settings, so mid-job the advertised and desired states legitimately
 // disagree — a deconfigure looked like drift and got resurrected.
-// While any bmc.configure job is in flight the reconciler stands down;
-// the running job is already converging the cluster.
+// While any bmc.configure job is in flight the reconciler does not
+// re-push; the running job is already converging the cluster.
+//
+// A node that registers advertising an active BMC backend and is not the
+// recorded host (including when none is recorded) is put on the former-host
+// list (KeyFormerHosts), so it is barred from runner pools for good
+// (geekdojo/geekdojo-brain#1233): a host moved under an earlier release,
+// before the list existed, still runs its backend with its credential.
+// This listing runs with a job in flight too (F-1233-83). Nothing is sent
+// to it.
 //
 // logger records the failures that stop a re-push (an unreadable
 // credential) and each re-push; mac keys the desired selection's fingerprint
@@ -75,6 +84,9 @@ func (r *reconciler) onRegistered(subject string, data []byte) {
 	ev, err := busident.DecodeRegistered(subject, data)
 	if err != nil {
 		return
+	}
+	if advertisesBMC(ev) {
+		r.barLiveBackend(ev.NodeID)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -195,4 +207,48 @@ func moveLegacyCredential(ctx context.Context, st *setup.Store, kind string, con
 	delete(m, cred.Field)
 	delete(m, cred.Field+"Set")
 	return json.Marshal(m)
+}
+
+// advertisesBMC reports whether the registration says the node runs an
+// active BMC backend: the agent advertises the bmc-targets capability and
+// its targets only then (agent/cmd/rasputin-agent publishRegistered).
+func advertisesBMC(ev proto.NodeRegisteredEvt) bool {
+	if slices.Contains(ev.Capabilities, proto.CapabilityBMCTargets) {
+		return true
+	}
+	return len(proto.NodeBMCCapabilities(&proto.Node{Metadata: ev.Metadata})) > 0
+}
+
+// barLiveBackend puts node, which advertises an active BMC backend, on the
+// former-host list unless it is the recorded host, and logs it at WARN.
+// With no host recorded it is listed too, and with the host unreadable it is
+// listed (fail closed): listing only keeps a node out of runner pools. It
+// lists while a bmc.configure job is in flight too: a move's new host
+// registers before the record step writes it, and the record step takes it
+// off the list again under the same lock, only once it has written the host
+// (recordHostMove). A move that fails after the agent applied it, at the
+// push or at the record step's writes, leaves the node listed (F-1233-83). A list that
+// cannot be read or written logs at ERROR; every runner-pool rule refuses on
+// that same unreadable list.
+func (r *reconciler) barLiveBackend(node string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	unread := func(what string, err error) {
+		r.log.LogAttrs(ctx, slog.LevelError, "bmc: reconcile: a BMC host setting could not be read",
+			slog.String("component", "bmc"), slog.String("event", "bmc.former_hosts_unread"),
+			slog.String("node_id", node), slog.String("setting", what), slog.String("err", err.Error()))
+	}
+	host, hostErr, added, err := listUnlessHost(ctx, r.st, node)
+	if hostErr != nil {
+		unread(setup.KeyBMCHostNode, hostErr)
+	}
+	if err != nil {
+		unread(KeyFormerHosts, err)
+		return
+	}
+	if added {
+		r.log.LogAttrs(ctx, slog.LevelWarn, "bmc: a node that is not the recorded BMC host runs a BMC backend; it is barred from runner pools for good",
+			slog.String("component", "bmc"), slog.String("event", "bmc.live_backend_barred"),
+			slog.String("node_id", node), slog.String("recorded_host", host))
+	}
 }

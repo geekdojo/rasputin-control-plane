@@ -43,6 +43,11 @@ type bmcConfigView struct {
 	// (geekdojo/geekdojo-brain#1229). Omitted when none runs one, or when
 	// it could not be read.
 	HostJobWarnings map[string]string `json:"hostJobWarnings,omitempty"`
+	// HostRefusals is, for each node running a runner pool's coordinator,
+	// why it cannot be the BMC host (geekdojo/geekdojo-brain#1233). Omitted
+	// when none runs one, or when it could not be read; the change is
+	// refused either way.
+	HostRefusals map[string]string `json:"hostRefusals,omitempty"`
 }
 
 // GET /api/bmc/config — current selection from settings + the env-pin
@@ -79,6 +84,7 @@ func (s *Server) handleBMCGetConfig(w http.ResponseWriter, r *http.Request) {
 	// A pinned host anywhere renders the whole section read-only.
 	if nodes, err := s.inv.List(r.Context()); err == nil {
 		view.HostJobWarnings = s.hostJobWarnings(r.Context(), nodes)
+		view.HostRefusals = s.bmcHostRefusals(r.Context(), nodes)
 		for _, n := range nodes {
 			if n.Metadata != nil {
 				if pinned, ok := n.Metadata[proto.MetadataBMCConfigPinned].(bool); ok && pinned {
@@ -182,6 +188,9 @@ func (s *Server) handleBMCSetConfig(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if req.Kind != "none" && !s.allowBMCHost(w, r, req.HostNodeID) {
+		return
+	}
 	spec := bmc.ConfigureSpec{
 		Kind:       req.Kind,
 		HostNodeID: req.HostNodeID,
@@ -194,6 +203,49 @@ func (s *Server) handleBMCSetConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusAccepted, j)
+}
+
+// The BMC host change's refusals for a node running a runner pool's
+// coordinator (geekdojo/geekdojo-brain#1233).
+const (
+	codeBMCHostRunsCoordinator = "bmc_host_runs_coordinator"
+	codeBMCCoordinatorUnread   = "bmc_coordinator_unread"
+)
+
+// allowBMCHost reports whether node may become the BMC host, answering the
+// request when it may not: 409 with the rule's sentence when it runs a
+// runner pool's coordinator (WARN), 500 when that could not be read (ERROR).
+// The bmc.configure job's validate step asks the same rule again, for a job
+// submitted through POST /api/jobs. Unwired holds check nothing here.
+func (s *Server) allowBMCHost(w http.ResponseWriter, r *http.Request, node string) bool {
+	if s.nodeClaims == nil {
+		return true
+	}
+	refusals, err := s.nodeClaims.BMCHostRefusals(r.Context(), []string{node})
+	switch {
+	case err != nil:
+		s.writeCodedFailure(w, r, http.StatusInternalServerError, codeBMCCoordinatorUnread, fmt.Sprintf(bmc.MsgCoordinatorUnread, node),
+			slog.String("node_id", node), slog.String("err", err.Error()))
+		return false
+	case refusals[node] != "":
+		s.writeCodedError(w, r, http.StatusConflict, codeBMCHostRunsCoordinator, refusals[node], slog.String("node_id", node))
+		return false
+	}
+	return true
+}
+
+// bmcHostRefusals is the settings view's refusal for each of nodes running
+// a runner pool's coordinator, or nil when none does or it could not be
+// read.
+func (s *Server) bmcHostRefusals(ctx context.Context, nodes []*proto.Node) map[string]string {
+	if s.nodeClaims == nil {
+		return nil
+	}
+	out, err := s.nodeClaims.BMCHostRefusals(ctx, nodeIDs(nodes))
+	if err != nil || len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // refuseUnreadableCredential answers a BMC request whose stored credential

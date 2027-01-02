@@ -225,6 +225,8 @@ type noBMCHost struct{}
 
 func (noBMCHost) Host(context.Context) (string, error) { return "", nil }
 
+func (noBMCHost) FormerHosts(context.Context) ([]string, error) { return nil, nil }
+
 // readyWorkers is a WorkerPath on which every board is ready
 // (geekdojo/geekdojo-brain#1229); the rig's ledger decides nothing from it.
 type readyWorkers struct{}

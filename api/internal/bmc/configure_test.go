@@ -89,13 +89,13 @@ func TestConfigureValidate_RefusesBusyBus(t *testing.T) {
 
 	sessions := NewSessionManager(f.svc)
 	busy := func(context.Context) (bool, error) { return true, nil }
-	step := configureValidate(inv, sessions, busy, nil)
+	step := configureValidate(inv, newSetupStore(t), sessions, busy, nil, nil)
 	if _, err := step(stepCtx(f.ctx, f.nc, spec)); err == nil || !strings.Contains(err.Error(), "bmc.power") {
 		t.Errorf("running power job must refuse: %v", err)
 	}
 
 	idle := func(context.Context) (bool, error) { return false, nil }
-	step = configureValidate(inv, sessions, idle, nil)
+	step = configureValidate(inv, newSetupStore(t), sessions, idle, nil, nil)
 	if _, err := step(stepCtx(f.ctx, f.nc, spec)); err != nil {
 		t.Errorf("idle bus must validate: %v", err)
 	}
@@ -120,7 +120,7 @@ func TestConfigurePushAndRecord(t *testing.T) {
 	spec := ConfigureSpec{Kind: "mock", HostNodeID: "host-1",
 		Config: json.RawMessage(`{"targets":["node-1"]}`), ConfigHash: "h42"}
 
-	if _, err := configurePush(st)(stepCtx(f.ctx, f.nc, spec)); err != nil {
+	if _, err := configurePush(st, nil, nil)(stepCtx(f.ctx, f.nc, spec)); err != nil {
 		t.Fatalf("push: %v", err)
 	}
 	if got.Kind != "mock" || got.ConfigHash != "h42" {
@@ -162,7 +162,7 @@ func TestConfigurePush_HostRefusalIsTyped(t *testing.T) {
 	defer func() { _ = sub.Unsubscribe() }()
 
 	spec := ConfigureSpec{Kind: "mock", HostNodeID: "host-1", Config: json.RawMessage(`{}`), ConfigHash: "h"}
-	_, err = configurePush(newSetupStore(t))(stepCtx(f.ctx, f.nc, spec))
+	_, err = configurePush(newSetupStore(t), nil, nil)(stepCtx(f.ctx, f.nc, spec))
 	if err == nil || !strings.Contains(err.Error(), "pinned") {
 		t.Errorf("pin nack must surface as a typed failure: %v", err)
 	}
@@ -215,7 +215,7 @@ func TestConfigurePush_InjectsUnlockBusSideOnly(t *testing.T) {
 	if strings.Contains(string(spec.Config), "s3kr1t") {
 		t.Fatal("test setup: spec must not contain the secret")
 	}
-	if _, err := configurePush(st)(stepCtx(f.ctx, f.nc, spec)); err != nil {
+	if _, err := configurePush(st, nil, nil)(stepCtx(f.ctx, f.nc, spec)); err != nil {
 		t.Fatalf("push: %v", err)
 	}
 	var pushed map[string]any
@@ -395,7 +395,7 @@ func TestConfigureValidate_RefusesAnInlineCredential(t *testing.T) {
 	insertNode(t, f, inv, "host-1")
 	insertNode(t, f, inv, "node-1")
 	idle := func(context.Context) (bool, error) { return false, nil }
-	step := configureValidate(inv, NewSessionManager(f.svc), idle, nil)
+	step := configureValidate(inv, newSetupStore(t), NewSessionManager(f.svc), idle, nil, nil)
 	for kind, cfg := range map[string]string{
 		"bitscope": `{"targets":[{"pos":"A-0","node_id":"node-1"}],"unlock":"SENTINEL"}`,
 		"turingpi": `{"endpoint":"https://bmc","user":"root","pass":"SENTINEL","insecure_skip_verify":true,"targets":[{"node_id":"node-1","slot":1}]}`,

@@ -66,6 +66,8 @@ type drBMCHost struct{}
 
 func (drBMCHost) Host(context.Context) (string, error) { return drBMC, nil }
 
+func (drBMCHost) FormerHosts(context.Context) ([]string, error) { return nil, nil }
+
 // drNoStarter fails the test if a runner is started: no step here reserves
 // a board.
 type drNoStarter struct{ t *testing.T }

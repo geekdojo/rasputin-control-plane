@@ -102,17 +102,26 @@ func TestHolds_TC1229_33_Outcomes(t *testing.T) {
 
 // TC-1229-40(d), the holds half: a hold whose transaction is blocked past
 // its context logs ERROR hold_unread with its kind and node count, keeps
-// the hold, and returns inside its bound.
+// the hold, and returns inside its bound. That the 1 s context ended it is
+// read from the error, not a wall clock (F-1233-84): a hold that ignored its
+// context would answer SQLITE_BUSY at the store's 5 s busy timeout. The
+// 10 s bound only catches a hang.
 func TestHolds_TC1229_40_Unread(t *testing.T) {
 	r := newRig(t)
 	unlock := r.lockDB()
 	defer unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	start := time.Now()
-	_, err := r.holds.HoldForUpdate(ctx, armNodeA, "upd")
-	if err == nil || time.Since(start) > 1500*time.Millisecond {
-		t.Errorf("TC-1229-40(d) %v after %s", err, time.Since(start))
+	errc := make(chan error, 1)
+	go func() { _, err := r.holds.HoldForUpdate(ctx, armNodeA, "upd"); errc <- err }()
+	var err error
+	select {
+	case err = <-errc:
+	case <-time.After(10 * time.Second):
+		t.Fatal("TC-1229-40(d) the blocked hold did not return")
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("TC-1229-40(d) %v, want its context's deadline", err)
 	}
 	if r.holds.Held()[armNodeA] != reasonUpdateHold {
 		t.Errorf("TC-1229-40(d) the hold was not kept: %v", r.holds.Held())
