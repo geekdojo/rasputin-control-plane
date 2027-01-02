@@ -132,12 +132,10 @@ func TestExitFacts(t *testing.T) {
 			h.rt.waitCode = c.st.ExitCode
 			h.pub.sent = make(chan struct{}, 1)
 			h.svc.Run(ctx)
-			for h.rt.waitCount() == 0 {
-				time.Sleep(time.Millisecond)
-			}
+			waitUntil(t, "Run never started the exit watch's docker wait", func() bool { return h.rt.waitCount() > 0 })
 			h.setState(cmd, c.st)
 			close(h.rt.waitGate)
-			<-h.pub.sent
+			waitSent(t, h.pub.sent, "the exit watch never published the worker's exit")
 			var ev proto.RunnerWorkerExited
 			if err := json.Unmarshal(h.pub.data[len(h.pub.data)-1], &ev); err != nil || ev.Exit != c.want {
 				t.Errorf("event %+v, %v", ev, err)
@@ -534,7 +532,7 @@ func TestLiveExitOnDisk(t *testing.T) {
 				}
 				return
 			}
-			<-h.pub.sent
+			waitSent(t, h.pub.sent, "the exit watch never published the worker's exit")
 			// F-1220-22: the Docker calls after docker wait are bounded,
 			// though the watch's context is not.
 			if u := h.rt.takeUnbounded(); len(u) != 0 {
@@ -586,15 +584,11 @@ func TestWatchNeverBlocks(t *testing.T) {
 	h.store.rec.Owned = []OwnedAttempt{{Scope: testCmd(4).Scope, CorrelationID: "c4", ContainerID: "old", Started: true}}
 	h.svc.mu.Lock()
 	h.svc.watch(testCmd(4).Scope, "c4", "old")
-	done := make(chan struct{})
-	go func() {
-		for h.rt.waitCount() == 0 {
-			time.Sleep(time.Millisecond)
-		}
-		close(done)
-	}()
-	<-done
+	waited := within(func() bool { return h.rt.waitCount() > 0 })
 	h.svc.mu.Unlock()
+	if !waited {
+		t.Fatalf("after %v: the watch of c4 never called docker wait", waitBound)
+	}
 	if ack := h.svc.Start(runCtx, testStart(5)); !ack.OK {
 		t.Fatalf("start %+v", ack)
 	}
@@ -633,7 +627,7 @@ func TestWaitError(t *testing.T) {
 			h.svc.watch(cmd.Scope, "corr-1", tWorker)
 			h.svc.mu.Unlock()
 			if c.publish {
-				<-h.pub.sent
+				waitSent(t, h.pub.sent, "the re-inspect after the docker wait error never published the exit")
 				if h.store.get().Owned[0].Exit == nil {
 					t.Error("no facts saved")
 				}
@@ -744,9 +738,7 @@ func TestLateExitAfterRemove(t *testing.T) {
 	h.rt.waitGate = make(chan struct{})
 	h.rt.waitCode = 137
 	h.svc.Run(ctx)
-	for h.rt.waitCount() == 0 {
-		time.Sleep(time.Millisecond)
-	}
+	waitUntil(t, "Run never started the exit watch's docker wait", func() bool { return h.rt.waitCount() > 0 })
 	wantRemove(t, h.svc.Remove(ctx, testRemove(5, true)), "")
 	saves := h.log.count("Save")
 	close(h.rt.waitGate)
