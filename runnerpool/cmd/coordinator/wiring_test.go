@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime/debug"
 	"strings"
 	"sync"
@@ -29,6 +30,7 @@ import (
 	"github.com/geekdojo/rasputin-control-plane/proto"
 	"github.com/geekdojo/rasputin-control-plane/runnerpool/internal/demand"
 	"github.com/geekdojo/rasputin-control-plane/runnerpool/internal/ghclient"
+	"github.com/geekdojo/rasputin-control-plane/runnerpool/internal/poolrelay"
 	"github.com/geekdojo/rasputin-control-plane/runnerpool/internal/poolscope"
 	"github.com/geekdojo/rasputin-control-plane/secret"
 )
@@ -87,18 +89,45 @@ func (s *idleSession) Close(ctx context.Context) error {
 	return nil
 }
 
-// retireCounter is demand.Unavailable, counting Retire calls.
+// retireCounter refuses every pool call with unsupported, counting Retire
+// and Capacity calls.
 type retireCounter struct {
-	demand.Unavailable
-	mu sync.Mutex
-	n  int
+	mu   sync.Mutex
+	n    int
+	caps int
 }
 
-func (r *retireCounter) Retire(ctx context.Context, p, a string) (uint64, error) {
+func unsupported(op string) error { return &demand.Refusal{Op: op, Code: demand.CodeUnsupported} }
+
+func (r *retireCounter) Capacity(context.Context) (demand.Capacity, error) {
+	r.mu.Lock()
+	r.caps++
+	r.mu.Unlock()
+	return demand.Capacity{}, unsupported("capacity")
+}
+func (r *retireCounter) Reserve(context.Context, demand.ReserveRequest) (demand.Reservation, uint64, error) {
+	return demand.Reservation{}, 0, unsupported("reserve")
+}
+func (r *retireCounter) Start(context.Context, demand.StartRequest) (uint64, error) {
+	return 0, unsupported("start")
+}
+func (r *retireCounter) Release(context.Context, string, string) (uint64, error) {
+	return 0, unsupported("release")
+}
+func (r *retireCounter) Retire(context.Context, string, string) (uint64, error) {
 	r.mu.Lock()
 	r.n++
 	r.mu.Unlock()
-	return r.Unavailable.Retire(ctx, p, a)
+	return 0, unsupported("retire")
+}
+func (r *retireCounter) Reservations(context.Context, string, uint64) (demand.Snapshot, error) {
+	return demand.Snapshot{}, unsupported("reservations")
+}
+
+func (r *retireCounter) capacityCalls() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.caps
 }
 
 type clock struct {
@@ -138,9 +167,9 @@ func (w *wiringRig) deps() deps {
 					w.mu.Unlock()
 					return s, nil
 				}
-			}}, ""
+			}, pool: w.pool}, ""
 		},
-		pool: w.pool, clock: w.clock, backoff: demand.DefaultBackoff(),
+		clock: w.clock, backoff: demand.DefaultBackoff(),
 	}
 }
 
@@ -432,14 +461,16 @@ func TestClientCache_OnePerConfigURL_TC1225_31(t *testing.T) {
 	}
 }
 
-// openRelay names each missing or unusable relay part, and builds the
-// parts when the CA and socket are there.
+// TC-1230-07 (with TestServe_UsesPartsPool_TC1230_07): openRelay names each
+// missing or unusable relay part and builds no pool then; with the CA and
+// socket there, parts.pool is a *poolrelay.Client on the same relay
+// *http.Client as the token source and ledger.
 func TestOpenRelay(t *testing.T) {
 	log, _ := logkittest.New()
 	gh := &url.URL{Scheme: "https", Host: "github.com"}
 	dir := t.TempDir()
-	if _, r := openRelay(log, nil, dir, gh); !strings.HasPrefix(r, "no app relay CA at ") {
-		t.Fatalf("reason %q", r)
+	if p, r := openRelay(log, nil, dir, gh); !strings.HasPrefix(r, "no app relay CA at ") || p.pool != nil {
+		t.Fatalf("reason %q, pool %v: want setup required and no pool", r, p.pool)
 	}
 	ca := filepath.Join(dir, proto.AppRelayCAName)
 	if err := os.WriteFile(ca, []byte("not a certificate"), 0o600); err != nil {
@@ -461,9 +492,68 @@ func TestOpenRelay(t *testing.T) {
 	if r != "" || p.connector == nil || p.sessions == nil {
 		t.Fatalf("parts %+v, reason %q", p, r)
 	}
+	pc, ok := p.pool.(*poolrelay.Client)
+	if !ok {
+		t.Fatalf("parts.pool is %T, want *poolrelay.Client", p.pool)
+	}
+	poolClients := httpClients(reflect.ValueOf(pc), map[uintptr]bool{})
+	if len(poolClients) != 1 || poolClients[0].Timeout != relayTimeout {
+		t.Fatalf("the pool holds %d clients, want the one relay client", len(poolClients))
+	}
+	// The connector holds the token source and the ledger; every relay client
+	// it reaches (the one with relayTimeout) is the pool's.
+	shared := 0
+	for _, c := range httpClients(reflect.ValueOf(p.connector), map[uintptr]bool{}) {
+		if c.Timeout == relayTimeout {
+			if c != poolClients[0] {
+				t.Fatal("the token source or ledger is on another relay client than the pool")
+			}
+			shared++
+		}
+	}
+	if shared != 1 {
+		t.Fatalf("the connector reaches %d relay clients, want the pool's one", shared)
+	}
 	d := productionDeps()
-	if _, ok := d.pool.(demand.Unavailable); !ok || d.clock == nil || d.open == nil {
+	if d.clock == nil || d.open == nil {
 		t.Fatalf("production deps %+v", d)
+	}
+}
+
+// httpClients is every distinct *http.Client reachable from v through
+// pointers, interfaces and structs.
+func httpClients(v reflect.Value, seen map[uintptr]bool) []*http.Client {
+	switch v.Kind() {
+	case reflect.Pointer:
+		if v.IsNil() || seen[v.Pointer()] {
+			return nil
+		}
+		seen[v.Pointer()] = true
+		if v.Type() == reflect.TypeFor[*http.Client]() {
+			return []*http.Client{(*http.Client)(v.UnsafePointer())}
+		}
+		return httpClients(v.Elem(), seen)
+	case reflect.Interface:
+		if v.IsNil() {
+			return nil
+		}
+		return httpClients(v.Elem(), seen)
+	case reflect.Struct:
+		var out []*http.Client
+		for i := range v.NumField() {
+			out = append(out, httpClients(v.Field(i), seen)...)
+		}
+		return out
+	}
+	return nil
+}
+
+// TC-1230-07: serve builds the scheduler on parts.pool, the relay's pool.
+func TestServe_UsesPartsPool_TC1230_07(t *testing.T) {
+	log, _ := logkittest.New()
+	w := newWiringRig()
+	if code := serveUntil(t, w, log, func() bool { return w.pool.capacityCalls() > 0 }); code != 0 {
+		t.Fatalf("exit %d, want 0", code)
 	}
 }
 

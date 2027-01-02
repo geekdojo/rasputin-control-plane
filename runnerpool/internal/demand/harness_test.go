@@ -53,6 +53,9 @@ type fakePool struct {
 	seq     uint64
 	n       int
 	enforce bool // the ledger refuses at_limit at Limit
+	// cleanup: Release moves the row to releasing, where it still counts,
+	// until cleaned removes it, as the api's verified cleanup does.
+	cleanup bool
 	reserve hook
 	start   hook
 	release hook
@@ -188,12 +191,25 @@ func (p *fakePool) Release(_ context.Context, poolID, id string) (uint64, error)
 	if err != nil && !apply {
 		return 0, err
 	}
-	if _, ok := p.rows[id]; !ok {
+	row, ok := p.rows[id]
+	if !ok {
 		return 0, refuse("release", CodeNotFound)
 	}
-	delete(p.rows, id)
+	if p.cleanup {
+		row.Phase = PhaseReleasing
+	} else {
+		delete(p.rows, id)
+	}
 	p.touch()
 	return p.seq, err
+}
+
+// cleaned is id's cleanup verified: the row leaves the ledger.
+func (p *fakePool) cleaned(id string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	delete(p.rows, id)
+	p.touch()
 }
 
 func (p *fakePool) Retire(_ context.Context, poolID, id string) (uint64, error) {

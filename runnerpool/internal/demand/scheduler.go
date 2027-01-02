@@ -51,7 +51,12 @@ type Scheduler struct {
 	haveSnap bool
 	capOK    bool
 	capacity Capacity
-	poolID   string
+	// limitKnown: the last Capacity answer said what the limit is, limit
+	// (0 on a paused refusal). An unread capacity leaves it unknown, and
+	// then nothing is retired for being over the limit.
+	limitKnown bool
+	limit      int
+	poolID     string
 	// poolChanged: Capacity answered for another pool; nothing launches
 	// until the coordinator restarts.
 	poolChanged bool
@@ -218,8 +223,9 @@ func (s *Scheduler) Run(ctx context.Context) {
 	}
 }
 
-// round reads capacity, merges the latest snapshot, launches into the free
-// boards in rotation, and publishes every set's figure.
+// round reads capacity, merges the latest snapshot, retires idle workers no
+// job needs, launches into the free boards in rotation, and publishes every
+// set's figure.
 func (s *Scheduler) round(ctx context.Context) {
 	c, err := s.d.Pool.Capacity(ctx)
 	s.mu.Lock()
@@ -231,6 +237,7 @@ func (s *Scheduler) round(ctx context.Context) {
 	if snap != nil {
 		s.merge(ctx, *snap)
 	}
+	s.retireIdle(ctx)
 	s.launch(ctx)
 	s.publishAll()
 }
@@ -253,6 +260,13 @@ func (s *Scheduler) applyCapacityLocked(ctx context.Context, c Capacity, err err
 		reason = "limit_zero"
 	case c.Eligible <= 0:
 		reason = "eligible_zero"
+	}
+	s.limitKnown, s.limit = false, 0
+	switch {
+	case err == nil:
+		s.limitKnown, s.limit = true, c.Limit
+	case rf != nil && rf.Code == CodePaused:
+		s.limitKnown = true
 	}
 	if err == nil && c.PoolID != "" {
 		switch {
@@ -299,6 +313,7 @@ func (s *Scheduler) offer(snap Snapshot) {
 type op struct {
 	retire bool
 	a      *attempt
+	reason string // a retire's cause on its record, when the retire pass chose it
 }
 
 // merge takes snap by seq, then acts on each attempt's phase.
@@ -403,7 +418,7 @@ func (s *Scheduler) removeLocked(a *attempt) {
 func (s *Scheduler) do(ctx context.Context, ops []op) {
 	for _, o := range ops {
 		if o.retire {
-			s.retire(ctx, o.a)
+			s.retire(ctx, o.a, o.reason)
 		} else {
 			s.release(ctx, o.a)
 		}
@@ -444,8 +459,9 @@ func (s *Scheduler) release(ctx context.Context, a *attempt) {
 	}
 }
 
-// retire asks for a's registration to be removed, once.
-func (s *Scheduler) retire(ctx context.Context, a *attempt) {
+// retire asks for a's registration to be removed, once. reason, when set,
+// is the retire pass's cause (idle or over_limit) on the record.
+func (s *Scheduler) retire(ctx context.Context, a *attempt, reason string) {
 	s.mu.Lock()
 	a.retired = true
 	poolID := s.poolID
@@ -455,7 +471,11 @@ func (s *Scheduler) retire(ctx context.Context, a *attempt) {
 	defer s.mu.Unlock()
 	if err == nil {
 		a.phase, a.seq = PhaseRetiring, max(a.seq, seq)
-		s.rec(ctx, slog.LevelInfo, "the pool worker is being retired", "demand.retired", a.key, a.attrs()...)
+		attrs := a.attrs()
+		if reason != "" {
+			attrs = append(attrs, slog.String("reason", reason))
+		}
+		s.rec(ctx, slog.LevelInfo, "the pool worker is being retired", "demand.retired", a.key, attrs...)
 		return
 	}
 	attrs := a.attrs()
@@ -496,6 +516,19 @@ func (s *Scheduler) needLocked(st *setState) int {
 	if st.stats == nil {
 		return 0
 	}
+	return max(0, waitingLocked(st)-s.unstartedLocked(st))
+}
+
+// waitingLocked is st's assigned jobs no runner has started: assigned −
+// running, from its statistics, which must be set.
+func waitingLocked(st *setState) int {
+	return st.stats.TotalAssignedJobs - st.stats.TotalRunningJobs
+}
+
+// unstartedLocked is st's runnable attempts not yet running a job: the
+// runnable count less the busy estimate max(seen, TotalBusyRunners −
+// ghosts), bounded by the runnable count. st's statistics must be set.
+func (s *Scheduler) unstartedLocked(st *setState) int {
 	run, seen, ghosts := 0, 0, len(s.ghosts[st.set.Key])
 	for _, a := range s.attempts {
 		if a.key != st.set.Key {
@@ -512,8 +545,67 @@ func (s *Scheduler) needLocked(st *setState) int {
 		}
 	}
 	busy := min(max(seen, st.stats.TotalBusyRunners-ghosts, 0), run)
-	unstarted := run - busy
-	return max(0, st.stats.TotalAssignedJobs-st.stats.TotalRunningJobs-unstarted)
+	return run - busy
+}
+
+// idle is whether a is a started worker that is not, as far as the
+// scheduler knows, running a job, and that has not been retired.
+func (a *attempt) idle() bool {
+	return a.phase == PhaseStarted && !a.seenBusy && !a.completed && !a.retired
+}
+
+// retireIdle retires the idle workers no job needs: in each set with
+// statistics, its surplus unstarted_s − max(0, assigned_s − running_s)
+// (reason idle); then, across the pool, the runnable attempts not yet
+// retired beyond the limit (reason over_limit), when the limit is known.
+// Only idle workers go, in attempt-ID order, each at most once. Retire is
+// GitHub-first: a runner that took a job at that moment is refused with
+// conflict and keeps it.
+func (s *Scheduler) retireIdle(ctx context.Context) {
+	s.mu.Lock()
+	if s.poolID == "" {
+		s.mu.Unlock()
+		return
+	}
+	sorted := s.sortedLocked()
+	chosen := map[string]bool{}
+	var ops []op
+	for _, st := range s.sets {
+		if st.stats == nil {
+			continue
+		}
+		surplus := s.unstartedLocked(st) - max(0, waitingLocked(st))
+		for _, a := range sorted {
+			if surplus <= 0 {
+				break
+			}
+			if a.key == st.set.Key && a.idle() {
+				chosen[a.id] = true
+				ops = append(ops, op{retire: true, a: a, reason: "idle"})
+				surplus--
+			}
+		}
+	}
+	if s.limitKnown && !s.poolChanged {
+		over := -s.limit
+		for _, a := range sorted {
+			if runnable(a.phase) && !a.retired && !chosen[a.id] {
+				over++
+			}
+		}
+		for _, a := range sorted {
+			if over <= 0 {
+				break
+			}
+			if !chosen[a.id] && a.idle() {
+				chosen[a.id] = true
+				ops = append(ops, op{retire: true, a: a, reason: "over_limit"})
+				over--
+			}
+		}
+	}
+	s.mu.Unlock()
+	s.do(ctx, ops)
 }
 
 // Advertised is key's figure: occupied_s + max(free, need_s, 1); 0 when

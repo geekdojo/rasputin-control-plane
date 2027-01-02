@@ -6,8 +6,9 @@ module builds its two images:
 - **`rasputin-runner-pool-coordinator`**: the coordinator (`cmd/coordinator`). It loads the
   worker image policy baked into its image and logs it. With the app relay mounted it connects to
   its scale sets and runs one message session per set under the pool's one running-job limit
-  (geekdojo/geekdojo-brain#1224 and #1225); without it, it waits in "setup required". Until the
-  pool adapter (geekdojo/geekdojo-brain#1230) lands it listens, advertises 0 and starts no worker.
+  (geekdojo/geekdojo-brain#1224 and #1225); without it, it waits in "setup required". It reserves,
+  starts, releases and retires workers through the api's pool operations on the same relay
+  (geekdojo/geekdojo-brain#1230), and retires idle workers when demand falls or the limit is cut.
   If the api later answers for a different pool, it logs one warning that the pool changed, and
   every set advertises 0 and starts nothing new until restart (restart the runner pool app);
   workers already running finish and their boards are released.
