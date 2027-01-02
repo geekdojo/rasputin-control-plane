@@ -172,6 +172,8 @@ type fakeLedger struct {
 	finished    []finishCall
 	byJob       []string
 	starting    []StartRecord
+	// admittedErr is Admitted's answer (#1230).
+	admittedErr error
 	listRows    []proto.RunnerPoolReservation
 	err         error // returned by every call but Eligible when set
 	listHold    func()
@@ -239,6 +241,11 @@ func (f *fakeLedger) BeginStart(_ context.Context, _, _, jobID string) (uint64, 
 	return seqBegin, f.beginErr
 }
 
+func (f *fakeLedger) Admitted(context.Context, string, string, string) error {
+	f.note("Admitted")
+	return f.admittedErr
+}
+
 func (f *fakeLedger) FinishStart(_ context.Context, attemptID string, res *runnerstart.Result, ref *runnerstart.Refusal) error {
 	f.note("FinishStart")
 	f.mu.Lock()
@@ -278,18 +285,52 @@ func (f *fakeLedger) List(context.Context, string, uint64) (uint64, []proto.Runn
 	return seqList, f.listRows, f.err
 }
 
-// fakeStarter records the requests it was given.
+// fakeStarter records the requests it was given. Admit answers admitAck
+// and admitErr, and records its calls in admits; order, when set, records
+// both verbs' calls by name.
 type fakeStarter struct {
-	mu   sync.Mutex
-	reqs []runnerstart.Request
-	res  runnerstart.Result
-	err  error
+	mu       sync.Mutex
+	reqs     []runnerstart.Request
+	res      runnerstart.Result
+	err      error
+	admits   []proto.RunnerWorkerAdmitCmd
+	admitAck proto.RunnerWorkerAdmitAck
+	admitErr error
+	// admitFor, when set, answers Admit per node in place of admitAck.
+	admitFor func(node string) (proto.RunnerWorkerAdmitAck, error)
+	// onStart, when set, runs in Start before it answers (it may block).
+	onStart func(req runnerstart.Request)
+	order   func(string)
+}
+
+func (f *fakeStarter) Admit(_ context.Context, node string, cmd proto.RunnerWorkerAdmitCmd) (proto.RunnerWorkerAdmitAck, error) {
+	f.mu.Lock()
+	f.admits = append(f.admits, cmd)
+	order, admitFor := f.order, f.admitFor
+	f.mu.Unlock()
+	if order != nil {
+		order("Admit")
+	}
+	if admitFor != nil {
+		return admitFor(node)
+	}
+	if f.admitErr == nil && !f.admitAck.OK && f.admitAck.Refusal == "" {
+		return proto.RunnerWorkerAdmitAck{OK: true}, nil
+	}
+	return f.admitAck, f.admitErr
 }
 
 func (f *fakeStarter) Start(_ context.Context, req runnerstart.Request) (runnerstart.Result, error) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.reqs = append(f.reqs, req)
+	order, onStart := f.order, f.onStart
+	f.mu.Unlock()
+	if order != nil {
+		order("Start")
+	}
+	if onStart != nil {
+		onStart(req)
+	}
 	return f.res, f.err
 }
 
@@ -393,6 +434,23 @@ type fakeWorkers struct {
 	err      error
 	calls    int
 	images   []proto.RunnerWorkerImage
+	forgot   []string
+	failed   []failCall
+}
+
+// failCall is one Fail the fake was given.
+type failCall struct{ node, attemptID, refusal string }
+
+func (f *fakeWorkers) Forget(node string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.forgot = append(f.forgot, node)
+}
+
+func (f *fakeWorkers) Fail(_ context.Context, node, attemptID, refusal string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.failed = append(f.failed, failCall{node, attemptID, refusal})
 }
 
 func (f *fakeWorkers) Ready(_ context.Context, image proto.RunnerWorkerImage, nodes []string) (map[string]bool, error) {

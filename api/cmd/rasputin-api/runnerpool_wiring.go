@@ -83,11 +83,11 @@ type runnerPool struct {
 
 // newRunnerPoolService builds runnerstart over its attempt ledger and a
 // plain GitHub client, the cleanup over its teardown, the holds and the
-// reservation ledger (geekdojo/geekdojo-brain#1229), and the pool service
-// over them, and registers the pool's job kinds. No board has a worker path
-// yet (NoWorkerPath), so the pool has no eligible board and every
-// reservation answers unsupported. ctx is the api's lifetime, which each
-// node's recovery runs under.
+// reservation ledger (geekdojo/geekdojo-brain#1229), the image preloader
+// over runnerstart (geekdojo/geekdojo-brain#1230), and the pool service over
+// them, and registers the pool's job kinds. A board is eligible only once
+// its agent verified the pool's images on it. ctx is the api's lifetime,
+// which each node's recovery and every preload runs under.
 func newRunnerPoolService(ctx context.Context, d runnerPoolDeps) (runnerPool, error) {
 	newID := func() string { return ulid.Make().String() }
 	bmcHost := bmcHostSetting{store: d.Setup}
@@ -120,12 +120,16 @@ func newRunnerPoolService(ctx context.Context, d runnerPoolDeps) (runnerPool, er
 	if err != nil {
 		return fail(err)
 	}
-	recoverer, err := runnerpools.NewRecoverer(runnerpools.RecovererDeps{Recover: cleanup.Recover, Ctx: ctx, Log: d.Log})
+	preloader, err := runnerpools.NewPreloader(runnerpools.PreloaderDeps{Sender: starter, Ctx: ctx, Now: time.Now, Log: d.Log})
+	if err != nil {
+		return fail(err)
+	}
+	recoverer, err := runnerpools.NewRecoverer(runnerpools.RecovererDeps{Recover: forgetThenRecover(preloader, cleanup.Recover), Ctx: ctx, Log: d.Log})
 	if err != nil {
 		return fail(err)
 	}
 	svc, err := runnerpools.New(runnerpools.Deps{Store: d.Store, Apps: d.Apps, Nodes: d.Inventory, BMC: bmcHost,
-		Workers: runnerpools.NoWorkerPath{}, Grant: d.Grant, Jobs: d.Runner, JobStatus: d.Jobs, Ledger: ledger, Cleanup: cleanup,
+		Workers: preloader, Grant: d.Grant, Jobs: d.Runner, JobStatus: d.Jobs, Ledger: ledger, Cleanup: cleanup,
 		Starter: starter, NewID: newID, Now: time.Now, Log: d.Log})
 	if err != nil {
 		return fail(err)
@@ -134,6 +138,16 @@ func newRunnerPoolService(ctx context.Context, d runnerPoolDeps) (runnerPool, er
 		d.Runner.Register(w)
 	}
 	return runnerPool{Service: svc, Holds: holds, Cleanup: cleanup, Recoverer: recoverer, Attempts: attempts}, nil
+}
+
+// forgetThenRecover is a registering node's recovery: the preloader forgets
+// the node first, since a node that registers again may have lost its
+// images, then the cleanup recovers it.
+func forgetThenRecover(w interface{ Forget(node string) }, recover func(ctx context.Context, node string) error) func(ctx context.Context, node string) error {
+	return func(ctx context.Context, node string) error {
+		w.Forget(node)
+		return recover(ctx, node)
+	}
 }
 
 // startRunnerPools finishes the starts an earlier run left behind, runs the

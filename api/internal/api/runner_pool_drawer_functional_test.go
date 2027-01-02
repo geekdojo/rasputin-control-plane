@@ -72,6 +72,11 @@ func (drBMCHost) FormerHosts(context.Context) ([]string, error) { return nil, ni
 // a board.
 type drNoStarter struct{ t *testing.T }
 
+func (s drNoStarter) Admit(context.Context, string, proto.RunnerWorkerAdmitCmd) (proto.RunnerWorkerAdmitAck, error) {
+	s.t.Error("a runner worker was admitted")
+	return proto.RunnerWorkerAdmitAck{}, errors.New("test: no runner admissions")
+}
+
 func (s drNoStarter) Start(context.Context, runnerstart.Request) (runnerstart.Result, error) {
 	s.t.Error("a runner was started")
 	return runnerstart.Result{}, errors.New("test: no runner starts")

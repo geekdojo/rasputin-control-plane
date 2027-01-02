@@ -1,10 +1,11 @@
 // Package runnerworker admits and starts runner-pool workers on a compute
-// node (geekdojo/geekdojo-brain#1217, #1219). The api sends a typed,
+// node (geekdojo/geekdojo-brain#1217, #1219, #1230). The api sends a typed,
 // versioned command on the node's own command lane; the Service checks it
 // against this node, the persisted reservation fence, the runtime's
-// isolation, every other workload on the node, local capacity and the image
-// store, and only then creates one worker container, not started, whose
-// limits it reads back from Docker and checks. Every refusal leaves no
+// isolation, every other runner job on the node, the budget it works out
+// from the node's own totals, free disk and the image store, and only then
+// creates one worker container, not started, whose limits it reads back
+// from Docker and checks. Apps may run beside a job. Every refusal leaves no
 // container behind. Start repeats those checks, verifies the worker's
 // network, records the start and writes the registration on the worker's
 // stdin, once.
@@ -81,15 +82,15 @@ type Options struct {
 	Network    NetworkPolicy
 	// Publisher carries the exit event.
 	Publisher Publisher
-	// MemAvailable reads the host's available memory, in bytes.
-	MemAvailable func() (uint64, error)
 	// DiskFree reads the free bytes on the filesystem holding dir.
 	DiskFree func(dir string) (uint64, error)
 	// NetworkMemoryBytes is what the worker network's own containers (its
-	// egress proxy) take, added to the budget when an admission checks the
-	// node's memory. A recheck does not add it: the proxy is running by then.
+	// egress proxy) take: budgetFor keeps it out of the worker's memory.
 	NetworkMemoryBytes uint64
-	Log                *slog.Logger
+	// ProxyImage is the worker network's egress proxy image, which the
+	// preload pulls and verifies beside the runner image.
+	ProxyImage string
+	Log        *slog.Logger
 }
 
 // Service is the runner-worker business layer.
@@ -109,7 +110,7 @@ type Service struct {
 // NewService builds the Service; every collaborator is required.
 func NewService(o Options) (*Service, error) {
 	if o.NodeID == "" || o.Arch == "" || o.Repository == "" || o.Runtime == nil || o.Puller == nil ||
-		o.Store == nil || o.Network == nil || o.Publisher == nil || o.MemAvailable == nil || o.DiskFree == nil || o.NetworkMemoryBytes == 0 || o.Log == nil {
+		o.Store == nil || o.Network == nil || o.Publisher == nil || o.DiskFree == nil || o.NetworkMemoryBytes == 0 || o.ProxyImage == "" || o.Log == nil {
 		return nil, errors.New("runnerworker: every option is required")
 	}
 	return &Service{o: o, watching: map[string]bool{}}, nil
@@ -148,7 +149,7 @@ var messages = map[proto.RunnerWorkerRefusal]string{
 	proto.RunnerWorkerStaleGeneration:            "The command's reservation generation is not this node's current one.",
 	proto.RunnerWorkerGenerationRecordUnreadable: "This node cannot read its reservation record.",
 	proto.RunnerWorkerIsolationUnavailable:       "This node's container runtime cannot isolate a worker.",
-	proto.RunnerWorkerConflict:                   "This node already runs another workload.",
+	proto.RunnerWorkerConflict:                   "This node already runs another runner job, or still holds one's egress proxy.",
 	proto.RunnerWorkerInsufficientCapacity:       "This node does not have the CPU or memory the worker needs.",
 	proto.RunnerWorkerInsufficientDisk:           "This node does not have the free disk space the worker needs.",
 	proto.RunnerWorkerImageNotPresent:            "The runner image is not on this node.",
@@ -315,10 +316,11 @@ func (s *Service) admit(ctx context.Context, cmd proto.RunnerWorkerAdmitCmd, att
 	if r := s.exclusive(ctx, cmd); r != nil {
 		return "", false, r
 	}
-	if r := s.capacity(info, cmd.Budget, s.o.NetworkMemoryBytes); r != nil {
+	budget, r := s.capacity(info)
+	if r != nil {
 		return "", false, r
 	}
-	if r := s.image(ctx, cmd.Image); r != nil {
+	if r := s.image(ctx, cmd.Image.Ref()); r != nil {
 		return "", false, r
 	}
 	// The attempt is owned before anything is prepared for it, so a crash
@@ -333,7 +335,7 @@ func (s *Service) admit(ctx context.Context, cmd proto.RunnerWorkerAdmitCmd, att
 		s.disown(attrs, rec, cmd.Scope, true)
 		return "", false, refuse(proto.RunnerWorkerNetworkPolicyUnavailable, "prepare: %s", err.Error())
 	}
-	spec, r := specFor(s.o.NodeID, cmd, att)
+	spec, r := specFor(s.o.NodeID, cmd, budget, att)
 	if r != nil {
 		// Nothing was created; the prepared network is released.
 		clean := true
@@ -438,10 +440,15 @@ func (s *Service) replay(ctx context.Context, cmd proto.RunnerWorkerAdmitCmd, re
 		}
 		return "", r
 	}
-	if _, r := s.isolation(ctx); r != nil {
+	info, r := s.isolation(ctx)
+	if r != nil {
 		return "", r
 	}
-	if r := s.verifyExisting(ctx, cmd, w); r != nil {
+	budget, r := budgetFor(info, s.o.NetworkMemoryBytes)
+	if r != nil {
+		return "", r
+	}
+	if r := s.verifyExisting(ctx, cmd, budget, w); r != nil {
 		return "", r
 	}
 	if r := s.conflicts(cs, cmd); r != nil {
@@ -490,27 +497,28 @@ func (s *Service) recheck(ctx context.Context, cmd proto.RunnerWorkerAdmitCmd) (
 	if r := s.conflicts(cs, cmd); r != nil {
 		return none, r
 	}
-	if r := s.capacity(info, cmd.Budget, 0); r != nil {
+	budget, r := s.capacity(info)
+	if r != nil {
 		return none, r
 	}
 	w, r := s.ownWorker(cs, cmd)
 	if r != nil {
 		return none, r
 	}
-	if r := s.verifyExisting(ctx, cmd, w); r != nil {
+	if r := s.verifyExisting(ctx, cmd, budget, w); r != nil {
 		return none, r
 	}
 	return w, nil
 }
 
 // verifyExisting checks an existing worker against the spec rebuilt from cmd
-// on the attachment the policy reports for it.
-func (s *Service) verifyExisting(ctx context.Context, cmd proto.RunnerWorkerAdmitCmd, w docker.WorkerContainer) *Refusal {
+// and the node's budget on the attachment the policy reports for it.
+func (s *Service) verifyExisting(ctx context.Context, cmd proto.RunnerWorkerAdmitCmd, b Budget, w docker.WorkerContainer) *Refusal {
 	att, err := s.o.Network.Lookup(ctx, workerRef(s.o.NodeID, cmd))
 	if err != nil {
 		return refuse(proto.RunnerWorkerNetworkPolicyUnavailable, "lookup: %s", err.Error())
 	}
-	spec, r := specFor(s.o.NodeID, cmd, att)
+	spec, r := specFor(s.o.NodeID, cmd, b, att)
 	if r != nil {
 		return r
 	}
@@ -589,41 +597,33 @@ func (s *Service) ownScope(labels map[string]string, cmd proto.RunnerWorkerAdmit
 	return s.scopeLabels(labels, cmd.Scope)
 }
 
-// conflicts refuses when any container other than cmd's own is another
-// worker, is outside every compose project (unknown ownership fails closed),
-// or is in a project not on proto.PlatformComposeProjects.
+// conflicts refuses when any container other than cmd's own belongs to
+// another runner job: it carries the worker label, or another attempt's
+// scope labels (that attempt's leftover egress proxy). Apps, unlabelled
+// containers and the coordinator run beside a job; the owned-attempt record
+// keeps one attempt per node (cleanup_unresolved).
 func (s *Service) conflicts(cs []docker.WorkerContainer, cmd proto.RunnerWorkerAdmitCmd) *Refusal {
 	var ids []string
 	for _, c := range cs {
 		if s.ownScope(c.Labels, cmd) {
 			continue
 		}
-		if _, worker := c.Labels[proto.RunnerWorkerLabel]; worker {
-			ids = append(ids, c.ID)
-			continue
-		}
-		if !platformProject(c.Labels[composeProjectLabel]) {
+		if _, worker := c.Labels[proto.RunnerWorkerLabel]; worker || anyScopeLabel(c.Labels) {
 			ids = append(ids, c.ID)
 		}
 	}
 	if len(ids) > 0 {
-		r := refuse(proto.RunnerWorkerConflict, "%d other workload container(s)", len(ids))
+		r := refuse(proto.RunnerWorkerConflict, "%d other runner job container(s)", len(ids))
 		r.Conflicts = ids
 		return r
 	}
 	return nil
 }
 
-// composeProjectLabel is the label compose puts on every container of a
-// project.
-const composeProjectLabel = "com.docker.compose.project"
-
-func platformProject(p string) bool {
-	if p == "" {
-		return false
-	}
-	for _, allowed := range proto.PlatformComposeProjects {
-		if p == allowed {
+// anyScopeLabel reports whether labels carry any of a worker's scope labels.
+func anyScopeLabel(labels map[string]string) bool {
+	for k := range proto.RunnerWorkerScopeLabels("", proto.RunnerWorkerScope{}) {
+		if _, ok := labels[k]; ok {
 			return true
 		}
 	}
@@ -655,24 +655,18 @@ func (s *Service) ownWorker(cs []docker.WorkerContainer, cmd proto.RunnerWorkerA
 	return docker.WorkerContainer{}, r
 }
 
-// capacity refuses a budget the node cannot hold now: more CPU than it has,
-// more memory than it has available less the headroom and extra (what the
-// worker's network will take), or less free space on Docker's root than the
-// budget's floor. A reading that fails refuses.
-func (s *Service) capacity(info docker.WorkerInfo, b proto.RunnerWorkerBudget, extra uint64) *Refusal {
-	if b.CPUMillis > uint64(max(info.NCPU, 0))*1000 {
-		return refuse(proto.RunnerWorkerInsufficientCapacity, "cpu %d millis on %d CPUs", b.CPUMillis, info.NCPU)
+// capacity is the node's budget for a worker (budgetFor), once Docker's root
+// has the budget's free-disk floor. It reads the node's totals, never what
+// is free now: apps beside a job do not refuse it.
+func (s *Service) capacity(info docker.WorkerInfo) (Budget, *Refusal) {
+	b, r := budgetFor(info, s.o.NetworkMemoryBytes)
+	if r != nil {
+		return Budget{}, r
 	}
-	avail, err := s.o.MemAvailable()
-	if err != nil {
-		return refuse(proto.RunnerWorkerRuntimeError, "read available memory: %s", err.Error()).
-			said("This node could not read its available memory.")
+	if r := s.disk(info, b.MinFreeDiskBytes); r != nil {
+		return Budget{}, r
 	}
-	need := b.MemoryBytes + extra // a sum that wraps is refused below
-	if need < b.MemoryBytes || need > avail || avail-need < memoryHeadroom {
-		return refuse(proto.RunnerWorkerInsufficientCapacity, "memory %d plus %d for the network with %d available", b.MemoryBytes, extra, avail)
-	}
-	return s.disk(info, b.MinFreeDiskBytes)
+	return b, nil
 }
 
 // disk refuses when Docker's root has less than floor bytes free, or when the
@@ -694,13 +688,13 @@ func (s *Service) disk(info docker.WorkerInfo, floor uint64) *Refusal {
 
 // image refuses an image that is absent, or not really built for
 // linux/<this node's arch>.
-func (s *Service) image(ctx context.Context, img proto.RunnerWorkerImage) *Refusal {
-	present, arch, os, err := s.o.Runtime.ImagePresent(ctx, img.Ref())
+func (s *Service) image(ctx context.Context, ref string) *Refusal {
+	present, arch, os, err := s.o.Runtime.ImagePresent(ctx, ref)
 	switch {
 	case err != nil:
 		return refuse(proto.RunnerWorkerRuntimeError, "image inspect: %s", err.Error())
 	case !present:
-		return refuse(proto.RunnerWorkerImageNotPresent, "image %s is absent", img.Ref())
+		return refuse(proto.RunnerWorkerImageNotPresent, "image %s is absent", ref)
 	case os != "linux":
 		return refuse(proto.RunnerWorkerArchMismatch, "image is %s/%s", os, arch).
 			said(notLinux)
@@ -710,23 +704,35 @@ func (s *Service) image(ctx context.Context, img proto.RunnerWorkerImage) *Refus
 	return nil
 }
 
-// preloadCompose is the one-service compose the preload pulls: built from
-// constants and the validated reference.
-func preloadCompose(ref string) string {
-	return "services:\n  " + PreloadAppID + ":\n    image: " + strconv.Quote(ref) + "\n"
+// preloadProxyService is the preload compose's service for the proxy image.
+const preloadProxyService = "runner-worker-proxy"
+
+// preloadCompose is the compose the preload pulls: the runner image and the
+// proxy image, built from constants, the validated reference and the
+// agent's own proxy reference.
+func preloadCompose(ref, proxy string) string {
+	return "services:\n  " + PreloadAppID + ":\n    image: " + strconv.Quote(ref) + "\n" +
+		"  " + preloadProxyService + ":\n    image: " + strconv.Quote(proxy) + "\n"
 }
 
 // pullFailedMessage is the preload ack's sentence when the pull fails; the
 // pull's own output goes to the log.
 const pullFailedMessage = "The runner image could not be pulled onto this node."
 
-// Preload pulls the runner image, after the same scope checks as an
-// admission and a free-space check on Docker's root against the command's
-// floor. It does not take the admission lock: a pull can be long, and it
-// creates no container.
+// proxyNotPresent is the preload ack's sentence when the proxy image is
+// still absent after the pull.
+const proxyNotPresent = "The worker's egress proxy image is not on this node."
+
+// Preload makes the runner image and the egress proxy image ready, after
+// the same scope checks as an admission. When both are already present and
+// built for linux/<this node's arch>, it answers at once, with no pull and
+// no disk check (F-1230-14). Otherwise it checks the free space on Docker's
+// root against the command's floor, pulls one compose holding both, and
+// verifies each again. It does not take the admission lock: a pull can be
+// long, and it creates no container.
 func (s *Service) Preload(ctx context.Context, cmd proto.RunnerWorkerPreloadCmd) proto.RunnerWorkerPreloadAck {
 	attrs := []any{"node_id", s.o.NodeID, "correlation_id", cmd.CorrelationID}
-	r := s.preload(ctx, cmd)
+	pulled, r := s.preload(ctx, cmd)
 	if r != nil {
 		s.logRefusal(ctx, attrs, r)
 		ack := proto.RunnerWorkerPreloadAck{Refusal: r.Code, Message: r.message()}
@@ -736,25 +742,39 @@ func (s *Service) Preload(ctx context.Context, cmd proto.RunnerWorkerPreloadCmd)
 		return ack
 	}
 	s.o.Log.Info("rasputin-agent: runnerworker: the runner image is preloaded",
-		append(attrs, "event", "runnerworker.preloaded", "reason", "preloaded", "image", cmd.Image.Ref())...)
+		append(attrs, "event", "runnerworker.preloaded", "reason", "preloaded", "image", cmd.Image.Ref(), "pulled", pulled)...)
 	return proto.RunnerWorkerPreloadAck{OK: true}
 }
 
-func (s *Service) preload(ctx context.Context, cmd proto.RunnerWorkerPreloadCmd) *Refusal {
+// preload is Preload's work; pulled is whether it pulled.
+func (s *Service) preload(ctx context.Context, cmd proto.RunnerWorkerPreloadCmd) (bool, *Refusal) {
 	if r := s.checkCommand(cmd.Version, cmd.Validate, cmd.NodeID, cmd.Image); r != nil {
-		return r
+		return false, r
+	}
+	ref := cmd.Image.Ref()
+	if s.image(ctx, ref) == nil && s.image(ctx, s.o.ProxyImage) == nil {
+		return false, nil
 	}
 	info, err := s.o.Runtime.Info(ctx)
 	if err != nil {
-		return refuse(proto.RunnerWorkerRuntimeError, "info: %s", err.Error())
+		return false, refuse(proto.RunnerWorkerRuntimeError, "info: %s", err.Error())
 	}
 	if r := s.disk(info, cmd.MinFreeDiskBytes); r != nil {
-		return r
+		return false, r
 	}
-	if detail, err := s.o.Puller.Pull(ctx, PreloadAppID, preloadCompose(cmd.Image.Ref())); err != nil {
+	if detail, err := s.o.Puller.Pull(ctx, PreloadAppID, preloadCompose(ref, s.o.ProxyImage)); err != nil {
 		r := refuse(proto.RunnerWorkerRuntimeError, "pull: %s", detail)
 		r.Message = pullFailedMessage
-		return r
+		return true, r
 	}
-	return nil
+	if r := s.image(ctx, ref); r != nil {
+		return true, r
+	}
+	if r := s.image(ctx, s.o.ProxyImage); r != nil {
+		if r.Code == proto.RunnerWorkerImageNotPresent {
+			r.said(proxyNotPresent)
+		}
+		return true, r
+	}
+	return true, nil
 }

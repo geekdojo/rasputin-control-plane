@@ -130,8 +130,8 @@ const (
 	rowByAttempt  = `SELECT ` + resCols + ` FROM runner_pool_reservations WHERE attempt_id = ?`
 	rowsByPool    = `SELECT ` + resCols + ` FROM runner_pool_reservations WHERE pool_id = ? ORDER BY created_at, attempt_id`
 	rowsUnfreed   = `SELECT ` + resCols + ` FROM runner_pool_reservations WHERE node_clean = 0 ORDER BY node_id`
-	rowsStarting  = `SELECT ` + resCols + ` FROM runner_pool_reservations WHERE phase = 'starting' ORDER BY created_at, attempt_id`
-	rowStartByJob = `SELECT ` + resCols + ` FROM runner_pool_reservations WHERE job_id = ? AND phase = 'starting'`
+	rowsStarting  = `SELECT ` + resCols + ` FROM runner_pool_reservations WHERE phase IN ('starting', 'admitted') ORDER BY created_at, attempt_id`
+	rowStartByJob = `SELECT ` + resCols + ` FROM runner_pool_reservations WHERE job_id = ? AND phase IN ('starting', 'admitted')`
 )
 
 func rowByID(ctx context.Context, q querier, attemptID string) (resRow, bool, error) {

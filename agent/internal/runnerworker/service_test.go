@@ -29,6 +29,16 @@ func TestNewServiceRequiresEveryOption(t *testing.T) {
 	if _, err := NewService(Options{}); err == nil {
 		t.Fatal("NewService accepted no options")
 	}
+	// TC-1230-27: the proxy image is required, since preload pulls it.
+	h := newHarness(t)
+	o := h.svc.o
+	if _, err := NewService(o); err != nil {
+		t.Fatalf("NewService with every option: %v", err)
+	}
+	o.ProxyImage = ""
+	if _, err := NewService(o); err == nil {
+		t.Fatal("NewService accepted no ProxyImage")
+	}
 }
 
 // A clean admission: the order of the calls, and the spec Create gets.
@@ -38,13 +48,13 @@ func TestAdmitCleanNode(t *testing.T) {
 	if !ack.OK || ack.ContainerID != tWorker || ack.Replayed {
 		t.Fatalf("ack = %+v", ack)
 	}
-	want := []string{"Load", "Save(1)", "Info", "Containers", "MemAvailable", "DiskFree(" + tRoot + ")",
+	want := []string{"Load", "Save(1)", "Info", "Containers", "DiskFree(" + tRoot + ")",
 		"ImagePresent(" + testCmd(1).Image.Ref() + ")", "Save(1)", "Prepare", "Create", "Inspect(" + tWorker + ")", "Containers"}
 	if got := h.log.snapshot(); !slices.Equal(got, want) {
 		t.Fatalf("calls\n got %v\nwant %v", got, want)
 	}
 	if got := h.rt.created[0]; !slices.Equal(got.Networks, []string{tNet}) || got.Name != "rasputin-runner-01arz3ndektsv4rrffq69g5fav-1" ||
-		got.Image != proto.RunnerWorkerRepository+"@"+tDigest || got.NanoCPUs != 2e9 {
+		got.Image != proto.RunnerWorkerRepository+"@"+tDigest || got.NanoCPUs != 3.5e9 || got.MemoryBytes != testBudget().MemoryBytes {
 		t.Errorf("spec %+v", got)
 	}
 }
@@ -107,7 +117,7 @@ func TestAdmitGenerationFence(t *testing.T) {
 	t.Run("higher generation is saved first and stays saved", func(t *testing.T) {
 		h := newHarness(t)
 		h.store.rec = Reservation{PoolID: tPool, Generation: 5, AttemptID: tAttempt}
-		h.mem = 100 << 20
+		h.rt.info.MemTotal = 100 << 20
 		wantRefusal(t, h.svc.Admit(ctx, testCmd(6)), proto.RunnerWorkerInsufficientCapacity)
 		save := h.log.index("Save(6)")
 		for _, later := range []string{"Info", "Containers"} {
@@ -196,8 +206,10 @@ func TestAdmitReplay(t *testing.T) {
 		{"network differs from the policy's", func(h *harness) { h.net.lookup = NetworkAttachment{Networks: []string{"other"}, Env: testAtt().Env} },
 			proto.RunnerWorkerLimitNotEnforced},
 		{"policy lookup fails", func(h *harness) { h.net.lookupErr = errors.New("no") }, proto.RunnerWorkerNetworkPolicyUnavailable},
-		{"another workload", func(h *harness) { h.rt.lists[0] = append(h.rt.lists[0], appContainer("app1")) },
-			proto.RunnerWorkerConflict},
+		{"another attempt's proxy", func(h *harness) {
+			h.rt.lists[0] = append(h.rt.lists[0], docker.WorkerContainer{ID: "proxy-old",
+				Labels: proto.RunnerWorkerScopeLabels(tNode, proto.RunnerWorkerScope{PoolID: tPool, Generation: 3, AttemptID: tOther})})
+		}, proto.RunnerWorkerConflict},
 		{"cgroup v1", func(h *harness) { h.rt.info.CgroupVersion = "1" }, proto.RunnerWorkerIsolationUnavailable},
 		{"listing fails", func(h *harness) { h.rt.listErr = errors.New("daemon gone") }, proto.RunnerWorkerRuntimeError},
 		{"two workers", func(h *harness) { h.rt.lists[0] = append(h.rt.lists[0], h.rt.lists[0][0]) }, proto.RunnerWorkerConflict},
@@ -241,22 +253,33 @@ func TestAdmitIsolation(t *testing.T) {
 	}
 }
 
-// TC-1217-12: every other workload blocks, before and after create; the
-// worker's own scope and the platform allowlist do not.
+// TC-1230-25 (was TC-1217-12): only another job blocks, before and after
+// create. An app's compose container, an unlabelled container, the
+// coordinator's container and this attempt's own proxy pass; a worker, and
+// another attempt's proxy (its scope labels without the worker label), are
+// refused conflict; a node still owning another attempt is refused
+// cleanup_unresolved. The real-Docker counterpart is TC-1230-29.
 func TestAdmitExclusivity(t *testing.T) {
-	otherScope := workerLabels(tNode, proto.RunnerWorkerScope{PoolID: tPool, Generation: 3, AttemptID: tOther})
-	rows := []struct {
+	other := proto.RunnerWorkerScope{PoolID: tPool, Generation: 3, AttemptID: tOther}
+	compose := func(id, project string) docker.WorkerContainer {
+		return docker.WorkerContainer{ID: id, Labels: map[string]string{"com.docker.compose.project": project}}
+	}
+	blocked := []struct {
 		name string
 		c    docker.WorkerContainer
 	}{
-		{"another worker", docker.WorkerContainer{ID: "w-old", Labels: otherScope}},
-		{"an app project", appContainer("app1")},
-		{"an app project with a lowercase ULID", docker.WorkerContainer{ID: "app2", Labels: map[string]string{composeProjectLabel: "rasp_01arz3ndektsv4rrffq69g5fav"}}},
-		{"no labels", docker.WorkerContainer{ID: "bare"}},
-		{"project foo", docker.WorkerContainer{ID: "foo", Labels: map[string]string{composeProjectLabel: "foo"}}},
-		{"a rasp_ project off the allowlist", docker.WorkerContainer{ID: "plat", Labels: map[string]string{composeProjectLabel: "rasp_other-platform"}}},
+		{"another attempt's worker", docker.WorkerContainer{ID: "w-old", Labels: workerLabels(tNode, other)}},
+		{"a worker label alone", docker.WorkerContainer{ID: "w-bare", Labels: map[string]string{proto.RunnerWorkerLabel: proto.RunnerWorkerLabelValue}}},
+		{"another attempt's proxy", docker.WorkerContainer{ID: "proxy-old", Labels: proto.RunnerWorkerScopeLabels(tNode, other)}},
+		{"another attempt's proxy with its runnernet label", docker.WorkerContainer{ID: "proxy-net", Labels: func() map[string]string {
+			l := proto.RunnerWorkerScopeLabels(tNode, other)
+			l["rasputin.runnernet"] = "rrp-old"
+			return l
+		}()}},
+		{"one scope label of another attempt", docker.WorkerContainer{ID: "part", Labels: map[string]string{
+			proto.RunnerWorkerAttemptLabel: tOther}}},
 	}
-	for _, r := range rows {
+	for _, r := range blocked {
 		t.Run(r.name, func(t *testing.T) {
 			h := newHarness(t)
 			h.rt.lists = [][]docker.WorkerContainer{{r.c}}
@@ -274,19 +297,43 @@ func TestAdmitExclusivity(t *testing.T) {
 			}
 		})
 	}
-	t.Run("the platform collector alone proceeds", func(t *testing.T) {
-		h := newHarness(t)
-		h.rt.lists = [][]docker.WorkerContainer{{{ID: "obs", Labels: map[string]string{composeProjectLabel: "rasp_obs-collector"}}}}
-		if ack := h.svc.Admit(ctx, testCmd(5)); !ack.OK {
-			t.Fatalf("ack %+v", ack)
-		}
-	})
+	passes := []struct {
+		name string
+		cs   []docker.WorkerContainer
+	}{
+		{"an app's compose container", []docker.WorkerContainer{appContainer("app1")}},
+		{"an unlabelled container", []docker.WorkerContainer{{ID: "bare"}}},
+		{"the coordinator's container", []docker.WorkerContainer{compose("coord", "rasp_runner-pool")}},
+		{"the platform collector", []docker.WorkerContainer{compose("obs", "rasp_obs-collector")}},
+		{"this attempt's own proxy", []docker.WorkerContainer{{ID: "proxy", Labels: proto.RunnerWorkerScopeLabels(tNode, testCmd(5).Scope)}}},
+		{"all of them", []docker.WorkerContainer{appContainer("app1"), {ID: "bare"}, compose("coord", "rasp_runner-pool"),
+			{ID: "proxy", Labels: proto.RunnerWorkerScopeLabels(tNode, testCmd(5).Scope)}}},
+	}
+	for _, r := range passes {
+		t.Run(r.name+" passes", func(t *testing.T) {
+			h := newHarness(t)
+			h.rt.lists = [][]docker.WorkerContainer{r.cs, r.cs}
+			if ack := h.svc.Admit(ctx, testCmd(5)); !ack.OK {
+				t.Fatalf("ack %+v", ack)
+			}
+		})
+	}
 	t.Run("the worker's own proxy after create proceeds", func(t *testing.T) {
 		h := newHarness(t)
 		proxy := docker.WorkerContainer{ID: "proxy", Labels: proto.RunnerWorkerScopeLabels(tNode, testCmd(5).Scope)}
 		h.rt.lists = [][]docker.WorkerContainer{{}, {proxy}}
 		if ack := h.svc.Admit(ctx, testCmd(5)); !ack.OK {
 			t.Fatalf("ack %+v", ack)
+		}
+	})
+	t.Run("a node still owning another attempt", func(t *testing.T) {
+		h := newHarness(t)
+		other := proto.RunnerWorkerScope{PoolID: tPool, Generation: 4, AttemptID: tOther}
+		h.store.rec = Reservation{PoolID: tPool, Generation: 4, AttemptID: tOther, Owned: []OwnedAttempt{{Scope: other, CorrelationID: "c-old"}}}
+		h.rt.lists = [][]docker.WorkerContainer{{appContainer("app1")}}
+		wantRefusal(t, h.svc.Admit(ctx, testCmd(5)), proto.RunnerWorkerCleanupUnresolved)
+		if h.log.has("Create") || h.log.has("Prepare") {
+			t.Fatalf("calls %v", h.log.snapshot())
 		}
 	})
 	t.Run("a failed listing refuses", func(t *testing.T) {
@@ -299,39 +346,34 @@ func TestAdmitExclusivity(t *testing.T) {
 	})
 }
 
-// TC-1217-13: CPU, memory and disk.
+// TC-1230-24 (was TC-1217-13): there is no free-memory check; the node's
+// totals decide the budget, and free disk under the 1 GiB floor is refused.
+// Options has no MemAvailable (a compile-time fact: the harness and the
+// agent wiring build without it).
 func TestAdmitCapacity(t *testing.T) {
-	const m = 4 * gib
-	cmdMem := uint64(512 << 20)
 	rows := []struct {
 		name string
-		mod  func(*harness, *proto.RunnerWorkerAdmitCmd)
+		mod  func(*harness)
 		ok   bool
 		want proto.RunnerWorkerRefusal
 		msg  string // the ack sentence, when the code's own would misdescribe it (F-1217-17)
 	}{
-		{"cpu above NCPU", func(_ *harness, c *proto.RunnerWorkerAdmitCmd) { c.Budget.CPUMillis = 4001 }, false, proto.RunnerWorkerInsufficientCapacity, ""},
-		{"memory one byte over", func(h *harness, _ *proto.RunnerWorkerAdmitCmd) { h.mem = cmdMem + 256<<20 - 1 }, false, proto.RunnerWorkerInsufficientCapacity, ""},
-		{"memory more than available", func(h *harness, _ *proto.RunnerWorkerAdmitCmd) { h.mem = cmdMem - 1 }, false, proto.RunnerWorkerInsufficientCapacity, ""},
-		// TC-1219-17: the worker network's memory counts at admission.
-		{"memory exactly fits", func(h *harness, _ *proto.RunnerWorkerAdmitCmd) { h.mem = cmdMem + 256<<20 + tNetMem }, true, "", ""},
-		{"memory one byte short of the network's share", func(h *harness, _ *proto.RunnerWorkerAdmitCmd) { h.mem = cmdMem + 256<<20 + tNetMem - 1 },
-			false, proto.RunnerWorkerInsufficientCapacity, ""},
-		{"cpu exactly fits", func(_ *harness, c *proto.RunnerWorkerAdmitCmd) { c.Budget.CPUMillis = 4000 }, true, "", ""},
-		{"disk one byte short", func(h *harness, c *proto.RunnerWorkerAdmitCmd) { h.disk = c.Budget.MinFreeDiskBytes - 1 }, false, proto.RunnerWorkerInsufficientDisk, ""},
-		{"memory reading fails", func(h *harness, _ *proto.RunnerWorkerAdmitCmd) { h.memErr = errors.New("no /proc") }, false, proto.RunnerWorkerRuntimeError,
-			"This node could not read its available memory."},
-		{"disk reading fails", func(h *harness, _ *proto.RunnerWorkerAdmitCmd) { h.diskErr = errors.New("statfs") }, false, proto.RunnerWorkerRuntimeError,
+		// Apps using nearly all the memory change nothing: only the total counts.
+		{"apps hold nearly all the memory", func(*harness) {}, true, "", ""},
+		{"a total too small for a job", func(h *harness) { h.rt.info.MemTotal = 512<<20 + tNetMem + 256<<20 - 1 }, false, proto.RunnerWorkerInsufficientCapacity, ""},
+		{"a total that just fits", func(h *harness) { h.rt.info.MemTotal = 512<<20 + tNetMem + 256<<20 }, true, "", ""},
+		{"no CPUs", func(h *harness) { h.rt.info.NCPU = 0 }, false, proto.RunnerWorkerInsufficientCapacity, ""},
+		{"disk one byte under 1 GiB", func(h *harness) { h.disk = 1<<30 - 1 }, false, proto.RunnerWorkerInsufficientDisk, ""},
+		{"disk exactly 1 GiB", func(h *harness) { h.disk = 1 << 30 }, true, "", ""},
+		{"disk reading fails", func(h *harness) { h.diskErr = errors.New("statfs") }, false, proto.RunnerWorkerRuntimeError,
 			"This node could not read the free disk space under its container runtime's root."},
-		{"no docker root", func(h *harness, _ *proto.RunnerWorkerAdmitCmd) { h.rt.info.DockerRootDir = "" }, false, proto.RunnerWorkerRuntimeError, ""},
+		{"no docker root", func(h *harness) { h.rt.info.DockerRootDir = "" }, false, proto.RunnerWorkerRuntimeError, ""},
 	}
 	for _, r := range rows {
 		t.Run(r.name, func(t *testing.T) {
 			h := newHarness(t)
-			h.mem = m
-			c := testCmd(1)
-			r.mod(h, &c)
-			ack := h.svc.Admit(ctx, c)
+			r.mod(h)
+			ack := h.svc.Admit(ctx, testCmd(1))
 			if r.ok {
 				if !ack.OK {
 					t.Fatalf("ack %+v", ack)
@@ -428,18 +470,21 @@ func TestUnavailablePolicy(t *testing.T) {
 func TestAdmitVerifyRollback(t *testing.T) {
 	ref := testCmd(1).Image.Ref()
 	rows := map[string]func(o *docker.ObservedWorker){
-		"PidsLimit nil":        func(o *docker.ObservedWorker) { o.PidsLimit = nil },
-		"PidsLimit other":      func(o *docker.ObservedWorker) { v := int64(1); o.PidsLimit = &v },
-		"Memory 0":             func(o *docker.ObservedWorker) { o.Memory = 0 },
-		"MemorySwap differs":   func(o *docker.ObservedWorker) { o.MemorySwap = -1 },
-		"NanoCpus differs":     func(o *docker.ObservedWorker) { o.NanoCPUs++ },
-		"Binds":                func(o *docker.ObservedWorker) { o.Binds = []string{"/:/host"} },
-		"HostConfig.Mounts":    func(o *docker.ObservedWorker) { o.HostMounts = []json.RawMessage{json.RawMessage(`{}`)} },
-		"Mounts":               func(o *docker.ObservedWorker) { o.Mounts = []json.RawMessage{json.RawMessage(`{}`)} },
-		"Devices":              func(o *docker.ObservedWorker) { o.Devices = []json.RawMessage{json.RawMessage(`{}`)} },
-		"VolumesFrom":          func(o *docker.ObservedWorker) { o.VolumesFrom = []string{"x"} },
-		"PortBindings":         func(o *docker.ObservedWorker) { o.PortBindings = map[string]json.RawMessage{"80/tcp": nil} },
-		"Privileged":           func(o *docker.ObservedWorker) { o.Privileged = true },
+		"PidsLimit nil":      func(o *docker.ObservedWorker) { o.PidsLimit = nil },
+		"PidsLimit other":    func(o *docker.ObservedWorker) { v := int64(1); o.PidsLimit = &v },
+		"Memory 0":           func(o *docker.ObservedWorker) { o.Memory = 0 },
+		"MemorySwap differs": func(o *docker.ObservedWorker) { o.MemorySwap = -1 },
+		"NanoCpus differs":   func(o *docker.ObservedWorker) { o.NanoCPUs++ },
+		"Binds":              func(o *docker.ObservedWorker) { o.Binds = []string{"/:/host"} },
+		"HostConfig.Mounts":  func(o *docker.ObservedWorker) { o.HostMounts = []json.RawMessage{json.RawMessage(`{}`)} },
+		"Mounts":             func(o *docker.ObservedWorker) { o.Mounts = []json.RawMessage{json.RawMessage(`{}`)} },
+		"Devices":            func(o *docker.ObservedWorker) { o.Devices = []json.RawMessage{json.RawMessage(`{}`)} },
+		"VolumesFrom":        func(o *docker.ObservedWorker) { o.VolumesFrom = []string{"x"} },
+		"PortBindings":       func(o *docker.ObservedWorker) { o.PortBindings = map[string]json.RawMessage{"80/tcp": nil} },
+		"Privileged":         func(o *docker.ObservedWorker) { o.Privileged = true },
+		// TC-1230-26: the OOM score is read back; 0 and 1000 are each refused.
+		"OomScoreAdj 0":        func(o *docker.ObservedWorker) { o.OOMScoreAdj = 0 },
+		"OomScoreAdj 1000":     func(o *docker.ObservedWorker) { o.OOMScoreAdj = 1000 },
 		"CapAdd":               func(o *docker.ObservedWorker) { o.CapAdd = []string{"NET_ADMIN"} },
 		"CapDrop without ALL":  func(o *docker.ObservedWorker) { o.CapDrop = []string{"NET_RAW"} },
 		"SecurityOpt without":  func(o *docker.ObservedWorker) { o.SecurityOpt = []string{"seccomp=unconfined"} },
@@ -533,7 +578,7 @@ func TestAdmitCreateFailureAndLateConflict(t *testing.T) {
 		}
 	}
 	h := newHarness(t)
-	h.rt.lists = [][]docker.WorkerContainer{{}, {appContainer("late")}}
+	h.rt.lists = [][]docker.WorkerContainer{{}, {{ID: "late", Labels: workerLabels(tNode, proto.RunnerWorkerScope{PoolID: tPool, Generation: 3, AttemptID: tOther})}}}
 	ack := h.svc.Admit(ctx, testCmd(1))
 	wantRefusal(t, ack, proto.RunnerWorkerConflict)
 	calls := h.log.snapshot()
@@ -590,23 +635,84 @@ func TestAdmitSerialised(t *testing.T) {
 	}
 }
 
-// TC-1217-20: preload checks free space on Docker's root before it pulls.
+// TC-1217-20 and TC-1230-27: preload verifies the runner image and the
+// proxy image, and checks free space on Docker's root only before it pulls.
 func TestPreload(t *testing.T) {
-	h := newHarness(t)
-	if ack := h.svc.Preload(ctx, testPreload()); !ack.OK {
-		t.Fatalf("ack %+v", ack)
+	ref := testPreload().Image.Ref()
+	absent := func(h *harness, refs ...string) {
+		h.rt.images = map[string]fakeImage{}
+		for _, r := range refs {
+			h.rt.images[r] = fakeImage{}
+		}
+		// The pull lands the image as linux/this arch, unless a test says otherwise.
+		h.puller.then = func() {
+			h.rt.mu.Lock()
+			defer h.rt.mu.Unlock()
+			for _, r := range refs {
+				h.rt.images[r] = fakeImage{present: true, arch: tArch, os: "linux"}
+			}
+		}
 	}
-	want := []string{"Info", "DiskFree(" + tRoot + ")", "Pull"}
-	if got := h.log.snapshot(); !slices.Equal(got, want) {
-		t.Fatalf("calls %v", got)
+	t.Run("both present: no pull and no disk check", func(t *testing.T) {
+		h := newHarness(t)
+		h.disk = testPreload().MinFreeDiskBytes - 1 // under the floor, above 1 GiB
+		if ack := h.svc.Preload(ctx, testPreload()); !ack.OK {
+			t.Fatalf("ack %+v", ack)
+		}
+		want := []string{"ImagePresent(" + ref + ")", "ImagePresent(" + tProxy + ")"}
+		if got := h.log.snapshot(); !slices.Equal(got, want) {
+			t.Fatalf("calls %v", got)
+		}
+		if recs := h.records("runnerworker.preloaded"); len(recs) != 1 || recs[0].level != slog.LevelInfo || recs[0].attrs["pulled"] != false {
+			t.Fatalf("records %v", recs)
+		}
+	})
+	wantCompose := "services:\n  runner-worker:\n    image: \"" + proto.RunnerWorkerRepository + "@" + tDigest + "\"\n" +
+		"  runner-worker-proxy:\n    image: \"" + tProxy + "\"\n"
+	for name, missing := range map[string][]string{"runner image absent": {ref}, "proxy absent": {tProxy}, "both absent": {ref, tProxy}} {
+		t.Run(name+": one compose of both is pulled", func(t *testing.T) {
+			h := newHarness(t)
+			absent(h, missing...)
+			if ack := h.svc.Preload(ctx, testPreload()); !ack.OK {
+				t.Fatalf("ack %+v", ack)
+			}
+			if n := h.log.count("Pull"); n != 1 || !h.log.has("DiskFree("+tRoot+")") {
+				t.Fatalf("calls %v", h.log.snapshot())
+			}
+			if h.puller.appID != "runner-worker" || h.puller.compose != wantCompose {
+				t.Fatalf("Pull(%q, %q)", h.puller.appID, h.puller.compose)
+			}
+			if i, j := h.log.index("DiskFree("+tRoot+")"), h.log.index("Pull"); i > j {
+				t.Errorf("the disk check came after the pull: %v", h.log.snapshot())
+			}
+			if recs := h.records("runnerworker.preloaded"); len(recs) != 1 || recs[0].attrs["pulled"] != true {
+				t.Fatalf("records %v", recs)
+			}
+		})
 	}
-	wantCompose := "services:\n  runner-worker:\n    image: \"" + proto.RunnerWorkerRepository + "@" + tDigest + "\"\n"
-	if h.puller.appID != "runner-worker" || h.puller.compose != wantCompose {
-		t.Fatalf("Pull(%q, %q)", h.puller.appID, h.puller.compose)
+	for name, which := range map[string]string{"runner": ref, "proxy": tProxy} {
+		t.Run("a pulled "+name+" image of another architecture", func(t *testing.T) {
+			h := newHarness(t)
+			absent(h, which)
+			h.puller.then = func() {
+				h.rt.mu.Lock()
+				defer h.rt.mu.Unlock()
+				h.rt.images[which] = fakeImage{present: true, arch: "amd64", os: "linux"}
+			}
+			if ack := h.svc.Preload(ctx, testPreload()); ack.OK || ack.Refusal != proto.RunnerWorkerArchMismatch {
+				t.Fatalf("ack %+v, want arch_mismatch", ack)
+			}
+		})
 	}
-	if recs := h.records("runnerworker.preloaded"); len(recs) != 1 || recs[0].level != slog.LevelInfo {
-		t.Fatalf("records %v", recs)
-	}
+	t.Run("a proxy still absent after the pull", func(t *testing.T) {
+		h := newHarness(t)
+		absent(h, tProxy)
+		h.puller.then = nil
+		ack := h.svc.Preload(ctx, testPreload())
+		if ack.OK || ack.Refusal != proto.RunnerWorkerImageNotPresent || ack.Message != proxyNotPresent {
+			t.Fatalf("ack %+v", ack)
+		}
+	})
 	rows := []struct {
 		name string
 		mod  func(*harness, *proto.RunnerWorkerPreloadCmd)
@@ -616,10 +722,11 @@ func TestPreload(t *testing.T) {
 		{"node", func(_ *harness, c *proto.RunnerWorkerPreloadCmd) { c.NodeID = "n2" }, proto.RunnerWorkerWrongNode},
 		{"repository", func(_ *harness, c *proto.RunnerWorkerPreloadCmd) { c.Image.Repository = "docker.io/library/busybox" }, proto.RunnerWorkerImageNotAllowed},
 		{"arch", func(_ *harness, c *proto.RunnerWorkerPreloadCmd) { c.Image.Arch = "amd64" }, proto.RunnerWorkerArchMismatch},
-		{"low disk", func(h *harness, c *proto.RunnerWorkerPreloadCmd) { h.disk = c.MinFreeDiskBytes - 1 }, proto.RunnerWorkerInsufficientDisk},
 		{"zero floor", func(_ *harness, c *proto.RunnerWorkerPreloadCmd) { c.MinFreeDiskBytes = 0 }, proto.RunnerWorkerMalformed},
-		{"disk error", func(h *harness, _ *proto.RunnerWorkerPreloadCmd) { h.diskErr = errors.New("statfs") }, proto.RunnerWorkerRuntimeError},
-		{"info error", func(h *harness, _ *proto.RunnerWorkerPreloadCmd) { h.rt.infoErr = errors.New("daemon") }, proto.RunnerWorkerRuntimeError},
+		// A pull is needed from here on.
+		{"low disk", func(h *harness, c *proto.RunnerWorkerPreloadCmd) { absent(h, ref); h.disk = c.MinFreeDiskBytes - 1 }, proto.RunnerWorkerInsufficientDisk},
+		{"disk error", func(h *harness, _ *proto.RunnerWorkerPreloadCmd) { absent(h, tProxy); h.diskErr = errors.New("statfs") }, proto.RunnerWorkerRuntimeError},
+		{"info error", func(h *harness, _ *proto.RunnerWorkerPreloadCmd) { absent(h, ref); h.rt.infoErr = errors.New("daemon") }, proto.RunnerWorkerRuntimeError},
 	}
 	for _, r := range rows {
 		t.Run(r.name, func(t *testing.T) {
@@ -640,6 +747,7 @@ func TestPreload(t *testing.T) {
 	}
 	t.Run("a failed pull hides Docker's output", func(t *testing.T) {
 		h := newHarness(t)
+		absent(h, ref)
 		h.puller.detail, h.puller.err = "docker compose pull: exit status 1 — manifest unknown", errors.New("exit status 1")
 		ack := h.svc.Preload(ctx, testPreload())
 		if ack.OK || ack.Refusal != proto.RunnerWorkerRuntimeError || ack.Message != pullFailedMessage {
@@ -719,7 +827,7 @@ func TestRecheck(t *testing.T) {
 				t.Errorf("%s was called: %v", c, h.log.snapshot())
 			}
 		}
-		if !h.log.has("Lookup") || !h.log.has("MemAvailable") || !h.log.has("Inspect("+tWorker+")") {
+		if !h.log.has("Lookup") || !h.log.has("DiskFree("+tRoot+")") || !h.log.has("Inspect("+tWorker+")") {
 			t.Errorf("calls %v", h.log.snapshot())
 		}
 	})
@@ -728,12 +836,13 @@ func TestRecheck(t *testing.T) {
 		mod  func(*harness, *proto.RunnerWorkerAdmitCmd)
 		want proto.RunnerWorkerRefusal
 	}{
-		{"another workload", func(h *harness, _ *proto.RunnerWorkerAdmitCmd) {
-			h.rt.lists[0] = append(h.rt.lists[0], appContainer("app1"))
+		{"another attempt's worker", func(h *harness, _ *proto.RunnerWorkerAdmitCmd) {
+			h.rt.lists[0] = append(h.rt.lists[0], docker.WorkerContainer{ID: "w-old",
+				Labels: workerLabels(tNode, proto.RunnerWorkerScope{PoolID: tPool, Generation: 3, AttemptID: tOther})})
 		}, proto.RunnerWorkerConflict},
-		{"memory drops", func(h *harness, c *proto.RunnerWorkerAdmitCmd) { h.mem = c.Budget.MemoryBytes + 256<<20 - 1 }, proto.RunnerWorkerInsufficientCapacity},
-		{"disk drops", func(h *harness, c *proto.RunnerWorkerAdmitCmd) { h.disk = c.Budget.MinFreeDiskBytes - 1 }, proto.RunnerWorkerInsufficientDisk},
-		{"memory reading fails", func(h *harness, _ *proto.RunnerWorkerAdmitCmd) { h.memErr = errors.New("x") }, proto.RunnerWorkerRuntimeError},
+		{"disk drops", func(h *harness, _ *proto.RunnerWorkerAdmitCmd) { h.disk = 1<<30 - 1 }, proto.RunnerWorkerInsufficientDisk},
+		// The node's total changed: the budget differs from the worker's.
+		{"memory total changes", func(h *harness, _ *proto.RunnerWorkerAdmitCmd) { h.rt.info.MemTotal += 1 << 20 }, proto.RunnerWorkerLimitNotEnforced},
 		{"disk reading fails", func(h *harness, _ *proto.RunnerWorkerAdmitCmd) { h.diskErr = errors.New("x") }, proto.RunnerWorkerRuntimeError},
 		{"cgroup v1", func(h *harness, _ *proto.RunnerWorkerAdmitCmd) { h.rt.info.CgroupVersion = "1" }, proto.RunnerWorkerIsolationUnavailable},
 		{"pids drift", func(h *harness, _ *proto.RunnerWorkerAdmitCmd) {
@@ -750,7 +859,6 @@ func TestRecheck(t *testing.T) {
 		{"store at generation 6", func(h *harness, _ *proto.RunnerWorkerAdmitCmd) { h.store.rec.Generation = 6 }, proto.RunnerWorkerStaleGeneration},
 		{"store for another attempt", func(h *harness, _ *proto.RunnerWorkerAdmitCmd) { h.store.rec.AttemptID = tOther }, proto.RunnerWorkerStaleGeneration},
 		{"store unreadable", func(h *harness, _ *proto.RunnerWorkerAdmitCmd) { h.store.loadErr = errors.New("x") }, proto.RunnerWorkerGenerationRecordUnreadable},
-		{"command budget larger than the worker", func(_ *harness, c *proto.RunnerWorkerAdmitCmd) { c.Budget.MemoryBytes += 1 << 20 }, proto.RunnerWorkerLimitNotEnforced},
 		{"command for another node", func(_ *harness, c *proto.RunnerWorkerAdmitCmd) { c.NodeID = "n2" }, proto.RunnerWorkerWrongNode},
 	}
 	// Rows whose refusal carries its own sentence, not the code's.

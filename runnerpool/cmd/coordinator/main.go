@@ -1,10 +1,9 @@
 // Command coordinator is the runner pool coordinator. It loads the worker
 // image policy baked into its image, then connects to its scale sets through
 // the app relay and runs one message session per set under the pool's one
-// running-job limit (geekdojo/geekdojo-brain#1224, #1225). With no relay
-// mounted it waits in "setup required". Until #1230's adapter lands, the pool
-// operations are demand.Unavailable: it listens, advertises 0 and launches
-// nothing.
+// running-job limit (geekdojo/geekdojo-brain#1224, #1225), launching
+// workers through the api's pool operations on the same relay (#1230). With
+// no relay mounted it waits in "setup required".
 //
 // It reads /etc/rasputin-runner-pool/worker-images.json. A missing or
 // unreadable policy, or one workerimage.Parse refuses, is FATAL and the

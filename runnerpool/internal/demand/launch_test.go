@@ -617,58 +617,34 @@ func TestScheduler_PoolChanged_TC1225_49(t *testing.T) {
 	}
 }
 
-// TC-1225-26: Unavailable refuses every method with unsupported; a scheduler
-// over it advertises 0 everywhere, starts no watcher and makes only
-// Capacity calls.
-func TestUnavailable_TC1225_26(t *testing.T) {
-	u := Unavailable{}
-	ctx := t.Context()
-	_, e1 := u.Capacity(ctx)
-	_, _, e2 := u.Reserve(ctx, ReserveRequest{})
-	_, e3 := u.Start(ctx, StartRequest{})
-	_, e4 := u.Release(ctx, "", "")
-	_, e5 := u.Retire(ctx, "", "")
-	_, e6 := u.Reservations(ctx, "", 0)
-	for i, err := range []error{e1, e2, e3, e4, e5, e6} {
-		rf, ok := err.(*Refusal)
-		if !ok || rf.Code != CodeUnsupported || !strings.Contains(rf.Error(), "unsupported") {
-			t.Errorf("method %d: %v, want an unsupported refusal", i, err)
-		}
-	}
-	log, _ := logkittest.New()
-	calls := 0
-	s, err := NewScheduler(Deps{Pool: countingPool{Pool: u, n: &calls}, Admitter: &fakeAdmitter{calls: &[]string{}}, Sets: []poolscopeSet{privSet, pubSet},
-		Clock: &fakeClock{}, Log: log})
-	if err != nil {
-		t.Fatal(err)
-	}
-	started := false
-	s.startWatch = func(context.Context, string) { started = true }
-	for _, k := range []string{privSet.Key, pubSet.Key} {
-		s.SetSession(k, true)
-		s.Observe(k, &scaleset.RunnerScaleSetMessage{Statistics: &scaleset.RunnerScaleSetStatistic{TotalAssignedJobs: 5}})
-	}
-	for i := 0; i < 3; i++ {
-		s.round(ctx)
-	}
-	if s.Advertised(privSet.Key) != 0 || s.Advertised(pubSet.Key) != 0 || started || calls != 3 {
-		t.Fatalf("advertised %d/%d, watcher %v, %d calls (want only 3 Capacity)", s.Advertised(privSet.Key), s.Advertised(pubSet.Key), started, calls)
-	}
-}
+// unsupportedPool refuses every call with unsupported; tests embed it and
+// replace the calls they script.
+type unsupportedPool struct{}
 
-type countingPool struct {
-	Pool
-	n *int
-}
+func unsupported(op string) error { return &Refusal{Op: op, Code: CodeUnsupported} }
 
-func (c countingPool) Capacity(ctx context.Context) (Capacity, error) {
-	*c.n++
-	return c.Pool.Capacity(ctx)
+func (unsupportedPool) Capacity(context.Context) (Capacity, error) {
+	return Capacity{}, unsupported("capacity")
+}
+func (unsupportedPool) Reserve(context.Context, ReserveRequest) (Reservation, uint64, error) {
+	return Reservation{}, 0, unsupported("reserve")
+}
+func (unsupportedPool) Start(context.Context, StartRequest) (uint64, error) {
+	return 0, unsupported("start")
+}
+func (unsupportedPool) Release(context.Context, string, string) (uint64, error) {
+	return 0, unsupported("release")
+}
+func (unsupportedPool) Retire(context.Context, string, string) (uint64, error) {
+	return 0, unsupported("retire")
+}
+func (unsupportedPool) Reservations(context.Context, string, uint64) (Snapshot, error) {
+	return Snapshot{}, unsupported("reservations")
 }
 
 // watchPool answers Reservations from a script and records the arguments.
 type watchPool struct {
-	Unavailable
+	unsupportedPool
 	replies []func() (Snapshot, error)
 	args    chan string
 }

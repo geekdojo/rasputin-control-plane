@@ -61,10 +61,6 @@ func testAdmission() proto.RunnerWorkerAdmitCmd {
 		Scope: proto.RunnerWorkerScope{PoolID: tPool, Generation: 5, AttemptID: tAttempt},
 		Image: proto.RunnerWorkerImage{Repository: proto.RunnerWorkerRepository, Arch: "arm64",
 			Digest: "sha256:" + strings.Repeat("ab", 32)},
-		Budget: proto.RunnerWorkerBudget{
-			CPUMillis: 1000, MemoryBytes: 256 << 20, Pids: 256, MinFreeDiskBytes: 1 << 20,
-			Scratch: proto.RunnerWorkerScratch{HomeBytes: 16 << 20, WorkBytes: 32 << 20, TmpBytes: 16 << 20, DiagBytes: 4 << 20, CredBytes: 1 << 20},
-		},
 		Reach: proto.RunnerWorkerReach{EgressMode: "github"},
 	}
 }

@@ -23,10 +23,6 @@ func validAdmitCmd() RunnerWorkerAdmitCmd {
 		Version: RunnerWorkerOpVersion, NodeID: "n1", CorrelationID: "corr-1",
 		Scope: RunnerWorkerScope{PoolID: rwTestPool, Generation: 5, AttemptID: rwTestAttempt},
 		Image: RunnerWorkerImage{Repository: RunnerWorkerRepository, Arch: "arm64", Digest: rwTestDigest},
-		Budget: RunnerWorkerBudget{
-			CPUMillis: 1000, MemoryBytes: 512 << 20, Pids: 256, MinFreeDiskBytes: 1 << 30,
-			Scratch: RunnerWorkerScratch{HomeBytes: 64 << 20, WorkBytes: 128 << 20, TmpBytes: 64 << 20, DiagBytes: 16 << 20, CredBytes: 1 << 20},
-		},
 		Reach: RunnerWorkerReach{EgressMode: "github"},
 	}
 }
@@ -58,22 +54,6 @@ func TestRunnerWorkerAdmitCmdValidate(t *testing.T) {
 		{"digest uppercase hex", func(c *RunnerWorkerAdmitCmd) { c.Image.Digest = strings.ToUpper(rwTestDigest) }},
 		{"digest short", func(c *RunnerWorkerAdmitCmd) { c.Image.Digest = rwTestDigest[:70] }},
 		{"arch 386", func(c *RunnerWorkerAdmitCmd) { c.Image.Arch = "386" }},
-		{"cpuMillis 0", func(c *RunnerWorkerAdmitCmd) { c.Budget.CPUMillis = 0 }},
-		{"memoryBytes 0", func(c *RunnerWorkerAdmitCmd) { c.Budget.MemoryBytes = 0 }},
-		{"pids 0", func(c *RunnerWorkerAdmitCmd) { c.Budget.Pids = 0 }},
-		{"minFreeDiskBytes 0", func(c *RunnerWorkerAdmitCmd) { c.Budget.MinFreeDiskBytes = 0 }},
-		{"homeBytes 0", func(c *RunnerWorkerAdmitCmd) { c.Budget.Scratch.HomeBytes = 0 }},
-		{"workBytes 0", func(c *RunnerWorkerAdmitCmd) { c.Budget.Scratch.WorkBytes = 0 }},
-		{"tmpBytes 0", func(c *RunnerWorkerAdmitCmd) { c.Budget.Scratch.TmpBytes = 0 }},
-		{"diagBytes 0", func(c *RunnerWorkerAdmitCmd) { c.Budget.Scratch.DiagBytes = 0 }},
-		{"credBytes 0", func(c *RunnerWorkerAdmitCmd) { c.Budget.Scratch.CredBytes = 0 }},
-		{"pids 4097", func(c *RunnerWorkerAdmitCmd) { c.Budget.Pids = 4097 }},
-		{"scratch under 1 MiB", func(c *RunnerWorkerAdmitCmd) { c.Budget.Scratch.CredBytes = 1<<20 - 1 }},
-		{"scratch sum above memory", func(c *RunnerWorkerAdmitCmd) { c.Budget.MemoryBytes = 273<<20 - 1 }},
-		{"scratch sum wraps", func(c *RunnerWorkerAdmitCmd) {
-			c.Budget.MemoryBytes = ^uint64(0)
-			c.Budget.Scratch.WorkBytes = ^uint64(0) - 10
-		}},
 		{"correlation id empty", func(c *RunnerWorkerAdmitCmd) { c.CorrelationID = "" }},
 		{"correlation id 129 chars", func(c *RunnerWorkerAdmitCmd) { c.CorrelationID = strings.Repeat("a", 129) }},
 		{"correlation id with a space", func(c *RunnerWorkerAdmitCmd) { c.CorrelationID = "corr 1" }},
@@ -89,9 +69,7 @@ func TestRunnerWorkerAdmitCmdValidate(t *testing.T) {
 	}
 	t.Run("boundaries pass", func(t *testing.T) {
 		c := validAdmitCmd()
-		c.Budget.Pids = 4096
 		c.CorrelationID = strings.Repeat("A", 128)
-		c.Budget.MemoryBytes = 273 << 20 // exactly the scratch sum
 		if err := c.Validate(); err != nil {
 			t.Fatalf("boundary command refused: %v", err)
 		}
@@ -168,7 +146,8 @@ func TestRunnerWorkerLiterals(t *testing.T) {
 			t.Errorf("refusal %q, want %q", got, want)
 		}
 	}
-	if CapabilityRunnerWorker != "runner-worker.v1" {
+	// TC-1230-28: the capability is v2.
+	if CapabilityRunnerWorker != "runner-worker.v2" {
 		t.Errorf("CapabilityRunnerWorker = %q", CapabilityRunnerWorker)
 	}
 	if RunnerWorkerOpVersion != 1 {
@@ -179,9 +158,6 @@ func TestRunnerWorkerLiterals(t *testing.T) {
 	}
 	if RunnerWorkerLabel+"="+RunnerWorkerLabelValue != "io.rasputin.runner.worker=v1" {
 		t.Errorf("worker label = %s=%s", RunnerWorkerLabel, RunnerWorkerLabelValue)
-	}
-	if want := []string{"rasp_obs-collector"}; !reflect.DeepEqual(PlatformComposeProjects, want) {
-		t.Errorf("PlatformComposeProjects = %v, want %v", PlatformComposeProjects, want)
 	}
 	got := RunnerWorkerScopeLabels("node-7", RunnerWorkerScope{PoolID: rwTestPool, Generation: 42, AttemptID: rwTestAttempt})
 	want := map[string]string{
@@ -218,10 +194,8 @@ func jsonFields(t reflect.Type, prefix string) []string {
 // host namespace.
 func TestRunnerWorkerCommandFieldSet(t *testing.T) {
 	admit := jsonFields(reflect.TypeOf(RunnerWorkerAdmitCmd{}), "")
+	// TC-1230-28: the budget left the wire; the agent works it out.
 	wantAdmit := []string{
-		"budget", "budget.cpuMillis", "budget.memoryBytes", "budget.minFreeDiskBytes", "budget.pids",
-		"budget.scratch", "budget.scratch.credBytes", "budget.scratch.diagBytes", "budget.scratch.homeBytes",
-		"budget.scratch.tmpBytes", "budget.scratch.workBytes",
 		"correlationId", "image", "image.arch", "image.digest", "image.repository", "nodeId",
 		// TC-1219-01: the #1217 list plus exactly the reach paths.
 		"reach", "reach.console", "reach.egressEntries", "reach.egressMode", "reach.home", "reach.homeEntries",
@@ -508,5 +482,24 @@ func TestRunnerWorkerTeardownValidate(t *testing.T) {
 	}
 	if (RunnerWorkerListCmd{Version: 1, CorrelationID: "bad id", NodeID: "n1"}).Validate() == nil {
 		t.Error("a list with a bad correlation id is valid")
+	}
+}
+
+// TC-1230-28: the admit command carries no budget, validates without one,
+// and never sends one.
+func TestRunnerWorkerAdmitCmdHasNoBudget_TC1230_28(t *testing.T) {
+	if _, ok := reflect.TypeFor[RunnerWorkerAdmitCmd]().FieldByName("Budget"); ok {
+		t.Fatal("RunnerWorkerAdmitCmd still has a Budget field")
+	}
+	c := validAdmitCmd()
+	if err := c.Validate(); err != nil {
+		t.Fatalf("an admission with no budget is refused: %v", err)
+	}
+	b, err := json.Marshal(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), "budget") {
+		t.Errorf("the admission's JSON carries a budget: %s", b)
 	}
 }

@@ -16,7 +16,7 @@ import (
 // TC-1229-29 (Part A of geekdojo/geekdojo-brain#1229): the composition
 // root wires the reservation ledger and the holds. newRunnerPoolService
 // builds the real ledger (a 10 s Hold, ULIDs, time.Now) and the holds, with
-// NoWorkerPath and the configured BMC host; main hands the holds to every
+// the preloader (geekdojo/geekdojo-brain#1230) and the configured BMC host; main hands the holds to every
 // updater config, to the BMC change and to the api.
 func TestRunnerPoolWiring_TC1229_29(t *testing.T) {
 	w, err := os.ReadFile("runnerpool_wiring.go")
@@ -27,9 +27,10 @@ func TestRunnerPoolWiring_TC1229_29(t *testing.T) {
 		"runnerpools.NewLedger(runnerpools.LedgerDeps{Store: d.Store, Held: holds, NewID: newID, Now: time.Now, Hold: ledgerHold, Log: d.Log})",
 		"runnerpools.NewHolds(runnerpools.HoldsDeps{Store: d.Store, Apps: d.Apps, BMC: bmcHost, Grant: d.Grant, Stop: cleanup, Log: d.Log})",
 		"runnerpools.NewCleanup(runnerpools.CleanupDeps{Ledger: d.Store, Jobs: d.Runner, JobStatus: d.Jobs, Teardown: starter, Log: d.Log})",
-		"runnerpools.NewRecoverer(runnerpools.RecovererDeps{Recover: cleanup.Recover, Ctx: ctx, Log: d.Log})",
+		"runnerpools.NewRecoverer(runnerpools.RecovererDeps{Recover: forgetThenRecover(preloader, cleanup.Recover), Ctx: ctx, Log: d.Log})",
+		"runnerpools.NewPreloader(runnerpools.PreloaderDeps{Sender: starter, Ctx: ctx, Now: time.Now, Log: d.Log})",
 		"Cleanup: cleanup,", "cleanup.Workflows()",
-		"Workers: runnerpools.NoWorkerPath{}", "BMC: bmcHost,", "bmcHostSetting{store: d.Setup}", "ulid.Make().String()",
+		"Workers: preloader,", "BMC: bmcHost,", "bmcHostSetting{store: d.Setup}", "ulid.Make().String()",
 	} {
 		if !strings.Contains(string(w), want) {
 			t.Errorf("TC-1229-29 runnerpool_wiring.go has no %q", want)

@@ -18,6 +18,7 @@ import (
 	"github.com/geekdojo/rasputin-control-plane/proto"
 	"github.com/geekdojo/rasputin-control-plane/runnerpool/internal/demand"
 	"github.com/geekdojo/rasputin-control-plane/runnerpool/internal/ghclient"
+	"github.com/geekdojo/rasputin-control-plane/runnerpool/internal/poolrelay"
 	"github.com/geekdojo/rasputin-control-plane/runnerpool/internal/poolscope"
 )
 
@@ -35,20 +36,17 @@ const (
 type deps struct {
 	// open builds the relay-backed parts, or says why setup is required.
 	open    func(log *slog.Logger, bi *debug.BuildInfo) (parts, string)
-	pool    demand.Pool
 	clock   demand.Clock
 	backoff demand.Backoff
 }
 
 // productionDeps are the shipped choices: the relay mounted at
-// proto.AppRelayMountPath, github.com, the real clock, and demand.Unavailable
-// until #1230's adapter replaces it.
+// proto.AppRelayMountPath, github.com and the real clock.
 func productionDeps() deps {
 	return deps{
 		open: func(log *slog.Logger, bi *debug.BuildInfo) (parts, string) {
 			return openRelay(log, bi, proto.AppRelayMountPath, &url.URL{Scheme: "https", Host: "github.com"})
 		},
-		pool:    demand.Unavailable{},
 		clock:   demand.SystemClock{},
 		backoff: demand.DefaultBackoff(),
 	}
@@ -60,14 +58,15 @@ type connector interface {
 	Connect(ctx context.Context) (*poolscope.Connection, error)
 }
 
-// parts are what the relay gives the coordinator: the Connect, and each
-// set's session factory.
+// parts are what the relay gives the coordinator: the Connect, each set's
+// session factory, and the api's pool operations.
 type parts struct {
 	connector connector
 	sessions  func(set poolscope.OwnedSet) demand.SessionFactory
+	pool      demand.Pool
 }
 
-// openRelay builds the relay client, the token source and ledger over it,
+// openRelay builds the relay client, the token source, ledger and pool over it,
 // one scale set client per ConfigURL on that one source, and the
 // reconciler. A missing relay CA or socket is the reason setup is required.
 func openRelay(log *slog.Logger, bi *debug.BuildInfo, dir string, github *url.URL) (parts, string) {
@@ -90,13 +89,17 @@ func openRelay(log *slog.Logger, bi *debug.BuildInfo, dir string, github *url.UR
 	if err != nil {
 		return parts{}, "the app relay ledger could not be built"
 	}
+	pool, err := poolrelay.New(rc)
+	if err != nil {
+		return parts{}, "the app relay pool could not be built"
+	}
 	rec := &installRecorder{next: src}
 	cache := newClientCache(rec, &http.Client{Timeout: githubTimeout}, ghclient.SystemInfo(bi), ghclient.NewClient)
 	r, err := poolscope.NewReconciler(poolscope.Deps{Source: rec, Clients: cache.forTarget, Ledger: ledger, GitHubURL: github, Log: log})
 	if err != nil {
 		return parts{}, "the scale set reconciler could not be built"
 	}
-	return parts{connector: r, sessions: cache.sessions}, ""
+	return parts{connector: r, sessions: cache.sessions, pool: pool}, ""
 }
 
 // installRecorder is the relay token source, remembering the installation
@@ -209,7 +212,7 @@ func serve(ctx context.Context, log *slog.Logger, bi *debug.BuildInfo, d deps) i
 			return stop(ctx, log)
 		}
 	}
-	sched, err := demand.NewScheduler(demand.Deps{Pool: d.pool, Admitter: conn, Sets: conn.Sets, Clock: d.clock, Backoff: d.backoff, Log: log})
+	sched, err := demand.NewScheduler(demand.Deps{Pool: p.pool, Admitter: conn, Sets: conn.Sets, Clock: d.clock, Backoff: d.backoff, Log: log})
 	if err != nil {
 		setupRequired(ctx, log, "the demand scheduler could not be built: "+err.Error())
 		return stop(ctx, log)

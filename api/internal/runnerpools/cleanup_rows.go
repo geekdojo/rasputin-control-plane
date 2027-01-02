@@ -71,9 +71,9 @@ func (s *Store) beginCleanup(ctx context.Context, log *slog.Logger, poolID, atte
 				}
 				noJob = true
 				return []change{{event: "runnerpools.released", row: r}}, nil
-			case proto.RunnerPoolPhaseStarting:
+			case proto.RunnerPoolPhaseStarting, proto.RunnerPoolPhaseAdmitted:
 				return nil, ErrAlreadyStarting
-			case proto.RunnerPoolPhaseStarted, proto.RunnerPoolPhaseExited, proto.RunnerPoolPhaseStartRefused, proto.RunnerPoolPhaseAdmitted:
+			case proto.RunnerPoolPhaseStarted, proto.RunnerPoolPhaseExited, proto.RunnerPoolPhaseStartRefused:
 			default: // releasing or retiring: already on its way
 				noJob = true
 				return nil, nil
@@ -331,7 +331,7 @@ func (s *Store) requestStop(ctx context.Context, log *slog.Logger, node string) 
 		out.AttemptID = r.AttemptID
 		use := BoardUse{RefusalCode: r.RefusalCode}
 		switch {
-		case r.Phase == proto.RunnerPoolPhaseStarting:
+		case startJobOwns(r.Phase):
 			out.Pending = true
 			return nil, nil
 		case use.Unconfirmable():

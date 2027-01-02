@@ -28,8 +28,7 @@ import (
 	"github.com/geekdojo/rasputin-control-plane/tileschema"
 )
 
-// readyAll is a worker path ready on every board: production has none yet
-// (NoWorkerPath), so no board gets a job at all there.
+// readyAll is a worker path ready on every board, whatever its preloads.
 type readyAll struct{}
 
 func (readyAll) Ready(_ context.Context, _ proto.RunnerWorkerImage, nodes []string) (map[string]bool, error) {
@@ -40,8 +39,16 @@ func (readyAll) Ready(_ context.Context, _ proto.RunnerWorkerImage, nodes []stri
 	return out, nil
 }
 
+func (readyAll) Forget(string) {}
+
+func (readyAll) Fail(context.Context, string, string, string) {}
+
 // noStart starts no runner: this test reserves nothing.
 type noStart struct{}
+
+func (noStart) Admit(context.Context, string, proto.RunnerWorkerAdmitCmd) (proto.RunnerWorkerAdmitAck, error) {
+	return proto.RunnerWorkerAdmitAck{}, errors.New("not in this test")
+}
 
 func (noStart) Start(context.Context, runnerstart.Request) (runnerstart.Result, error) {
 	return runnerstart.Result{}, errors.New("not in this test")

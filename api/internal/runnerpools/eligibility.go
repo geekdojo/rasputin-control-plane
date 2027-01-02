@@ -11,13 +11,20 @@ import (
 )
 
 // WorkerPath is how a runner worker reaches a board: whether the pool's
-// worker image is ready to run there. geekdojo/geekdojo-brain#1230 supplies
-// the real one (with the image preload); until then the composition root
-// wires NoWorkerPath, so no pool has usable capacity and no start is made.
+// worker image is ready to run there. The Preloader is the real one
+// (geekdojo/geekdojo-brain#1230); NoWorkerPath is the off switch tests use.
 type WorkerPath interface {
 	// Ready is the subset of nodes image is ready to run on. A node it
 	// leaves out is not eligible now; an error is a read that failed.
 	Ready(ctx context.Context, image proto.RunnerWorkerImage, nodes []string) (map[string]bool, error)
+	// Forget drops what is known of node, so the next Ready preloads it at
+	// once: its images may be gone (a refusal that names them, or the node
+	// registering again).
+	Forget(node string)
+	// Fail marks node failed now, for attemptID's refusal, so it is not
+	// ready for a while and is preloaded again after that: a board that
+	// keeps refusing is not reserved in a loop.
+	Fail(ctx context.Context, node, attemptID, refusal string)
 }
 
 // ErrNoWorkerPath is NoWorkerPath's answer: this control plane cannot start
@@ -26,13 +33,19 @@ var ErrNoWorkerPath = errors.New("runnerpools: this control plane cannot start r
 
 // NoWorkerPath is the off switch: every Ready answers ErrNoWorkerPath, so
 // Capacity answers eligible 0 and Reserve answers unsupported
-// (geekdojo/geekdojo-brain#1229, ruling 2: nothing may loop until #1230).
+// (geekdojo/geekdojo-brain#1229, ruling 2). Production wires the Preloader.
 type NoWorkerPath struct{}
 
 // Ready answers ErrNoWorkerPath.
 func (NoWorkerPath) Ready(context.Context, proto.RunnerWorkerImage, []string) (map[string]bool, error) {
 	return nil, ErrNoWorkerPath
 }
+
+// Forget does nothing.
+func (NoWorkerPath) Forget(string) {}
+
+// Fail does nothing.
+func (NoWorkerPath) Fail(context.Context, string, string, string) {}
 
 // Exclusion is one member that is not a free eligible board now, and why:
 // the one reason that applied first.

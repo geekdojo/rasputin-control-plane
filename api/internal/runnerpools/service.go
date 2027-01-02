@@ -63,8 +63,11 @@ type Cleaner interface {
 	ResubmitKept(ctx context.Context, poolID string) error
 }
 
-// Starter starts one runner (*runnerstart.Service).
+// Starter admits and starts one runner (*runnerstart.Service). Admit asks
+// the node to create the worker; Start mints the registration and delivers
+// it.
 type Starter interface {
+	Admit(ctx context.Context, nodeID string, cmd proto.RunnerWorkerAdmitCmd) (proto.RunnerWorkerAdmitAck, error)
 	Start(ctx context.Context, req runnerstart.Request) (runnerstart.Result, error)
 }
 

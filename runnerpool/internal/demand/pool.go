@@ -2,9 +2,8 @@
 // (geekdojo/geekdojo-brain#1225): one SetListener per owned scale set, each
 // running that set's message session, and one Scheduler holding the pool's
 // single running-job limit across every set. The api's pool operations sit
-// behind Pool, which the coordinator declares here; #1230's adapter maps
-// #1228's proto types onto it. Until it lands, Unavailable is the shipped
-// Pool and the coordinator listens, advertises 0 and launches nothing.
+// behind Pool, which the coordinator declares here; poolrelay's Client
+// (#1230) maps #1228's relay routes onto it.
 package demand
 
 import (

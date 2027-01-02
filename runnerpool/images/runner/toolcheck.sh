@@ -94,7 +94,10 @@ gate=/usr/local/lib/rasputin-runner-pool
 [ "${ACTIONS_RUNNER_HOOK_JOB_STARTED:-}" = "$gate/job-started.sh" ] && ok "the job-started hook is $gate/job-started.sh" ||
 	bad "ACTIONS_RUNNER_HOOK_JOB_STARTED is '${ACTIONS_RUNNER_HOOK_JOB_STARTED:-}', want $gate/job-started.sh"
 [ "${RASPUTIN_JOBGATE_CONTAINER:-}" = 1 ] && ok "RASPUTIN_JOBGATE_CONTAINER=1" || bad "RASPUTIN_JOBGATE_CONTAINER is not 1"
-for f in "$gate/job-started.sh" "$gate/jobgate"; do
+[ "${ACTIONS_RUNNER_HOOK_JOB_COMPLETED:-}" = "$gate/job-completed.sh" ] && ok "the job-completed hook is $gate/job-completed.sh" ||
+	bad "ACTIONS_RUNNER_HOOK_JOB_COMPLETED is '${ACTIONS_RUNNER_HOOK_JOB_COMPLETED:-}', want $gate/job-completed.sh"
+[ "${PIPELINE_JOB_OOMSCOREADJ:-}" = 1000 ] && ok "PIPELINE_JOB_OOMSCOREADJ=1000" || bad "PIPELINE_JOB_OOMSCOREADJ is '${PIPELINE_JOB_OOMSCOREADJ:-}', not 1000"
+for f in "$gate/job-started.sh" "$gate/job-completed.sh" "$gate/jobgate"; do
 	[ "$(stat -c '%u %g %a' "$f" 2>/dev/null)" = "0 0 555" ] && ok "$f is root-owned, 0555" ||
 		bad "$f is not root-owned at 0555: $(stat -c '%u %g %a' "$f" 2>&1)"
 done

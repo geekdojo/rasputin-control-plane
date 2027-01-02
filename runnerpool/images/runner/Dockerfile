@@ -129,8 +129,18 @@ RUN rm -f /opt/runner/run.sh /opt/runner/run-helper.sh /opt/runner/run-helper.sh
 ARG TARGETARCH
 COPY --from=jobgate --chmod=0555 linux-${TARGETARCH}/jobgate /usr/local/lib/rasputin-runner-pool/jobgate
 COPY --chmod=0555 hooks/job-started.sh /usr/local/lib/rasputin-runner-pool/job-started.sh
+# The out-of-memory order and report (geekdojo/geekdojo-brain#1230): the
+# agent creates the worker at --oom-score-adj 900, and the runner raises every
+# process it starts for a step to PIPELINE_JOB_OOMSCOREADJ, so a step is
+# killed before Runner.Worker, the listener and rrp-shim, which stay at 900.
+# The job-completed hook, root-owned and 0555 like the others, prints one
+# error annotation naming the job's memory limit when the job's cgroup
+# counts an out-of-memory kill, and never fails the job.
+COPY --chmod=0555 hooks/job-completed.sh /usr/local/lib/rasputin-runner-pool/job-completed.sh
 ENV ACTIONS_RUNNER_HOOK_JOB_STARTED=/usr/local/lib/rasputin-runner-pool/job-started.sh \
-    RASPUTIN_JOBGATE_CONTAINER=1
+    RASPUTIN_JOBGATE_CONTAINER=1 \
+    ACTIONS_RUNNER_HOOK_JOB_COMPLETED=/usr/local/lib/rasputin-runner-pool/job-completed.sh \
+    PIPELINE_JOB_OOMSCOREADJ=1000
 
 LABEL org.opencontainers.image.title="rasputin-runner-pool-runner" \
       org.opencontainers.image.description="GitHub Actions runner ${RUNNER_VERSION} for the Rasputin runner pool, gh ${GH_VERSION}" \

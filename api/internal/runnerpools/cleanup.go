@@ -81,7 +81,7 @@ type cleanupSpec struct {
 }
 
 // Release gives a reservation back: a reserved row is deleted, a starting
-// row answers starting, a row already on its way is left, and a started,
+// or admitted row answers starting, a row already on its way is left, and a started,
 // exited or start_refused row becomes releasing with a release job bound
 // and submitted. It answers the ledger's seq.
 func (c *Cleanup) Release(ctx context.Context, poolID, attemptID string) (uint64, error) {

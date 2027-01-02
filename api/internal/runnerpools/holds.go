@@ -41,7 +41,7 @@ var heldReason = []struct {
 
 // BoardUse is a board's one unfreed row that is past reserved: the pool job
 // on it. Unconfirmable is a row whose cleanup left no way to tell when the
-// board is free; JobRunning a row starting or started.
+// board is free; JobRunning a row its start job owns, or started.
 type BoardUse struct {
 	PoolID        string
 	AppID         string
@@ -53,7 +53,7 @@ type BoardUse struct {
 
 // JobRunning is whether one of the pool's CI jobs is on the board now.
 func (u BoardUse) JobRunning() bool {
-	return u.Phase == proto.RunnerPoolPhaseStarting || u.Phase == proto.RunnerPoolPhaseStarted
+	return startJobOwns(u.Phase) || u.Phase == proto.RunnerPoolPhaseStarted
 }
 
 // Unconfirmable is whether the board's cleanup cannot say when it is free.
