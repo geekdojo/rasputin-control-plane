@@ -42,7 +42,9 @@ export const OWNER_OPS: OperationName[] = [
 
 export const STATEMENTS: GitHubSetupStatements = {
   privateApp: 'API-PRIVATE: The GitHub App must be private.',
+  privateAppDoc: { title: 'API-DOC: Making a GitHub App public or private', url: 'https://docs.github.com/private-app' },
   privateGroup: ['API-GROUP-1: the group is owned by the organization.', 'API-GROUP-2: every repository in it is private.'],
+  privateGroupDoc: { title: 'API-DOC: Managing access to self-hosted runners using groups', url: 'https://docs.github.com/runner-groups' },
   publicGroup: ['API-PUBLIC-GROUP: restricted to selected workflows.'],
   forkPullRequests: 'API-FORK: a pull request from a fork of a public repository never runs on a node.',
   forkPullRequestsDoc: { title: 'Enabling workflows for forks of private repositories', url: 'https://docs.github.com/forks' },

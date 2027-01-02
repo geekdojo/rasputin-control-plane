@@ -11,6 +11,8 @@ import { Badge, DIM, FG, HAIR_SOFT } from '../kit';
 // is, what else is running on this node?"). A node the api refuses shows
 // the api's sentence in place of what runs there, and its checkbox is
 // disabled; a member that became refused can be cleared, never re-ticked.
+// A node that cannot take a job now (a hold, another pool, offline) keeps
+// its row and shows the api's notEligibleNow sentence in one more line.
 
 const rowStyle = {
   display: 'grid',
@@ -85,8 +87,15 @@ export function NodePicker({
               aria-label={`Use ${name}`}
             />
             <span style={{ color: FG }}>{name}</span>
-            <span data-runs style={{ color: row.reason ? '#facc15' : DIM, lineHeight: 1.5 }}>
-              {row.reason ?? runningText(c.nodeId, nodes)}
+            <span style={{ display: 'flex', flexDirection: 'column', lineHeight: 1.5 }}>
+              <span data-runs style={{ color: row.reason ? '#facc15' : DIM }}>
+                {row.reason ?? runningText(c.nodeId, nodes)}
+              </span>
+              {!row.reason && c.notEligibleNow && (
+                <span data-not-now style={{ color: '#facc15' }}>
+                  {c.notEligibleNow}
+                </span>
+              )}
             </span>
             <span style={{ display: 'flex', gap: 4 }}>
               {c.nodeId === coordinator && <Badge color={ACCENT}>COORDINATOR</Badge>}

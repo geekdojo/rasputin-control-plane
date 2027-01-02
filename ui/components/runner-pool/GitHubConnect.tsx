@@ -7,10 +7,11 @@ import {
   permissionList,
   selectionComplete,
   selectionKey,
+  selectionNeed,
   type GitHubReadiness,
   type Selection,
 } from '../../lib/runner-pool';
-import type { GitHubAppRequest, GitHubDiscovery, GitHubSetupStatements } from '../../lib/types';
+import type { GitHubAppRequest, GitHubDiscovery, GitHubDocLink, GitHubSetupStatements } from '../../lib/types';
 import { ACCENT } from '../ui-theme';
 import { Badge, Btn, DIM, FG, HAIR, Hint, Input, PANEL, SectionLabel, Select, Textarea } from '../kit';
 
@@ -81,6 +82,16 @@ export interface GitHubConnection {
   onNameChange: (v: string) => void;
   onNameBlur: () => void;
   checkAgain: () => void;
+}
+
+/** One of GitHub's pages, as the api names it; nothing when the api sends none. */
+function DocAnchor({ doc }: { doc?: GitHubDocLink }) {
+  if (!doc?.url) return null;
+  return (
+    <a href={doc.url} target="_blank" rel="noreferrer" style={{ color: ACCENT }}>
+      {doc.title} ↗
+    </a>
+  );
 }
 
 const FOUND_WITHOUT_GROUPS = 'organization_without_runner_groups';
@@ -194,6 +205,7 @@ export function useGitHubConnect({ discover, arch, keyRef, initialClientId = '',
     inFlight,
     previewShown: !!shown && !inFlight,
     previewRefused: !!shown && (!!shown.error || !!shown.result?.previewRefusal || !shown.result?.preview),
+    needs: selectionNeed(selection),
   };
 
   function receiveKey(text: string) {
@@ -243,7 +255,12 @@ export function GitHubConnect({ conn, statements, disabled = false }: { conn: Gi
   const publicEnabled = d?.publicRepositoriesEnabled ?? false;
   return (
     <div data-panel="github" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-      {shownStatements && <Hint>{shownStatements.privateApp}</Hint>}
+      {shownStatements && (
+        <Hint>
+          {`${shownStatements.privateApp} `}
+          <DocAnchor doc={shownStatements.privateAppDoc} />
+        </Hint>
+      )}
       <Input
         value={conn.clientId}
         onChange={(e) => conn.setClientId(e.target.value)}
@@ -420,12 +437,21 @@ export function ScopeBox({ conn, label }: { conn: GitHubConnection; label: strin
         </div>
       )}
       <div data-panel="boundaries" style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-        {d.scope === 'organization' && d.statements.privateGroup.map((line) => <Hint key={line}>{`· ${line}`}</Hint>)}
+        {d.scope === 'organization' &&
+          d.statements.privateGroup.map((line, i) => (
+            <Hint key={line}>
+              {`· ${line}`}
+              {i === 0 && (
+                <>
+                  {' '}
+                  <DocAnchor doc={d.statements.privateGroupDoc} />
+                </>
+              )}
+            </Hint>
+          ))}
         <Hint>
           {`· ${d.statements.forkPullRequests} `}
-          <a href={d.statements.forkPullRequestsDoc.url} target="_blank" rel="noreferrer" style={{ color: ACCENT }}>
-            {d.statements.forkPullRequestsDoc.title} ↗
-          </a>
+          <DocAnchor doc={d.statements.forkPullRequestsDoc} />
         </Hint>
         {!d.publicRepositoriesEnabled && <Hint>{`· ${d.statements.publicNotYet}`}</Hint>}
       </div>

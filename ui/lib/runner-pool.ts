@@ -345,12 +345,13 @@ export function defaultArch(groups: readonly ArchGroup[]): string {
 }
 
 /**
- * The rows the list shows for arch: that architecture's compute nodes, and
- * every compute node that never reported one, which is shown with the api's
- * reason and cannot be picked.
+ * The rows the list shows for arch: that architecture's compute nodes. A
+ * node that never reported an architecture is in no group and is not listed
+ * (TC-1233-54), unless it is already a member, which stays so it can be
+ * cleared.
  */
 export function rowsFor(candidates: readonly RunnerPoolCandidate[], arch: string): RunnerPoolCandidate[] {
-  return listedCandidates(candidates).filter((c) => c.architecture === arch || !c.architecture);
+  return listedCandidates(candidates).filter((c) => c.architecture === arch || (!c.architecture && c.member));
 }
 
 /**
@@ -453,7 +454,30 @@ export interface GitHubReadiness {
   previewShown: boolean;
   /** That preview is a PreviewRefusal. */
   previewRefused: boolean;
+  /**
+   * What the owner has still to choose before a preview can be read: a
+   * runner group, a repository or a runs-on name; null once the selection
+   * is complete (F-1233-95).
+   */
+  needs: SelectionNeed | null;
 }
+
+export type SelectionNeed = 'group' | 'repositories' | 'name';
+
+/** What sel still lacks for a preview, or null when it is complete or there is none yet. */
+export function selectionNeed(sel: Selection | null): SelectionNeed | null {
+  // selectionComplete is a type guard; read as a plain boolean so sel keeps its type.
+  const complete: boolean = selectionComplete(sel);
+  if (!sel || complete) return null;
+  if (sel.scaleSetName.trim() === '') return 'name';
+  return sel.scope === 'repository' ? 'repositories' : 'group';
+}
+
+const NEED_LINES: Record<SelectionNeed, string> = {
+  group: 'Choose the runner group the pool runs for.',
+  repositories: 'Tick at least one repository for the pool to run for.',
+  name: 'Give the pool a runs-on name.',
+};
 
 export interface DeployReadyInput {
   missing: readonly OperationName[];
@@ -483,6 +507,7 @@ export function deployReady(i: DeployReadyInput): Ready {
   const g = i.github;
   if (g.refused) return no('GitHub refused these details; the reason is above.');
   if (!g.discovered) return no('Connect GitHub to deploy.');
+  if (g.needs) return no(NEED_LINES[g.needs]);
   if (g.inFlight || !g.previewShown) return no('Reading what this selection gives the pool…');
   if (g.previewRefused) return no('This selection cannot be deployed; the reason is above.');
   return { ready: true };

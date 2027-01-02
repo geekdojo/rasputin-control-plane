@@ -1990,6 +1990,12 @@ export interface RunnerPoolCandidate {
    * install refuses with; absent when it can. Only A3 carries it.
    */
   coordinatorExclusion?: string;
+  /**
+   * Why the node cannot take a job now (a hold, an unconfirmed image,
+   * another pool's runner, offline), the api's sentence; absent when it can.
+   * Only a pool's own candidates read carries it (#1229).
+   */
+  notEligibleNow?: string;
 }
 
 /** GET /api/apps/{id}/runner-pool/candidates. */
@@ -2009,6 +2015,8 @@ export interface RunnerPoolNewCandidates {
   egressModes: RunnerPoolEgressMode[] | null;
   maxMembers: number;
   maxMembersSentence: string;
+  /** The setup statements, so the drawer explains the private App before any discover. */
+  statements: GitHubSetupStatements;
 }
 
 export type GitHubScope = 'repository' | 'organization';
@@ -2027,7 +2035,9 @@ export interface GitHubResidualPrivilege {
 /** The boundaries the console explains at the point of choice (ghapp.SetupStatements). */
 export interface GitHubSetupStatements {
   privateApp: string;
+  privateAppDoc: GitHubDocLink;
   privateGroup: string[];
+  privateGroupDoc: GitHubDocLink;
   publicGroup: string[];
   forkPullRequests: string;
   forkPullRequestsDoc: GitHubDocLink;

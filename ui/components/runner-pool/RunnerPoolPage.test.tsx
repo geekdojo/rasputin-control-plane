@@ -200,6 +200,25 @@ describe('RunnerPoolPage', () => {
     assert.match(body().textContent ?? '', /API-APPS-DOWN/);
   });
 
+  // F-1233-94: a member that cannot take a job now keeps its row and shows
+  // the api's notEligibleNow sentence in one line, verbatim.
+  test('a held member shows the api\'s can\'t-take-a-job-now reason in one line and stays saveable', async () => {
+    const HELD = 'Node pi-02 is not eligible now: it is being updated.';
+    const s = state();
+    s.cands.candidates![1] = cand('pi-02', { member: true, notEligibleNow: HELD });
+    const h = harness(s);
+    await open(h);
+    const row = body().querySelector('[data-node="pi-02"]')!;
+    assert.equal(row.querySelector('[data-not-now]')?.textContent, HELD);
+    assert.equal(row.querySelectorAll('[data-not-now]').length, 1);
+    // What else runs is still shown, and the member is not refused.
+    assert.equal(row.querySelector('[data-runs]')?.textContent, 'grafana, uptime-kuma');
+    assert.equal(box('pi-02').checked, true);
+    assert.equal(box('pi-02').disabled, false);
+    assert.equal(body().querySelectorAll('[data-not-now]').length, 1, 'a free member shows a reason');
+    assert.equal(button(section('NODES'), 'SAVE').disabled, false);
+  });
+
   // TC-1233-47 (c)
   test('a member that became the BMC host is clear-only and blocks SAVE until cleared', async () => {
     const s = state();

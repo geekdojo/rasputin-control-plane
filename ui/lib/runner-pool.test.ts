@@ -27,6 +27,7 @@ import {
   runningText,
   runsOnYaml,
   selectionComplete,
+  selectionNeed,
   setupAccess,
   setupLinkShown,
   type DeployFacts,
@@ -255,7 +256,10 @@ describe('runner pool decisions', () => {
     assert.equal(defaultArch(archGroups(all, 'both')), 'arm64');
     assert.deepEqual(archGroups(all, 'arm64'), [{ arch: 'arm64', pickable: 6 }]);
     const rows = rowsFor(all, 'arm64');
-    assert.deepEqual(rows.map((r) => r.nodeId), ['a0', 'a1', 'a2', 'a3', 'a4', 'a5', 'bmc', 'q']);
+    // F-1233-99, TC-1233-54: a node with no architecture is not listed; a
+    // member that lost it stays, ticked and clear-only.
+    assert.deepEqual(rows.map((r) => r.nodeId), ['a0', 'a1', 'a2', 'a3', 'a4', 'a5', 'bmc']);
+    assert.deepEqual(rowsFor([...all, { ...noArch, nodeId: 'm', member: true }], 'arm64').map((r) => r.nodeId), ['a0', 'a1', 'a2', 'a3', 'a4', 'a5', 'bmc', 'm']);
     assert.deepEqual(pickAll(rows), ['a0', 'a1', 'a2', 'a3', 'a4', 'a5']);
     assert.equal(defaultArch([]), '');
   });
@@ -269,7 +273,7 @@ describe('runner pool decisions', () => {
       maxMembersSentence: 'A runner pool takes at most 64 nodes, so it runs at most 64 jobs at once. Pick 64 nodes or fewer.',
       coordinator: 'c',
       name: 'pool-x',
-      github: { refused: false, discovered: true, inFlight: false, previewShown: true, previewRefused: false },
+      github: { refused: false, discovered: true, inFlight: false, previewShown: true, previewRefused: false, needs: null },
     };
     assert.deepEqual(deployReady(ok), { ready: true });
     const g = (over: Partial<DeployReadyInput['github']>) => ({ ...ok, github: { ...ok.github, ...over } });
@@ -281,6 +285,10 @@ describe('runner pool decisions', () => {
       ['an operation missing', { ...ok, missing: ['app.deploy'] }, /app\.deploy permission/],
       ['no discovery yet', g({ discovered: false, previewShown: false }), /Connect GitHub/],
       ['no preview yet', g({ previewShown: false }), /Reading what this selection/],
+      // F-1233-95: nothing chosen is asked for, never "Reading…".
+      ['no group chosen', g({ previewShown: false, needs: 'group' }), /^Choose the runner group/],
+      ['no repository ticked', g({ previewShown: false, needs: 'repositories' }), /^Tick at least one repository/],
+      ['no runs-on name', g({ previewShown: false, needs: 'name' }), /^Give the pool a runs-on name/],
       ['a preview in flight', g({ inFlight: true }), /Reading what this selection/],
       ['a PreviewRefusal', g({ previewRefused: true }), /cannot be deployed/],
       ['a discover refusal shown', g({ refused: true }), /GitHub refused/],
@@ -294,6 +302,18 @@ describe('runner pool decisions', () => {
         reasons.add(r.reason);
       }
     }
+  });
+
+  // F-1233-95: selectionNeed names what is still to choose, by scope.
+  test('selectionNeed asks for the group, a repository or the name, and nothing once complete', () => {
+    const org: Selection = { scope: 'organization', repositoryIds: [], privateRunnerGroupId: 0, publicRunnerGroupId: 0, scaleSetName: 'rasputin-arm64' };
+    const repo: Selection = { ...org, scope: 'repository' };
+    assert.equal(selectionNeed(null), null);
+    assert.equal(selectionNeed(org), 'group');
+    assert.equal(selectionNeed({ ...org, privateRunnerGroupId: 7 }), null);
+    assert.equal(selectionNeed(repo), 'repositories');
+    assert.equal(selectionNeed({ ...repo, repositoryIds: [3] }), null);
+    assert.equal(selectionNeed({ ...repo, repositoryIds: [3], scaleSetName: ' ' }), 'name');
   });
 
   // TC-1233-59

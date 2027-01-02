@@ -321,7 +321,7 @@ export function DeployDrawer({
 
             <div>
               <SectionLabel>GITHUB</SectionLabel>
-              <GitHubConnect conn={conn} />
+              <GitHubConnect conn={conn} statements={cands?.statements} />
             </div>
             <ScopeBox conn={conn} label="DEPLOY GIVES THE POOL" />
             {cands && <Hint>{networkLine(cands.reach, false)}</Hint>}

@@ -29,6 +29,7 @@ import {
   OWNER_OPS,
   paste,
   previewOf,
+  STATEMENTS,
   blur,
   choose,
   appOf,
@@ -90,6 +91,7 @@ function harness(over: Partial<DrawerApi> = {}, cands: Partial<RunnerPoolNewCand
       egressModes: [],
       maxMembers: 64,
       maxMembersSentence: 'API-MAX: a runner pool takes at most 64 nodes. Pick 64 nodes or fewer.',
+      statements: STATEMENTS,
       ...cands,
     })),
     listApps: rec('listApps', async () => [...apps]),
@@ -162,7 +164,7 @@ async function tickFour(): Promise<void> {
 
 describe('DeployDrawer', () => {
   // TC-1233-54, TC-1233-56, TC-1233-65
-  test('rows show only what else runs; the BMC host and an unreported node are shown and cannot be picked', async () => {
+  test('rows show only what else runs; the BMC host is shown and cannot be picked, and an unreported node is not listed', async () => {
     const h = harness();
     await open(h);
     const text = domText();
@@ -172,11 +174,12 @@ describe('DeployDrawer', () => {
     assert.equal(rowOf('pi-02').querySelector('[data-runs]')?.textContent, 'grafana, uptime-kuma');
     assert.equal(rowOf('pi-04').querySelector('[data-runs]')?.textContent, 'home-assistant');
     assert.match(rowOf('pi-05').textContent ?? '', /OFFLINE/);
-    // The BMC host: shown, the api's sentence, unpickable. The unreported node too.
+    // The BMC host: shown, the api's sentence, unpickable.
     assert.equal(rowOf('pi-bmc').querySelector('[data-runs]')?.textContent, BMC_SENTENCE);
     assert.equal(box('pi-bmc').disabled, true);
-    assert.equal(rowOf('pi-new').querySelector('[data-runs]')?.textContent, 'Node pi-new has not reported its architecture.');
-    assert.equal(box('pi-new').disabled, true);
+    // F-1233-99, TC-1233-54: a node with no architecture is not rendered.
+    assertAbsent(rowOf('pi-new'), 'the node with no architecture is listed');
+    assert.ok(!text.includes('has not reported its architecture'), 'the no-architecture sentence is shown');
     // Non-compute nodes are not rendered; amd64 nodes are behind the toggle.
     assertAbsent(rowOf('fw'), 'the firewall is listed');
     assertAbsent(rowOf('n100-a'), 'an amd64 node is listed under arm64');
@@ -333,6 +336,49 @@ describe('DeployDrawer', () => {
     assert.equal(h.discovers[4].scaleSetName, 'two');
   });
 
+  // TC-1233-50, F-1233-97, F-1233-95: repository scope (a personal account).
+  test('in repository scope each change of the ticked repositories sends one discover, and none ticked sends none', async () => {
+    const personal = discoveryOf({
+      account: { id: 2, login: 'bryce', type: 'User' },
+      scope: 'repository',
+      found: 'personal_account',
+      foundSentence: 'API-FOUND: a personal account.',
+      runnerGroups: null,
+      repositories: [
+        { id: 31, fullName: 'bryce/api', private: true },
+        { id: 32, fullName: 'bryce/web', private: true },
+      ],
+    });
+    const h = harness();
+    h.next.push(Promise.resolve(personal));
+    await open(h);
+    await tickFour();
+    await connect();
+    // None ticked: no preview goes out, and DEPLOY says to tick one.
+    assert.equal(h.discovers.length, 1);
+    assert.equal(field<HTMLInputElement>('Use bryce/api').checked, false);
+    assert.equal(deployBtn().disabled, true);
+    assert.match(body().textContent ?? '', /Tick at least one repository for the pool to run for\./);
+    assert.doesNotMatch(body().textContent ?? '', /Reading what this selection/);
+
+    await click(field('Use bryce/api'));
+    assert.equal(h.discovers.length, 2);
+    assert.deepEqual(h.discovers[1], { clientId: 'Iv23liQ7', privateKey: KEY, scope: 'repository', scaleSetName: 'rasputin-arm64', repositoryIds: [31] });
+    assert.equal(deployBtn().disabled, false);
+    await click(field('Use bryce/web'));
+    assert.equal(h.discovers.length, 3);
+    assert.deepEqual(h.discovers[2].repositoryIds, [31, 32]);
+    await click(field('Use bryce/api'));
+    assert.equal(h.discovers.length, 4);
+    assert.deepEqual(h.discovers[3].repositoryIds, [32]);
+
+    // Back to none: nothing is sent, and DEPLOY says why.
+    await click(field('Use bryce/web'));
+    assert.equal(h.discovers.length, 4, 'none ticked sent a discover');
+    assert.equal(deployBtn().disabled, true);
+    assert.match(body().textContent ?? '', /Tick at least one repository for the pool to run for\./);
+  });
+
   // TC-1233-32: a dropped .pem file, and a remount forgets the key.
   test('a dropped key file is received the same way, and a remounted drawer holds no key', async () => {
     const h = harness();
@@ -357,6 +403,14 @@ describe('DeployDrawer', () => {
     const h = harness();
     await open(h);
     assert.match(body().textContent ?? '', /Pick at least one node, then connect GitHub\./);
+    // TC-1233-33, F-1233-96: before anything is pasted, the GITHUB section
+    // starts with A3's private-App line and its link.
+    assert.equal(h.discovers.length, 0);
+    const github = body().querySelector('[data-panel="github"]') as HTMLElement;
+    assert.ok((github.textContent ?? '').startsWith('API-PRIVATE: The GitHub App must be private.'), github.textContent ?? '');
+    const privateLink = github.querySelector('a');
+    assert.equal(privateLink?.getAttribute('href'), STATEMENTS.privateAppDoc.url);
+    assert.match(privateLink?.textContent ?? '', /API-DOC: Making a GitHub App public or private/);
     await tickFour();
     assert.match(body().textContent ?? '', /Connect GitHub to deploy\./);
     await choose(field<HTMLSelectElement>('Coordinator node'), 'pi-03');
@@ -372,7 +426,9 @@ describe('DeployDrawer', () => {
     assert.ok(Array.from(body().querySelectorAll('[data-panel="scope"] a')).some((a) => a.getAttribute('href') === 'https://docs.github.com/perm'));
     const lines = body().querySelector('[data-panel="boundaries"]')?.textContent ?? '';
     for (const s of ['API-GROUP-1', 'API-GROUP-2', 'API-FORK', 'API-PUBLIC-NOT-YET']) assert.match(lines, new RegExp(s));
-    assert.ok(Array.from(body().querySelectorAll('[data-panel="boundaries"] a')).some((a) => a.getAttribute('href') === 'https://docs.github.com/forks'));
+    const boundaryLinks = Array.from(body().querySelectorAll('[data-panel="boundaries"] a')).map((a) => a.getAttribute('href'));
+    // TC-1233-33, F-1233-96: the private-group rule and the fork rule each carry the api's link.
+    assert.deepEqual(boundaryLinks, [STATEMENTS.privateGroupDoc.url, 'https://docs.github.com/forks']);
     assertAbsent(body().querySelector('[aria-label="Public runner group"]'), 'a public group control renders');
     // TC-1233-27: the network line from A3, and no switch control.
     assert.match(text, /Network: GitHub only\. Home network, mesh and console stay off\. Change them on the pool's page\./);
@@ -416,6 +472,10 @@ describe('DeployDrawer', () => {
     await tickFour();
     await connect();
     assert.equal(h.discovers.length, 1, 'two fitting groups: nothing preselected');
+    // F-1233-95: nothing is in flight, so DEPLOY asks for the group.
+    assert.equal(deployBtn().disabled, true);
+    assert.match(body().textContent ?? '', /Choose the runner group the pool runs for\./);
+    assert.doesNotMatch(body().textContent ?? '', /Reading what this selection/);
     await choose(field<HTMLSelectElement>('Private runner group'), '7');
     assert.equal(deployBtn().disabled, false);
     const b = held<GitHubDiscovery>();

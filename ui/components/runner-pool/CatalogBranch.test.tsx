@@ -6,7 +6,7 @@ import { afterEach, describe, test } from 'node:test';
 import AppCatalogPage from '../../app/(authed)/app-catalog/page';
 import { MeContext } from '../../lib/me-context';
 import type { CatalogTile } from '../../lib/types';
-import { CANDIDATES, meWith, NODES, OFF, OWNER_OPS } from './fixtures.test-util';
+import { CANDIDATES, meWith, NODES, OFF, OWNER_OPS, STATEMENTS } from './fixtures.test-util';
 
 // TC-1233-69: the catalog page's one branch (geekdojo/geekdojo-brain#1233). A
 // tile whose requires include tile.runner-pool opens the deploy drawer; every
@@ -38,7 +38,7 @@ async function page(): Promise<{ r: Rendered; calls: Call[]; sockets: () => numb
     if (c.method === 'GET' && c.url === '/api/nodes') return json(200, NODES);
     if (c.method === 'GET' && c.url === '/api/apps') return json(200, []);
     if (c.method === 'GET' && c.url === '/api/runner-pool/candidates')
-      return json(200, { candidates: CANDIDATES, reach: OFF, egressModes: [], maxMembers: 64, maxMembersSentence: 's' });
+      return json(200, { candidates: CANDIDATES, reach: OFF, egressModes: [], maxMembers: 64, maxMembersSentence: 's', statements: STATEMENTS });
     return undefined;
   });
   cleanup.push(f.restore);
