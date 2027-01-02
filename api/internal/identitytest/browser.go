@@ -34,7 +34,10 @@ type browserEnv struct {
 // context for it and its cancel. Chrome runs headless with a profile under
 // the root, in a process group of its own, with its crash reporter off, and
 // trusts exactly one certificate beyond the system's: the front's leaf, by
-// its SPKI hash. It refuses a Chrome that is not the pinned release. Later
+// its SPKI hash. On Linux it starts behind a launcher that hides the host's
+// address changes from it (browser_netlink_linux.go), so no page load fails
+// with ERR_NETWORK_CHANGED when a container starts or stops. It refuses a
+// Chrome that is not the pinned release or runs without that filter. Later
 // calls return the same browser, or the first call's error. Close stops
 // Chrome and its helpers.
 //
@@ -59,6 +62,10 @@ func (e *Env) startBrowser(ctx context.Context) (*browserEnv, error) {
 	if err := os.Mkdir(profile, 0o700); err != nil {
 		return nil, fmt.Errorf("identitytest: browser profile: %w", err)
 	}
+	self, err := os.Executable()
+	if err != nil {
+		return nil, fmt.Errorf("identitytest: the browser's launcher: %w", err)
+	}
 	b := &browserEnv{}
 	opts := append(chromedp.DefaultExecAllocatorOptions[:],
 		chromedp.ExecPath(e.h.cfg.ChromePath),
@@ -70,6 +77,7 @@ func (e *Env) startBrowser(ctx context.Context) (*browserEnv, error) {
 		chromedp.Flag("disable-crash-reporter", true),
 		chromedp.ModifyCmdFunc(func(cmd *exec.Cmd) {
 			cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+			launchBehindFilter(cmd, self)
 			b.mu.Lock()
 			defer b.mu.Unlock()
 			b.cmd = cmd
@@ -93,6 +101,9 @@ func (e *Env) startBrowser(ctx context.Context) (*browserEnv, error) {
 	if err == nil {
 		var version string
 		if version, err = checkChromeVersion(v.Product); err == nil {
+			err = checkBehindFilter(b.pid())
+		}
+		if err == nil {
 			e.log.Info("browser started", "version", version, "pid", b.pid())
 			return b, nil
 		}

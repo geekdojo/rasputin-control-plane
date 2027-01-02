@@ -110,7 +110,8 @@ export interface Node {
   /**
    * What else runs on the node (geekdojo/geekdojo-brain#1229): only GET
    * /api/nodes fills it, for a caller who may read apps. Absent means "not
-   * listed", never "nothing runs here".
+   * listed", never "nothing runs here"; `[]` means the node was read and
+   * nothing else runs there; a list names what runs there.
    */
   running?: NodeWorkload[];
 }
