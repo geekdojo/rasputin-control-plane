@@ -173,14 +173,12 @@ func TestConfigureWorkflow_StepTimeouts(t *testing.T) {
 	// unlock + re-register); validate/record are local. Pin the numbers.
 	f := newFixture(t)
 	wf := ConfigureWorkflow(f.svc, newInvStore(t), newSetupStore(t), NewSessionManager(f.svc), nil, nil, nil)
-	if wf.Kind != "bmc.configure" || len(wf.Steps) != 5 {
+	if wf.Kind != "bmc.configure" || len(wf.Steps) != 4 {
 		t.Fatalf("workflow shape: %s / %d steps", wf.Kind, len(wf.Steps))
 	}
-	// TC-1229-39: validate, stop_ci_job (10 min), push, record, in order;
-	// then switch_off_old_host (geekdojo/geekdojo-brain#1233, F-1233-73),
-	// which sends the old host its off after the new host is recorded.
-	names := []string{"validate", "stop_ci_job", "push", "record", "switch_off_old_host"}
-	want := []time.Duration{3 * time.Second, 10 * time.Minute, 15 * time.Second, 3 * time.Second, 10 * time.Second}
+	// TC-1229-39: validate, stop_ci_job (10 min), push, record, in order.
+	names := []string{"validate", "stop_ci_job", "push", "record"}
+	want := []time.Duration{3 * time.Second, 10 * time.Minute, 15 * time.Second, 3 * time.Second}
 	for i, step := range wf.Steps {
 		if step.Name != names[i] {
 			t.Errorf("TC-1229-39 step %d is %s, want %s", i, step.Name, names[i])

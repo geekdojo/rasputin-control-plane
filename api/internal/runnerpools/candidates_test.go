@@ -201,8 +201,8 @@ func TestNeverAllowed_TC1233_43_48(t *testing.T) {
 		t.Errorf("TC-1233-43 an empty BMCHost excluded %q", got)
 	}
 	// TC-1233-48: the rule's only inputs are the ID, the node and hostFacts'
-	// two fields: the BMC host and the former BMC hosts still switching off
-	// (F-1233-73), which are the BMC host's own case.
+	// two fields: the BMC host and the nodes barred for good for having been
+	// the BMC host or run a BMC (F-1233-73), which are the BMC host's own case.
 	if n := reflect.TypeFor[hostFacts]().NumField(); n != 2 {
 		t.Errorf("TC-1233-48 hostFacts has %d fields, want BMCHost and FormerHosts only", n)
 	}

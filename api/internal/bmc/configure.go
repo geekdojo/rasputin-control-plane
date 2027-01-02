@@ -52,9 +52,9 @@ type RunningPowerJobsFn func(ctx context.Context) (bool, error)
 
 // ConfigureWorkflow delivers the operator's BMC selection to the host
 // agent and records it in settings. When the host moves, the old host goes
-// on the former-host list at record and is sent the off last
-// (switch_off_old_host); it stays barred from runner pools until it
-// acknowledges (geekdojo/geekdojo-brain#1233, F-1233-73). The settings write happens in the
+// on the former-host list at record and stays barred from runner pools for
+// good; nothing is sent to it (geekdojo/geekdojo-brain#1233, F-1233-73).
+// The settings write happens in the
 // record step — after a successful push — so config state and the job
 // audit trail can't diverge (a failed push leaves settings untouched).
 //
@@ -74,7 +74,6 @@ func ConfigureWorkflow(svc *Service, inv *inventory.Store, st *setup.Store, sess
 			{Name: "stop_ci_job", Timeout: stopCIJobTimeout, Do: configureStopCIJob(holds, log)},
 			{Name: "push", Timeout: 15 * time.Second, Do: configurePush(st, holds, log)},
 			{Name: "record", Timeout: 3 * time.Second, Do: configureRecord(st)},
-			{Name: "switch_off_old_host", Timeout: 2 * switchOffTimeout, Do: configureSwitchOffOldHost(st, log)},
 		},
 		OnTerminal: func(_ context.Context, jobID string, _ bool, _ string) {
 			if holds != nil {
@@ -607,43 +606,7 @@ func configureRecord(st *setup.Store) jobs.DoFn {
 			return nil, err
 		}
 		sc.Log("info", "settings recorded")
-		res := recordResult{ConfigureSpec: *spec}
-		if old != spec.HostNodeID {
-			res.OldHost = old
-		}
-		return json.Marshal(res)
-	}
-}
-
-// recordResult is the record step's result: the spec, and the host it
-// replaced ("" when the host did not move), which switch_off_old_host reads.
-type recordResult struct {
-	ConfigureSpec
-	OldHost string `json:"oldHostNodeId,omitempty"`
-}
-
-// configureSwitchOffOldHost sends the host record replaced the off. Only an
-// OK ack takes it off the former-host list. An old host that is offline or
-// refuses stays on the list and barred, logged at WARN, and the job still
-// succeeds: the new host runs the BMC, and the reconcile sends the off again
-// when the old host registers.
-func configureSwitchOffOldHost(st *setup.Store, log *slog.Logger) jobs.DoFn {
-	return func(sc *jobs.StepCtx) (json.RawMessage, error) {
-		var rec recordResult
-		if raw := sc.PriorResults["record"]; len(raw) > 0 {
-			if err := json.Unmarshal(raw, &rec); err != nil {
-				return nil, fmt.Errorf("decode the record step's result: %w", err)
-			}
-		}
-		if rec.OldHost == "" {
-			return nil, nil
-		}
-		if switchOffFormerHost(sc.Ctx, sc.NATS, st, rec.OldHost, "job:"+sc.JobID, log) {
-			sc.Log("info", fmt.Sprintf("the old BMC host %s switched its BMC off", rec.OldHost))
-		} else {
-			sc.Log("warn", fmt.Sprintf("the old BMC host %s has not confirmed its BMC is off; it stays out of runner pools, and the off is sent again when it registers", rec.OldHost))
-		}
-		return nil, nil
+		return json.Marshal(spec)
 	}
 }
 

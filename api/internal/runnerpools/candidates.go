@@ -13,9 +13,9 @@ import (
 // BMCHost reads the cluster's configured BMC host, the setup setting
 // bmc.host_node_id (geekdojo/geekdojo-brain#1233). "" with a nil error is no
 // BMC host configured; an error is a setting that could not be read, which is
-// never taken as "". FormerHosts reads the former BMC hosts not yet confirmed
-// switched off (bmc.former_hosts, parsed by bmc.FormerHosts); an error is a
-// list that could not be read or parsed, never an empty list.
+// never taken as "". FormerHosts reads the nodes barred for good for having
+// run a BMC (bmc.former_hosts, parsed by bmc.FormerHosts); an error is a list
+// that could not be read or parsed, never an empty list.
 type BMCHost interface {
 	Host(ctx context.Context) (string, error)
 	FormerHosts(ctx context.Context) ([]string, error)
@@ -26,15 +26,15 @@ type BMCHost interface {
 type hostFacts struct {
 	// BMCHost is the configured BMC host, "" when none is configured.
 	BMCHost string
-	// FormerHosts are the former BMC hosts not yet confirmed switched off
-	// (geekdojo/geekdojo-brain#1233, F-1233-73).
+	// FormerHosts are the nodes barred for good for having been the BMC
+	// host or run a BMC (geekdojo/geekdojo-brain#1233, F-1233-73).
 	FormerHosts []string
 }
 
 // isBMCHost reports whether id is the configured BMC host.
 func (f hostFacts) isBMCHost(id string) bool { return f.BMCHost != "" && id == f.BMCHost }
 
-// isFormerHost reports whether id is a former BMC host still switching off.
+// isFormerHost reports whether id is on the former-host list.
 func (f hostFacts) isFormerHost(id string) bool { return slices.Contains(f.FormerHosts, id) }
 
 // readHostFacts is the one read of the facts neverAllowed and
@@ -62,12 +62,11 @@ const (
 	msgBMCHostIs          = "Node %s is the cluster's BMC host, so "
 	msgBMCHostBoard       = msgBMCHostIs + "it cannot also be one of its boards."
 	msgBMCHostCoordinator = msgBMCHostIs + "the runner pool's coordinator cannot run on it."
-	// A former BMC host stays barred until it confirms its BMC is off
-	// (F-1233-73). There is no remedy to offer: the control plane sends the
-	// off itself, again each time the node registers.
-	msgFormerHostIs          = "Node %s is still switching off from being the cluster's BMC host, so "
-	msgFormerHostBoard       = msgFormerHostIs + "it cannot be one of its boards yet."
-	msgFormerHostCoordinator = msgFormerHostIs + "the runner pool's coordinator cannot run on it yet."
+	// A node on the former-host list is barred for good (F-1233-73, Bryce
+	// 2027-01-01 "go with the cheaper version"), as a board and as the
+	// coordinator's node, so one sentence serves both. There is no remedy
+	// to offer.
+	msgFormerHost = "Node %s has been the cluster's BMC host or runs a BMC, so runner-pool work cannot run on it."
 )
 
 // coordinatorRefusal is why node cannot run a runner pool's coordinator
@@ -77,7 +76,7 @@ func coordinatorRefusal(node string, f hostFacts) string {
 	case f.isBMCHost(node):
 		return fmt.Sprintf(msgBMCHostCoordinator, node)
 	case f.isFormerHost(node):
-		return fmt.Sprintf(msgFormerHostCoordinator, node)
+		return fmt.Sprintf(msgFormerHost, node)
 	}
 	return ""
 }
@@ -158,7 +157,7 @@ func neverAllowed(id string, n *proto.Node, f hostFacts) string {
 	case f.isBMCHost(n.ID):
 		return fmt.Sprintf(msgBMCHostBoard, id)
 	case f.isFormerHost(n.ID):
-		return fmt.Sprintf(msgFormerHostBoard, id)
+		return fmt.Sprintf(msgFormerHost, id)
 	}
 	return ""
 }

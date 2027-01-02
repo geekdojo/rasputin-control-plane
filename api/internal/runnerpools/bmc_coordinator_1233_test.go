@@ -129,26 +129,24 @@ func TestF1233_BMCCoord_NewPoolCoordinatorExclusion(t *testing.T) {
 	}
 }
 
-// The former-host sentences, word for word (F-1233-73).
-const (
-	sentFormerBoard = "Node %s is still switching off from being the cluster's BMC host, so it cannot be one of its boards yet."
-	sentFormerCoord = "Node %s is still switching off from being the cluster's BMC host, so the runner pool's coordinator cannot run on it yet."
-)
+// The former-host sentence, word for word, for both roles (F-1233-73): it
+// says why and offers no remedy, since the bar is for good.
+const sentFormer = "Node %s has been the cluster's BMC host or runs a BMC, so runner-pool work cannot run on it."
 
-// TestF1233_BMCCoord_OldHostRules: a former BMC host still switching off is
-// refused by both rules, with sentences from the same source as the BMC
+// TestF1233_BMCCoord_FormerHostRules: a node on the former-host list is
+// refused by both rules, with the sentence from the same source as the BMC
 // host's: as a board by SetMembers, the candidates and the new-pool
 // candidates, and as the coordinator's node by CoordinatorRefusal and
 // CoordinatorExclusion. The current BMC host keeps its own sentence; any
 // other node is allowed.
-func TestF1233_BMCCoord_OldHostRules(t *testing.T) {
+func TestF1233_BMCCoord_FormerHostRules(t *testing.T) {
 	ctx := context.Background()
 	r := newRig(t)
 	app := r.install(poolTileT)
 	r.bmc.set(armNodeB, nil)
 	r.bmc.setFormer([]string{armNodeA}, nil)
 
-	if got, err := r.holds.CoordinatorRefusal(ctx, armNodeA); err != nil || got != fmt.Sprintf(sentFormerCoord, armNodeA) {
+	if got, err := r.holds.CoordinatorRefusal(ctx, armNodeA); err != nil || got != fmt.Sprintf(sentFormer, armNodeA) {
 		t.Errorf("coordinator on the former host: %q %v", got, err)
 	}
 	if got, err := r.holds.CoordinatorRefusal(ctx, armNodeB); err != nil || got != fmt.Sprintf(msgBMCHostCoordinator, armNodeB) {
@@ -157,7 +155,7 @@ func TestF1233_BMCCoord_OldHostRules(t *testing.T) {
 	if got, err := r.holds.CoordinatorRefusal(ctx, coordNode); err != nil || got != "" {
 		t.Errorf("coordinator elsewhere: %q %v", got, err)
 	}
-	if got := ownerErr(t, func() error { _, err := r.svc.SetMembers(ctx, app.ID, "arm64", []string{armNodeA}); return err }()); got != fmt.Sprintf(sentFormerBoard, armNodeA) {
+	if got := ownerErr(t, func() error { _, err := r.svc.SetMembers(ctx, app.ID, "arm64", []string{armNodeA}); return err }()); got != fmt.Sprintf(sentFormer, armNodeA) {
 		t.Errorf("SetMembers with the former host: %q", got)
 	}
 	v, err := r.svc.Candidates(ctx, app.ID)
@@ -165,7 +163,7 @@ func TestF1233_BMCCoord_OldHostRules(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, c := range v.Candidates {
-		if c.NodeID == armNodeA && c.Excluded != fmt.Sprintf(sentFormerBoard, armNodeA) {
+		if c.NodeID == armNodeA && c.Excluded != fmt.Sprintf(sentFormer, armNodeA) {
 			t.Errorf("candidates: the former host %q", c.Excluded)
 		}
 	}
@@ -177,7 +175,7 @@ func TestF1233_BMCCoord_OldHostRules(t *testing.T) {
 		if c.NodeID != armNodeA {
 			continue
 		}
-		if c.Excluded != fmt.Sprintf(sentFormerBoard, armNodeA) || c.CoordinatorExclusion != fmt.Sprintf(sentFormerCoord, armNodeA) {
+		if c.Excluded != fmt.Sprintf(sentFormer, armNodeA) || c.CoordinatorExclusion != fmt.Sprintf(sentFormer, armNodeA) {
 			t.Errorf("new-pool candidate for the former host: %q / %q", c.Excluded, c.CoordinatorExclusion)
 		}
 	}
@@ -186,12 +184,12 @@ func TestF1233_BMCCoord_OldHostRules(t *testing.T) {
 	}
 }
 
-// TestF1233_BMCCoord_OldHostMemberNoJobs (case 7, the rule): an old host that
-// is already one of a pool's boards is excluded from job eligibility with
-// the former-host sentence, and the pool's other board stays eligible. Once
-// it is off the list, it is eligible again. The production wiring is proven
-// in api/cmd/rasputin-api/bmc_oldhost_1233_test.go.
-func TestF1233_BMCCoord_OldHostMemberNoJobs(t *testing.T) {
+// TestF1233_BMCCoord_FormerHostMemberNoJobs (case 7, the rule): an old host
+// that is already one of a pool's boards is excluded from job eligibility
+// with the former-host sentence, and the pool's other board stays eligible.
+// The production wiring is proven in
+// api/cmd/rasputin-api/bmc_oldhost_1233_test.go.
+func TestF1233_BMCCoord_FormerHostMemberNoJobs(t *testing.T) {
 	ctx := context.Background()
 	r := newRig(t)
 	a := r.install(poolTileT)
@@ -203,20 +201,16 @@ func TestF1233_BMCCoord_OldHostMemberNoJobs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := reasonsOf(excl); n != 1 || got[armNodeA] != fmt.Sprintf(sentFormerBoard, armNodeA) || got[armNodeB] != "" {
+	if got := reasonsOf(excl); n != 1 || got[armNodeA] != fmt.Sprintf(sentFormer, armNodeA) || got[armNodeB] != "" {
 		t.Errorf("eligible %d, reasons %q; want 1, the former host excluded", n, got)
-	}
-	r.bmc.setFormer(nil, nil)
-	if n, excl, err := r.svc.Eligible(ctx, r.settings(a)); err != nil || n != 2 || len(excl) != 0 {
-		t.Errorf("after the ack: %d %q %v, want both eligible", n, reasonsOf(excl), err)
 	}
 }
 
-// TestF1233_BMCCoord_OldHostUnreadableList (case 3, the rules): a former-host
-// list that cannot be read fails closed everywhere it is read: SetMembers
+// TestF1233_BMCCoord_FormerHostUnreadableListRules (case 6, the rules): a
+// former-host list that cannot be read fails closed everywhere it is read: SetMembers
 // refuses with the fixed sentence, the candidates, the coordinator rule and
 // job eligibility answer errors, never "no former host".
-func TestF1233_BMCCoord_OldHostUnreadableList(t *testing.T) {
+func TestF1233_BMCCoord_FormerHostUnreadableListRules(t *testing.T) {
 	ctx := context.Background()
 	r := newRig(t)
 	a := r.install(poolTileT)

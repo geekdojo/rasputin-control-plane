@@ -288,9 +288,9 @@ func (h *Host) handleConfigure(m *nats.Msg) {
 		h.teardownLocked("BMC deconfigured from Settings")
 		// The saved selection carries the BMC credentials. A file that
 		// could not be removed answers not-OK with its cause
-		// (geekdojo/geekdojo-brain#1233, F-1233-75): the api keeps this
-		// node barred from runner pools until a later off removes it,
-		// since a reboot would bring the BMC back up from that file.
+		// (geekdojo/geekdojo-brain#1233, F-1233-75), so the off is not
+		// reported done while a reboot would bring the BMC back up from
+		// that file.
 		clearErr := clearPersistedSelection(h.stateDir)
 		if clearErr != nil {
 			h.log.Error("bmc: the saved BMC configuration could not be removed",

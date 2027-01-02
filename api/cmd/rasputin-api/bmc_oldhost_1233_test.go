@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"path/filepath"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -46,16 +47,18 @@ func (noStart) Start(context.Context, runnerstart.Request) (runnerstart.Result, 
 	return runnerstart.Result{}, errors.New("not in this test")
 }
 
-// TestF1233_BMCCoord_OldHostMemberGetsNoJobs (case 7, geekdojo/geekdojo-brain#1233,
-// F-1233-73): an old BMC host that is already one of a pool's boards gets no
-// jobs after the host moves while it is offline, through the production
-// wiring: newRunnerPoolService's holds passed to bmc.ConfigureWorkflow as
-// main passes runnerPoolHolds, and bmcHostSetting over a real setup store
-// as every rule's BMC reader. The pool service's Candidates shows it
-// excluded with the former-host sentence; the same service with a worker
-// path ready on every board (production's only difference) leaves it out of
-// job eligibility while the pool's other board stays eligible.
-func TestF1233_BMCCoord_OldHostMemberGetsNoJobs(t *testing.T) {
+// TestF1233_BMCCoord_FormerHostMemberGetsNoJobs (cases 1 and 7,
+// geekdojo/geekdojo-brain#1233, F-1233-73): an old BMC host that is already
+// one of a pool's boards is barred for good after the host moves, and is sent
+// nothing, through the production wiring: newRunnerPoolService's holds
+// passed to bmc.ConfigureWorkflow as main passes runnerPoolHolds, and
+// bmcHostSetting over a real setup store as every rule's BMC reader. The
+// pool service's Candidates shows it excluded with the former-host sentence,
+// SetMembers refuses it, the coordinator rule refuses it, and the same
+// service with a worker path ready on every board (production's only
+// difference) leaves it out of job eligibility while the pool's other board
+// stays eligible.
+func TestF1233_BMCCoord_FormerHostMemberGetsNoJobs(t *testing.T) {
 	const oldHost, newHost, board, coord = "old-host", "new-host", "board-n", "coord"
 	ctx := t.Context()
 	log := slog.New(slog.DiscardHandler)
@@ -131,17 +134,27 @@ func TestF1233_BMCCoord_OldHostMemberGetsNoJobs(t *testing.T) {
 	if err := setupStore.Set(ctx, setup.KeyBMCHostNode, oldHost); err != nil {
 		t.Fatal(err)
 	}
-	// The new host's agent acks; the old host is offline.
-	sub, err := nc.Subscribe(proto.BMCConfigureSubject(newHost), func(m *nats.Msg) {
-		var cmd proto.BMCConfigureCmd
-		_ = json.Unmarshal(m.Data, &cmd)
-		ack, _ := json.Marshal(proto.BMCConfigureAck{OK: true, ConfigHash: cmd.ConfigHash})
-		_ = m.Respond(ack)
-	})
-	if err != nil {
+	// Both hosts' agents are online and ack; each counts what it is sent.
+	var sentMu sync.Mutex
+	sent := map[string]int{}
+	for _, h := range []string{oldHost, newHost} {
+		sub, err := nc.Subscribe(proto.BMCConfigureSubject(h), func(m *nats.Msg) {
+			var cmd proto.BMCConfigureCmd
+			_ = json.Unmarshal(m.Data, &cmd)
+			sentMu.Lock()
+			sent[h]++
+			sentMu.Unlock()
+			ack, _ := json.Marshal(proto.BMCConfigureAck{OK: true, ConfigHash: cmd.ConfigHash})
+			_ = m.Respond(ack)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = sub.Unsubscribe() })
+	}
+	if err := nc.Flush(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = sub.Unsubscribe() })
 	j, err := runner.Submit(ctx, "bmc.configure", bmc.ConfigureSpec{Kind: "mock", HostNodeID: newHost,
 		Config: json.RawMessage(`{"targets":["` + board + `"]}`), ConfigHash: "h"}, "test")
 	if err != nil {
@@ -154,8 +167,13 @@ func TestF1233_BMCCoord_OldHostMemberGetsNoJobs(t *testing.T) {
 	if l, err := (bmcHostSetting{store: setupStore}).FormerHosts(ctx); err != nil || !slices.Equal(l, []string{oldHost}) {
 		t.Fatalf("bmcHostSetting.FormerHosts = %q, %v; want [%s]", l, err, oldHost)
 	}
+	sentMu.Lock()
+	if sent[oldHost] != 0 || sent[newHost] != 1 {
+		t.Errorf("the move sent the old host %d and the new host %d messages; want 0 and 1", sent[oldHost], sent[newHost])
+	}
+	sentMu.Unlock()
 
-	sentence := "Node " + oldHost + " is still switching off from being the cluster's BMC host, so it cannot be one of its boards yet."
+	sentence := "Node " + oldHost + " has been the cluster's BMC host or runs a BMC, so runner-pool work cannot run on it."
 	view, err := rp.Service.Candidates(ctx, app.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -165,8 +183,12 @@ func TestF1233_BMCCoord_OldHostMemberGetsNoJobs(t *testing.T) {
 			t.Errorf("production candidates: the old host %q, want %q", c.Excluded, sentence)
 		}
 	}
-	if got, err := rp.Holds.CoordinatorRefusal(ctx, oldHost); err != nil || got == "" {
-		t.Errorf("production coordinator rule on the old host: %q %v, want a refusal", got, err)
+	if got, err := rp.Holds.CoordinatorRefusal(ctx, oldHost); err != nil || got != sentence {
+		t.Errorf("production coordinator rule on the old host: %q %v, want %q", got, err, sentence)
+	}
+	var refusal *runnerpools.OwnerRefusal
+	if _, err := rp.Service.SetMembers(ctx, app.ID, "arm64", []string{oldHost, board}); !errors.As(err, &refusal) || err.Error() != sentence {
+		t.Errorf("production SetMembers with the old host: %v, want %q", err, sentence)
 	}
 
 	ledger, err := runnerpools.NewLedger(runnerpools.LedgerDeps{Store: store, Held: rp.Holds, NewID: func() string { return ulid.Make().String() },

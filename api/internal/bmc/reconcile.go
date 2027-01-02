@@ -40,29 +40,12 @@ type BusyFn func(ctx context.Context) (bool, error)
 // While any bmc.configure job is in flight the reconciler stands down;
 // the running job is already converging the cluster.
 //
-// It also sends the off to a former BMC host (KeyFormerHosts) when that node
-// registers, directly over the bus to nc, never as a bmc.configure job: a
-// node that acknowledges comes off the list and may join a runner pool again
-// (geekdojo/geekdojo-brain#1233, F-1233-73). It stands down while a
-// bmc.configure job is in flight, as the re-push does, never sends the off
-// to the recorded host, and sends at most one off per node a minute (an
-// agent re-registers after every off, so a refusal would otherwise loop).
-// The off is sent only when settings record both a backend and a host, and
-// never to a node whose registration says its backend is pinned by its
-// environment: with no host or backend recorded (a rebuilt control plane
-// keeps none while the host agent keeps its selection) an off would remove
-// the cluster's only power control.
-//
 // A node that registers advertising an active BMC backend and is not the
-// recorded host (including when none is recorded) is put on the list, so it
-// is barred from runner pools: a host moved under an earlier release, before
-// the list existed, still runs its backend with its credential.
-//
-// Once subscribed, it sends the off once to every node already on the list,
-// under the same rules, since a registration that arrived before the
-// subscription was missed. The pinned marker rides only on a registration,
-// so this one send can reach a pinned agent, which refuses it
-// (agent/internal/bmc/host.go) and stays barred.
+// recorded host (including when none is recorded) is put on the former-host
+// list (KeyFormerHosts), so it is barred from runner pools for good
+// (geekdojo/geekdojo-brain#1233): a host moved under an earlier release,
+// before the list existed, still runs its backend with its credential.
+// Nothing is sent to it.
 //
 // logger records the failures that stop a re-push (an unreadable
 // credential) and each re-push; mac keys the desired selection's fingerprint
@@ -74,12 +57,11 @@ func StartReconcile(nc *nats.Conn, st *setup.Store, busy BusyFn, submit SubmitFn
 	if mac == nil {
 		return nil, errors.New("bmc: StartReconcile needs a Fingerprinter; nil was passed")
 	}
-	r := &reconciler{st: st, busy: busy, submit: submit, log: logger, mac: mac, nc: nc, now: time.Now}
+	r := &reconciler{st: st, busy: busy, submit: submit, log: logger, mac: mac}
 	sub, err := nc.Subscribe("rasputin.node.*.evt.registered", func(m *nats.Msg) { r.onRegistered(m.Subject, m.Data) })
 	if err != nil {
 		return nil, err
 	}
-	go r.switchOffListed()
 	return func() { _ = sub.Unsubscribe() }, nil
 }
 
@@ -89,16 +71,10 @@ type reconciler struct {
 	submit SubmitFn
 	log    *slog.Logger
 	mac    Fingerprinter
-	// nc carries the off to a former host.
-	nc *nats.Conn
-	// now is the rate limit's clock; nil is time.Now.
-	now func() time.Time
 
 	mu            sync.Mutex
 	lastHash      string
 	lastSubmitted time.Time
-	// lastOff is when each former host was last sent the off.
-	lastOff map[string]time.Time
 }
 
 func (r *reconciler) onRegistered(subject string, data []byte) {
@@ -108,14 +84,9 @@ func (r *reconciler) onRegistered(subject string, data []byte) {
 	if err != nil {
 		return
 	}
-	pinned := false
-	if ev.Metadata != nil {
-		pinned, _ = ev.Metadata[proto.MetadataBMCConfigPinned].(bool)
-	}
 	if advertisesBMC(ev) {
 		r.barLiveBackend(ev.NodeID)
 	}
-	r.switchOffIfFormer(ev.NodeID, pinned)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
@@ -182,12 +153,12 @@ func (r *reconciler) onRegistered(subject string, data []byte) {
 	// Debounce: registration events burst on reconnect storms; one
 	// re-push per desired hash per minute is plenty.
 	r.mu.Lock()
-	if r.lastHash == desired && r.clock().Sub(r.lastSubmitted) < time.Minute {
+	if r.lastHash == desired && time.Since(r.lastSubmitted) < time.Minute {
 		r.mu.Unlock()
 		return
 	}
 	r.lastHash = desired
-	r.lastSubmitted = r.clock()
+	r.lastSubmitted = time.Now()
 	r.mu.Unlock()
 
 	spec := ConfigureSpec{
@@ -237,13 +208,6 @@ func moveLegacyCredential(ctx context.Context, st *setup.Store, kind string, con
 	return json.Marshal(m)
 }
 
-func (r *reconciler) clock() time.Time {
-	if r.now == nil {
-		return time.Now()
-	}
-	return r.now()
-}
-
 // advertisesBMC reports whether the registration says the node runs an
 // active BMC backend: the agent advertises the bmc-targets capability and
 // its targets only then (agent/cmd/rasputin-agent publishRegistered).
@@ -254,31 +218,30 @@ func advertisesBMC(ev proto.NodeRegisteredEvt) bool {
 	return len(proto.NodeBMCCapabilities(&proto.Node{Metadata: ev.Metadata})) > 0
 }
 
-// unreadLog logs, at ERROR, a BMC host setting that could not be read; no
-// off is sent on it.
-func (r *reconciler) unreadLog(ctx context.Context, node, what string, err error) {
-	r.log.LogAttrs(ctx, slog.LevelError, "bmc: reconcile: a BMC host setting could not be read; no off sent",
-		slog.String("component", "bmc"), slog.String("event", "bmc.former_hosts_unread"),
-		slog.String("node_id", node), slog.String("setting", what), slog.String("err", err.Error()))
-}
-
 // barLiveBackend puts node, which advertises an active BMC backend, on the
-// former-host list unless it is the recorded host. With no host recorded it
-// is listed too, and with the host unreadable it is listed (fail closed):
-// listing only keeps a node out of runner pools. It stands down while a
-// bmc.configure job is in flight, since the job's own host may register
-// before its record step writes it, and the record step owns the list then.
+// former-host list unless it is the recorded host, and logs it at WARN.
+// With no host recorded it is listed too, and with the host unreadable it is
+// listed (fail closed): listing only keeps a node out of runner pools. It
+// stands down while a bmc.configure job is in flight, since the job's new
+// host registers before its record step writes it, and the record step owns
+// the list then. A list that cannot be read or written logs at ERROR; every
+// runner-pool rule refuses on that same unreadable list.
 func (r *reconciler) barLiveBackend(node string) {
-	ctx, cancel := context.WithTimeout(context.Background(), switchOffTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if r.busy != nil {
 		if b, berr := r.busy(ctx); berr == nil && b {
 			return
 		}
 	}
+	unread := func(what string, err error) {
+		r.log.LogAttrs(ctx, slog.LevelError, "bmc: reconcile: a BMC host setting could not be read",
+			slog.String("component", "bmc"), slog.String("event", "bmc.former_hosts_unread"),
+			slog.String("node_id", node), slog.String("setting", what), slog.String("err", err.Error()))
+	}
 	host, err := r.st.Get(ctx, setup.KeyBMCHostNode)
 	if err != nil {
-		r.unreadLog(ctx, node, setup.KeyBMCHostNode, err)
+		unread(setup.KeyBMCHostNode, err)
 	} else if node == host {
 		return
 	}
@@ -290,81 +253,12 @@ func (r *reconciler) barLiveBackend(node string) {
 		added = true
 		return append(slices.Clone(list), node)
 	}); err != nil {
-		r.unreadLog(ctx, node, KeyFormerHosts, err)
+		unread(KeyFormerHosts, err)
 		return
 	}
 	if added {
-		r.log.LogAttrs(ctx, slog.LevelWarn, "bmc: a node that is not the recorded BMC host runs a BMC backend; it is barred from runner pools until it confirms its BMC is off",
+		r.log.LogAttrs(ctx, slog.LevelWarn, "bmc: a node that is not the recorded BMC host runs a BMC backend; it is barred from runner pools for good",
 			slog.String("component", "bmc"), slog.String("event", "bmc.live_backend_barred"),
 			slog.String("node_id", node), slog.String("recorded_host", host))
-	}
-}
-
-// switchOffListed sends the off once to every node on the former-host list,
-// under switchOffIfFormer's rules. It runs once the reconcile has subscribed.
-func (r *reconciler) switchOffListed() {
-	ctx, cancel := context.WithTimeout(context.Background(), switchOffTimeout)
-	former, err := FormerHosts(ctx, r.st)
-	cancel()
-	if err != nil {
-		r.unreadLog(context.Background(), "", KeyFormerHosts, err)
-		return
-	}
-	for _, node := range former {
-		r.switchOffIfFormer(node, false)
-	}
-}
-
-// switchOffIfFormer sends node the off when it is on the former-host list,
-// settings record both a backend and a host, it is not the recorded host, it
-// is not pinned by its environment, no bmc.configure job is in flight and it
-// was not sent one in the last minute. An unreadable list or setting sends
-// nothing and logs at ERROR: the node stays barred, since every rule refuses
-// on the same unreadable list.
-func (r *reconciler) switchOffIfFormer(node string, pinned bool) {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*switchOffTimeout)
-	defer cancel()
-	former, err := FormerHosts(ctx, r.st)
-	if err != nil {
-		r.unreadLog(ctx, node, KeyFormerHosts, err)
-		return
-	}
-	if !slices.Contains(former, node) || pinned {
-		return // a pinned node stays listed; its env owns its backend
-	}
-	kind, err := r.st.Get(ctx, setup.KeyBMCBackend)
-	if err != nil {
-		r.unreadLog(ctx, node, setup.KeyBMCBackend, err)
-		return
-	}
-	host, err := r.st.Get(ctx, setup.KeyBMCHostNode)
-	if err != nil {
-		r.unreadLog(ctx, node, setup.KeyBMCHostNode, err)
-		return
-	}
-	if kind == "" || host == "" || node == host {
-		// No backend or host recorded: the node may run the cluster's only
-		// power control. Never switch off the recorded host.
-		return
-	}
-	if r.busy != nil {
-		if b, berr := r.busy(ctx); berr != nil || b {
-			return // the running configure job owns the list
-		}
-	}
-	r.mu.Lock()
-	if last, ok := r.lastOff[node]; ok && r.clock().Sub(last) < time.Minute {
-		r.mu.Unlock()
-		return
-	}
-	if r.lastOff == nil {
-		r.lastOff = map[string]time.Time{}
-	}
-	r.lastOff[node] = r.clock()
-	r.mu.Unlock()
-	if switchOffFormerHost(ctx, r.nc, r.st, node, "system:bmc-reconcile", r.log) {
-		r.mu.Lock()
-		delete(r.lastOff, node)
-		r.mu.Unlock()
 	}
 }

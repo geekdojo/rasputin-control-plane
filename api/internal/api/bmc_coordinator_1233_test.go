@@ -372,3 +372,36 @@ func TestF1233_BMCCoord_BMCHostUnreadRefused(t *testing.T) {
 		t.Errorf("the answer carries the cause: %s", body)
 	}
 }
+
+// TestF1233_BMCCoord_FormerHostInstall (cases 1 and 6, the install): the
+// catalog install of a runner-pool tile onto a node on the former-host list
+// is a 409 with the former-host sentence; with the list unparsable, an
+// install onto any node is a 500 with the fixed sentence, never allowed. No
+// app is created either way.
+func TestF1233_BMCCoord_FormerHostInstall(t *testing.T) {
+	t.Run("listed", func(t *testing.T) {
+		r := newBCRig(t)
+		r.setBMCHost(t, drBMC)
+		if err := r.f.setupSvc.Store().Set(r.f.ctx, bmc.KeyFormerHosts, `["`+drCoord+`"]`); err != nil {
+			t.Fatal(err)
+		}
+		code, body := r.install(t, drCoord, "runners")
+		r.refusedWith(t, code, body, http.StatusConflict, codeCoordinatorOnBMCHost,
+			"Node "+drCoord+" has been the cluster's BMC host or runs a BMC, so runner-pool work cannot run on it.", slog.LevelWarn)
+		if n := r.appCount(t); n != 0 {
+			t.Errorf("%d apps created", n)
+		}
+	})
+	t.Run("unreadable", func(t *testing.T) {
+		r := newBCRig(t)
+		r.setBMCHost(t, drBMC)
+		if err := r.f.setupSvc.Store().Set(r.f.ctx, bmc.KeyFormerHosts, "not json"); err != nil {
+			t.Fatal(err)
+		}
+		code, body := r.install(t, drNode, "runners")
+		r.refusedWith(t, code, body, http.StatusInternalServerError, codeBMCHostUnread, msgCoordinatorBMCUnread, slog.LevelError)
+		if n := r.appCount(t); n != 0 {
+			t.Errorf("%d apps created", n)
+		}
+	})
+}

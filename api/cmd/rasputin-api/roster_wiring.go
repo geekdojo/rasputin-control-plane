@@ -34,7 +34,7 @@ func (b bmcHostSetting) Host(ctx context.Context) (string, error) {
 	return b.store.Get(ctx, setup.KeyBMCHostNode)
 }
 
-// FormerHosts reads the former BMC hosts not yet confirmed off through
+// FormerHosts reads the nodes barred for good for having run a BMC through
 // bmc.FormerHosts, the list's one parser (geekdojo/geekdojo-brain#1233): a
 // read or parse failure is an error, never an empty list.
 func (b bmcHostSetting) FormerHosts(ctx context.Context) ([]string, error) {

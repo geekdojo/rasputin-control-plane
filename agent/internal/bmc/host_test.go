@@ -206,11 +206,11 @@ func TestHost_ProbeUsesEndpointFromCommand(t *testing.T) {
 	}
 }
 
-// TestF1233_BMCCoord_OldHostFailedDeleteNotOK (F-1233-75): an off whose saved
+// TestF1233_BMCCoord_FormerHostFailedDeleteNotOK (F-1233-75): an off whose saved
 // configuration (it carries the BMC credentials) cannot be removed answers
-// not-OK with the cause, so the api keeps the node barred from runner pools.
-// The backend is still torn down. A later off that can remove it answers OK.
-func TestF1233_BMCCoord_OldHostFailedDeleteNotOK(t *testing.T) {
+// not-OK with the cause, so the off is not reported done while the file
+// would bring the BMC back on a reboot. The backend is still torn down. A later off that can remove it answers OK.
+func TestF1233_BMCCoord_FormerHostFailedDeleteNotOK(t *testing.T) {
 	dir := t.TempDir()
 	h, err := NewHost("n1", dir, "", Config{}, discardLog)
 	if err != nil {
