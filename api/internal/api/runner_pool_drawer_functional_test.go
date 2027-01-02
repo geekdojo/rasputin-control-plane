@@ -75,6 +75,22 @@ func (s drNoStarter) Start(context.Context, runnerstart.Request) (runnerstart.Re
 	return runnerstart.Result{}, errors.New("test: no runner starts")
 }
 
+// drNoCleanup fails the test if a runner is released or retired: no step
+// here reserves a board, so there is none to take down, and none is kept.
+type drNoCleanup struct{ t *testing.T }
+
+func (c drNoCleanup) Release(context.Context, string, string) (uint64, error) {
+	c.t.Error("a runner was released")
+	return 0, errors.New("test: no runner releases")
+}
+
+func (c drNoCleanup) Retire(context.Context, string, string) (uint64, error) {
+	c.t.Error("a runner was retired")
+	return 0, errors.New("test: no runner retires")
+}
+
+func (drNoCleanup) ResubmitKept(context.Context, string) error { return nil }
+
 // drPoolTile is an available runner-pool tile, built as the catalog
 // publishes one: the capability, the runnerPool block with a digest-pinned
 // coordinator and worker for both architectures, and a compose running the
@@ -100,7 +116,8 @@ func drPoolTile() tileschema.BundleTile {
 // drWire wires the runner pool as main does, over the fixture's stores: the
 // pool store, the catalog that records the tile into it, the grant over
 // both, the pool service on the fixture's job runner, and ghapp.Service over
-// that grant. It answers the walk.
+// that grant, with the reservation ledger and holds as main wires them and
+// no worker path. It answers the walk.
 func drWire(t *testing.T, f *apiFixture) *suWalk {
 	t.Helper()
 	log := slog.New(f.logs)
@@ -119,9 +136,20 @@ func drWire(t *testing.T, f *apiFixture) *suWalk {
 	if err != nil {
 		t.Fatal(err)
 	}
-	svc, err := runnerpools.New(runnerpools.Deps{Store: store, Apps: f.appsStore, Nodes: f.inv, BMC: drBMCHost{}, Grant: grant,
-		Jobs: f.runner, JobStatus: f.jobsStore, Ledger: runnerpools.LedgerUnsupported{}, Starter: drNoStarter{t},
-		NewID: func() string { return ulid.Make().String() }, Now: time.Now, Log: log})
+	newID := func() string { return ulid.Make().String() }
+	holds, err := runnerpools.NewHolds(runnerpools.HoldsDeps{Store: store, Apps: f.appsStore, BMC: drBMCHost{}, Grant: grant,
+		Stop: noStops{}, Log: log})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ledger, err := runnerpools.NewLedger(runnerpools.LedgerDeps{Store: store, Held: holds, NewID: newID, Now: time.Now,
+		Hold: time.Second, Log: log})
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, err := runnerpools.New(runnerpools.Deps{Store: store, Apps: f.appsStore, Nodes: f.inv, BMC: drBMCHost{},
+		Workers: runnerpools.NoWorkerPath{}, Grant: grant, Jobs: f.runner, JobStatus: f.jobsStore, Ledger: ledger,
+		Cleanup: drNoCleanup{t}, Starter: drNoStarter{t}, NewID: newID, Now: time.Now, Log: log})
 	if err != nil {
 		t.Fatal(err)
 	}
