@@ -130,10 +130,12 @@ func (g *Grant) Granted(app *apps.App) bool {
 // catalog. It is what the tile's setup needs to discover a GitHub App before
 // any app of it exists (geekdojo/geekdojo-brain#1233); each app is still
 // granted by Granted. It fails closed, under a bound of its own: a store
-// error logs one ERROR and is not granted. It satisfies ghapp.Grants.
-func (g *Grant) GrantsTile(tileID string) bool {
+// error or the bound running out logs one ERROR and is not granted, and the
+// error is returned so the setup says the check failed rather than that the
+// tile is not recorded. It satisfies ghapp.Grants.
+func (g *Grant) GrantsTile(tileID string) (bool, error) {
 	if tileID == "" {
-		return false
+		return false, nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), g.bound)
 	defer cancel()
@@ -144,9 +146,9 @@ func (g *Grant) GrantsTile(tileID string) bool {
 			slog.String("event", "runnerpools.tile_grant_failed"),
 			slog.String("tile_id", tileID),
 			slog.String("err", err.Error()))
-		return false
+		return false, fmt.Errorf("runnerpools: check the tile grant of %s: %w", tileID, err)
 	}
-	return ok
+	return ok, nil
 }
 
 // Held reports whether the runner pool could ever have given app a relay

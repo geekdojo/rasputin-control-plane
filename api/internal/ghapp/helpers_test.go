@@ -641,7 +641,7 @@ func (c *countingGrants) Granted(a *apps.App) bool {
 	return c.g.Granted(a)
 }
 
-func (c *countingGrants) GrantsTile(id string) bool {
+func (c *countingGrants) GrantsTile(id string) (bool, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.calls++

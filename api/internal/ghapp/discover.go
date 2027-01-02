@@ -156,12 +156,17 @@ func (s *Service) Discover(ctx context.Context, user, appID string, req Discover
 
 // DiscoverForTile is Discover for a catalog tile's setup, before any app of
 // it exists (geekdojo/geekdojo-brain#1233): the tile must be granted
-// (ErrTileNotGranted otherwise, with no GitHub call), there is no binding,
-// so req must carry the key, and it writes nothing.
+// (ErrTileNotGranted otherwise, or ErrTileGrantUnchecked when the grant
+// cannot be checked, each with no GitHub call), there is no binding, so req
+// must carry the key, and it writes nothing.
 func (s *Service) DiscoverForTile(ctx context.Context, user, tileID string, req DiscoverRequest) (Discovery, error) {
 	ctx, cancel := context.WithTimeout(ctx, discoverBound)
 	defer cancel()
-	if !s.d.Grants.GrantsTile(tileID) {
+	granted, err := s.d.Grants.GrantsTile(tileID)
+	if err != nil {
+		return Discovery{}, fmt.Errorf("%w: tile %s: %w", ErrTileGrantUnchecked, tileID, err)
+	}
+	if !granted {
 		return Discovery{}, fmt.Errorf("%w: tile %s", ErrTileNotGranted, tileID)
 	}
 	if err := checkDiscover(req); err != nil {

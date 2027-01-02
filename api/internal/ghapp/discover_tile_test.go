@@ -46,7 +46,14 @@ func TestDiscoverForTile_NotGranted_TC1233_51(t *testing.T) {
 		t.Errorf("TC-1233-51 %d GitHub calls and %d store reads before the refusal", n, r.store.reads)
 	}
 	g := NewTileGrants([]string{tileT})
-	if !g.GrantsTile(tileT) || g.GrantsTile("other") || g.GrantsTile("") || (TileGrants{}).GrantsTile(tileT) {
+	granted := func(g TileGrants, id string) bool {
+		ok, err := g.GrantsTile(id)
+		if err != nil {
+			t.Errorf("TC-1233-51 TileGrants.GrantsTile(%q) error %v, want none", id, err)
+		}
+		return ok
+	}
+	if !granted(g, tileT) || granted(g, "other") || granted(g, "") || granted(TileGrants{}, tileT) {
 		t.Error("TC-1233-51 GrantsTile does not answer the granted tiles only")
 	}
 	if !g.Granted(&apps.App{ID: appA, SourceTile: tileT}) || g.Granted(&apps.App{ID: appB, SourceTile: "other"}) || g.Granted(nil) {

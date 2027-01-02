@@ -93,6 +93,9 @@ func TestRunnerPoolTileDiscover_TC1233_51(t *testing.T) {
 		level  slog.Level
 	}{
 		{fmt.Errorf("%w: tile github-runner-pool", ghapp.ErrTileNotGranted), http.StatusNotFound, codeGitHubAppNotGranted, slog.LevelWarn},
+		// F-1233-53: the grant could not be checked (a store error).
+		{fmt.Errorf("%w: tile github-runner-pool: %w", ghapp.ErrTileGrantUnchecked, errors.New("disk I/O error")),
+			http.StatusServiceUnavailable, codeGitHubAppGrantUnchecked, slog.LevelError},
 		{ghapp.ErrKeyInvalid, http.StatusBadRequest, codeGitHubAppKeyInvalid, slog.LevelWarn},
 		{&ghapp.AppPublicError{Slug: "octoapp"}, http.StatusUnprocessableEntity, codeGitHubAppPublic, slog.LevelWarn},
 		{&ghapp.GitHubError{Op: "list_installations", Status: 502, Kind: ghapp.ErrUnavailable}, http.StatusServiceUnavailable,
@@ -114,6 +117,21 @@ func TestRunnerPoolTileDiscover_TC1233_51(t *testing.T) {
 	if a := gitHubAppAnswer(ghapp.ErrTileNotGranted, ""); a.code != codeGitHubAppNotGranted || a.msg != msgGitHubAppTileNotGranted ||
 		!strings.Contains(a.msg, "has not recorded a runner-pool version of this catalog tile") {
 		t.Errorf("F-1233-53 tile not granted = %s %q", a.code, a.msg)
+	}
+	// F-1233-53: a grant that could not be checked has its own 503 answer,
+	// never the not-recorded sentence or the binding-save default, and the
+	// ERROR record carries the cause.
+	unchecked := fmt.Errorf("%w: tile github-runner-pool: %w", ghapp.ErrTileGrantUnchecked, errors.New("disk I/O error"))
+	pc.discoverErr = unchecked
+	if code, e, _ := do(tileDiscoverPath, noID, admin); code != http.StatusServiceUnavailable || e.Code != codeGitHubAppGrantUnchecked ||
+		e.Error != msgGitHubAppTileGrantUnchecked || e.Error == msgGitHubAppTileNotGranted || e.Error == msgGitHubAppSaveFailed ||
+		!strings.Contains(e.Error, "could not check whether it has recorded a runner-pool version") ||
+		!strings.Contains(e.Error, "the api log names the cause") {
+		t.Errorf("F-1233-53 grant unchecked = %d %s %q", code, e.Code, e.Error)
+	}
+	if recs := f.logs.withAttr("code", codeGitHubAppGrantUnchecked); len(recs) == 0 || recs[len(recs)-1].Level != slog.LevelError ||
+		attrs(recs[len(recs)-1])["cause"] != "tile_grant_unchecked" || !strings.Contains(attrs(recs[len(recs)-1])["err"], "disk I/O error") {
+		t.Error("F-1233-53 grant unchecked: want an ERROR record with cause tile_grant_unchecked and the store's err")
 	}
 	if a := gitHubAppAnswer(ghapp.ErrNotGranted, ""); a.code != codeAppNotFound || a.msg != msgAppNotFound {
 		t.Errorf("F-1233-53 the app route's not granted = %s %q, want it unchanged", a.code, a.msg)

@@ -157,28 +157,64 @@ func TestNewPoolCandidates_FailsClosed(t *testing.T) {
 
 // GrantsTile is the runner-pool grant for a tile: a tile with a recorded
 // runner-pool version is granted, any other tile and the empty ID are not,
-// and a store error fails closed with one ERROR record.
+// and a store error fails closed with one ERROR record and the error
+// returned (F-1233-53), so the setup can say the check failed.
 func TestGrant_GrantsTile_TC1233_51(t *testing.T) {
 	h := newHarness(t, standardFloor())
-	if !h.grant.GrantsTile(poolTileT) {
-		t.Error("TC-1233-51 the recorded runner-pool tile is not granted")
+	if ok, err := h.grant.GrantsTile(poolTileT); !ok || err != nil {
+		t.Errorf("TC-1233-51 the recorded runner-pool tile = %v, %v, want granted", ok, err)
 	}
 	for _, tile := range []string{"", "ordinary", "not-a-tile"} {
-		if h.grant.GrantsTile(tile) {
-			t.Errorf("TC-1233-51 tile %q is granted", tile)
+		if ok, err := h.grant.GrantsTile(tile); ok || err != nil {
+			t.Errorf("TC-1233-51 tile %q = %v, %v, want not granted and no error", tile, ok, err)
 		}
 	}
 	broken, err := NewGrant(GrantDeps{Bindings: failingBindings{}, Pending: h.cat.PendingVersions, Log: h.log.logger()})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if broken.GrantsTile(poolTileT) {
+	ok, err := broken.GrantsTile(poolTileT)
+	if ok {
 		t.Error("TC-1233-51 a store error granted the tile")
+	}
+	if err == nil || !strings.Contains(err.Error(), "disk I/O error") || !strings.Contains(err.Error(), poolTileT) {
+		t.Errorf("F-1233-53 a store error returned %v, want the store's error for the tile", err)
 	}
 	recs := h.log.events("runnerpools.tile_grant_failed")
 	if len(recs) != 1 || recs[0].Level != slog.LevelError || attrsOf(recs[0])["tile_id"] != poolTileT ||
 		!strings.Contains(attrsOf(recs[0])["err"], "disk I/O error") {
 		t.Errorf("TC-1233-51 %d tile_grant_failed records, want one at ERROR with tile_id and err", len(recs))
+	}
+}
+
+// F-1233-53, the service: ghapp.Service over a *Grant whose store fails
+// answers ErrTileGrantUnchecked, never ErrTileNotGranted, makes no GitHub
+// call, and the grant logs its one ERROR record.
+func TestDiscoverForTile_GrantStoreError_F1233_53(t *testing.T) {
+	h := newHarness(t, standardFloor())
+	broken, err := NewGrant(GrantDeps{Bindings: failingBindings{}, Pending: h.cat.PendingVersions, Log: h.log.logger()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.grant = broken
+	gh := &countingGitHub{}
+	gs := h.ghapp(gh)
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
+	_, err = gs.DiscoverForTile(context.Background(), "owner", poolTileT,
+		ghapp.DiscoverRequest{ClientID: "Iv23li1", PrivateKey: secret.New(keyPEM)})
+	if !errors.Is(err, ghapp.ErrTileGrantUnchecked) || errors.Is(err, ghapp.ErrTileNotGranted) {
+		t.Errorf("F-1233-53 a grant store error = %v, want ErrTileGrantUnchecked and not ErrTileNotGranted", err)
+	}
+	if n := gh.count(); n != 0 {
+		t.Errorf("F-1233-53 a grant store error reached GitHub %d times", n)
+	}
+	recs := h.log.events("runnerpools.tile_grant_failed")
+	if len(recs) != 1 || recs[0].Level != slog.LevelError || attrsOf(recs[0])["tile_id"] != poolTileT {
+		t.Errorf("F-1233-53 %d tile_grant_failed records, want one at ERROR with tile_id", len(recs))
 	}
 }
 

@@ -34,6 +34,7 @@ const (
 	codeGitHubAppPublic              = "github_app_public"
 	codeGitHubAppSuspended           = "github_app_suspended"
 	codeGitHubAppNotGranted          = "github_app_not_granted"
+	codeGitHubAppGrantUnchecked      = "github_app_grant_unchecked"
 	codeCatalogTileNotFound          = "catalog_tile_not_found"
 	codePoolCredentialsUnavailable   = "pool_credentials_unavailable"
 	codePoolCredentialsFailed        = "pool_credentials_failed"
@@ -56,8 +57,9 @@ const (
 	msgGitHubAppSuspended        = "A key rotation did not finish, so the binding issues no token. Import the key again to finish it."
 	// The tile discover's own answers (geekdojo/geekdojo-brain#1233): no app
 	// exists yet, so neither says "app".
-	msgGitHubAppTileNotGranted = "This control plane has not recorded a runner-pool version of this catalog tile from a signed catalog, so it cannot set up a runner pool from it."
-	msgCatalogTileIDInvalid    = "No catalog tile has that ID. A tile ID is 1 to 63 lowercase letters, digits or dashes, and does not start or end with a dash."
+	msgGitHubAppTileNotGranted     = "This control plane has not recorded a runner-pool version of this catalog tile from a signed catalog, so it cannot set up a runner pool from it."
+	msgGitHubAppTileGrantUnchecked = "This control plane could not check whether it has recorded a runner-pool version of this catalog tile, so it cannot set up a runner pool from it now. Try again; the api log names the cause."
+	msgCatalogTileIDInvalid        = "No catalog tile has that ID. A tile ID is 1 to 63 lowercase letters, digits or dashes, and does not start or end with a dash."
 )
 
 // gitHubAppBodyLimit caps the PUT body: a PEM key is about 1.7 KiB, and 500
@@ -286,6 +288,10 @@ func gitHubAppAnswer(err error, scope ghapp.Scope) gitHubAppReply {
 		return gitHubAppReply{status: status, code: code, msg: msg, attrs: append(at, more...), failure: true}
 	}
 	switch {
+	case errors.Is(err, ghapp.ErrTileGrantUnchecked):
+		// First, so the store error it wraps can never match another case.
+		return failed(http.StatusServiceUnavailable, codeGitHubAppGrantUnchecked, msgGitHubAppTileGrantUnchecked,
+			slog.String("cause", "tile_grant_unchecked"), slog.String("err", err.Error()))
 	case errors.Is(err, ghapp.ErrConsentRequired):
 		return refused(http.StatusBadRequest, codeGitHubAppConsentRequired, ghapp.NewResidualPrivilege(scope).Message)
 	case errors.Is(err, ghapp.ErrNoApp), errors.Is(err, ghapp.ErrNotGranted), errors.Is(err, apps.ErrAppNotFound), errors.Is(err, secrets.ErrNoSuchApp):

@@ -51,11 +51,13 @@ type AppLookup interface {
 
 // Grants answers whether an app is granted GitHub tokens, and whether a
 // catalog tile is, for the discovery its setup makes before any app of it
-// exists (geekdojo/geekdojo-brain#1233). Each fails closed: a grant it cannot
-// check is false. TileGrants and *runnerpools.Grant satisfy it.
+// exists (geekdojo/geekdojo-brain#1233). Each fails closed: Granted answers
+// false for a grant it cannot check, and GrantsTile answers false with the
+// error, so the tile's setup can say the check failed rather than that the
+// tile is not recorded. TileGrants and *runnerpools.Grant satisfy it.
 type Grants interface {
 	Granted(app *apps.App) bool
-	GrantsTile(tileID string) bool
+	GrantsTile(tileID string) (bool, error)
 }
 
 // GitHubAPI is the GitHub calls the service makes. *GitHub satisfies it.
