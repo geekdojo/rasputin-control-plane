@@ -201,9 +201,10 @@ func TestNeverAllowed_TC1233_43_48(t *testing.T) {
 		t.Errorf("TC-1233-43 an empty BMCHost excluded %q", got)
 	}
 	// TC-1233-48: the rule's only inputs are the ID, the node and hostFacts'
-	// one field.
-	if n := reflect.TypeFor[hostFacts]().NumField(); n != 1 {
-		t.Errorf("TC-1233-48 hostFacts has %d fields, want BMCHost only", n)
+	// two fields: the BMC host and the former BMC hosts still switching off
+	// (F-1233-73), which are the BMC host's own case.
+	if n := reflect.TypeFor[hostFacts]().NumField(); n != 2 {
+		t.Errorf("TC-1233-48 hostFacts has %d fields, want BMCHost and FormerHosts only", n)
 	}
 }
 
@@ -355,6 +356,11 @@ type setupBMC struct{ store *setup.Store }
 func (b setupBMC) Host(ctx context.Context) (string, error) {
 	return b.store.Get(ctx, setup.KeyBMCHostNode)
 }
+
+// FormerHosts is the empty list: bmc.FormerHosts, the list's one parser,
+// cannot be imported here (bmc imports runnerpools), and nothing these tests
+// run writes bmc.former_hosts.
+func (setupBMC) FormerHosts(context.Context) ([]string, error) { return nil, nil }
 
 // TC-1233-45: with bmc.host_node_id never set, the real store answers
 // "", nil and nothing extra is refused: every row but the BMC host's gives

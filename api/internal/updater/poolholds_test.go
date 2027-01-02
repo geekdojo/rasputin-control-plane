@@ -64,6 +64,8 @@ type noBMCHost struct{}
 
 func (noBMCHost) Host(context.Context) (string, error) { return "", nil }
 
+func (noBMCHost) FormerHosts(context.Context) ([]string, error) { return nil, nil }
+
 type noGrant struct{}
 
 func (noGrant) Check(context.Context, *apps.App) (runnerpools.Binding, error) {

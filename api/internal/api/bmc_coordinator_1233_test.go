@@ -76,6 +76,15 @@ func (b *bcSetting) Host(ctx context.Context) (string, error) {
 	return b.st.Get(ctx, setup.KeyBMCHostNode)
 }
 
+// FormerHosts reads bmc.former_hosts through bmc.FormerHosts, as main's
+// bmcHostSetting does.
+func (b *bcSetting) FormerHosts(ctx context.Context) ([]string, error) {
+	if b.unread.Load() {
+		return nil, errors.New("database is locked")
+	}
+	return bmc.FormerHosts(ctx, b.st)
+}
+
 // bcFreeStops answers every board free: no pool job runs in these tests.
 type bcFreeStops struct{}
 

@@ -27,6 +27,9 @@ type holdDeps struct{}
 
 func (holdDeps) List(context.Context) ([]*apps.App, error) { return nil, nil }
 func (holdDeps) Host(context.Context) (string, error)      { return "", nil }
+func (holdDeps) FormerHosts(context.Context) ([]string, error) {
+	return nil, nil
+}
 func (holdDeps) Check(context.Context, *apps.App) (runnerpools.Binding, error) {
 	return runnerpools.Binding{}, runnerpools.ErrNotRunnerPool
 }

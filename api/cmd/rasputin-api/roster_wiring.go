@@ -7,6 +7,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/geekdojo/rasputin-control-plane/api/internal/bmc"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/jobs"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/mesh"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/roster"
@@ -31,6 +32,13 @@ type bmcHostSetting struct{ store *setup.Store }
 
 func (b bmcHostSetting) Host(ctx context.Context) (string, error) {
 	return b.store.Get(ctx, setup.KeyBMCHostNode)
+}
+
+// FormerHosts reads the former BMC hosts not yet confirmed off through
+// bmc.FormerHosts, the list's one parser (geekdojo/geekdojo-brain#1233): a
+// read or parse failure is an error, never an empty list.
+func (b bmcHostSetting) FormerHosts(ctx context.Context) ([]string, error) {
+	return bmc.FormerHosts(ctx, b.store)
 }
 
 // wireRoster builds the SSH guard's cluster roster service

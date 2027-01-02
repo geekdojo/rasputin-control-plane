@@ -51,7 +51,10 @@ func ConfigHash(mac Fingerprinter, kind string, config json.RawMessage, cred sec
 type RunningPowerJobsFn func(ctx context.Context) (bool, error)
 
 // ConfigureWorkflow delivers the operator's BMC selection to the host
-// agent and records it in settings. The settings write happens in the
+// agent and records it in settings. When the host moves, the old host goes
+// on the former-host list at record and is sent the off last
+// (switch_off_old_host); it stays barred from runner pools until it
+// acknowledges (geekdojo/geekdojo-brain#1233, F-1233-73). The settings write happens in the
 // record step — after a successful push — so config state and the job
 // audit trail can't diverge (a failed push leaves settings untouched).
 //
@@ -67,10 +70,11 @@ func ConfigureWorkflow(svc *Service, inv *inventory.Store, st *setup.Store, sess
 	return jobs.Workflow{
 		Kind: "bmc.configure",
 		Steps: []jobs.WorkflowStep{
-			{Name: "validate", Timeout: 3 * time.Second, Do: configureValidate(inv, sessions, powerRunning, holds, log)},
+			{Name: "validate", Timeout: 3 * time.Second, Do: configureValidate(inv, st, sessions, powerRunning, holds, log)},
 			{Name: "stop_ci_job", Timeout: stopCIJobTimeout, Do: configureStopCIJob(holds, log)},
 			{Name: "push", Timeout: 15 * time.Second, Do: configurePush(st, holds, log)},
 			{Name: "record", Timeout: 3 * time.Second, Do: configureRecord(st)},
+			{Name: "switch_off_old_host", Timeout: 2 * switchOffTimeout, Do: configureSwitchOffOldHost(st, log)},
 		},
 		OnTerminal: func(_ context.Context, jobID string, _ bool, _ string) {
 			if holds != nil {
@@ -435,7 +439,31 @@ func RedetectNeeded(kind string, config json.RawMessage) string {
 	return sel.unusable()
 }
 
-func configureValidate(inv *inventory.Store, sessions *SessionManager, powerRunning RunningPowerJobsFn, holds PoolHolds, log *slog.Logger) jobs.DoFn {
+// MsgHostMoveUnread is validate's refusal when the recorded BMC host or the
+// former-host list could not be read: a move could then leave the old host
+// unbarred (F-1233-73). The cause goes to the api log (ERR-MESSAGE).
+const MsgHostMoveUnread = "The control plane could not read the cluster's current BMC host settings; nothing was changed. Try again; the api log names the cause."
+
+// readHostMove reads the recorded BMC host and the former-host list, the
+// facts a move writes at record. Either read failing refuses with
+// MsgHostMoveUnread and logs the cause at ERROR.
+func readHostMove(ctx context.Context, st *setup.Store, jobID string, log *slog.Logger) error {
+	unread := func(what string, err error) error {
+		log.LogAttrs(ctx, slog.LevelError, "bmc: the recorded BMC host settings could not be read", slog.String("component", "bmc"),
+			slog.String("event", "bmc.host_move_unread"), slog.String("job_id", jobID), slog.String("setting", what),
+			slog.String("err", err.Error()))
+		return sentenceError(MsgHostMoveUnread)
+	}
+	if _, err := st.Get(ctx, setup.KeyBMCHostNode); err != nil {
+		return unread(setup.KeyBMCHostNode, err)
+	}
+	if _, err := FormerHosts(ctx, st); err != nil {
+		return unread(KeyFormerHosts, err)
+	}
+	return nil
+}
+
+func configureValidate(inv *inventory.Store, st *setup.Store, sessions *SessionManager, powerRunning RunningPowerJobsFn, holds PoolHolds, log *slog.Logger) jobs.DoFn {
 	return func(sc *jobs.StepCtx) (json.RawMessage, error) {
 		spec, err := parseConfigureSpec(sc.Spec)
 		if err != nil {
@@ -456,6 +484,9 @@ func configureValidate(inv *inventory.Store, sessions *SessionManager, powerRunn
 				return nil, fmt.Errorf("host node %q is not registered", spec.HostNodeID)
 			}
 			if err := refuseCoordinatorHost(sc.Ctx, holds, spec.HostNodeID, sc.JobID, log); err != nil {
+				return nil, err
+			}
+			if err := readHostMove(sc.Ctx, st, sc.JobID, log); err != nil {
 				return nil, err
 			}
 		}
@@ -556,6 +587,16 @@ func configureRecord(st *setup.Store) jobs.DoFn {
 			sc.Log("info", "bmc off — settings cleared")
 			return json.Marshal(spec)
 		}
+		// The host being replaced goes on the former-host list before the
+		// new host is written, so no failure between the two leaves it
+		// unbarred; the new host comes off the list (a move back).
+		old, err := st.Get(sc.Ctx, setup.KeyBMCHostNode)
+		if err != nil {
+			return nil, fmt.Errorf("read the recorded BMC host: %w", err)
+		}
+		if err := recordHostMove(sc.Ctx, st, old, spec.HostNodeID); err != nil {
+			return nil, err
+		}
 		if err := st.Set(sc.Ctx, setup.KeyBMCBackend, spec.Kind); err != nil {
 			return nil, err
 		}
@@ -566,7 +607,43 @@ func configureRecord(st *setup.Store) jobs.DoFn {
 			return nil, err
 		}
 		sc.Log("info", "settings recorded")
-		return json.Marshal(spec)
+		res := recordResult{ConfigureSpec: *spec}
+		if old != spec.HostNodeID {
+			res.OldHost = old
+		}
+		return json.Marshal(res)
+	}
+}
+
+// recordResult is the record step's result: the spec, and the host it
+// replaced ("" when the host did not move), which switch_off_old_host reads.
+type recordResult struct {
+	ConfigureSpec
+	OldHost string `json:"oldHostNodeId,omitempty"`
+}
+
+// configureSwitchOffOldHost sends the host record replaced the off. Only an
+// OK ack takes it off the former-host list. An old host that is offline or
+// refuses stays on the list and barred, logged at WARN, and the job still
+// succeeds: the new host runs the BMC, and the reconcile sends the off again
+// when the old host registers.
+func configureSwitchOffOldHost(st *setup.Store, log *slog.Logger) jobs.DoFn {
+	return func(sc *jobs.StepCtx) (json.RawMessage, error) {
+		var rec recordResult
+		if raw := sc.PriorResults["record"]; len(raw) > 0 {
+			if err := json.Unmarshal(raw, &rec); err != nil {
+				return nil, fmt.Errorf("decode the record step's result: %w", err)
+			}
+		}
+		if rec.OldHost == "" {
+			return nil, nil
+		}
+		if switchOffFormerHost(sc.Ctx, sc.NATS, st, rec.OldHost, "job:"+sc.JobID, log) {
+			sc.Log("info", fmt.Sprintf("the old BMC host %s switched its BMC off", rec.OldHost))
+		} else {
+			sc.Log("warn", fmt.Sprintf("the old BMC host %s has not confirmed its BMC is off; it stays out of runner pools, and the off is sent again when it registers", rec.OldHost))
+		}
+		return nil, nil
 	}
 }
 

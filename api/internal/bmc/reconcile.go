@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -39,6 +40,14 @@ type BusyFn func(ctx context.Context) (bool, error)
 // While any bmc.configure job is in flight the reconciler stands down;
 // the running job is already converging the cluster.
 //
+// It also sends the off to a former BMC host (KeyFormerHosts) when that node
+// registers, directly over the bus to nc, never as a bmc.configure job: a
+// node that acknowledges comes off the list and may join a runner pool again
+// (geekdojo/geekdojo-brain#1233, F-1233-73). It stands down while a
+// bmc.configure job is in flight, as the re-push does, never sends the off
+// to the recorded host, and sends at most one off per node a minute (an
+// agent re-registers after every off, so a refusal would otherwise loop).
+//
 // logger records the failures that stop a re-push (an unreadable
 // credential) and each re-push; mac keys the desired selection's fingerprint
 // (ConfigHash). A nil one of either is refused, and nothing is subscribed.
@@ -49,7 +58,7 @@ func StartReconcile(nc *nats.Conn, st *setup.Store, busy BusyFn, submit SubmitFn
 	if mac == nil {
 		return nil, errors.New("bmc: StartReconcile needs a Fingerprinter; nil was passed")
 	}
-	r := &reconciler{st: st, busy: busy, submit: submit, log: logger, mac: mac}
+	r := &reconciler{st: st, busy: busy, submit: submit, log: logger, mac: mac, nc: nc}
 	sub, err := nc.Subscribe("rasputin.node.*.evt.registered", func(m *nats.Msg) { r.onRegistered(m.Subject, m.Data) })
 	if err != nil {
 		return nil, err
@@ -63,10 +72,14 @@ type reconciler struct {
 	submit SubmitFn
 	log    *slog.Logger
 	mac    Fingerprinter
+	// nc carries the off to a former host.
+	nc *nats.Conn
 
 	mu            sync.Mutex
 	lastHash      string
 	lastSubmitted time.Time
+	// lastOff is when each former host was last sent the off.
+	lastOff map[string]time.Time
 }
 
 func (r *reconciler) onRegistered(subject string, data []byte) {
@@ -76,6 +89,7 @@ func (r *reconciler) onRegistered(subject string, data []byte) {
 	if err != nil {
 		return
 	}
+	r.switchOffIfFormer(ev.NodeID)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
@@ -195,4 +209,55 @@ func moveLegacyCredential(ctx context.Context, st *setup.Store, kind string, con
 	delete(m, cred.Field)
 	delete(m, cred.Field+"Set")
 	return json.Marshal(m)
+}
+
+// switchOffIfFormer sends node the off when it is on the former-host list,
+// is not the recorded host, no bmc.configure job is in flight and it was not
+// sent one in the last minute. An unreadable list or host setting sends
+// nothing and logs at ERROR: the node stays barred, since every rule refuses
+// on the same unreadable list.
+func (r *reconciler) switchOffIfFormer(node string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*switchOffTimeout)
+	defer cancel()
+	unread := func(what string, err error) {
+		r.log.LogAttrs(ctx, slog.LevelError, "bmc: reconcile: a BMC host setting could not be read; no off sent",
+			slog.String("component", "bmc"), slog.String("event", "bmc.former_hosts_unread"),
+			slog.String("node_id", node), slog.String("setting", what), slog.String("err", err.Error()))
+	}
+	former, err := FormerHosts(ctx, r.st)
+	if err != nil {
+		unread(KeyFormerHosts, err)
+		return
+	}
+	if !slices.Contains(former, node) {
+		return
+	}
+	host, err := r.st.Get(ctx, setup.KeyBMCHostNode)
+	if err != nil {
+		unread(setup.KeyBMCHostNode, err)
+		return
+	}
+	if node == host {
+		return // never switch off the recorded host
+	}
+	if r.busy != nil {
+		if b, berr := r.busy(ctx); berr != nil || b {
+			return // the running configure job owns the list
+		}
+	}
+	r.mu.Lock()
+	if last, ok := r.lastOff[node]; ok && time.Since(last) < time.Minute {
+		r.mu.Unlock()
+		return
+	}
+	if r.lastOff == nil {
+		r.lastOff = map[string]time.Time{}
+	}
+	r.lastOff[node] = time.Now()
+	r.mu.Unlock()
+	if switchOffFormerHost(ctx, r.nc, r.st, node, "system:bmc-reconcile", r.log) {
+		r.mu.Lock()
+		delete(r.lastOff, node)
+		r.mu.Unlock()
+	}
 }

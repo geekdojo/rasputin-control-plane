@@ -249,6 +249,8 @@ func (noStops) StopJobs(context.Context, string, string) (runnerpools.StopOutcom
 
 func (noHost) Host(context.Context) (string, error) { return "", nil }
 
+func (noHost) FormerHosts(context.Context) ([]string, error) { return nil, nil }
+
 type notPool struct{}
 
 func (notPool) Check(context.Context, *apps.App) (runnerpools.Binding, error) {
