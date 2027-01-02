@@ -20,6 +20,7 @@ import (
 	"log/slog"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -219,6 +220,33 @@ func liveBMC() map[string]any { return map[string]any{proto.MetadataBMCTargets: 
 
 func idle() bool { return false }
 
+// inFlight is busy while a bmc.configure job is queued or running.
+func inFlight() bool { return true }
+
+// noWrite is a record step that writes nothing past the list.
+func noWrite() error { return nil }
+
+// midJobAgent is node's agent for one move: sent the push, it first
+// registers advertising a live BMC backend through rec, as the agent does
+// before it answers (agent/internal/bmc/host.go), then answers reply(cmd).
+func (r *fhRig) midJobAgent(t *testing.T, rec *reconciler, node string, reply func(proto.BMCConfigureCmd) []byte) {
+	t.Helper()
+	subj, data := regMsg(t, node, liveBMC())
+	sub, err := r.f.nc.Subscribe(proto.BMCConfigureSubject(node), func(m *nats.Msg) {
+		var cmd proto.BMCConfigureCmd
+		_ = json.Unmarshal(m.Data, &cmd)
+		rec.onRegistered(subj, data)
+		_ = m.Respond(reply(cmd))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sub.Unsubscribe() })
+	if err := r.f.nc.Flush(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // TestF1233_BMCCoord_FormerHostMoveListsOldHost (case 1): moving the BMC host
 // from h1 to h2 lists h1, and h1 is refused as the coordinator's node with
 // the former-host sentence. The job is the four steps of main, and after h1's
@@ -322,8 +350,9 @@ func TestF1233_BMCCoord_FormerHostBMCOffKeepsHostBarred(t *testing.T) {
 // registers advertising a live BMC backend and is not the recorded host is
 // listed, with a WARN, and sent nothing, also when no host is recorded (a
 // cluster upgraded from an earlier release). A node with no BMC, or the
-// recorded host, is not listed; while a bmc.configure job is in flight the
-// reconcile stands down and its record step owns the list.
+// recorded host, is not listed. A bmc.configure job in flight does not stop
+// the listing (F-1233-83): a move that fails after the agent applied it
+// leaves the new host listed, and a move that succeeds takes it off again.
 func TestF1233_BMCCoord_FormerHostLiveBackendListed(t *testing.T) {
 	for _, c := range []struct{ name, kind, host string }{
 		{"host recorded", "mock", "h2"},
@@ -361,12 +390,47 @@ func TestF1233_BMCCoord_FormerHostLiveBackendListed(t *testing.T) {
 			t.Errorf("former hosts %q, want none", l)
 		}
 	})
-	t.Run("a configure job in flight", func(t *testing.T) {
+	// F-1233-83: the new host's agent registers advertising the BMC before it
+	// answers the push, while the job is in flight (busy answers true).
+	t.Run("a move that fails after the agent applied it", func(t *testing.T) {
 		r := newFHRig(t)
-		r.recordSettings(t, "mock", "h2")
-		r.register(t, r.reconciler(func() bool { return true }), "h1", liveBMC())
-		if l := r.former(t); len(l) != 0 {
-			t.Errorf("former hosts %q while a configure job runs, want none", l)
+		r.move(t, "h1")
+		r.midJobAgent(t, r.reconciler(inFlight), "node-1", func(proto.BMCConfigureCmd) []byte { return []byte("garbage") })
+		done := r.configure(t, "mock", "node-1")
+		if done.Status != jobs.StatusFailed || !strings.Contains(done.Error, "decode ack") {
+			t.Fatalf("move: %s %q, want failed on the ack", done.Status, done.Error)
+		}
+		if h := r.host(t); h != "h1" {
+			t.Errorf("the BMC host became %q, want h1", h)
+		}
+		if l := r.former(t); !slices.Equal(l, []string{"node-1"}) {
+			t.Errorf("former hosts %q, want [node-1]", l)
+		}
+		if got, want := r.barred(t, "node-1"), fmt.Sprintf(fhSentence, "node-1"); got != want {
+			t.Errorf("node-1: %q, want %q", got, want)
+		}
+	})
+	t.Run("a move that succeeds with the new host registering mid-job", func(t *testing.T) {
+		r := newFHRig(t)
+		r.move(t, "h1")
+		r.midJobAgent(t, r.reconciler(inFlight), "node-1", func(cmd proto.BMCConfigureCmd) []byte {
+			buf, _ := json.Marshal(proto.BMCConfigureAck{OK: true, ConfigHash: cmd.ConfigHash})
+			return buf
+		})
+		if done := r.configure(t, "mock", "node-1"); done.Status != jobs.StatusSucceeded {
+			t.Fatalf("move: %s %q", done.Status, done.Error)
+		}
+		if ev := r.events(); !slices.Contains(ev, "WARN bmc.live_backend_barred") {
+			t.Errorf("log %q: the mid-job registration was not listed", ev)
+		}
+		if h := r.host(t); h != "node-1" {
+			t.Errorf("the BMC host is %q, want node-1", h)
+		}
+		if l := r.former(t); !slices.Equal(l, []string{"h1"}) {
+			t.Errorf("former hosts %q, want [h1]", l)
+		}
+		if got, want := r.barred(t, "node-1"), fmt.Sprintf(fhHostSentence, "node-1"); got != want {
+			t.Errorf("node-1: %q, want %q", got, want)
 		}
 	})
 }
@@ -422,7 +486,7 @@ func TestF1233_BMCCoord_FormerHostParser(t *testing.T) {
 	if l, err := FormerHosts(ctx, st); l != nil || err != nil {
 		t.Errorf("unset: %q, %v", l, err)
 	}
-	if err := recordHostMove(ctx, st, "a", "b"); err != nil {
+	if err := recordHostMove(ctx, st, "a", "b", noWrite); err != nil {
 		t.Fatal(err)
 	}
 	if l, err := FormerHosts(ctx, st); !slices.Equal(l, []string{"a"}) || err != nil {
@@ -434,7 +498,7 @@ func TestF1233_BMCCoord_FormerHostParser(t *testing.T) {
 	if _, err := FormerHosts(ctx, st); err == nil {
 		t.Error("a closed store read as a list")
 	}
-	if err := recordHostMove(ctx, st, "b", "c"); err == nil {
+	if err := recordHostMove(ctx, st, "b", "c", noWrite); err == nil {
 		t.Error("a move with the list unreadable wrote nothing and answered nil")
 	}
 }

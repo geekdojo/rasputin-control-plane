@@ -614,11 +614,16 @@ func TestCleanup_TC1229_23_Recover(t *testing.T) {
 			t.Fatal("TC-1229-23 a registration before Start ran a recovery")
 		}
 		rec.Start()
-		began := time.Now()
-		rec.OnRegistered(ctx, x) // added
+		// OnRegistered returns while its Recover is still blocked on
+		// release: a fact, not a wall-clock bound (F-1233-84). The bound
+		// only catches an OnRegistered that waits for the Recover.
+		returned := make(chan struct{})
+		go func() { rec.OnRegistered(ctx, x); close(returned) }() // added
 		<-entered
-		if d := time.Since(began); d > 10*time.Millisecond {
-			t.Errorf("TC-1229-23 OnRegistered blocked for %s", d)
+		select {
+		case <-returned:
+		case <-time.After(10 * time.Second):
+			t.Fatal("TC-1229-23 OnRegistered did not return while Recover blocks")
 		}
 		rec.OnRegistered(ctx, x) // online, during the run
 		rec.OnRegistered(ctx, x) // updated, during the run: still one more

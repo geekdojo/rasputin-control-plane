@@ -593,13 +593,14 @@ func configureRecord(st *setup.Store) jobs.DoFn {
 		if err != nil {
 			return nil, fmt.Errorf("read the recorded BMC host: %w", err)
 		}
-		if err := recordHostMove(sc.Ctx, st, old, spec.HostNodeID); err != nil {
-			return nil, err
-		}
-		if err := st.Set(sc.Ctx, setup.KeyBMCBackend, spec.Kind); err != nil {
-			return nil, err
-		}
-		if err := st.Set(sc.Ctx, setup.KeyBMCHostNode, spec.HostNodeID); err != nil {
+		// The host is written under the list's lock, so a registration the
+		// reconcile lists during the move is taken off again here, never after.
+		if err := recordHostMove(sc.Ctx, st, old, spec.HostNodeID, func() error {
+			if err := st.Set(sc.Ctx, setup.KeyBMCBackend, spec.Kind); err != nil {
+				return err
+			}
+			return st.Set(sc.Ctx, setup.KeyBMCHostNode, spec.HostNodeID)
+		}); err != nil {
 			return nil, err
 		}
 		if err := st.Set(sc.Ctx, setup.KeyBMCConfig, string(spec.Config)); err != nil {
