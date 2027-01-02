@@ -123,7 +123,12 @@ func configureStopCIJob(holds PoolHolds, log *slog.Logger) jobs.DoFn {
 				if sc.Ctx.Err() != nil {
 					return nil, fmt.Errorf(msgStopTimedOut, host)
 				}
-				return nil, fmt.Errorf(msgStopUnread+": %w", host, err)
+				// The cause goes to the api log; the job error is the
+				// sentence alone (ERR-MESSAGE).
+				log.LogAttrs(sc.Ctx, slog.LevelError, "bmc: the CI job on the new host could not be stopped", slog.String("component", "bmc"),
+					slog.String("event", "bmc.stop_ci_job_failed"), slog.String("job_id", sc.JobID), slog.String("node_id", host),
+					slog.String("err", err.Error()))
+				return nil, fmt.Errorf(msgStopUnread, host)
 			}
 			switch {
 			case out.Freed:

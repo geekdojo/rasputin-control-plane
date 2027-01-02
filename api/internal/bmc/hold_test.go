@@ -442,3 +442,32 @@ func (s *syncBuf) String() string {
 	defer s.mu.Unlock()
 	return s.b.String()
 }
+
+// failingStop is a PoolHolds whose StopJobs fails with a store error.
+type failingStop struct{ PoolHolds }
+
+var errStopStore = errors.New("runnerpools: ledger: database is locked")
+
+func (failingStop) Changed() <-chan struct{} { return make(chan struct{}) }
+func (failingStop) StopJobs(context.Context, string, string) (runnerpools.StopOutcome, error) {
+	return runnerpools.StopOutcome{}, errStopStore
+}
+
+// F-1229-59: a stop_ci_job read failure is the owner's sentence alone in the
+// job error; the store error goes to the log at ERROR with the job and node.
+func TestConfigure_F1229_59_StopUnreadKeepsTheCauseInTheLog(t *testing.T) {
+	var buf syncBuf
+	sc := stepCtx(context.Background(), nil, ConfigureSpec{Kind: "mock", HostNodeID: "host-1", Config: json.RawMessage(`{}`), ConfigHash: "h"})
+	sc.JobID = "bmc-job"
+	_, err := configureStopCIJob(failingStop{}, slog.New(slog.NewTextHandler(&buf, nil)))(sc)
+	want := "The control plane could not stop the CI job on host-1; nothing was changed. Try again."
+	if err == nil || err.Error() != want {
+		t.Errorf("F-1229-59 job error %v, want exactly %q", err, want)
+	}
+	log := buf.String()
+	for _, f := range []string{"level=ERROR", "event=bmc.stop_ci_job_failed", "job_id=bmc-job", "node_id=host-1", "database is locked"} {
+		if !strings.Contains(log, f) {
+			t.Errorf("F-1229-59 log %q lacks %q", log, f)
+		}
+	}
+}
