@@ -1153,6 +1153,10 @@ export interface BMCConfigView {
   // host does to that job (geekdojo/geekdojo-brain#1229). Absent when none
   // runs one, or when the api could not read it.
   hostJobWarnings?: Record<string, string>;
+  // For each node running a runner pool's coordinator, why it cannot be the
+  // BMC host (geekdojo/geekdojo-brain#1233). The api refuses the change; the
+  // sentence is shown as-is. Absent when none runs one, or when unread.
+  hostRefusals?: Record<string, string>;
 }
 
 export interface BMCState {

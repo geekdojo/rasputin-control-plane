@@ -19,6 +19,7 @@ import (
 // fleet preview and waiting view.
 type nodeClaims interface {
 	ApplyRunning(ctx context.Context, caps authz.Set, nodes []*proto.Node) error
+	BMCHostRefusals(ctx context.Context, nodes []string) (map[string]string, error)
 	updater.PoolHolds
 }
 
@@ -110,11 +111,7 @@ func (s *Server) hostJobWarnings(ctx context.Context, nodes []*proto.Node) map[s
 	if s.nodeClaims == nil {
 		return nil
 	}
-	ids := make([]string, len(nodes))
-	for i, n := range nodes {
-		ids[i] = n.ID
-	}
-	use, err := s.nodeClaims.Busy(ctx, ids)
+	use, err := s.nodeClaims.Busy(ctx, nodeIDs(nodes))
 	if err != nil || len(use) == 0 {
 		return nil
 	}
@@ -123,4 +120,13 @@ func (s *Server) hostJobWarnings(ctx context.Context, nodes []*proto.Node) map[s
 		out[id] = fmt.Sprintf(msgHostJobWarning, id)
 	}
 	return out
+}
+
+// nodeIDs is each of nodes' id, in order.
+func nodeIDs(nodes []*proto.Node) []string {
+	ids := make([]string, len(nodes))
+	for i, n := range nodes {
+		ids[i] = n.ID
+	}
+	return ids
 }

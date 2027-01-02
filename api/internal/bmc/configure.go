@@ -67,7 +67,7 @@ func ConfigureWorkflow(svc *Service, inv *inventory.Store, st *setup.Store, sess
 	return jobs.Workflow{
 		Kind: "bmc.configure",
 		Steps: []jobs.WorkflowStep{
-			{Name: "validate", Timeout: 3 * time.Second, Do: configureValidate(inv, sessions, powerRunning, holds)},
+			{Name: "validate", Timeout: 3 * time.Second, Do: configureValidate(inv, sessions, powerRunning, holds, log)},
 			{Name: "stop_ci_job", Timeout: stopCIJobTimeout, Do: configureStopCIJob(holds, log)},
 			{Name: "push", Timeout: 15 * time.Second, Do: configurePush(st)},
 			{Name: "record", Timeout: 3 * time.Second, Do: configureRecord(st)},
@@ -84,6 +84,7 @@ func ConfigureWorkflow(svc *Service, inv *inventory.Store, st *setup.Store, sess
 // (ARCH-ISP): *runnerpools.Holds.
 type PoolHolds interface {
 	HoldForBMC(ctx context.Context, node, jobID string) (map[string]runnerpools.BoardUse, error)
+	BMCHostRefusals(ctx context.Context, nodes []string) (map[string]string, error)
 	StopJobs(ctx context.Context, node, byJob string) (runnerpools.StopOutcome, error)
 	Changed() <-chan struct{}
 	Release(jobID string, nodes ...string)
@@ -167,6 +168,32 @@ func configureStopCIJob(holds PoolHolds, log *slog.Logger) jobs.DoFn {
 // msgHoldUnread is validate's refusal when the new host's runner pool use
 // could not be read.
 const msgHoldUnread = "The control plane could not check whether a CI job is running on %s; nothing was changed. Try again."
+
+// MsgCoordinatorUnread is the refusal when whether the new host runs a
+// runner pool's coordinator could not be read (ERR-CLOSED).
+const MsgCoordinatorUnread = "The control plane could not check whether %s runs a runner pool's coordinator; nothing was changed. Try again; the api log names the cause."
+
+// refuseCoordinatorHost refuses making node the BMC host while it runs a
+// runner pool's coordinator (geekdojo/geekdojo-brain#1233): the owner's
+// sentence at WARN, or, when the check failed, MsgCoordinatorUnread with the
+// cause at ERROR. nil holds nothing.
+func refuseCoordinatorHost(ctx context.Context, holds PoolHolds, node, jobID string, log *slog.Logger) error {
+	if holds == nil {
+		return nil
+	}
+	refusals, err := holds.BMCHostRefusals(ctx, []string{node})
+	if err != nil {
+		log.LogAttrs(ctx, slog.LevelError, "bmc: whether the new host runs a runner pool coordinator could not be read", slog.String("component", "bmc"),
+			slog.String("event", "bmc.coordinator_unread"), slog.String("job_id", jobID), slog.String("node_id", node), slog.String("err", err.Error()))
+		return sentenceError(fmt.Sprintf(MsgCoordinatorUnread, node))
+	}
+	if r := refusals[node]; r != "" {
+		log.LogAttrs(ctx, slog.LevelWarn, "bmc: the new host runs a runner pool coordinator", slog.String("component", "bmc"),
+			slog.String("event", "bmc.coordinator_host_refused"), slog.String("job_id", jobID), slog.String("node_id", node))
+		return sentenceError(r)
+	}
+	return nil
+}
 
 func parseConfigureSpec(raw json.RawMessage) (*ConfigureSpec, error) {
 	var spec ConfigureSpec
@@ -408,7 +435,7 @@ func RedetectNeeded(kind string, config json.RawMessage) string {
 	return sel.unusable()
 }
 
-func configureValidate(inv *inventory.Store, sessions *SessionManager, powerRunning RunningPowerJobsFn, holds PoolHolds) jobs.DoFn {
+func configureValidate(inv *inventory.Store, sessions *SessionManager, powerRunning RunningPowerJobsFn, holds PoolHolds, log *slog.Logger) jobs.DoFn {
 	return func(sc *jobs.StepCtx) (json.RawMessage, error) {
 		spec, err := parseConfigureSpec(sc.Spec)
 		if err != nil {
@@ -427,6 +454,9 @@ func configureValidate(inv *inventory.Store, sessions *SessionManager, powerRunn
 			}
 			if host == nil {
 				return nil, fmt.Errorf("host node %q is not registered", spec.HostNodeID)
+			}
+			if err := refuseCoordinatorHost(sc.Ctx, holds, spec.HostNodeID, sc.JobID, log); err != nil {
+				return nil, err
 			}
 		}
 		// Don't yank the bus mid-use (bmc-settings.md §8): the operator

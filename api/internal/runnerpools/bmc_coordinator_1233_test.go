@@ -1,0 +1,118 @@
+package runnerpools
+
+import (
+	"context"
+	"errors"
+	"reflect"
+	"testing"
+	"time"
+
+	"github.com/geekdojo/rasputin-control-plane/api/internal/apps"
+	"github.com/geekdojo/rasputin-control-plane/proto"
+	"github.com/oklog/ulid/v2"
+)
+
+// The BMC host and the runner pool's coordinator are kept apart in both
+// directions (geekdojo/geekdojo-brain#1233; Bryce, 2027-01-01: "keep the bmc
+// host away from the github runners regardless of coordinator or job
+// runner"). The api tests prove the same through the routes and wiring.
+
+// TestF1233_BMCCoord_CoordinatorRefusal: a coordinator is refused on the BMC
+// host, with its own sentence from the source the boards rule uses, and
+// nowhere else.
+func TestF1233_BMCCoord_CoordinatorRefusal(t *testing.T) {
+	for _, c := range []struct {
+		name, node, bmc, want string
+	}{
+		{"on the BMC host", "bmc-1", "bmc-1", "Node bmc-1 is the cluster's BMC host, so the runner pool's coordinator cannot run on it."},
+		{"another node", "n1", "bmc-1", ""},
+		{"no BMC host configured", "n1", "", ""},
+		{"an empty node is not the unset BMC host", "", "", ""},
+	} {
+		if got := CoordinatorRefusal(c.node, c.bmc); got != c.want {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+	}
+	// One sentence source: the boards rule reads the same format.
+	if got, want := neverAllowed("bmc-1", &proto.Node{ID: "bmc-1", Role: proto.RoleCompute}, hostFacts{BMCHost: "bmc-1"}),
+		"Node bmc-1 is the cluster's BMC host, so it cannot also be one of its boards."; got != want {
+		t.Errorf("neverAllowed BMC host: %q, want %q", got, want)
+	}
+}
+
+// errGrant is a grant whose store read fails.
+type errGrant struct{}
+
+func (errGrant) Check(context.Context, *apps.App) (Binding, error) {
+	return Binding{}, errors.New("database is locked")
+}
+
+// TestF1233_BMCCoord_BMCHostRefusals: a node running a coordinator (granted,
+// or its record pending) cannot become the BMC host, with a sentence saying
+// to move or remove it; a node running only another app can; a failed read
+// is an error, never "no coordinator".
+func TestF1233_BMCCoord_BMCHostRefusals(t *testing.T) {
+	ctx := context.Background()
+	r := newRig(t)
+	coord := r.installOn(armNodeA) // a granted runner-pool version
+	pending := r.installOn(armNodeB)
+	now := time.Now().UTC()
+	plain := &apps.App{ID: ulid.Make().String(), Name: "gitea", ComposeYAML: "services:\n  x:\n    image: gitea\n", TargetNode: "arm-c",
+		LastStatus: proto.AppStatusStopped, CreatedAt: now, UpdatedAt: now}
+	if err := r.apps.Create(ctx, plain); err != nil {
+		t.Fatal(err)
+	}
+	r.holds.d.Grant = fakeGrant{coord.ID: nil, pending.ID: &GrantRefusal{Err: ErrRecordPending, Reason: "pending"}}
+
+	got, err := r.holds.BMCHostRefusals(ctx, []string{armNodeA, armNodeB, "arm-c", coordNode})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		armNodeA: "Node " + armNodeA + " runs the runner pool coordinator " + coord.Name + ", so it cannot be the BMC host. Move the coordinator to another node, or remove it, first.",
+		armNodeB: "Node " + armNodeB + " runs the runner pool coordinator " + pending.Name + ", so it cannot be the BMC host. Move the coordinator to another node, or remove it, first.",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("refusals\n got %q\nwant %q", got, want)
+	}
+	// Only the nodes asked about are answered.
+	if got, err := r.holds.BMCHostRefusals(ctx, []string{"arm-c"}); err != nil || len(got) != 0 {
+		t.Errorf("a node running another app: %q %v", got, err)
+	}
+
+	// Fail closed: the grant's read, then the app list.
+	r.holds.d.Grant = errGrant{}
+	if got, err := r.holds.BMCHostRefusals(ctx, []string{armNodeA}); err == nil || got != nil {
+		t.Errorf("a failed grant check: %q %v, want an error", got, err)
+	}
+	r.holds.d.Grant = fakeGrant{}
+	r.holds.d.Apps = failingApps{}
+	if got, err := r.holds.BMCHostRefusals(ctx, []string{armNodeA}); err == nil || got != nil {
+		t.Errorf("a failed app list: %q %v, want an error", got, err)
+	}
+}
+
+// TestF1233_BMCCoord_NewPoolCoordinatorExclusion: the new-pool candidates
+// carry, per node, why it cannot run the coordinator: the BMC host's
+// sentence, and nothing for any other node.
+func TestF1233_BMCCoord_NewPoolCoordinatorExclusion(t *testing.T) {
+	r := newRig(t)
+	r.bmc.set(armNodeA, nil)
+	v, err := r.svc.NewPoolCandidates(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := false
+	for _, c := range v.Candidates {
+		want := ""
+		if c.NodeID == armNodeA {
+			want, seen = "Node "+armNodeA+" is the cluster's BMC host, so the runner pool's coordinator cannot run on it.", true
+		}
+		if c.CoordinatorExclusion != want {
+			t.Errorf("%s: coordinatorExclusion %q, want %q", c.NodeID, c.CoordinatorExclusion, want)
+		}
+	}
+	if !seen {
+		t.Fatalf("no candidate for the BMC host %s", armNodeA)
+	}
+}

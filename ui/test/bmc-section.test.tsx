@@ -75,3 +75,22 @@ describe('TC-1229-69 the BMC host warning', () => {
     assert.ok(!(r.container.textContent ?? '').includes('CI job'));
   });
 });
+
+// F1233_BMCCoord (geekdojo/geekdojo-brain#1233): a node running a runner
+// pool's coordinator shows the api's refusal under the host select before
+// APPLY, read on load like the job warning.
+describe('F1233_BMCCoord the coordinator refusal', () => {
+  const REFUSAL =
+    'Node x runs the runner pool coordinator runners, so it cannot be the BMC host. Move the coordinator to another node, or remove it, first.';
+
+  test('selecting the coordinator node shows the sentence; another node does not', async () => {
+    const { r, calls } = await mount({ backend: 'bitscope', hostNodeId: 'n1', config: {}, hostRefusals: { x: REFUSAL } });
+    const host = r.container.querySelector('#bmc-host-node') as HTMLSelectElement;
+    assert.ok(!(r.container.textContent ?? '').includes(REFUSAL), 'the refusal shows for another host');
+    await choose(host, 'x');
+    assert.ok((r.container.textContent ?? '').includes(REFUSAL), r.container.textContent ?? '');
+    assert.equal(configReads(calls), 1, 'the config was read again on select');
+    await choose(host, 'y');
+    assert.ok(!(r.container.textContent ?? '').includes(REFUSAL), 'the refusal stayed for a node with no entry');
+  });
+});

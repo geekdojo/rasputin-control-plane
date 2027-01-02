@@ -333,6 +333,7 @@ export function BMCSection() {
           {/* Read on load, not on select: reload() would reseed the form and
               drop what the owner typed (geekdojo/geekdojo-brain#1229). */}
           {kind && hostNode && current.hostJobWarnings?.[hostNode] && <Hint warn>{current.hostJobWarnings[hostNode]}</Hint>}
+          {kind && hostNode && current.hostRefusals?.[hostNode] && <Hint warn>{current.hostRefusals[hostNode]}</Hint>}
 
           {kind === 'mock' && (
             <div>

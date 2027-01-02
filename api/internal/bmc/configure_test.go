@@ -89,13 +89,13 @@ func TestConfigureValidate_RefusesBusyBus(t *testing.T) {
 
 	sessions := NewSessionManager(f.svc)
 	busy := func(context.Context) (bool, error) { return true, nil }
-	step := configureValidate(inv, sessions, busy, nil)
+	step := configureValidate(inv, sessions, busy, nil, nil)
 	if _, err := step(stepCtx(f.ctx, f.nc, spec)); err == nil || !strings.Contains(err.Error(), "bmc.power") {
 		t.Errorf("running power job must refuse: %v", err)
 	}
 
 	idle := func(context.Context) (bool, error) { return false, nil }
-	step = configureValidate(inv, sessions, idle, nil)
+	step = configureValidate(inv, sessions, idle, nil, nil)
 	if _, err := step(stepCtx(f.ctx, f.nc, spec)); err != nil {
 		t.Errorf("idle bus must validate: %v", err)
 	}
@@ -395,7 +395,7 @@ func TestConfigureValidate_RefusesAnInlineCredential(t *testing.T) {
 	insertNode(t, f, inv, "host-1")
 	insertNode(t, f, inv, "node-1")
 	idle := func(context.Context) (bool, error) { return false, nil }
-	step := configureValidate(inv, NewSessionManager(f.svc), idle, nil)
+	step := configureValidate(inv, NewSessionManager(f.svc), idle, nil, nil)
 	for kind, cfg := range map[string]string{
 		"bitscope": `{"targets":[{"pos":"A-0","node_id":"node-1"}],"unlock":"SENTINEL"}`,
 		"turingpi": `{"endpoint":"https://bmc","user":"root","pass":"SENTINEL","insecure_skip_verify":true,"targets":[{"node_id":"node-1","slot":1}]}`,

@@ -25,6 +25,79 @@ type hostFacts struct {
 	BMCHost string
 }
 
+// isBMCHost reports whether id is the configured BMC host.
+func (f hostFacts) isBMCHost(id string) bool { return f.BMCHost != "" && id == f.BMCHost }
+
+// The sentences for the BMC host kept away from a runner pool, one source
+// for the boards rule and the coordinator's: the node, then what it cannot
+// be. Bryce, 2027-01-01: "keep the bmc host away from the github runners
+// regardless of coordinator or job runner".
+const (
+	msgBMCHostIs          = "Node %s is the cluster's BMC host, so "
+	msgBMCHostBoard       = msgBMCHostIs + "it cannot also be one of its boards."
+	msgBMCHostCoordinator = msgBMCHostIs + "the runner pool's coordinator cannot run on it."
+)
+
+// coordinatorRefusal is why node cannot run a runner pool's coordinator
+// under f, or "" when the BMC host rule allows it.
+func coordinatorRefusal(node string, f hostFacts) string {
+	if f.isBMCHost(node) {
+		return fmt.Sprintf(msgBMCHostCoordinator, node)
+	}
+	return ""
+}
+
+// CoordinatorRefusal is why node cannot run a runner pool's coordinator
+// while bmcHost ("" when none is configured) is the BMC host, or "" when it
+// can: the catalog install's check.
+func CoordinatorRefusal(node, bmcHost string) string {
+	return coordinatorRefusal(node, hostFacts{BMCHost: bmcHost})
+}
+
+// msgBMCHostRunsCoordinator is why a node running a runner pool's
+// coordinator cannot become the BMC host: the node, then the app.
+const msgBMCHostRunsCoordinator = "Node %s runs the runner pool coordinator %s, so it cannot be the BMC host. Move the coordinator to another node, or remove it, first."
+
+// isCoordinator reports whether a is a runner pool's coordinator: the grant
+// grants it, or its version's record is pending. A check that failed is an
+// error, never "not a coordinator".
+func isCoordinator(ctx context.Context, g GrantChecker, a *apps.App) (bool, error) {
+	_, err := g.Check(ctx, a)
+	var gr *GrantRefusal
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.As(err, &gr):
+		return errors.Is(gr.Err, ErrRecordPending), nil
+	}
+	return false, err
+}
+
+// BMCHostRefusals is, for each of nodes that runs a runner pool's
+// coordinator, why it cannot become the BMC host (the other direction of
+// CoordinatorRefusal). An error is an app list or grant check that failed,
+// which the caller refuses on, never "no coordinator".
+func (h *Holds) BMCHostRefusals(ctx context.Context, nodes []string) (map[string]string, error) {
+	all, err := h.d.Apps.List(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("runnerpools: list apps: %w", err)
+	}
+	out := map[string]string{}
+	for _, a := range all {
+		if _, done := out[a.TargetNode]; done || !slices.Contains(nodes, a.TargetNode) {
+			continue
+		}
+		coord, err := isCoordinator(ctx, h.d.Grant, a)
+		if err != nil {
+			return nil, fmt.Errorf("runnerpools: check app %s: %w", a.ID, err)
+		}
+		if coord {
+			out[a.TargetNode] = fmt.Sprintf(msgBMCHostRunsCoordinator, a.TargetNode, a.Name)
+		}
+	}
+	return out, nil
+}
+
 // neverAllowed is the one rule for hosts that may never be a pool's boards:
 // a node whose role takes no apps (the control plane, the firewall, storage)
 // and the configured BMC host, each its own case. It answers the owner's
@@ -40,8 +113,8 @@ func neverAllowed(id string, n *proto.Node, f hostFacts) string {
 		return ""
 	case !proto.AcceptsApps(n.Role):
 		return fmt.Sprintf("Node %s is a %s node; a runner pool takes compute nodes only.", id, n.Role)
-	case f.BMCHost != "" && n.ID == f.BMCHost:
-		return fmt.Sprintf("Node %s is the cluster's BMC host, so it cannot also be one of its boards.", id)
+	case f.isBMCHost(n.ID):
+		return fmt.Sprintf(msgBMCHostBoard, id)
 	}
 	return ""
 }
@@ -91,6 +164,11 @@ type Candidate struct {
 	Member              bool             `json:"member"`
 	Excluded            string           `json:"excluded,omitempty"`
 	NotEligibleNow      string           `json:"notEligibleNow,omitempty"`
+	// CoordinatorExclusion is why the node cannot run the pool's
+	// coordinator ("" when the BMC host rule allows it), set by
+	// NewPoolCandidates for the drawer's coordinator picker
+	// (geekdojo/geekdojo-brain#1233).
+	CoordinatorExclusion string `json:"coordinatorExclusion,omitempty"`
 }
 
 // CandidatesView is what GET /api/apps/{id}/runner-pool/candidates answers:
@@ -197,15 +275,21 @@ type NewPoolView struct {
 // NewPoolCandidates is every node an owner could choose for a new pool,
 // before its app exists: any architecture may still be chosen, so a node is
 // refused only by neverAllowed (the role and the BMC host) or for reporting
-// no architecture. The coordinator's node is not refused (Bryce,
-// 2027-01-01). It writes nothing. A BMC host setting that cannot be read is
-// an error, never "no BMC host".
+// no architecture. The coordinator's node is not refused as a board (Bryce,
+// 2027-01-01); each candidate carries, as CoordinatorExclusion, why it cannot
+// run the coordinator, the sentence the catalog install refuses with. It
+// writes nothing. A BMC host setting that cannot be read is an error, never
+// "no BMC host".
 func (s *Service) NewPoolCandidates(ctx context.Context) (NewPoolView, error) {
 	nodes, f, err := s.hosts(ctx)
 	if err != nil {
 		return NewPoolView{}, err
 	}
-	return NewPoolView{Candidates: candidatesOf(nodes, f, "", nil, nil), Reach: DefaultReach(), EgressModes: EgressModes(),
+	cs := candidatesOf(nodes, f, "", nil, nil)
+	for i := range cs {
+		cs[i].CoordinatorExclusion = coordinatorRefusal(cs[i].NodeID, f)
+	}
+	return NewPoolView{Candidates: cs, Reach: DefaultReach(), EgressModes: EgressModes(),
 		MaxMembers: MaxMembers, MaxMembersSentence: msgMaxMembers}, nil
 }
 

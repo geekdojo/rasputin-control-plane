@@ -60,6 +60,12 @@ func (f *fakeNodeClaims) Busy(context.Context, []string) (map[string]runnerpools
 	return f.busy, f.busyErr
 }
 
+// BMCHostRefusals answers no coordinator anywhere
+// (geekdojo/geekdojo-brain#1233; the real rule is tested in bmc_coordinator_1233_test.go).
+func (f *fakeNodeClaims) BMCHostRefusals(context.Context, []string) (map[string]string, error) {
+	return nil, nil
+}
+
 func (f *fakeNodeClaims) calls() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
