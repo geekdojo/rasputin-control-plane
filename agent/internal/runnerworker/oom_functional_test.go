@@ -32,7 +32,12 @@ import (
 // the runner's own raise of its steps (TC-1230-35, TC-1230-36).
 func TestRunnerWorkerOOMFunctional(t *testing.T) {
 	requireDocker(t)
-	startDind(t, "--memory=1g", "--memory-swap=1g")
+	// --oom-score-adj -500: the fixture's dockerd and containerd run at the
+	// score a board's docker.service gives dockerd (OOMScoreAdjust=-500), not
+	// at the 0 a bare container gets. At 0 the fixture's dockerd, the largest
+	// process at the app's score, is the one killed while a filled tmpfs
+	// still pins the fixture's memory, and the fixture dies with it.
+	startDind(t, "--memory=1g", "--memory-swap=1g", "--oom-score-adj=-500")
 	prev := fnImage
 	t.Cleanup(func() { fnImage = prev })
 	// buildWorkerImage commits from busybox on the fixture, as the main
@@ -78,6 +83,9 @@ func TestRunnerWorkerOOMFunctional(t *testing.T) {
 		return eventCount(t, dind(t, "exec", app, "cat", "/sys/fs/cgroup/memory.events"), "oom_kill")
 	}
 	appAlive(t, "before")
+	if adj := dind(t, "exec", app, "cat", "/proc/1/oom_score_adj"); adj != "0" {
+		t.Fatalf("the app's oom_score_adj is %s, want the default 0", adj)
+	}
 
 	gen := uint64(0)
 	startWorker := func(t *testing.T) string {
