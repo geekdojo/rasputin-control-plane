@@ -473,6 +473,15 @@ func (b *drSwitchBMC) Host(context.Context) (string, error) {
 	return drBMC, nil
 }
 
+// FormerHosts is the former-host list (#781), kept in the same failing
+// store: down fails it too, and otherwise no node was ever moved off.
+func (b *drSwitchBMC) FormerHosts(context.Context) ([]string, error) {
+	if b.down.Load() {
+		return nil, errors.New("test: the BMC host setting store is failing")
+	}
+	return nil, nil
+}
+
 // drRecorder records what the browser sent the api: the order of discovers
 // and whether each carried both fields (never the values), the binding PUTs,
 // and every response body, for the needle search. A websocket upgrade passes
