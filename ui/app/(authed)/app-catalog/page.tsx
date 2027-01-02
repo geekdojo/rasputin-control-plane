@@ -65,6 +65,7 @@ import {
   fieldStyle,
 } from '../../../components/kit';
 import { ACCENT, MONO } from '../../../components/ui-theme';
+import { DeployDrawer, isRunnerPoolTile } from '../../../components/runner-pool/DeployDrawer';
 
 const COLLECTIONS: { key: CatalogCollection; label: string; blurb: string }[] = [
   { key: 'essentials', label: 'ESSENTIALS', blurb: 'The credibility floor — every cluster should run these.' },
@@ -233,7 +234,16 @@ export default function AppCatalogPage() {
         )}
       </PageBody>
 
-      {selected && (
+      {/* The runner pool tile's one deploy drawer (geekdojo/geekdojo-brain#1233). */}
+      {selected && isRunnerPoolTile(selected) && (
+        <DeployDrawer
+          tile={selected}
+          nodes={nodes}
+          deployTargets={deployTargets.filter((n) => archOK(selected, n))}
+          onClose={() => setSelected(null)}
+        />
+      )}
+      {selected && !isRunnerPoolTile(selected) && (
         <InstallDrawer
           tile={selected}
           deployTargets={deployTargets.filter((n) => archOK(selected, n))}

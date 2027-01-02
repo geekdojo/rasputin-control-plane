@@ -60,6 +60,13 @@ import type {
   FleetWaiting,
   UpdateChangeEvent,
   UpdateCheckResult,
+  GitHubAppBinding,
+  GitHubAppRequest,
+  GitHubAppStatus,
+  GitHubDiscovery,
+  RunnerPoolCandidates,
+  RunnerPoolNewCandidates,
+  RunnerPoolView,
 } from './types';
 import { parseComposeResponse, type ComposeChangeBody, type ComposeOutcome } from './compose-change';
 import { reportStatus } from './session-end';
@@ -1528,4 +1535,63 @@ export function startAppRestore(id: string, req: AppRestoreRequest): Promise<App
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(req),
   });
+}
+
+// ----- Runner pool (geekdojo/geekdojo-brain#1233) ----------------------------
+// The pool's changes are owner jobs (createJob: runner_pool.set_members,
+// set_network, set_limit); these are its reads and the GitHub App binding.
+// The private key travels only in a discover or PUT body, never in a URL.
+
+function runnerPoolPath(appId: string, rest = ''): string {
+  return `/api/apps/${encodeURIComponent(appId)}/runner-pool${rest}`;
+}
+
+const postJSON = (body: unknown): RequestInit => ({
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify(body),
+});
+
+export function getRunnerPool(appId: string): Promise<RunnerPoolView> {
+  return jsonFetch<RunnerPoolView>(runnerPoolPath(appId));
+}
+
+export function getRunnerPoolCandidates(appId: string): Promise<RunnerPoolCandidates> {
+  return jsonFetch<RunnerPoolCandidates>(runnerPoolPath(appId, '/candidates'));
+}
+
+// getNewPoolCandidates is every node a pool not yet created could take, with
+// the network a new pool starts with (nodes.read).
+export function getNewPoolCandidates(): Promise<RunnerPoolNewCandidates> {
+  return jsonFetch<RunnerPoolNewCandidates>('/api/runner-pool/candidates');
+}
+
+// discoverGitHubApp reads what the App reaches and previews a selection,
+// storing nothing.
+export function discoverGitHubApp(appId: string, body: GitHubAppRequest): Promise<GitHubDiscovery> {
+  return jsonFetch<GitHubDiscovery>(runnerPoolPath(appId, '/github-app/discover'), postJSON(body));
+}
+
+// discoverGitHubAppForTile is discovery for a catalog tile's setup, before
+// any app of it exists. It needs the key, and stores nothing.
+export function discoverGitHubAppForTile(tileId: string, body: GitHubAppRequest): Promise<GitHubDiscovery> {
+  return jsonFetch<GitHubDiscovery>(`/api/catalog/${encodeURIComponent(tileId)}/runner-pool/github-app/discover`, postJSON(body));
+}
+
+export function getGitHubAppStatus(appId: string): Promise<GitHubAppStatus> {
+  return jsonFetch<GitHubAppStatus>(runnerPoolPath(appId, '/github-app'));
+}
+
+export function putGitHubApp(appId: string, body: GitHubAppRequest): Promise<GitHubAppBinding> {
+  return jsonFetch<GitHubAppBinding>(runnerPoolPath(appId, '/github-app'), { ...postJSON(body), method: 'PUT' });
+}
+
+// deleteGitHubApp deletes the binding and every version of its key: 204.
+export async function deleteGitHubApp(appId: string): Promise<void> {
+  const path = runnerPoolPath(appId, '/github-app');
+  const res = await apiFetch(path, { method: 'DELETE' });
+  if (!res.ok) {
+    const sentence = await readErrorSentence(res);
+    throw new ApiError(`${path} → ${res.status}${sentence ? `: ${sentence}` : ''}`, res.status, sentence);
+  }
 }

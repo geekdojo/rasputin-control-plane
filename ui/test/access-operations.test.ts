@@ -88,6 +88,10 @@ const FROZEN_PAGES = [
   '/updates',
 ];
 
+// TC-1233-71: pages added since, each under a frozen page and needing what that page
+// needs: geekdojo/geekdojo-brain#1233's runner pool page under /apps.
+const ADDED_PAGES: readonly (readonly [page: string, parent: string])[] = [['/apps/runner-pool', '/apps']];
+
 const ALL_PATHS = [...FROZEN_PAGES, ...FROZEN_PAGES.filter((p) => p !== '/').map((p) => `${p}/`), '/settings/accountsx', '/not-a-page'];
 
 
@@ -168,8 +172,9 @@ function pagesWithoutNeed(pages: readonly string[]): string[] {
 describe('TC-1285-22 landing, shell and pages answer as at 496f2170', () => {
   test('the pages are the frozen 32 and #1032\'s APPS, and every one has a need', () => {
     const pages = pagePaths(path.join(UI_ROOT, 'app', '(authed)'));
-    assert.deepEqual(pages, FROZEN_PAGES);
+    assert.deepEqual(pages, [...FROZEN_PAGES, ...ADDED_PAGES.map(([p]) => p)].sort());
     assert.deepEqual(pagesWithoutNeed(pages), []);
+    for (const [page, parent] of ADDED_PAGES) assert.equal(routeNeed(page), routeNeed(parent), page);
   });
 
   test('a fixture page with no matching prefix fails the check', () => {

@@ -171,11 +171,29 @@ func TestRunnerPoolNewCandidates_TC1233_53(t *testing.T) {
 	}}
 	f.srv.SetRunnerPools(fv)
 	w := f.do(t, http.MethodGet, newCandidatesPath, "", viewer)
-	want, _ := json.Marshal(fv.np)
+	want, _ := json.Marshal(newRunnerPoolCandidates{NewPoolView: fv.np, Statements: ghapp.Statements()})
 	if w.Code != http.StatusOK || !jsonEqual(t, w.Body.Bytes(), want) || fv.npCalls != 1 {
 		t.Errorf("TC-1233-53 = %d %s, want %s", w.Code, w.Body, want)
 	}
-	for _, key := range []string{`"candidates"`, `"reach"`, `"egressModes"`, `"maxMembers":64`, `"maxMembersSentence"`} {
+	// TC-1233-33, F-1233-96: the drawer's first GitHub line, why the App must
+	// be private, and the private-group rule arrive before any discover, each
+	// with GitHub's page.
+	var got struct {
+		Statements ghapp.SetupStatements `json:"statements"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	st := got.Statements
+	if st.PrivateApp == "" || len(st.PrivateGroup) == 0 {
+		t.Errorf("TC-1233-33 A3 statements %+v: want the private-App line and the private-group rules", st)
+	}
+	for _, d := range []ghapp.DocLink{st.PrivateAppDoc, st.PrivateGroupDoc} {
+		if d.Title == "" || !strings.HasPrefix(d.URL, "https://docs.github.com/en/") {
+			t.Errorf("F-1233-96 A3 statement link %+v: want a titled docs.github.com page", d)
+		}
+	}
+	for _, key := range []string{`"candidates"`, `"reach"`, `"egressModes"`, `"maxMembers":64`, `"maxMembersSentence"`, `"statements"`} {
 		if !strings.Contains(w.Body.String(), key) {
 			t.Errorf("TC-1233-53 the answer has no %s", key)
 		}

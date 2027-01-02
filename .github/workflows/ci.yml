@@ -508,7 +508,7 @@ jobs:
           RASPUTIN_CONSOLE_UI_DIR: ${{ github.workspace }}/ui/out
           RASPUTIN_IDENTITY_HOME: ${{ runner.temp }}/identity
         run: |
-          go test -race -count=1 -v -run '^TestConsolePagesPolicy' ./api/internal/api
+          go test -race -count=1 -v -run '^(TestConsolePagesPolicy|TestRunnerPoolDrawer_Functional)' ./api/internal/api
 
       # CI SO-19 (geekdojo/geekdojo-brain#995): the home sign-in name's mDNS
       # responder in two network namespaces joined by a veth pair, beside a
