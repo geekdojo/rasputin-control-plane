@@ -381,8 +381,9 @@ func sortedKeys[V any](m map[string]V) []string {
 // caps: nothing is read or set unless caps may read apps (apps.read). It
 // lists the BMC host first, then the node's apps by name, the runner pool
 // coordinators on it, and the pools it belongs to or runs a job for, each
-// pool's entry marked while one of its CI jobs runs there. A failed read is
-// an error, and then nothing is set.
+// pool's entry marked while one of its CI jobs runs there. A node with
+// nothing on it gets an empty, non-nil list. A failed read is an error, and
+// then nothing is set.
 func (h *Holds) ApplyRunning(ctx context.Context, caps authz.Set, nodes []*proto.Node) error {
 	if !caps.HasOp(authz.OperationNamed("apps.read")) {
 		return nil
@@ -452,7 +453,11 @@ func (h *Holds) ApplyRunning(ctx context.Context, caps authz.Set, nodes []*proto
 		}
 	}
 	for _, n := range nodes {
-		n.Running = running[n.ID]
+		// A node the read covered with nothing on it is listed empty, not
+		// left unset: [] on the wire, never "not listed" (proto.Node.Running).
+		if n.Running = running[n.ID]; n.Running == nil {
+			n.Running = []proto.NodeWorkload{}
+		}
 	}
 	return nil
 }

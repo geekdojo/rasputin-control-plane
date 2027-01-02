@@ -174,9 +174,14 @@ func TestNodeWorkload_TC1229_57(t *testing.T) {
 			t.Errorf("TC-1229-57 kind %q, want %q", c.got, c.want)
 		}
 	}
-	empty, _ := json.Marshal(Node{ID: "n"})
-	if strings.Contains(string(empty), "running") {
-		t.Errorf("TC-1229-57 an empty running list is on the wire: %s", empty)
+	// The three states: not listed (absent), listed empty ([]) and listed.
+	unset, _ := json.Marshal(Node{ID: "n"})
+	if strings.Contains(string(unset), "running") {
+		t.Errorf("TC-1229-57 a node not listed has running on the wire: %s", unset)
+	}
+	empty, _ := json.Marshal(Node{ID: "n", Running: []NodeWorkload{}})
+	if !strings.Contains(string(empty), `"running":[]`) || strings.Contains(string(empty), "null") {
+		t.Errorf("TC-1229-57 a node listed with nothing on it is not running:[]: %s", empty)
 	}
 	raw, _ := json.Marshal(Node{ID: "n", Running: []NodeWorkload{{Kind: NodeWorkloadBMCHost}, {Kind: NodeWorkloadRunnerPool, AppID: "a", Name: "ci", JobRunning: true}}})
 	if !strings.Contains(string(raw), `"running":[{"kind":"bmc-host"},{"kind":"runner-pool","appId":"a","name":"ci","jobRunning":true}]`) {
@@ -184,6 +189,13 @@ func TestNodeWorkload_TC1229_57(t *testing.T) {
 	}
 	var back Node
 	if err := json.Unmarshal([]byte(`{"id":"n"}`), &back); err != nil || back.Running != nil {
-		t.Errorf("TC-1229-57 a body with no running decodes to %v (%v)", back.Running, err)
+		t.Errorf("TC-1229-57 a body with no running decodes to %v (%v), want nil (not listed)", back.Running, err)
+	}
+	var listed Node
+	if err := json.Unmarshal(empty, &listed); err != nil || listed.Running == nil || len(listed.Running) != 0 {
+		t.Errorf("TC-1229-57 running:[] decodes to %#v (%v), want an empty non-nil list (listed, empty)", listed.Running, err)
+	}
+	if again, _ := json.Marshal(listed); string(again) != string(empty) {
+		t.Errorf("TC-1229-57 running:[] does not round-trip: %s", again)
 	}
 }

@@ -182,7 +182,7 @@ func TestBMCConfig_TC1229_39_HostJobWarnings(t *testing.T) {
 }
 
 // TC-1229-42 (the api): with the real holds and no app or BMC host set,
-// GET /api/nodes for apps.read is byte-equal to main's; with an app set,
+// GET /api/nodes for apps.read is main's body plus "running":[]; with an app set,
 // the only added key is running with an app entry. GET /api/bmc/config has
 // no warnings.
 func TestNodesRunning_TC1229_42_NoPool(t *testing.T) {
@@ -202,8 +202,10 @@ func TestNodesRunning_TC1229_42_NoPool(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.srv.SetNodeClaims(holds)
-	if got := f.do(t, http.MethodGet, "/api/nodes", "", admin).Body.String(); got != mainList {
-		t.Errorf("TC-1229-42 GET /api/nodes\n got %s\nwant %s", got, mainList)
+	// The read covers c6 and nothing runs there: the only change from main's
+	// body is "running":[] (listed, empty), never an absent or null field.
+	if got := f.do(t, http.MethodGet, "/api/nodes", "", admin).Body.String(); got != strings.Replace(mainList, `"status":"online"}`, `"status":"online","running":[]}`, 1) {
+		t.Errorf("TC-1229-42 GET /api/nodes\n got %s\nwant main's body with running:[]\n main %s", got, mainList)
 	}
 	if got := f.do(t, http.MethodGet, "/api/bmc/config", "", admin).Body.String(); got != mainBMC {
 		t.Errorf("TC-1229-42 GET /api/bmc/config\n got %s\nwant %s", got, mainBMC)

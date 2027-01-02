@@ -282,6 +282,13 @@ func TestHolds_TC1229_54_ApplyRunning(t *testing.T) {
 	if want := []proto.NodeWorkload{{Kind: "bmc-host"}}; !reflect.DeepEqual(by[amdNode], want) {
 		t.Errorf("TC-1229-54 the BMC host: %+v", by[amdNode])
 	}
+	// A board the read covered with nothing on it is listed empty, not left
+	// unset: [] on the wire, not "not listed".
+	for _, id := range []string{"arm-g", "arm-h"} {
+		if got, ok := by[id]; !ok || got == nil || len(got) != 0 {
+			t.Errorf("TC-1229-54 the idle board %s: %#v (present %v), want an empty non-nil list", id, got, ok)
+		}
+	}
 	coords := 0
 	for _, w := range by[coordNode] {
 		if w.Kind == proto.NodeWorkloadRunnerPoolCoordinator {

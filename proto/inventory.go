@@ -236,11 +236,16 @@ type Node struct {
 	// Running is what else runs on the node: its apps, a runner pool
 	// coordinator, the runner pools it belongs to and the BMC host
 	// (geekdojo/geekdojo-brain#1229). Only GET /api/nodes fills it, for a
-	// caller who may read apps. An absent value means "not listed", never
-	// "nothing runs here": GET /api/nodes/{id}, inventory change events on
-	// the bus, a caller without apps.read and a read that failed all leave it
-	// unset.
-	Running []NodeWorkload `json:"running,omitempty"`
+	// caller who may read apps. It has three states:
+	//   - absent (nil) means "not listed", never "nothing runs here":
+	//     GET /api/nodes/{id}, inventory change events on the bus, a caller
+	//     without apps.read and a read that failed all leave it unset;
+	//   - [] (empty, not nil) means the read covered the node and nothing
+	//     else runs there;
+	//   - a list names what runs there.
+	// omitzero keeps nil off the wire and an empty slice on it as [], so the
+	// two never look alike; a producer never sends null.
+	Running []NodeWorkload `json:"running,omitzero"`
 }
 
 // MeshState is a node's tailnet membership, kept deliberately separate from
