@@ -66,3 +66,32 @@ func TestFileGenerationStoreFailures(t *testing.T) {
 		t.Error("Save under a file succeeded")
 	}
 }
+
+// TC-1230-31 (agent half): a reservation record the previous release wrote
+// (its last attempt cleaned up, so nothing owned) loads, and the node
+// admits the next generation through this release's Service.
+func TestPreviousReleaseRecordAdmits_TC1230_31(t *testing.T) {
+	dir := t.TempDir()
+	prev := `{"poolId":"` + tPool + `","generation":4,"attemptId":"` + tOther + `","started":true}`
+	if err := os.WriteFile(filepath.Join(dir, reservationFile), []byte(prev), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store := NewFileGenerationStore(dir)
+	rec, err := store.Load()
+	if err != nil || rec.Generation != 4 || rec.AttemptID != tOther || !rec.Started || len(rec.Owned) != 0 {
+		t.Fatalf("Load = %+v, %v", rec, err)
+	}
+	h := newHarness(t)
+	o := h.svc.o
+	o.Store = store
+	svc, err := NewService(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ack := svc.Admit(ctx, testCmd(5)); !ack.OK {
+		t.Fatalf("admit on the previous release's record: %+v", ack)
+	}
+	if rec, err := store.Load(); err != nil || rec.Generation != 5 || rec.AttemptID != tAttempt {
+		t.Fatalf("after admission: %+v, %v", rec, err)
+	}
+}

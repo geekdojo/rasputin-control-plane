@@ -14,7 +14,6 @@ import (
 	"github.com/geekdojo/rasputin-control-plane/agent/internal/runnerworker"
 	"github.com/geekdojo/rasputin-control-plane/proto"
 	"github.com/nats-io/nats.go"
-	"github.com/shirou/gopsutil/v4/mem"
 )
 
 // runnerWorkerEnabled is whether this node answers the runner-worker verbs:
@@ -27,16 +26,6 @@ func runnerWorkerEnabled(role proto.NodeRole, backendChoice string, policy runne
 	}
 	_, off := policy.(runnerworker.Unavailable)
 	return !off
-}
-
-// memAvailable is the host's available memory, the reading a worker's
-// memory budget is checked against.
-func memAvailable() (uint64, error) {
-	v, err := mem.VirtualMemory()
-	if err != nil {
-		return 0, err
-	}
-	return v.Available, nil
 }
 
 // runnerWorkerStateDir holds the reservation fence, under the agent's
@@ -89,8 +78,8 @@ func runnerWorkerOptions(policy runnerworker.NetworkPolicy, puller runnerworker.
 		NodeID: nodeID, Arch: runtime.GOARCH, Repository: proto.RunnerWorkerRepository,
 		Runtime: docker.NewWorkerRuntime(), Puller: puller,
 		Store:   runnerworker.NewFileGenerationStore(runnerWorkerStateDir(stateDir)),
-		Network: policy, MemAvailable: memAvailable, DiskFree: diskFree, Log: logger,
-		NetworkMemoryBytes: runnernet.ProxyMemoryBytes, Publisher: pub,
+		Network: policy, DiskFree: diskFree, Log: logger,
+		NetworkMemoryBytes: runnernet.ProxyMemoryBytes, ProxyImage: defaultProxyImage, Publisher: pub,
 	}
 }
 

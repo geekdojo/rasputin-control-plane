@@ -1194,17 +1194,19 @@ func TestRunnernetFunctional(t *testing.T) {
 	})
 
 	// TC-1219-40: a worker is admitted beside its own real proxy, and a
-	// Recheck passes: the proxy carries the worker's scope labels, so the
-	// exclusivity scans count it as the worker's own (F-1218-21). Admission
-	// refuses while any other workload runs on the node, and this daemon
-	// also runs whatever else the host does, so the scans read the real
-	// Docker list narrowed to this case's unit (fnUnitRuntime): the real
-	// proxy, with the labels real runnernet gave it, and the worker. A proxy
-	// without the scope labels is still in that list, and still a conflict.
+	// Recheck passes. The scans read the real Docker list narrowed to this
+	// case's unit (fnUnitRuntime): the real proxy, with the labels real
+	// runnernet gave it, and the worker. The worker's budget comes from this
+	// daemon's real total (geekdojo/geekdojo-brain#1230). Since #1230 only
+	// another job blocks, so an unlabelled container no longer conflicts and
+	// this case no longer shows that the proxy's scope labels are what keep
+	// it from being one. That proof is TC-1219-39 (real runnernet gives its
+	// proxy exactly the scope labels), TC-1230-29 (c) (a proxy with another
+	// attempt's scope labels is refused, on real Docker) and TC-1230-25 (the
+	// same in a unit test, and this attempt's own proxy passes).
 	t.Run("TC-1219-40 admission with real runnernet", func(t *testing.T) {
 		e.t = t
 		img := fnWorkerImage(t)
-		mem := func() (uint64, error) { return 8 << 30, nil }
 		cb, err := docker.NewComposeBackend(t.TempDir())
 		if err != nil {
 			t.Fatal(err)
@@ -1213,7 +1215,7 @@ func TestRunnernetFunctional(t *testing.T) {
 		svc, err := runnerworker.NewService(runnerworker.Options{
 			NodeID: "c-1", Arch: runtime.GOARCH, Repository: img.Repository, Runtime: fnUnitRuntime{docker.NewWorkerRuntime(), fnUnit(gen)}, Puller: cb,
 			Store: runnerworker.NewFileGenerationStore(filepath.Join(t.TempDir(), "rw")), Network: &fnWorkerNet{s: e.svc, node: "c-1"},
-			MemAvailable: mem, DiskFree: func(string) (uint64, error) { return 1 << 40, nil }, NetworkMemoryBytes: ProxyMemoryBytes,
+			DiskFree: func(string) (uint64, error) { return 1 << 40, nil }, NetworkMemoryBytes: ProxyMemoryBytes, ProxyImage: fnSquidImage,
 			Publisher: fnNoPublish{}, Log: slog.New(slog.NewTextHandler(os.Stderr, nil)),
 		})
 		if err != nil {
@@ -1223,8 +1225,6 @@ func TestRunnernetFunctional(t *testing.T) {
 			Version: 1, NodeID: "c-1", CorrelationID: "tc-1219-40",
 			Scope: proto.RunnerWorkerScope{PoolID: "01ARZ3NDEKTSV4RRFFQ69G5FAV", Generation: gen, AttemptID: "01BX5ZZKBKACTAV9WEVGEMMVRZ"},
 			Image: img,
-			Budget: proto.RunnerWorkerBudget{CPUMillis: 500, MemoryBytes: 256 << 20, Pids: 256, MinFreeDiskBytes: 1 << 20,
-				Scratch: proto.RunnerWorkerScratch{HomeBytes: 16 << 20, WorkBytes: 32 << 20, TmpBytes: 16 << 20, DiagBytes: 4 << 20, CredBytes: 1 << 20}},
 			Reach: proto.RunnerWorkerReach{Home: true, EgressMode: ModeGitHub},
 		}
 		ack := svc.Admit(context.Background(), cmd)

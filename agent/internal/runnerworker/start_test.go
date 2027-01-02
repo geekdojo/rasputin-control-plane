@@ -52,7 +52,7 @@ func TestStartOrder(t *testing.T) {
 	if !ack.OK {
 		t.Fatalf("ack %+v", ack)
 	}
-	order := []string{"Load", "Info", "Containers", "MemAvailable", "Lookup", "Inspect(" + tWorker + ")", "Verify",
+	order := []string{"Load", "Info", "Containers", "DiskFree(" + tRoot + ")", "Lookup", "Inspect(" + tWorker + ")", "Verify",
 		"Save(5)", "StartWithStdin(" + tWorker + ")"}
 	last := -1
 	calls := h.log.snapshot()
@@ -93,9 +93,10 @@ func TestStartRefusals(t *testing.T) {
 		{"unreadable fence", func(h *harness, _ *proto.RunnerWorkerStartCmd) { h.store.loadErr = errors.New("eio") },
 			proto.RunnerWorkerGenerationRecordUnreadable},
 		{"recheck conflict", func(h *harness, _ *proto.RunnerWorkerStartCmd) {
-			h.rt.lists[0] = append(h.rt.lists[0], appContainer("app1"))
+			h.rt.lists[0] = append(h.rt.lists[0], docker.WorkerContainer{ID: "w-old",
+				Labels: workerLabels(tNode, proto.RunnerWorkerScope{PoolID: tPool, Generation: 3, AttemptID: tOther})})
 		}, proto.RunnerWorkerConflict},
-		{"capacity", func(h *harness, _ *proto.RunnerWorkerStartCmd) { h.mem = 1 << 20 }, proto.RunnerWorkerInsufficientCapacity},
+		{"capacity", func(h *harness, _ *proto.RunnerWorkerStartCmd) { h.rt.info.MemTotal = 1 << 20 }, proto.RunnerWorkerInsufficientCapacity},
 		{"limit", func(h *harness, _ *proto.RunnerWorkerStartCmd) {
 			h.rt.mutate = func(o *docker.ObservedWorker) { o.Privileged = true }
 		}, proto.RunnerWorkerLimitNotEnforced},
@@ -175,14 +176,29 @@ func TestStartOnceAcrossRestart(t *testing.T) {
 	}
 }
 
-// TC-1219-17 (recheck half): a recheck does not count the network's memory
-// again; the proxy is already running.
-func TestRecheckLeavesOutTheNetworkMemory(t *testing.T) {
+// TC-1230-26 (rebuild half; replaces TC-1219-17's recheck half, whose
+// free-memory check is gone): admission, replay, recheck and start all
+// rebuild the spec from the same info, so the worker an admission created
+// verifies clean at each, at the worker's OOM score.
+func TestRebuildsTheSameSpec(t *testing.T) {
 	h := newHarness(t)
-	cmd := h.persistWorker(5)
-	h.mem = cmd.Budget.MemoryBytes + memoryHeadroom
+	cmd := testCmd(5)
+	if ack := h.svc.Admit(ctx, cmd); !ack.OK {
+		t.Fatalf("admit %+v", ack)
+	}
+	created := h.rt.created[0]
+	h.rt.inspect = func(string) (docker.ObservedWorker, error) { return goodObserved(created, tWorker), nil }
+	if ack := h.svc.Admit(ctx, cmd); !ack.OK || !ack.Replayed {
+		t.Fatalf("replay %+v", ack)
+	}
 	if err := h.svc.Recheck(ctx, cmd); err != nil {
 		t.Fatalf("Recheck = %v", err)
+	}
+	if ack := h.svc.Start(ctx, testStart(5)); !ack.OK {
+		t.Fatalf("start %+v", ack)
+	}
+	if h.log.has("Remove") {
+		t.Errorf("a rebuild removed the worker: %v", h.log.snapshot())
 	}
 }
 
@@ -237,7 +253,7 @@ func TestExclusivityWithTheProxy(t *testing.T) {
 	cmd := testCmd(5)
 	proxy := func(scope proto.RunnerWorkerScope) docker.WorkerContainer {
 		l := proto.RunnerWorkerScopeLabels(tNode, scope)
-		l[composeProjectLabel] = "rrp-5"
+		l["com.docker.compose.project"] = "rrp-5"
 		l["rasputin.runnernet"] = "5"
 		return docker.WorkerContainer{ID: "proxy1", Name: "rrp-5-proxy", Labels: l}
 	}
@@ -265,7 +281,7 @@ func TestExclusivityWithTheProxy(t *testing.T) {
 func TestVerifyNetworksAndHookEnv(t *testing.T) {
 	att := testAtt()
 	att.Networks = []string{"rrpi5", "rrps5"}
-	spec := buildSpec(tNode, testCmd(5), att)
+	spec := buildSpec(tNode, testCmd(5), testBudget(), att)
 	if bad := verify(spec, goodObserved(spec, tWorker)); len(bad) != 0 {
 		t.Fatalf("a faithful worker: %v", bad)
 	}

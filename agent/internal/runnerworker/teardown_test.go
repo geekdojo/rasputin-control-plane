@@ -33,7 +33,7 @@ func (h *harness) ownedWorker(gen uint64, st docker.WorkerState) proto.RunnerWor
 
 // setState makes Inspect of the worker report st.
 func (h *harness) setState(cmd proto.RunnerWorkerAdmitCmd, st docker.WorkerState) {
-	spec := buildSpec(tNode, cmd, testAtt())
+	spec := buildSpec(tNode, cmd, testBudget(), testAtt())
 	h.rt.mu.Lock()
 	defer h.rt.mu.Unlock()
 	h.rt.inspect = func(id string) (docker.ObservedWorker, error) {

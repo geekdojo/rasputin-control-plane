@@ -150,7 +150,8 @@ for a in "${arches[@]}"; do
 	entry="$(docker image inspect -f '{{json .Config.Entrypoint}}' "$img")"
 	cmd="$(docker image inspect -f '{{json .Config.Cmd}}' "$img")"
 	missing=""
-	for v in "ACTIONS_RUNNER_HOOK_JOB_STARTED=$gate/job-started.sh" RASPUTIN_JOBGATE_CONTAINER=1 RUNNER_MANUALLY_TRAP_SIG=1; do
+	for v in "ACTIONS_RUNNER_HOOK_JOB_STARTED=$gate/job-started.sh" RASPUTIN_JOBGATE_CONTAINER=1 RUNNER_MANUALLY_TRAP_SIG=1 \
+		"ACTIONS_RUNNER_HOOK_JOB_COMPLETED=$gate/job-completed.sh" PIPELINE_JOB_OOMSCOREADJ=1000; do
 		grep -qF "\"$v\"" <<<"$env_json" || missing="$missing $v"
 	done
 	if [ -z "$missing" ] && { [ "$entry" = null ] || [ "$entry" = "[]" ]; } && [ "$cmd" = "$want_cmd" ]; then
@@ -158,15 +159,15 @@ for a in "${arches[@]}"; do
 	else
 		fail "linux/$a runner config: missing$missing; entrypoint $entry; cmd $cmd, want $want_cmd"
 	fi
-	modes="$(docker run --rm --platform "linux/$a" "$img" stat -c '%u %g %a' "$gate/job-started.sh" "$gate/jobgate" | tr '\n' ' ')"
-	if [ "$modes" = "0 0 555 0 0 555 " ]; then
-		pass "linux/$a hook and jobgate are root-owned, 0555"
+	modes="$(docker run --rm --platform "linux/$a" "$img" stat -c '%u %g %a' "$gate/job-started.sh" "$gate/job-completed.sh" "$gate/jobgate" | tr '\n' ' ')"
+	if [ "$modes" = "0 0 555 0 0 555 0 0 555 " ]; then
+		pass "linux/$a hooks and jobgate are root-owned, 0555"
 	else
-		fail "linux/$a hook and jobgate modes: $modes"
+		fail "linux/$a hooks and jobgate modes: $modes"
 	fi
 done
 
-# ── TC-1219-41, TC-1219-51, TC-1220-36: the image's contract, through the harness
+# ── TC-1219-41, TC-1219-51, TC-1220-36, TC-1230-36: the image's contract, through the harness
 # The Go test builds the worker with the agent's own buildSpec and
 # createArgs, so no flag is restated here. It runs on the host's docker, once
 # per platform, against the per-arch digest in the record.
@@ -177,9 +178,9 @@ if (cd "$rp/.." && go test -c -o "$tmp/runnerworker.test" ./agent/internal/runne
 			RASPUTIN_RUNNER_IMAGE_FUNCTIONAL=required RASPUTIN_RUNNER_IMAGE="$img" RASPUTIN_RUNNER_ARCH="$a" \
 				RASPUTIN_RUNNER_EVENTS="$events" "$tmp/runnerworker.test" -test.run '^TestRunnerImageContract$' \
 				-test.v -test.count=1 -test.timeout=40m); then
-			pass "linux/$a the image's contract with the agent and the board check under the real CMD with --read-only"
+			pass "linux/$a the image's contract with the agent, the board check under the real CMD with --read-only, and the out-of-memory order and report"
 		else
-			fail "linux/$a the image's contract harness (TC-1219-41, TC-1219-51, TC-1220-36; its output is above)"
+			fail "linux/$a the image's contract harness (TC-1219-41, TC-1219-51, TC-1220-36, TC-1230-36; its output is above)"
 		fi
 	done
 else

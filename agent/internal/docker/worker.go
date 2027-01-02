@@ -33,6 +33,13 @@ const (
 	WorkerCapDrop     = "ALL"
 	WorkerSecurityOpt = "no-new-privileges"
 	WorkerRestart     = "no"
+	// WorkerOOMScoreAdj is every worker's OOM score adjustment
+	// (geekdojo/geekdojo-brain#1230): above the agent's and every app's,
+	// so a board that runs out of memory kills a job before anything else.
+	// runc writes it while still privileged, so it is the floor for every
+	// process in the worker; the runner raises each step it starts to 1000
+	// above it (the image's PIPELINE_JOB_OOMSCOREADJ).
+	WorkerOOMScoreAdj = 900
 )
 
 // WorkerTmpfs is one tmpfs mount: its path and its mount options, exactly as
@@ -73,9 +80,11 @@ type WorkerSpec struct {
 	LogMaxSize string
 }
 
-// WorkerInfo is the subset of `docker info` the runner worker reads.
+// WorkerInfo is the subset of `docker info` the runner worker reads. MemTotal
+// is the host's total memory, in bytes.
 type WorkerInfo struct {
 	NCPU            int      `json:"NCPU"`
+	MemTotal        int64    `json:"MemTotal"`
 	DockerRootDir   string   `json:"DockerRootDir"`
 	CgroupVersion   string   `json:"CgroupVersion"`
 	SecurityOptions []string `json:"SecurityOptions"`
@@ -112,6 +121,7 @@ type ObservedWorker struct {
 	Ulimits        []WorkerUlimit
 	Sysctls        map[string]string
 	RestartPolicy  string
+	OOMScoreAdj    int
 	LogConfig      map[string]string
 	NetworkMode    string
 	// Networks are NetworkSettings.Networks' names, sorted; Env is
@@ -236,6 +246,7 @@ func createArgs(s WorkerSpec) []string {
 		"--cpus", formatCPUs(s.NanoCPUs),
 		"--memory", strconv.FormatUint(s.MemoryBytes, 10),
 		"--memory-swap", strconv.FormatUint(s.MemoryBytes, 10),
+		"--oom-score-adj", strconv.Itoa(WorkerOOMScoreAdj),
 		"--ulimit", fmt.Sprintf("%s=%d", s.Ulimit.Name, s.Ulimit.Hard),
 		"--sysctl", s.Sysctl,
 		"--restart", WorkerRestart,
@@ -343,7 +354,8 @@ func parseObservedWorker(b []byte) (ObservedWorker, error) {
 			RestartPolicy  struct {
 				Name string `json:"Name"`
 			} `json:"RestartPolicy"`
-			LogConfig struct {
+			OomScoreAdj int `json:"OomScoreAdj"`
+			LogConfig   struct {
 				Config map[string]string `json:"Config"`
 			} `json:"LogConfig"`
 			NetworkMode  string                     `json:"NetworkMode"`
@@ -376,7 +388,7 @@ func parseObservedWorker(b []byte) (ObservedWorker, error) {
 		Privileged: h.Privileged, ReadonlyRootfs: h.ReadonlyRootfs, CapAdd: h.CapAdd, CapDrop: h.CapDrop,
 		SecurityOpt: h.SecurityOpt, PidsLimit: h.PidsLimit, NanoCPUs: h.NanoCpus, Memory: h.Memory,
 		MemorySwap: h.MemorySwap, Tmpfs: h.Tmpfs, Ulimits: h.Ulimits, Sysctls: h.Sysctls,
-		RestartPolicy: h.RestartPolicy.Name, LogConfig: h.LogConfig.Config, NetworkMode: h.NetworkMode,
+		RestartPolicy: h.RestartPolicy.Name, OOMScoreAdj: h.OomScoreAdj, LogConfig: h.LogConfig.Config, NetworkMode: h.NetworkMode,
 		Binds: h.Binds, HostMounts: h.Mounts, Mounts: ci.Mounts, Devices: h.Devices, VolumesFrom: h.VolumesFrom,
 		PortBindings: h.PortBindings, PidMode: h.PidMode, IpcMode: h.IpcMode, UTSMode: h.UTSMode,
 		UsernsMode: h.UsernsMode, CgroupnsMode: h.CgroupnsMode,

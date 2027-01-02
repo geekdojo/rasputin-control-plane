@@ -38,8 +38,11 @@ const RunnerWorkerOpVersion = 1
 // CapabilityRunnerWorker is advertised in NodeRegisteredEvt.Capabilities by an
 // agent that answers the three runner-worker verbs: a compute node on the
 // Docker backend whose worker network service was built
-// (geekdojo/geekdojo-brain#1219).
-const CapabilityRunnerWorker = "runner-worker.v1"
+// (geekdojo/geekdojo-brain#1219). v2 (geekdojo/geekdojo-brain#1230) is the
+// agent that works a worker's budget out from its own totals, lets apps run
+// beside a job, and preloads the egress proxy image with the runner's; an
+// agent that advertises only v1 runs no worker.
+const CapabilityRunnerWorker = "runner-worker.v2"
 
 // RunnerWorkerRepository is the one image repository a worker may run: what
 // `ci-images.sh --publish ghcr.io/geekdojo` publishes the runner image as.
@@ -119,14 +122,6 @@ func RunnerWorkerScopeLabels(nodeID string, s RunnerWorkerScope) map[string]stri
 	}
 }
 
-// PlatformComposeProjects are the compose projects that may run beside a
-// worker: the platform's own, named here one by one. Every other project,
-// every unlabelled container and every other worker blocks an admission.
-// AppProjectName("obs-collector") is the observability collector; its app id
-// is the literal at api/internal/obs/collector_jobs.go:44, which this list
-// must follow.
-var PlatformComposeProjects = []string{AppProjectName("obs-collector")}
-
 // RunnerWorkerScope names one reservation: the pool, the node-scoped
 // generation and the attempt. Both ids are ULIDs.
 type RunnerWorkerScope struct {
@@ -145,28 +140,6 @@ type RunnerWorkerImage struct {
 
 // Ref is the digest-pinned reference: repository@digest.
 func (i RunnerWorkerImage) Ref() string { return i.Repository + "@" + i.Digest }
-
-// RunnerWorkerScratch sizes the worker's five tmpfs mounts, in bytes. Their
-// pages count against the worker's memory limit (measured in the #1213
-// spike), so their sum may not exceed RunnerWorkerBudget.MemoryBytes.
-type RunnerWorkerScratch struct {
-	HomeBytes uint64 `json:"homeBytes"`
-	WorkBytes uint64 `json:"workBytes"`
-	TmpBytes  uint64 `json:"tmpBytes"`
-	DiagBytes uint64 `json:"diagBytes"`
-	CredBytes uint64 `json:"credBytes"`
-}
-
-// RunnerWorkerBudget is the worker's local limits: CPU in thousandths of a
-// CPU, memory (and swap, which equals it) in bytes, a pids limit, the free
-// space Docker's root must keep, and the scratch sizes.
-type RunnerWorkerBudget struct {
-	CPUMillis        uint64              `json:"cpuMillis"`
-	MemoryBytes      uint64              `json:"memoryBytes"`
-	Pids             uint64              `json:"pids"`
-	MinFreeDiskBytes uint64              `json:"minFreeDiskBytes"`
-	Scratch          RunnerWorkerScratch `json:"scratch"`
-}
 
 // RunnerWorkerPreloadCmd is the request body on RunnerWorkerPreloadSubject.
 // MinFreeDiskBytes is the free space Docker's root must have before the pull
@@ -188,15 +161,16 @@ type RunnerWorkerPreloadAck struct {
 	SupportedVersions []int               `json:"supportedVersions,omitempty"`
 }
 
-// RunnerWorkerAdmitCmd is the request body on RunnerWorkerAdmitSubject.
+// RunnerWorkerAdmitCmd is the request body on RunnerWorkerAdmitSubject. It
+// carries no budget: the agent works the worker's limits out from its own
+// node's totals (geekdojo/geekdojo-brain#1230).
 type RunnerWorkerAdmitCmd struct {
-	Version       int                `json:"version"`
-	NodeID        string             `json:"nodeId"`
-	CorrelationID string             `json:"correlationId"`
-	Scope         RunnerWorkerScope  `json:"scope"`
-	Image         RunnerWorkerImage  `json:"image"`
-	Budget        RunnerWorkerBudget `json:"budget"`
-	Reach         RunnerWorkerReach  `json:"reach"`
+	Version       int               `json:"version"`
+	NodeID        string            `json:"nodeId"`
+	CorrelationID string            `json:"correlationId"`
+	Scope         RunnerWorkerScope `json:"scope"`
+	Image         RunnerWorkerImage `json:"image"`
+	Reach         RunnerWorkerReach `json:"reach"`
 }
 
 // RunnerWorkerReach is what the pool's owner lets a worker reach beyond its
@@ -373,15 +347,8 @@ const (
 	RunnerWorkerRunning RunnerWorkerRefusal = "runner_worker.running"
 )
 
-// Shape limits Validate applies.
-const (
-	// RunnerWorkerMaxPids is the highest pids limit a command may ask for.
-	RunnerWorkerMaxPids = 4096
-	// RunnerWorkerMinScratchBytes is the smallest tmpfs a command may ask for.
-	RunnerWorkerMinScratchBytes = 1 << 20
-	// runnerWorkerMaxCorrelationID is the longest correlation id accepted.
-	runnerWorkerMaxCorrelationID = 128
-)
+// runnerWorkerMaxCorrelationID is the longest correlation id accepted.
+const runnerWorkerMaxCorrelationID = 128
 
 // Validate checks the admit command's shape. It names the field that failed,
 // never its value. Every failure is RunnerWorkerMalformed; Validate does not
@@ -394,9 +361,6 @@ func (c RunnerWorkerAdmitCmd) Validate() error {
 		return err
 	}
 	if err := c.Image.validate(); err != nil {
-		return err
-	}
-	if err := c.Budget.validate(); err != nil {
 		return err
 	}
 	return c.Reach.validate()
@@ -430,41 +394,6 @@ func (i RunnerWorkerImage) validate() error {
 	}
 	if i.Arch != "amd64" && i.Arch != "arm64" {
 		return errors.New("runnerworker: image.arch is not amd64 or arm64")
-	}
-	return nil
-}
-
-func (b RunnerWorkerBudget) validate() error {
-	fields := []struct {
-		name string
-		v    uint64
-	}{
-		{"cpuMillis", b.CPUMillis}, {"memoryBytes", b.MemoryBytes}, {"pids", b.Pids},
-		{"minFreeDiskBytes", b.MinFreeDiskBytes},
-		{"scratch.homeBytes", b.Scratch.HomeBytes}, {"scratch.workBytes", b.Scratch.WorkBytes},
-		{"scratch.tmpBytes", b.Scratch.TmpBytes}, {"scratch.diagBytes", b.Scratch.DiagBytes},
-		{"scratch.credBytes", b.Scratch.CredBytes},
-	}
-	for _, f := range fields {
-		if f.v == 0 {
-			return fmt.Errorf("runnerworker: budget.%s is zero", f.name)
-		}
-	}
-	if b.Pids > RunnerWorkerMaxPids {
-		return fmt.Errorf("runnerworker: budget.pids is above %d", RunnerWorkerMaxPids)
-	}
-	var sum uint64
-	for _, f := range fields[4:] {
-		if f.v < RunnerWorkerMinScratchBytes {
-			return fmt.Errorf("runnerworker: budget.%s is under 1 MiB", f.name)
-		}
-		// Each size is at most memoryBytes once the sum check below has
-		// passed for the ones before it, so the sum cannot wrap: stop as soon
-		// as it passes memoryBytes.
-		sum += f.v
-		if sum > b.MemoryBytes || sum < f.v {
-			return errors.New("runnerworker: budget.scratch adds up to more than budget.memoryBytes")
-		}
 	}
 	return nil
 }

@@ -81,11 +81,9 @@ func TestPublishRegistered_RunnerWorkerCapability(t *testing.T) {
 	}
 }
 
-func TestMemAvailable(t *testing.T) {
-	v, err := memAvailable()
-	if err != nil || v == 0 {
-		t.Fatalf("memAvailable = %d, %v", v, err)
-	}
+// TC-1230-24: the wiring builds without a free-memory reader; the state
+// directory is the agent's.
+func TestRunnerWorkerStateDir(t *testing.T) {
 	if runnerWorkerStateDir("/s") != "/s/runner-worker" {
 		t.Error(runnerWorkerStateDir("/s"))
 	}

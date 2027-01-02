@@ -13,8 +13,12 @@ package runnerworker
 // to the job; nothing is written to the image's layer; docker stop ends the
 // worker with the listener's own code; and #1224's job-started hook, run
 // against that real CMD under --read-only, admits and refuses #1224's
-// fixtures. What it does not prove: that GitHub accepts the runner or runs a
-// job (TC-1219-42, TC-1219-50).
+// fixtures; and (#1230, TC-1230-36) the out-of-memory order and report: the
+// worker's processes at 900, a step raised to 1000 killed by the worker's own
+// limit while the runner lives, the completed hook's sentence naming that
+// limit, and no way for the job to change the cgroup or the hooks. What it
+// does not prove: that GitHub accepts the runner or runs a job (TC-1219-42,
+// TC-1219-50), or that the runner raises its steps itself (TC-1230-35).
 //
 // It runs only when RASPUTIN_RUNNER_IMAGE names the image (repo@digest of
 // one platform) and RASPUTIN_RUNNER_ARCH its architecture; with
@@ -122,6 +126,21 @@ func synthRegistration(t *testing.T, needle string) (proto.RunnerJIT, string) {
 // imageWorker is one worker of the image, started with the registration.
 type imageWorker struct {
 	id, needle, runner string
+	// budget is the one its spec was built from.
+	budget Budget
+}
+
+// imageBudget is the budget the image's workers are built with: what
+// budgetFor gives a 1.5 GiB, two-CPU node, so the worker's memory limit
+// (928 MiB) is far below the host's and an out-of-memory kill stays inside
+// the worker's own cgroup.
+func imageBudget(t *testing.T) Budget {
+	t.Helper()
+	b, r := budgetFor(docker.WorkerInfo{NCPU: 2, MemTotal: 1536 << 20}, 96<<20)
+	if r != nil {
+		t.Fatalf("budgetFor: %v", r)
+	}
+	return b
 }
 
 func startImageWorker(t *testing.T, img proto.RunnerWorkerImage, net string, gen uint64) imageWorker {
@@ -133,7 +152,8 @@ func startImageWorker(t *testing.T, img proto.RunnerWorkerImage, net string, gen
 		"http_proxy": "http://rrp-proxy.invalid:3128", "https_proxy": "http://rrp-proxy.invalid:3128",
 		"NO_PROXY": "", "no_proxy": "",
 	}}
-	spec, ref := specFor(tNode, cmd, att)
+	budget := imageBudget(t)
+	spec, ref := specFor(tNode, cmd, budget, att)
 	if ref != nil {
 		t.Fatalf("specFor refused: %+v", ref)
 	}
@@ -158,7 +178,7 @@ func startImageWorker(t *testing.T, img proto.RunnerWorkerImage, net string, gen
 		logs, _ := dk(t, "logs", id)
 		t.Fatalf("StartWithStdin: %v\n%s", err, logs)
 	}
-	return imageWorker{id: id, needle: needle, runner: runner}
+	return imageWorker{id: id, needle: needle, runner: runner, budget: budget}
 }
 
 // awaitLog waits for line in the worker's docker logs, for at most bound.
@@ -350,6 +370,10 @@ func TestRunnerImageContract(t *testing.T) {
 		}
 	})
 
+	t.Run("TC-1230-36 the out-of-memory order and report", func(t *testing.T) {
+		oomFT(t, img, net)
+	})
+
 	// TC-1220-36: the facts the remove verb reads, on the real image: the
 	// refused event's jobgate line through WorkerRuntime.Logs (the tail the
 	// service reads) and proto.LastJobRefusal, and none for an admitted run.
@@ -415,4 +439,125 @@ func runHook(t *testing.T, w imageWorker, event, ref, file string) ([]byte, stri
 		time.Sleep(200 * time.Millisecond)
 	}
 	return hookOut, running, hookErr
+}
+
+// completedLine is the hook's sentence for a job that reached its own
+// limit of mib MiB.
+func completedLine(mib uint64) string {
+	return fmt.Sprintf("::error title=Out of memory::A process in this job was killed because the job used all of its memory limit of %d MiB on this board.", mib)
+}
+
+// oomFT is TC-1230-36 on one fresh worker of the real image: (a) its
+// configuration, (e) the hook with no kill, (b) the OOM scores, (c) a step
+// raised to 1000 killed by the worker's limit, (d) the hook's report of it,
+// and (f) what the job cannot write.
+func oomFT(t *testing.T, img proto.RunnerWorkerImage, net string) {
+	const hooks = gateDir
+	// (a) The image's configuration. TC-1219-51 above runs TC-1224-50's
+	// admit and refuse cases on this same image, unchanged.
+	env := dkMust(t, "image", "inspect", "-f", "{{json .Config.Env}}", img.Ref())
+	for _, v := range []string{
+		"PIPELINE_JOB_OOMSCOREADJ=1000",
+		"ACTIONS_RUNNER_HOOK_JOB_COMPLETED=" + hooks + "/job-completed.sh",
+		"ACTIONS_RUNNER_HOOK_JOB_STARTED=" + hooks + "/job-started.sh",
+		"RASPUTIN_JOBGATE_CONTAINER=1",
+	} {
+		if !strings.Contains(env, `"`+v+`"`) {
+			t.Errorf("(a) the image's Env lacks %s: %s", v, env)
+		}
+	}
+	w := startImageWorker(t, img, net, 60)
+	ex := func(user string, args ...string) (string, string, error) {
+		t.Helper()
+		cmd := exec.Command("docker", append([]string{"exec", "-u", user, w.id}, args...)...)
+		var stdout, stderr bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		err := cmd.Run()
+		return stdout.String(), stderr.String(), err
+	}
+	must := func(args ...string) string {
+		t.Helper()
+		out, errOut, err := ex("1001", args...)
+		if err != nil {
+			t.Fatalf("docker exec %s: %v\n%s%s", strings.Join(args, " "), err, out, errOut)
+		}
+		return strings.TrimSpace(out)
+	}
+	for _, f := range []string{"job-started.sh", "job-completed.sh", "jobgate"} {
+		if st := must("stat", "-c", "%u %g %a", hooks+"/"+f); st != "0 0 555" {
+			t.Errorf("(a) %s is %q, want root-owned 0555", f, st)
+		}
+	}
+	// job-started.sh is the checked-in file, which this change leaves as
+	// main has it.
+	started, err := os.ReadFile("../../../runnerpool/images/runner/hooks/job-started.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _, err := ex("1001", "cat", hooks+"/job-started.sh"); err != nil || got != string(started) {
+		t.Errorf("(a) the image's job-started.sh differs from the repository's (%v)", err)
+	}
+	hook := []string{"bash", "--noprofile", "--norc", "-e", "-o", "pipefail", hooks + "/job-completed.sh"}
+
+	// (e) A fresh worker with no kill: the hook prints nothing.
+	if out, errOut, err := ex("1001", hook...); err != nil || out != "" || errOut != "" {
+		t.Errorf("(e) the hook with no kill: %v, stdout %q, stderr %q", err, out, errOut)
+	}
+
+	// (b) PID 1 and the listener at the worker's 900; a raise is allowed,
+	// and a lowering below 900 is refused.
+	if adj := must("cat", "/proc/1/oom_score_adj"); adj != "900" {
+		t.Errorf("(b) PID 1's oom_score_adj is %s, want 900", adj)
+	}
+	// The listener traces RunAsync once it is up (as the stop above waits).
+	awaitLog(t, w.id, "INFO Runner] RunAsync", 5*time.Minute)
+	listener := must("sh", "-c", `for p in /proc/[0-9]*; do [ "$(cat "$p/comm" 2>/dev/null)" = Runner.Listener ] && cat "$p/oom_score_adj"; done; true`)
+	if listener != "900" {
+		t.Errorf("(b) Runner.Listener's oom_score_adj is %q, want 900", listener)
+	}
+	if got := must("sh", "-c", `sleep 30 & echo 1000 > /proc/$!/oom_score_adj && cat /proc/$!/oom_score_adj; kill $!`); got != "1000" {
+		t.Errorf("(b) the raised child reads %q, want 1000", got)
+	}
+	for _, target := range []string{"/proc/self/oom_score_adj", "/proc/1/oom_score_adj"} {
+		for _, v := range []string{"0", "899"} {
+			_, errOut, err := ex("1001", "sh", "-c", "echo "+v+" > "+target)
+			if err == nil || !strings.Contains(errOut, "Permission denied") {
+				t.Errorf("(b) writing %s to %s: %v %q, want permission denied", v, target, err, errOut)
+			}
+		}
+	}
+
+	// (c) A step raised to 1000 fills memory: the worker's own limit kills
+	// it, and the worker, its shim and its listener live on.
+	code := must("sh", "-c", `tail /dev/zero & echo 1000 > /proc/$!/oom_score_adj; wait $!; echo $?`)
+	if code != "137" {
+		t.Errorf("(c) the raised tail ended with %s, want 137", code)
+	}
+	if run := dkMust(t, "inspect", "-f", "{{.State.Running}}", w.id); run != "true" {
+		t.Fatalf("(c) the worker is not running after the kill")
+	}
+	top := dkMust(t, "top", w.id, "-o", "comm")
+	if !strings.Contains(top, "rrp-shim") || !strings.Contains(top, "Runner.Listener") {
+		t.Errorf("(c) after the kill, docker top is:\n%s", top)
+	}
+
+	// (d) The hook reports the kill, with the spec's limit in MiB.
+	out, errOut, err := ex("1001", hook...)
+	if want := completedLine(w.budget.MemoryBytes>>20) + "\n"; err != nil || out != want {
+		t.Errorf("(d) the hook after the kill: %v, stdout %q, stderr %q; want %q", err, out, errOut, want)
+	}
+
+	// (f) The job cannot write the cgroup's files or the hooks.
+	for _, f := range []string{
+		"/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory.oom.group", "/sys/fs/cgroup/memory.events",
+		hooks + "/job-started.sh", hooks + "/job-completed.sh", hooks + "/jobgate",
+	} {
+		before := must("sha256sum", f)
+		if _, _, err := ex("1001", "sh", "-c", "echo 1 > "+f); err == nil {
+			t.Errorf("(f) uid 1001 wrote %s", f)
+		}
+		if after := must("sha256sum", f); after != before {
+			t.Errorf("(f) %s changed: %s, then %s", f, before, after)
+		}
+	}
 }

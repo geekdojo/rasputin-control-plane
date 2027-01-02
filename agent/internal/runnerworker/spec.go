@@ -23,8 +23,6 @@ const (
 	workerSysctlKey  = "net.ipv6.conf.all.disable_ipv6"
 	workerSysctlVal  = "1"
 	workerLogMaxSize = "10m"
-	// memoryHeadroom is what the host keeps beside a worker.
-	memoryHeadroom = 256 << 20
 )
 
 // workerName is the worker's deterministic container name.
@@ -63,10 +61,10 @@ var imageHookEnv = map[string]string{
 	"RASPUTIN_JOBGATE_CONTAINER":      "1",
 }
 
-// specFor is the one spec a command produces on att, after refusing an
-// attachment environment key outside allowedAttachmentEnv or an attachment
-// with no network. It is the only way the Service builds a spec.
-func specFor(nodeID string, cmd proto.RunnerWorkerAdmitCmd, att NetworkAttachment) (docker.WorkerSpec, *Refusal) {
+// specFor is the one spec a command produces with budget b on att, after
+// refusing an attachment environment key outside allowedAttachmentEnv or an
+// attachment with no network. It is the only way the Service builds a spec.
+func specFor(nodeID string, cmd proto.RunnerWorkerAdmitCmd, b Budget, att NetworkAttachment) (docker.WorkerSpec, *Refusal) {
 	if len(att.Networks) == 0 {
 		return docker.WorkerSpec{}, refuse(proto.RunnerWorkerNetworkPolicyUnavailable, "the attachment names no network")
 	}
@@ -75,16 +73,16 @@ func specFor(nodeID string, cmd proto.RunnerWorkerAdmitCmd, att NetworkAttachmen
 			return docker.WorkerSpec{}, refuse(proto.RunnerWorkerNetworkPolicyUnavailable, "the attachment sets %q, which is not a proxy variable", k)
 		}
 	}
-	return buildSpec(nodeID, cmd, att), nil
+	return buildSpec(nodeID, cmd, b, att), nil
 }
 
-// buildSpec is the spec a command produces on att: every value from the
-// command's validated budget and image, the attachment, or the constants
-// above. A replay, a recheck and a start rebuild it from the same command,
-// so what they verify is what the admission asked for, never what the
-// container says. Call it through specFor.
-func buildSpec(nodeID string, cmd proto.RunnerWorkerAdmitCmd, att NetworkAttachment) docker.WorkerSpec {
-	b, sc := cmd.Budget, cmd.Budget.Scratch
+// buildSpec is the spec a command produces with budget b on att: every value
+// from the node's budget, the command's validated image, the attachment, or
+// the constants above. A replay, a recheck and a start rebuild it from the
+// same command and the same node totals, so what they verify is what the
+// admission made, never what the container says. Call it through specFor.
+func buildSpec(nodeID string, cmd proto.RunnerWorkerAdmitCmd, b Budget, att NetworkAttachment) docker.WorkerSpec {
+	sc := b.Scratch
 	return docker.WorkerSpec{
 		Name:        workerName(cmd.Scope),
 		Image:       cmd.Image.Ref(),
@@ -167,6 +165,7 @@ func verify(spec docker.WorkerSpec, o docker.ObservedWorker) []string {
 	}
 	check(maps.Equal(o.LogConfig, map[string]string{"max-size": spec.LogMaxSize}), "LogConfig")
 	check(o.RestartPolicy == docker.WorkerRestart, "RestartPolicy")
+	check(o.OOMScoreAdj == docker.WorkerOOMScoreAdj, "OomScoreAdj")
 	check(slices.Equal(o.Ulimits, []docker.WorkerUlimit{spec.Ulimit}), "Ulimits")
 	k, v, _ := strings.Cut(spec.Sysctl, "=")
 	check(maps.Equal(o.Sysctls, map[string]string{k: v}), "Sysctls")

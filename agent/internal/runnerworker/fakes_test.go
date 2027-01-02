@@ -28,7 +28,20 @@ const (
 	gib      = 1 << 30
 	// tNetMem is the worker network's memory, the proxy's 96 MiB.
 	tNetMem = 96 << 20
+	// tMemTotal is the fake node's total memory.
+	tMemTotal = 8 * gib
+	// tProxy is the agent's egress proxy image.
+	tProxy = "ubuntu/squid:7.2-26.04_stable@sha256:804e006966ccaf619cc08a95f1a87a4baad89bf653c0b4737311d3d33e25b6e3"
 )
+
+// testBudget is the budget the fake node's totals give a worker.
+func testBudget() Budget {
+	b, r := budgetFor(docker.WorkerInfo{NCPU: 4, MemTotal: tMemTotal}, tNetMem)
+	if r != nil {
+		panic(r)
+	}
+	return b
+}
 
 // testAtt is the attachment the fake policy prepares: one network and the
 // proxy variables.
@@ -44,10 +57,6 @@ func testCmd(gen uint64) proto.RunnerWorkerAdmitCmd {
 		Version: 1, NodeID: tNode, CorrelationID: "corr-1",
 		Scope: proto.RunnerWorkerScope{PoolID: tPool, Generation: gen, AttemptID: tAttempt},
 		Image: proto.RunnerWorkerImage{Repository: proto.RunnerWorkerRepository, Arch: tArch, Digest: tDigest},
-		Budget: proto.RunnerWorkerBudget{
-			CPUMillis: 2000, MemoryBytes: 512 << 20, Pids: 256, MinFreeDiskBytes: 2 * gib,
-			Scratch: proto.RunnerWorkerScratch{HomeBytes: 64 << 20, WorkBytes: 128 << 20, TmpBytes: 64 << 20, DiagBytes: 16 << 20, CredBytes: 1 << 20},
-		},
 		Reach: proto.RunnerWorkerReach{EgressMode: "github"},
 	}
 }
@@ -73,7 +82,7 @@ func goodObserved(spec docker.WorkerSpec, id string) docker.ObservedWorker {
 	}
 	k, v, _ := strings.Cut(spec.Sysctl, "=")
 	// Docker's Config.Env: the image's own, the hook included, then the
-	// spec's.
+	// spec's. OomScoreAdj is what --oom-score-adj set.
 	env := []string{"PATH=/usr/bin", "ACTIONS_RUNNER_HOOK_JOB_STARTED=/usr/local/lib/rasputin-runner-pool/job-started.sh",
 		"RASPUTIN_JOBGATE_CONTAINER=1"}
 	for _, ek := range slices.Sorted(maps.Keys(spec.Env)) {
@@ -88,7 +97,7 @@ func goodObserved(spec docker.WorkerSpec, id string) docker.ObservedWorker {
 		ReadonlyRootfs: true, CapDrop: []string{"ALL"}, SecurityOpt: []string{"no-new-privileges"},
 		PidsLimit: &pids, NanoCPUs: int64(spec.NanoCPUs), Memory: int64(spec.MemoryBytes), MemorySwap: int64(spec.MemoryBytes),
 		Tmpfs: tmpfs, Ulimits: []docker.WorkerUlimit{spec.Ulimit}, Sysctls: map[string]string{k: v},
-		RestartPolicy: "no", LogConfig: map[string]string{"max-size": spec.LogMaxSize}, NetworkMode: mode,
+		RestartPolicy: "no", OOMScoreAdj: docker.WorkerOOMScoreAdj, LogConfig: map[string]string{"max-size": spec.LogMaxSize}, NetworkMode: mode,
 		Networks: slices.Sorted(slices.Values(spec.Networks)), Env: env,
 		IpcMode: "private", CgroupnsMode: "private",
 	}
@@ -161,12 +170,15 @@ type fakeRuntime struct {
 	info    docker.WorkerInfo
 	infoErr error
 	// lists are answered in turn; the last repeats.
-	lists    [][]docker.WorkerContainer
-	listErr  error
-	present  bool
-	imgArch  string
-	imgOS    string
-	imgErr   error
+	lists   [][]docker.WorkerContainer
+	listErr error
+	present bool
+	imgArch string
+	imgOS   string
+	imgErr  error
+	// images, when it names a reference, answers ImagePresent for it in
+	// place of present, imgArch and imgOS.
+	images   map[string]fakeImage
 	createID string
 	// createErr fails Create.
 	createErr error
@@ -291,8 +303,19 @@ func (f *fakeRuntime) Containers(ctx context.Context) ([]docker.WorkerContainer,
 	return f.lists[i], nil
 }
 
+// fakeImage is one image's answer to ImagePresent.
+type fakeImage struct {
+	present  bool
+	arch, os string
+}
+
 func (f *fakeRuntime) ImagePresent(_ context.Context, ref string) (bool, string, string, error) {
 	defer f.log.enter("ImagePresent(" + ref + ")")()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if img, ok := f.images[ref]; ok {
+		return img.present, img.arch, img.os, f.imgErr
+	}
 	return f.present, f.imgArch, f.imgOS, f.imgErr
 }
 
@@ -460,11 +483,16 @@ type fakePuller struct {
 	compose string
 	detail  string
 	err     error
+	// then runs after each pull, as the pulled images landing.
+	then func()
 }
 
 func (p *fakePuller) Pull(_ context.Context, appID, compose string) (string, error) {
 	defer p.log.enter("Pull")()
 	p.appID, p.compose = appID, compose
+	if p.then != nil && p.err == nil {
+		p.then()
+	}
 	return p.detail, p.err
 }
 
@@ -498,8 +526,6 @@ type harness struct {
 	net     *fakeNet
 	puller  *fakePuller
 	pub     *fakePublisher
-	mem     uint64
-	memErr  error
 	disk    uint64
 	diskErr error
 	diskArg string
@@ -514,19 +540,17 @@ func newHarness(t *testing.T) *harness {
 	h := &harness{
 		log: l,
 		rt: &fakeRuntime{log: l, createID: tWorker, present: true, imgArch: tArch, imgOS: "linux",
-			info: docker.WorkerInfo{NCPU: 4, DockerRootDir: tRoot, CgroupVersion: "2",
+			info: docker.WorkerInfo{NCPU: 4, MemTotal: tMemTotal, DockerRootDir: tRoot, CgroupVersion: "2",
 				SecurityOptions: []string{"name=seccomp,profile=builtin", "name=cgroupns"}}},
 		store:  &fakeStore{log: l},
 		net:    &fakeNet{log: l, att: testAtt(), lookup: testAtt()},
 		puller: &fakePuller{log: l},
 		pub:    &fakePublisher{},
-		mem:    8 * gib,
 		disk:   100 * gib,
 	}
 	svc, err := NewService(Options{
 		NodeID: tNode, Arch: tArch, Repository: proto.RunnerWorkerRepository,
-		Runtime: h.rt, Puller: h.puller, Store: h.store, Network: h.net, Publisher: h.pub,
-		MemAvailable: func() (uint64, error) { defer l.enter("MemAvailable")(); return h.mem, h.memErr },
+		Runtime: h.rt, Puller: h.puller, Store: h.store, Network: h.net, Publisher: h.pub, ProxyImage: tProxy,
 		DiskFree: func(dir string) (uint64, error) {
 			defer l.enter("DiskFree(" + dir + ")")()
 			h.diskArg = dir
@@ -560,7 +584,7 @@ func (h *harness) records(event string) []logRecord {
 func (h *harness) persistWorker(gen uint64) proto.RunnerWorkerAdmitCmd {
 	cmd := testCmd(gen)
 	h.store.rec = Reservation{PoolID: tPool, Generation: gen, AttemptID: tAttempt}
-	spec := buildSpec(tNode, cmd, testAtt())
+	spec := buildSpec(tNode, cmd, testBudget(), testAtt())
 	h.rt.lists = [][]docker.WorkerContainer{{{ID: tWorker, Name: spec.Name, Labels: spec.Labels}}}
 	h.rt.inspect = func(id string) (docker.ObservedWorker, error) {
 		if id != tWorker {
@@ -573,5 +597,5 @@ func (h *harness) persistWorker(gen uint64) proto.RunnerWorkerAdmitCmd {
 
 // appContainer is a container of an installed app.
 func appContainer(id string) docker.WorkerContainer {
-	return docker.WorkerContainer{ID: id, Labels: map[string]string{composeProjectLabel: "rasp_01hzzzzzzzzzzzzzzzzzzzzzzz"}}
+	return docker.WorkerContainer{ID: id, Labels: map[string]string{"com.docker.compose.project": "rasp_01hzzzzzzzzzzzzzzzzzzzzzzz"}}
 }

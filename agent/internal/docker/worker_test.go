@@ -67,6 +67,8 @@ func testWorkerSpec() WorkerSpec {
 }
 
 // TC-1217-16: the exact create argv, and nothing arbitrary in it.
+// TC-1230-26: it carries --oom-score-adj from WorkerOOMScoreAdj (900),
+// beside --memory.
 func TestWorkerCreateArgv(t *testing.T) {
 	id := strings.Repeat("c", 64)
 	r := &recordingExec{answers: []execAnswer{{out: "WARNING: something\n" + id + "\n"}}}
@@ -76,7 +78,7 @@ func TestWorkerCreateArgv(t *testing.T) {
 		t.Fatalf("Create = %q, %v", got, err)
 	}
 	want := strings.Fields("create -i --user 1001:1001 --read-only --cap-drop ALL --security-opt no-new-privileges " +
-		"--pids-limit 256 --cpus 1.5 --memory 536870912 --memory-swap 536870912 --ulimit core=0 " +
+		"--pids-limit 256 --cpus 1.5 --memory 536870912 --memory-swap 536870912 --oom-score-adj 900 --ulimit core=0 " +
 		"--sysctl net.ipv6.conf.all.disable_ipv6=1 --restart no --log-opt max-size=10m " +
 		"--tmpfs /home/runner:exec,size=67108864,uid=1001 --tmpfs /opt/runner/_work:exec,size=134217728 " +
 		"--tmpfs /tmp:exec,size=67108864 --tmpfs /opt/runner/_diag:noexec,size=16777216 " +
@@ -86,6 +88,9 @@ func TestWorkerCreateArgv(t *testing.T) {
 		"--name rasputin-runner-01arz3ndektsv4rrffq69g5fav-5 --network n1 -- " + testWorkerSpec().Image)
 	if !reflect.DeepEqual(r.calls[0], want) {
 		t.Fatalf("argv\n got %q\nwant %q", r.calls[0], want)
+	}
+	if WorkerOOMScoreAdj != 900 {
+		t.Fatalf("WorkerOOMScoreAdj is %d, want 900", WorkerOOMScoreAdj)
 	}
 	for _, bad := range []string{"-v", "--volume", "--mount", "--device", "-p", "--publish", "--privileged", "--pid",
 		"--ipc", "--uts", "--userns", "--cgroupns", "-e", "--env", "--entrypoint", "--cap-add"} {
@@ -188,6 +193,8 @@ func TestWorkerImagePresent(t *testing.T) {
 	}
 }
 
+// TC-1230-26: the 28.5.2 inspect fixture's HostConfig.OomScoreAdj is read
+// back (0 there), with every other field.
 func TestWorkerInspectFixture(t *testing.T) {
 	id := "327536a808ad13654161f5e13b8a6e1fba6596a8f0adbeaaf4174754f7d4fadd"
 	r := &recordingExec{answers: []execAnswer{{out: fixture(t, "worker-container-inspect-28.5.2.json")}}}
@@ -229,6 +236,10 @@ func TestWorkerInspectFixture(t *testing.T) {
 	if _, err := parseObservedWorker([]byte("{")); err == nil {
 		t.Error("garbled inspect parsed")
 	}
+	raised := strings.Replace(fixture(t, "worker-container-inspect-28.5.2.json"), `"OomScoreAdj":0`, `"OomScoreAdj":900`, 1)
+	if o, err := parseObservedWorker([]byte(raised)); err != nil || o.OOMScoreAdj != 900 {
+		t.Errorf("OomScoreAdj 900 read back as %d, %v", o.OOMScoreAdj, err)
+	}
 }
 
 func TestWorkerInfoFixture(t *testing.T) {
@@ -237,7 +248,7 @@ func TestWorkerInfoFixture(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := WorkerInfo{NCPU: 2, DockerRootDir: "/var/lib/docker", CgroupVersion: "2",
+	want := WorkerInfo{NCPU: 2, MemTotal: 6210420736, DockerRootDir: "/var/lib/docker", CgroupVersion: "2",
 		SecurityOptions: []string{"name=seccomp,profile=builtin", "name=cgroupns"}}
 	if !reflect.DeepEqual(info, want) || !reflect.DeepEqual(r.calls[0], []string{"info", "--format", "{{json .}}"}) {
 		t.Errorf("Info = %+v, argv %q", info, r.calls[0])

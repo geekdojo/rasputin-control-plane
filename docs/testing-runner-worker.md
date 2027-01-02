@@ -158,6 +158,12 @@ It proves that:
 - the job-started hook from
   [geekdojo-brain#1224](https://github.com/geekdojo/geekdojo-brain/issues/1224), run through
   `docker exec`, admits and refuses that issue's event fixtures.
+- the out-of-memory order and report from
+  [geekdojo-brain#1230](https://github.com/geekdojo/geekdojo-brain/issues/1230) (TC-1230-36):
+  `rrp-shim` and the listener run at OOM score 900, and a step raised to 1000 is killed by the
+  worker's own limit while they live. The job-completed hook then prints one error naming the
+  limit in MiB, and prints nothing on a worker with no kill. The job cannot write the cgroup's
+  memory files or the hooks.
 
 It does not prove that GitHub accepts the runner or runs a job on it. The bench checks that.
 
