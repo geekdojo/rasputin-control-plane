@@ -88,7 +88,7 @@ const FROZEN_PAGES = [
   '/updates',
 ];
 
-// Pages added since, each under a frozen page and needing what that page
+// TC-1233-71: pages added since, each under a frozen page and needing what that page
 // needs: geekdojo/geekdojo-brain#1233's runner pool page under /apps.
 const ADDED_PAGES: readonly (readonly [page: string, parent: string])[] = [['/apps/runner-pool', '/apps']];
 

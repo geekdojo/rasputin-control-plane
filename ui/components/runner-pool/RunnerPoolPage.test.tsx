@@ -154,7 +154,9 @@ const sent = (h: Harness, name: string) => h.log.filter((l) => l.name === name);
 const writes = (h: Harness) => h.log.filter((l) => !['listApps', 'listNodes', 'pool', 'candidates', 'status', 'discover'].includes(l.name));
 
 describe('RunnerPoolPage', () => {
-  // TC-1233-70, TC-1233-37 (the page's half), TC-1233-54 (rows)
+  // TC-1233-70, TC-1233-37 (the page's half), TC-1233-54 (rows); TC-1233-41
+  // (the page's half: a pool whose app has lastDeployed, as a previous
+  // release's deployed pool does, shows no FINISH SETUP)
   test('a deployed pool shows its sections and no step list; Nodes SAVE sends the ticked IDs', async () => {
     const h = harness(state());
     await open(h);

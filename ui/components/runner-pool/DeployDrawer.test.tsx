@@ -350,7 +350,9 @@ describe('DeployDrawer', () => {
     assert.equal(deployBtn().disabled, true);
   });
 
-  // TC-1233-33, TC-1233-58, TC-1233-57
+  // TC-1233-33, TC-1233-58, TC-1233-57; TC-1233-07 (the drawer's half: the
+  // api's foundSentence rendered verbatim); TC-1233-52 (e) (the PUT carries
+  // Discovery.installationId, 4242 in the fixture)
   test('one DEPLOY click beside the exact scope runs the five steps in order', async () => {
     const h = harness();
     await open(h);
@@ -363,7 +365,7 @@ describe('DeployDrawer', () => {
     // The private-App line, the found sentence, the scope box and each boundary.
     assert.match(text, /API-PRIVATE: The GitHub App must be private\./);
     assert.match(text, /PRIVATE APP/);
-    assert.match(text, /API-FOUND: an organization with runner groups\./);
+    assert.match(text, /API-FOUND: an organization with runner groups\./); // TC-1233-07
     const scope = body().querySelector('[data-panel="scope"]')?.textContent ?? '';
     assert.match(scope, /hollow-pine-labs\/api-7, hollow-pine-labs\/web-7\. Public repositories: 0\./);
     assert.match(scope, /metadata \(read\), organization_self_hosted_runners \(write\)/);
@@ -389,6 +391,7 @@ describe('DeployDrawer', () => {
     assert.deepEqual(arg('install'), ['github-runner-pool', { targetNode: 'pi-03', name: 'github-runner-pool' }]);
     assert.deepEqual(arg('put'), [
       APP,
+      // TC-1233-52 (e): the discovered installation, never typed.
       { clientId: 'Iv23liQ7', installationId: 4242, privateKey: KEY, scope: 'organization', scaleSetName: 'rasputin-arm64', privateRunnerGroupId: 7, acknowledgeResidualPrivilege: true },
     ]);
     assert.deepEqual(arg('runner_pool.set_members'), [{ appId: APP, arch: 'arm64', nodeIds: ['pi-02', 'pi-03', 'pi-04', 'pi-05'] }]);
