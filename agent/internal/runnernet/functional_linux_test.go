@@ -1214,7 +1214,7 @@ func TestRunnernetFunctional(t *testing.T) {
 			NodeID: "c-1", Arch: runtime.GOARCH, Repository: img.Repository, Runtime: fnUnitRuntime{docker.NewWorkerRuntime(), fnUnit(gen)}, Puller: cb,
 			Store: runnerworker.NewFileGenerationStore(filepath.Join(t.TempDir(), "rw")), Network: &fnWorkerNet{s: e.svc, node: "c-1"},
 			MemAvailable: mem, DiskFree: func(string) (uint64, error) { return 1 << 40, nil }, NetworkMemoryBytes: ProxyMemoryBytes,
-			Log: slog.New(slog.NewTextHandler(os.Stderr, nil)),
+			Publisher: fnNoPublish{}, Log: slog.New(slog.NewTextHandler(os.Stderr, nil)),
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -1269,6 +1269,13 @@ func (r fnUnitRuntime) Containers(ctx context.Context) ([]docker.WorkerContainer
 	}
 	return out, nil
 }
+
+// fnNoPublish is the exit-event publisher TC-1219-40 needs to build a
+// Service: the case admits and rechecks, and never starts a worker, so no
+// exit event is published.
+type fnNoPublish struct{}
+
+func (fnNoPublish) Publish(string, []byte) error { return nil }
 
 func mustUint(s string) uint64 {
 	n, err := strconv.ParseUint(s, 10, 64)

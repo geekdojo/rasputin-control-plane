@@ -162,6 +162,20 @@ const (
 // body of an answer whose status is one of want. A body is read up to
 // maxResponseBytes; any other status is a *LookupError with no body.
 func (a *actions) call(ctx context.Context, op, method string, u *url.URL, scheme string, tok secret.Value, in []byte, want ...int) ([]byte, int, error) {
+	return a.do(ctx, op, method, u, scheme, tok, in, false, want...)
+}
+
+// refusedBodyBound bounds the body of an unwanted answer that do keeps: a
+// GitHub error body is a few hundred bytes (the 2027-01-01 capture's is
+// 416), so a longer one is not one to read.
+const refusedBodyBound = 4 << 10
+
+// do is call. With keepRefused, an answer whose status is not one of want
+// also hands back its body, up to refusedBodyBound bytes (one more when it
+// is longer), beside the *LookupError, for the one caller that reads it
+// (removeRunner). The caller clears it, and never logs it or puts it in an
+// error.
+func (a *actions) do(ctx context.Context, op, method string, u *url.URL, scheme string, tok secret.Value, in []byte, keepRefused bool, want ...int) ([]byte, int, error) {
 	var rd io.Reader
 	if in != nil {
 		rd = bytes.NewReader(in)
@@ -182,11 +196,15 @@ func (a *actions) call(ctx context.Context, op, method string, u *url.URL, schem
 	defer resp.Body.Close()
 	le := &LookupError{Op: op, Status: resp.StatusCode, RequestID: resp.Header.Get("X-GitHub-Request-Id")}
 	if !slices.Contains(want, resp.StatusCode) {
+		var kept []byte
+		if keepRefused {
+			kept, _ = io.ReadAll(io.LimitReader(resp.Body, refusedBodyBound+1)) // a short read is a body that is not busy
+		}
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxResponseBytes))
 		if resp.StatusCode >= 300 && resp.StatusCode < 400 {
 			le.Err = errRedirect
 		}
-		return nil, resp.StatusCode, le
+		return kept, resp.StatusCode, le
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
@@ -362,13 +380,46 @@ func (a *actions) generateJIT(ctx context.Context, admin *url.URL, tok secret.Va
 	return minted{RunnerID: w.Runner.ID, RunnerName: w.Runner.Name, ScaleSetID: w.Runner.RunnerScaleSetID, JIT: proto.RunnerJIT(w.EncodedJITConfig)}, nil
 }
 
+// ErrRunnerBusy is a removal GitHub refused because it still counts a job
+// on the runner: the 2027-01-01 capture's 400 with typeKey
+// TaskAgentJobStillRunningException, for a busy runner and for one that died
+// mid-job until GitHub fails the job. It is a *LookupError's Err.
+var ErrRunnerBusy = errors.New("GitHub still counts a job on the runner")
+
 // removeRunner is DELETE _apis/distributedtask/pools/0/agents/<id>. 204 and
-// 404 (already gone) both count as removed.
+// 404 (already gone) both count as removed; a 204 never proves which runner
+// went, so the caller passes only the id it recorded at mint. An answer
+// that says the runner still runs a job, whatever its status, is a
+// *LookupError whose Err is ErrRunnerBusy; every other answer is a plain
+// *LookupError. No body text is kept.
 func (a *actions) removeRunner(ctx context.Context, admin *url.URL, tok secret.Value, runnerID int64) error {
 	u, err := actionsURL(admin, nil, "_apis", "distributedtask", "pools", "0", "agents", strconv.FormatInt(runnerID, 10))
 	if err != nil {
 		return &LookupError{Op: opRemoveRunner, Err: err}
 	}
-	_, _, err = a.call(ctx, opRemoveRunner, http.MethodDelete, u, schemeBearer, tok, nil, http.StatusNoContent, http.StatusNotFound)
+	body, _, err := a.do(ctx, opRemoveRunner, http.MethodDelete, u, schemeBearer, tok, nil, true, http.StatusNoContent, http.StatusNotFound)
+	defer clear(body)
+	var le *LookupError
+	if errors.As(err, &le) && le.Status != 0 && le.Err == nil && stillRunning(body) {
+		le.Err = ErrRunnerBusy
+	}
 	return err
+}
+
+// stillRunning reports whether a refused DELETE's body is GitHub's "still
+// running a job": typeKey TaskAgentJobStillRunningException, or a typeName
+// naming JobStillRunningException. A body over refusedBodyBound, or one
+// that is not that JSON, is not.
+func stillRunning(body []byte) bool {
+	if len(body) == 0 || len(body) > refusedBodyBound {
+		return false
+	}
+	var w struct {
+		TypeKey  string `json:"typeKey"`
+		TypeName string `json:"typeName"`
+	}
+	if json.Unmarshal(body, &w) != nil {
+		return false
+	}
+	return w.TypeKey == "TaskAgentJobStillRunningException" || strings.Contains(w.TypeName, "JobStillRunningException")
 }

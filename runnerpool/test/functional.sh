@@ -44,6 +44,10 @@
 #               fork PR, push and schedule fixtures and ends the container
 #               (137, the exact jobgate line) for the public PR, the
 #               issue_comment and an unreadable event file.
+#   TC-1220-36  the same harness: a refused event's jobgate line is read
+#               back through WorkerRuntime.Logs and proto.LastJobRefusal,
+#               the facts runner.worker.remove reports, and an admitted run
+#               reports no refusal.
 #   TC-1219-44  the runner notice check at /opt/runner passes, and fails
 #               closed with 0 packages at /home/runner and with no
 #               externals directory.
@@ -162,7 +166,7 @@ for a in "${arches[@]}"; do
 	fi
 done
 
-# ── TC-1219-41 and TC-1219-51: the image's contract, through the harness ────
+# ── TC-1219-41, TC-1219-51, TC-1220-36: the image's contract, through the harness
 # The Go test builds the worker with the agent's own buildSpec and
 # createArgs, so no flag is restated here. It runs on the host's docker, once
 # per platform, against the per-arch digest in the record.
@@ -175,7 +179,7 @@ if (cd "$rp/.." && go test -c -o "$tmp/runnerworker.test" ./agent/internal/runne
 				-test.v -test.count=1 -test.timeout=40m); then
 			pass "linux/$a the image's contract with the agent and the board check under the real CMD with --read-only"
 		else
-			fail "linux/$a the image's contract harness (TC-1219-41, TC-1219-51; its output is above)"
+			fail "linux/$a the image's contract harness (TC-1219-41, TC-1219-51, TC-1220-36; its output is above)"
 		fi
 	done
 else

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"time"
 
 	"github.com/geekdojo/rasputin-control-plane/agent/internal/bus"
 	"github.com/geekdojo/rasputin-control-plane/proto"
@@ -19,44 +20,73 @@ type Verbs interface {
 	Admit(ctx context.Context, cmd proto.RunnerWorkerAdmitCmd) proto.RunnerWorkerAdmitAck
 	Preload(ctx context.Context, cmd proto.RunnerWorkerPreloadCmd) proto.RunnerWorkerPreloadAck
 	Start(ctx context.Context, cmd proto.RunnerWorkerStartCmd) proto.RunnerWorkerStartAck
+	Remove(ctx context.Context, cmd proto.RunnerWorkerRemoveCmd) proto.RunnerWorkerRemoveAck
+	List(ctx context.Context, cmd proto.RunnerWorkerListCmd) proto.RunnerWorkerListAck
 }
 
-// RegisterHandlers subscribes nodeID's runner.worker.admit,
-// runner.worker.preload and runner.worker.start verbs on nc. main calls it
-// only on a node whose worker network policy is wired.
+// RegisterHandlers subscribes nodeID's runner.worker.admit, preload, start,
+// remove and list verbs on nc. main calls it only on a node whose worker
+// network policy is wired. A failed subscription unsubscribes every earlier
+// one, so none outlives a failed registration.
 func RegisterHandlers(nc *nats.Conn, nodeID string, svc Verbs, log *slog.Logger) ([]*nats.Subscription, error) {
-	admit := proto.RunnerWorkerAdmitSubject(nodeID)
-	a, err := nc.Subscribe(admit, func(m *nats.Msg) {
-		ctx, cancel := context.WithTimeout(context.Background(), proto.RunnerWorkerAdmitWork)
-		defer cancel()
-		bus.Respond(m, handleAdmit(ctx, nodeID, svc, log, m.Data))
-	})
-	if err != nil {
-		return nil, fmt.Errorf("subscribe %s: %w", admit, err)
+	verbs := []struct {
+		subject string
+		bound   time.Duration
+		handle  func(ctx context.Context, data []byte) any
+	}{
+		{proto.RunnerWorkerAdmitSubject(nodeID), proto.RunnerWorkerAdmitWork,
+			func(ctx context.Context, d []byte) any { return handleAdmit(ctx, nodeID, svc, log, d) }},
+		{proto.RunnerWorkerPreloadSubject(nodeID), proto.AppDeployWorkFor(0),
+			func(ctx context.Context, d []byte) any { return handlePreload(ctx, nodeID, svc, log, d) }},
+		{proto.RunnerWorkerStartSubject(nodeID), proto.RunnerWorkerStartWork,
+			func(ctx context.Context, d []byte) any { return handleStart(ctx, nodeID, svc, log, d) }},
+		{proto.RunnerWorkerRemoveSubject(nodeID), proto.RunnerWorkerRemoveWork,
+			func(ctx context.Context, d []byte) any { return handleRemove(ctx, nodeID, svc, log, d) }},
+		{proto.RunnerWorkerListSubject(nodeID), proto.RunnerWorkerRemoveWork,
+			func(ctx context.Context, d []byte) any { return handleList(ctx, nodeID, svc, log, d) }},
 	}
-	preload := proto.RunnerWorkerPreloadSubject(nodeID)
-	p, err := nc.Subscribe(preload, func(m *nats.Msg) {
-		ctx, cancel := context.WithTimeout(context.Background(), proto.AppDeployWorkFor(0))
-		defer cancel()
-		bus.Respond(m, handlePreload(ctx, nodeID, svc, log, m.Data))
-	})
-	if err != nil {
-		_ = a.Unsubscribe() // the first subscription must not outlive a failed registration
-		return nil, fmt.Errorf("subscribe %s: %w", preload, err)
+	subs := make([]*nats.Subscription, 0, len(verbs))
+	for _, v := range verbs {
+		sub, err := nc.Subscribe(v.subject, func(m *nats.Msg) {
+			ctx, cancel := context.WithTimeout(context.Background(), v.bound)
+			defer cancel()
+			bus.Respond(m, v.handle(ctx, m.Data))
+		})
+		if err != nil {
+			for _, earlier := range subs {
+				_ = earlier.Unsubscribe() // a subscription that is already gone has nothing to undo
+			}
+			return nil, fmt.Errorf("subscribe %s: %w", v.subject, err)
+		}
+		subs = append(subs, sub)
 	}
-	start := proto.RunnerWorkerStartSubject(nodeID)
-	st, err := nc.Subscribe(start, func(m *nats.Msg) {
-		ctx, cancel := context.WithTimeout(context.Background(), proto.RunnerWorkerStartWork)
-		defer cancel()
-		bus.Respond(m, handleStart(ctx, nodeID, svc, log, m.Data))
-	})
-	if err != nil {
-		// Neither earlier subscription may outlive a failed registration.
-		_ = a.Unsubscribe()
-		_ = p.Unsubscribe()
-		return nil, fmt.Errorf("subscribe %s: %w", start, err)
+	return subs, nil
+}
+
+func handleRemove(ctx context.Context, nodeID string, svc Verbs, log *slog.Logger, data []byte) proto.RunnerWorkerRemoveAck {
+	var cmd proto.RunnerWorkerRemoveCmd
+	if corr, r := decode(data, &cmd); r != nil {
+		logDecodeRefusal(ctx, log, nodeID, corr, proto.RunnerWorkerRemoveVerb, r)
+		ack := proto.RunnerWorkerRemoveAck{Refusal: r.Code, Message: r.message(), CorrelationID: corr}
+		if r.Code == proto.RunnerWorkerUnsupportedVersion {
+			ack.SupportedVersions = []int{proto.RunnerWorkerOpVersion}
+		}
+		return ack
 	}
-	return []*nats.Subscription{a, p, st}, nil
+	return svc.Remove(ctx, cmd)
+}
+
+func handleList(ctx context.Context, nodeID string, svc Verbs, log *slog.Logger, data []byte) proto.RunnerWorkerListAck {
+	var cmd proto.RunnerWorkerListCmd
+	if corr, r := decode(data, &cmd); r != nil {
+		logDecodeRefusal(ctx, log, nodeID, corr, proto.RunnerWorkerListVerb, r)
+		ack := proto.RunnerWorkerListAck{Refusal: r.Code, Message: r.message()}
+		if r.Code == proto.RunnerWorkerUnsupportedVersion {
+			ack.SupportedVersions = []int{proto.RunnerWorkerOpVersion}
+		}
+		return ack
+	}
+	return svc.List(ctx, cmd)
 }
 
 // startDecodeDetail is the one log detail of a start body that did not

@@ -3,7 +3,10 @@ package runnerworker
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
+
+	"github.com/geekdojo/rasputin-control-plane/proto"
 )
 
 // TC-1217-22: the store round-trips, survives a fresh instance, refuses a
@@ -11,17 +14,19 @@ import (
 func TestFileGenerationStore(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "runner-worker")
 	s := NewFileGenerationStore(dir)
-	if r, err := s.Load(); err != nil || r != (Reservation{}) {
+	if r, err := s.Load(); err != nil || !reflect.DeepEqual(r, Reservation{}) {
 		t.Fatalf("empty Load = %+v, %v", r, err)
 	}
-	want := Reservation{PoolID: tPool, Generation: 7, AttemptID: tAttempt}
+	want := Reservation{PoolID: tPool, Generation: 7, AttemptID: tAttempt, Owned: []OwnedAttempt{{
+		Scope: proto.RunnerWorkerScope{PoolID: tPool, Generation: 6, AttemptID: tOther}, CorrelationID: "c", ContainerID: tWorker,
+		Started: true, Exit: &proto.RunnerWorkerExit{ExitCode: 2}, Quarantined: true}}}
 	if err := s.Save(want); err != nil {
 		t.Fatal(err)
 	}
-	if r, err := s.Load(); err != nil || r != want {
+	if r, err := s.Load(); err != nil || !reflect.DeepEqual(r, want) {
 		t.Fatalf("Load = %+v, %v", r, err)
 	}
-	if r, err := NewFileGenerationStore(dir).Load(); err != nil || r != want {
+	if r, err := NewFileGenerationStore(dir).Load(); err != nil || !reflect.DeepEqual(r, want) {
 		t.Fatalf("fresh instance Load = %+v, %v", r, err)
 	}
 	fi, err := os.Stat(filepath.Join(dir, reservationFile))

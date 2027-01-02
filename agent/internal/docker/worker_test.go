@@ -200,7 +200,7 @@ func TestWorkerInspectFixture(t *testing.T) {
 	}
 	pids := int64(256)
 	want := ObservedWorker{
-		ID: id, Name: "rasputin-runner-probe-5", State: "created",
+		ID: id, Name: "rasputin-runner-probe-5", State: WorkerState{Status: "created"},
 		Image:     "busybox@sha256:bd44eb136a95dcc8dc58995e43abc40a413f2e8e3d4a2aae6bccbe94686acb05",
 		User:      "1001:1001",
 		Labels:    map[string]string{"io.rasputin.runner.pool": "01ARZ3NDEKTSV4RRFFQ69G5FAV", "io.rasputin.runner.worker": "v1"},
@@ -270,5 +270,59 @@ func TestWorkerRemove(t *testing.T) {
 func TestNewWorkerRuntimeUsesTheCLI(t *testing.T) {
 	if w := NewWorkerRuntime(); w.exec == nil || w.attach == nil {
 		t.Fatal("no exec")
+	}
+}
+
+// TC-1220-21: Logs and Wait's argv, the log cap, no CLI output in a Logs
+// error, Wait's exit code and its no-such-container answer, and the State
+// the inspect fixture parses into.
+func TestWorkerLogsWaitState(t *testing.T) {
+	id := strings.Repeat("d", 64)
+	r := &recordingExec{answers: []execAnswer{{out: "a\nb\n"}}}
+	w := &WorkerRuntime{exec: r.run}
+	got, err := w.Logs(context.Background(), id, 64)
+	if err != nil || string(got) != "a\nb\n" {
+		t.Fatalf("Logs = %q, %v", got, err)
+	}
+	if want := []string{"logs", "--tail", "64", "--", id}; !reflect.DeepEqual(r.calls[0], want) {
+		t.Errorf("logs argv %q", r.calls[0])
+	}
+	big := strings.Repeat("x", MaxWorkerLog+100) + "END"
+	r = &recordingExec{answers: []execAnswer{{out: big}}}
+	if got, err := (&WorkerRuntime{exec: r.run}).Logs(context.Background(), id, 64); err != nil || len(got) != MaxWorkerLog || !strings.HasSuffix(string(got), "END") {
+		t.Errorf("Logs over the cap: %d bytes, %v", len(got), err)
+	}
+	const secret = "WORKER-OUTPUT-MARKER"
+	r = &recordingExec{answers: []execAnswer{{out: secret, err: errors.New("exit status 1")}}}
+	if _, err := (&WorkerRuntime{exec: r.run}).Logs(context.Background(), id, 64); err == nil || strings.Contains(err.Error(), secret) {
+		t.Errorf("a failed Logs: %v", err)
+	}
+
+	r = &recordingExec{answers: []execAnswer{{out: "137\n"}}}
+	code, err := (&WorkerRuntime{exec: r.run}).Wait(context.Background(), id)
+	if err != nil || code != 137 {
+		t.Errorf("Wait = %d, %v", code, err)
+	}
+	if want := []string{"wait", "--", id}; !reflect.DeepEqual(r.calls[0], want) {
+		t.Errorf("wait argv %q", r.calls[0])
+	}
+	r = &recordingExec{answers: []execAnswer{{out: "Error response from daemon: No such container: " + id, err: errors.New("exit status 1")}}}
+	if _, err := (&WorkerRuntime{exec: r.run}).Wait(context.Background(), id); !errors.Is(err, ErrNoSuchContainer) {
+		t.Errorf("Wait of a missing container: %v", err)
+	}
+	for name, a := range map[string]execAnswer{"error": {out: "boom", err: errors.New("exit status 1")}, "garbled": {out: "x"}} {
+		if _, err := (&WorkerRuntime{exec: (&recordingExec{answers: []execAnswer{a}}).run}).Wait(context.Background(), id); err == nil || errors.Is(err, ErrNoSuchContainer) {
+			t.Errorf("Wait %s: %v", name, err)
+		}
+	}
+
+	r = &recordingExec{answers: []execAnswer{{out: fixture(t, "worker-container-inspect-28.5.2.json")}}}
+	o, err := (&WorkerRuntime{exec: r.run}).Inspect(context.Background(), id)
+	if err != nil || o.State != (WorkerState{Status: "created"}) {
+		t.Errorf("fixture State %+v, %v", o.State, err)
+	}
+	exited := `{"Id":"` + id + `","State":{"Status":"exited","Running":false,"ExitCode":137,"OOMKilled":true}}`
+	if o, err := parseObservedWorker([]byte(exited)); err != nil || o.State != (WorkerState{Status: "exited", ExitCode: 137, OOMKilled: true}) {
+		t.Errorf("exited State %+v, %v", o.State, err)
 	}
 }

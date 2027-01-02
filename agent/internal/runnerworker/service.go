@@ -9,6 +9,15 @@
 // network, records the start and writes the registration on the worker's
 // stdin, once.
 //
+// Every attempt is recorded as owned before anything is prepared for it
+// (geekdojo/geekdojo-brain#1220). Remove (remove.go) reads a stopped
+// worker's facts, removes only what it can prove is the attempt's, verifies
+// nothing of it is left, and only then drops the record; a removal it cannot
+// verify quarantines the node, which admits nothing else until a later
+// remove clears it. Run and the exit watch (observe.go) record and publish
+// every started worker's exit, and List (list.go) reports every owned
+// attempt.
+//
 // The handler (handler.go) is the endpoint, the Service the business layer,
 // and FileGenerationStore (generation.go) the model layer.
 package runnerworker
@@ -18,6 +27,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -37,6 +47,15 @@ type Runtime interface {
 	Remove(ctx context.Context, idOrName string) error
 	StartWithStdin(ctx context.Context, id string, line []byte, ready string) error
 	Kill(ctx context.Context, id string) error
+	Logs(ctx context.Context, id string, tail int) ([]byte, error)
+	Wait(ctx context.Context, id string) (int, error)
+}
+
+// Publisher publishes one event on the bus. The agent's publishes through
+// the connection the subscribe callback last stored, and answers an error
+// while there is none.
+type Publisher interface {
+	Publish(subject string, data []byte) error
 }
 
 // Puller fetches the images a compose names; *docker.ComposeBackend
@@ -60,6 +79,8 @@ type Options struct {
 	Puller     Puller
 	Store      GenerationStore
 	Network    NetworkPolicy
+	// Publisher carries the exit event.
+	Publisher Publisher
 	// MemAvailable reads the host's available memory, in bytes.
 	MemAvailable func() (uint64, error)
 	// DiskFree reads the free bytes on the filesystem holding dir.
@@ -74,18 +95,24 @@ type Options struct {
 // Service is the runner-worker business layer.
 type Service struct {
 	o Options
-	// mu serialises admissions and rechecks, so two commands never see the
-	// same empty node. Preload does not take it.
+	// mu serialises admissions, rechecks, starts, removals, lists and every
+	// save of the record, so two commands never see the same empty node and
+	// no save is lost. Preload does not take it.
 	mu sync.Mutex
+	// runCtx is the agent's context, which Run stores; the exit watches run
+	// on it. watching is the containers a watch is waiting on. Both under
+	// mu.
+	runCtx   context.Context
+	watching map[string]bool
 }
 
 // NewService builds the Service; every collaborator is required.
 func NewService(o Options) (*Service, error) {
 	if o.NodeID == "" || o.Arch == "" || o.Repository == "" || o.Runtime == nil || o.Puller == nil ||
-		o.Store == nil || o.Network == nil || o.MemAvailable == nil || o.DiskFree == nil || o.NetworkMemoryBytes == 0 || o.Log == nil {
+		o.Store == nil || o.Network == nil || o.Publisher == nil || o.MemAvailable == nil || o.DiskFree == nil || o.NetworkMemoryBytes == 0 || o.Log == nil {
 		return nil, errors.New("runnerworker: every option is required")
 	}
-	return &Service{o: o}, nil
+	return &Service{o: o, watching: map[string]bool{}}, nil
 }
 
 // PreloadAppID is the compose project the preload pulls under.
@@ -130,6 +157,8 @@ var messages = map[proto.RunnerWorkerRefusal]string{
 	proto.RunnerWorkerRuntimeError:               "The node's container runtime failed.",
 	proto.RunnerWorkerAlreadyStarted:             "This worker has already been started; admit a new worker for a new attempt.",
 	proto.RunnerWorkerStartFailed:                "The worker did not start.",
+	proto.RunnerWorkerCleanupUnresolved:          proto.RunnerWorkerCleanupUnresolvedMessage,
+	proto.RunnerWorkerRunning:                    "The worker is still running, so it was not removed.",
 }
 
 // Sentences for refusals whose code's own sentence would mislead.
@@ -137,6 +166,11 @@ const (
 	heldByAnother = "Another reservation already holds this generation on this node; reissue it at a new generation."
 	noWorker      = "No worker on this node carries this reservation."
 	notLinux      = "The image is not built for Linux."
+	// earlierOwned is admission's cleanup_unresolved: an earlier worker is
+	// not verified removed yet, which is not the failed removal the code's
+	// own sentence describes (F-1220-23).
+	earlierOwned = "This node still holds an earlier runner worker whose removal has not been verified, so it takes no new worker; " +
+		"it is admitted again once that removal is verified."
 )
 
 // said sets the ack sentence for a refusal whose code's sentence would
@@ -185,9 +219,9 @@ func (s *Service) logRefusal(ctx context.Context, attrs []any, r *Refusal) {
 	s.o.Log.Log(ctx, level, "rasputin-agent: runnerworker: a command was refused", attrs...)
 }
 
-// checkCommand is the scope check every verb runs before it reads or touches
-// anything: version, shape, node, repository and arch.
-func (s *Service) checkCommand(version int, validate func() error, nodeID string, img proto.RunnerWorkerImage) *Refusal {
+// checkTarget is the check every verb runs before it reads or touches
+// anything: version, shape and node.
+func (s *Service) checkTarget(version int, validate func() error, nodeID string) *Refusal {
 	if version != proto.RunnerWorkerOpVersion {
 		return refuse(proto.RunnerWorkerUnsupportedVersion, "version %d", version)
 	}
@@ -196,6 +230,15 @@ func (s *Service) checkCommand(version int, validate func() error, nodeID string
 	}
 	if nodeID != s.o.NodeID {
 		return refuse(proto.RunnerWorkerWrongNode, "command for node %q", nodeID)
+	}
+	return nil
+}
+
+// checkCommand is checkTarget and the image's repository and arch, for the
+// verbs that name an image.
+func (s *Service) checkCommand(version int, validate func() error, nodeID string, img proto.RunnerWorkerImage) *Refusal {
+	if r := s.checkTarget(version, validate, nodeID); r != nil {
+		return r
 	}
 	if img.Repository != s.o.Repository {
 		return refuse(proto.RunnerWorkerImageNotAllowed, "repository %q", img.Repository)
@@ -252,10 +295,18 @@ func (s *Service) admit(ctx context.Context, cmd proto.RunnerWorkerAdmitCmd, att
 			said(heldByAnother)
 	}
 	// A higher generation fences every older command from here on, even if a
-	// later check refuses this one.
-	if err := s.o.Store.Save(Reservation{PoolID: cmd.Scope.PoolID, Generation: g, AttemptID: cmd.Scope.AttemptID}); err != nil {
+	// later check refuses this one. Only the fence's fields change: the
+	// attempts the node owns are carried forward (F-1220-02).
+	rec.PoolID, rec.Generation, rec.AttemptID, rec.Started = cmd.Scope.PoolID, g, cmd.Scope.AttemptID, false
+	if err := s.o.Store.Save(rec); err != nil {
 		return "", false, refuse(proto.RunnerWorkerRuntimeError, "save the reservation: %s", err.Error()).
-			said("This node could not save its reservation record.")
+			said(saveFailed)
+	}
+	// The slot stays out of service until every earlier attempt's removal is
+	// verified.
+	if rec.ownedOther(cmd.Scope) {
+		return "", false, refuse(proto.RunnerWorkerCleanupUnresolved, "%d earlier attempt(s) on this node are not verified removed", len(rec.Owned)).
+			said(earlierOwned)
 	}
 	info, r := s.isolation(ctx)
 	if r != nil {
@@ -270,46 +321,79 @@ func (s *Service) admit(ctx context.Context, cmd proto.RunnerWorkerAdmitCmd, att
 	if r := s.image(ctx, cmd.Image); r != nil {
 		return "", false, r
 	}
+	// The attempt is owned before anything is prepared for it, so a crash
+	// from here on leaves a record a later remove finds.
+	rec.Owned = append(rec.Owned, OwnedAttempt{Scope: cmd.Scope, CorrelationID: cmd.CorrelationID})
+	if err := s.o.Store.Save(rec); err != nil {
+		return "", false, refuse(proto.RunnerWorkerRuntimeError, "save the owned attempt: %s", err.Error()).said(saveFailed)
+	}
 	ref := workerRef(s.o.NodeID, cmd)
 	att, err := s.o.Network.Prepare(ctx, ref)
 	if err != nil {
+		s.disown(attrs, rec, cmd.Scope, true)
 		return "", false, refuse(proto.RunnerWorkerNetworkPolicyUnavailable, "prepare: %s", err.Error())
 	}
 	spec, r := specFor(s.o.NodeID, cmd, att)
 	if r != nil {
 		// Nothing was created; the prepared network is released.
+		clean := true
 		if err := s.o.Network.Release(ctx, ref); err != nil {
+			clean = false
 			s.o.Log.Error("rasputin-agent: runnerworker: a refused worker's network could not be released",
 				append(attrs, "event", "runnerworker.rollback_failed", "reason", "release", "detail", err.Error())...)
 		}
+		s.disown(attrs, rec, cmd.Scope, clean)
 		return "", false, r
 	}
 	id, err := s.o.Runtime.Create(ctx, spec)
 	if err != nil {
 		// A failed create can still leave the named container; remove it by
 		// its name, which only this reservation produces.
-		s.rollback(ctx, attrs, spec.Name, ref)
+		s.disown(attrs, rec, cmd.Scope, s.rollback(ctx, attrs, spec.Name, ref))
 		return "", false, refuse(proto.RunnerWorkerRuntimeError, "create: %s", err.Error())
 	}
 	obs, err := s.o.Runtime.Inspect(ctx, id)
 	if err != nil {
-		s.rollback(ctx, attrs, id, ref)
+		s.disown(attrs, rec, cmd.Scope, s.rollback(ctx, attrs, id, ref))
 		r := refuse(proto.RunnerWorkerRuntimeError, "inspect: %s", err.Error())
 		r.ContainerID = id
 		return "", false, r
 	}
 	if bad := verify(spec, obs); len(bad) > 0 {
-		s.rollback(ctx, attrs, id, ref)
+		s.disown(attrs, rec, cmd.Scope, s.rollback(ctx, attrs, id, ref))
 		r := refuse(proto.RunnerWorkerLimitNotEnforced, "fields differ: %v", bad)
 		r.ContainerID = id
 		return "", false, r
 	}
 	if r := s.exclusive(ctx, cmd); r != nil {
-		s.rollback(ctx, attrs, id, ref)
+		s.disown(attrs, rec, cmd.Scope, s.rollback(ctx, attrs, id, ref))
 		r.ContainerID = id
 		return "", false, r
 	}
 	return id, false, nil
+}
+
+// saveFailed is the ack sentence when the record could not be saved.
+const saveFailed = "This node could not save its reservation record."
+
+// disown settles a refused admission's owned entry: dropped when its
+// rollback was clean, kept quarantined when it was not, so the node admits
+// nothing else until a remove verifies it. A save that fails is logged at
+// ERROR: the refusal stands either way, and the entry the earlier save
+// wrote keeps the node out of service.
+func (s *Service) disown(attrs []any, rec Reservation, scope proto.RunnerWorkerScope, clean bool) {
+	next := rec.without(scope)
+	if !clean {
+		next = rec
+		if i := next.owned(scope); i >= 0 {
+			next.Owned = slices.Clone(next.Owned)
+			next.Owned[i].Quarantined = true
+		}
+	}
+	if err := s.o.Store.Save(next); err != nil {
+		s.o.Log.Error("rasputin-agent: runnerworker: a refused worker's record could not be saved",
+			append(attrs, "event", "runnerworker.rollback_failed", "reason", "save", "quarantined", !clean, "detail", err.Error())...)
+	}
 }
 
 func (s *Service) stale(rec Reservation, format string, args ...any) *Refusal {
@@ -318,18 +402,22 @@ func (s *Service) stale(rec Reservation, format string, args ...any) *Refusal {
 	return r
 }
 
-// rollback removes the container x and releases the worker's network. A
-// failure in either still refuses (the caller's refusal stands) and is
-// logged at ERROR.
-func (s *Service) rollback(ctx context.Context, attrs []any, x string, ref WorkerRef) {
+// rollback removes the container x and releases the worker's network, and
+// reports whether both succeeded. A failure in either still refuses (the
+// caller's refusal stands) and is logged at ERROR.
+func (s *Service) rollback(ctx context.Context, attrs []any, x string, ref WorkerRef) bool {
+	clean := true
 	if err := s.o.Runtime.Remove(ctx, x); err != nil {
+		clean = false
 		s.o.Log.Error("rasputin-agent: runnerworker: a refused worker could not be removed",
 			append(attrs, "event", "runnerworker.rollback_failed", "reason", "remove", "container_id", x, "detail", err.Error())...)
 	}
 	if err := s.o.Network.Release(ctx, ref); err != nil {
+		clean = false
 		s.o.Log.Error("rasputin-agent: runnerworker: a refused worker's network could not be released",
 			append(attrs, "event", "runnerworker.rollback_failed", "reason", "release", "container_id", x, "detail", err.Error())...)
 	}
+	return clean
 }
 
 // replay answers a command that repeats the persisted reservation. It hands
@@ -498,12 +586,7 @@ func (s *Service) exclusive(ctx context.Context, cmd proto.RunnerWorkerAdmitCmd)
 // ownScope reports whether labels carry exactly cmd's scope labels: the
 // worker's own container, or one started for it.
 func (s *Service) ownScope(labels map[string]string, cmd proto.RunnerWorkerAdmitCmd) bool {
-	for k, v := range proto.RunnerWorkerScopeLabels(s.o.NodeID, cmd.Scope) {
-		if labels[k] != v {
-			return false
-		}
-	}
-	return true
+	return s.scopeLabels(labels, cmd.Scope)
 }
 
 // conflicts refuses when any container other than cmd's own is another

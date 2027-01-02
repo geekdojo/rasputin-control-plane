@@ -328,26 +328,7 @@ func TestRunnerImageContract(t *testing.T) {
 		}
 		for i, c := range cases {
 			w := startImageWorker(t, img, net, uint64(10+i))
-			payload, err := os.ReadFile(c.file)
-			if err != nil {
-				t.Fatal(err)
-			}
-			put := exec.Command("docker", "exec", "-i", "-u", "1001", w.id, "sh", "-c", "cat > /tmp/e.json")
-			put.Stdin = bytes.NewReader(payload)
-			if out, err := put.CombinedOutput(); err != nil {
-				t.Fatalf("copy the event: %v %s", err, out)
-			}
-			hook := exec.Command("docker", "exec", "-u", "1001", "-e", "GITHUB_EVENT_NAME="+c.event, "-e", "GITHUB_REF="+c.ref,
-				"-e", "GITHUB_EVENT_PATH=/tmp/e.json", w.id, gateDir+"/job-started.sh")
-			hookOut, hookErr := hook.CombinedOutput()
-			start := time.Now()
-			running := "true"
-			for time.Since(start) < 5*time.Second {
-				if running = dkMust(t, "inspect", "-f", "{{.State.Running}}", w.id); running != "true" {
-					break
-				}
-				time.Sleep(200 * time.Millisecond)
-			}
+			hookOut, running, hookErr := runHook(t, w, c.event, c.ref, c.file)
 			state := dkMust(t, "inspect", "-f", "{{.State.ExitCode}} {{.State.OOMKilled}}", w.id)
 			logs, _ := dk(t, "logs", w.id)
 			name := c.event + " " + filepath.Base(c.file)
@@ -368,4 +349,70 @@ func TestRunnerImageContract(t *testing.T) {
 			}
 		}
 	})
+
+	// TC-1220-36: the facts the remove verb reads, on the real image: the
+	// refused event's jobgate line through WorkerRuntime.Logs (the tail the
+	// service reads) and proto.LastJobRefusal, and none for an admitted run.
+	t.Run("TC-1220-36 the refusal line through Logs", func(t *testing.T) {
+		events := os.Getenv(imageEventsEnv)
+		if events == "" {
+			if os.Getenv(imageGateEnv) == "required" {
+				t.Fatalf("%s is not set", imageEventsEnv)
+			}
+			t.Skipf("set %s to proto/testdata/events", imageEventsEnv)
+		}
+		rt := docker.NewWorkerRuntime()
+		for i, c := range []struct {
+			event, ref, file string
+			want             proto.JobRefusalReason
+		}{
+			{"issue_comment", "refs/heads/develop", filepath.Join(events, "issue_comment.json"), proto.JobEventRefused},
+			{"push", "refs/heads/develop", filepath.Join(events, "push.json"), ""},
+		} {
+			w := startImageWorker(t, img, net, uint64(40+i))
+			_, running, _ := runHook(t, w, c.event, c.ref, c.file)
+			tail, err := rt.Logs(context.Background(), w.id, workerLogTail)
+			if err != nil {
+				t.Fatalf("%s: Logs: %v", c.event, err)
+			}
+			r, ok := proto.LastJobRefusal(tail)
+			if c.want == "" {
+				if ok || running != "true" {
+					t.Errorf("%s: a refusal %+v on an admitted run (running %s)", c.event, r, running)
+				}
+				continue
+			}
+			if !ok || r.Reason != c.want || r.Event != c.event || running != "false" {
+				t.Errorf("%s: refusal %+v %v, running %s; tail %s", c.event, r, ok, running, tail)
+			}
+		}
+	})
+}
+
+// runHook copies the event file into w and runs #1224's job-started hook
+// on it as the runner would, then reports whether the worker still runs
+// after it (the hook ends a refused one within 5 s).
+func runHook(t *testing.T, w imageWorker, event, ref, file string) ([]byte, string, error) {
+	t.Helper()
+	payload, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	put := exec.Command("docker", "exec", "-i", "-u", "1001", w.id, "sh", "-c", "cat > /tmp/e.json")
+	put.Stdin = bytes.NewReader(payload)
+	if out, err := put.CombinedOutput(); err != nil {
+		t.Fatalf("copy the event: %v %s", err, out)
+	}
+	hook := exec.Command("docker", "exec", "-u", "1001", "-e", "GITHUB_EVENT_NAME="+event, "-e", "GITHUB_REF="+ref,
+		"-e", "GITHUB_EVENT_PATH=/tmp/e.json", w.id, gateDir+"/job-started.sh")
+	hookOut, hookErr := hook.CombinedOutput()
+	start := time.Now()
+	running := "true"
+	for time.Since(start) < 5*time.Second {
+		if running = dkMust(t, "inspect", "-f", "{{.State.Running}}", w.id); running != "true" {
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	return hookOut, running, hookErr
 }

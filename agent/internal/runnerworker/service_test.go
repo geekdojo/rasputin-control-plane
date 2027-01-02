@@ -39,7 +39,7 @@ func TestAdmitCleanNode(t *testing.T) {
 		t.Fatalf("ack = %+v", ack)
 	}
 	want := []string{"Load", "Save(1)", "Info", "Containers", "MemAvailable", "DiskFree(" + tRoot + ")",
-		"ImagePresent(" + testCmd(1).Image.Ref() + ")", "Prepare", "Create", "Inspect(" + tWorker + ")", "Containers"}
+		"ImagePresent(" + testCmd(1).Image.Ref() + ")", "Save(1)", "Prepare", "Create", "Inspect(" + tWorker + ")", "Containers"}
 	if got := h.log.snapshot(); !slices.Equal(got, want) {
 		t.Fatalf("calls\n got %v\nwant %v", got, want)
 	}
@@ -472,8 +472,9 @@ func TestAdmitVerifyRollback(t *testing.T) {
 			wantRefusal(t, h.svc.Admit(ctx, testCmd(1)), proto.RunnerWorkerLimitNotEnforced)
 			calls := h.log.snapshot()
 			n := len(calls)
-			if n < 2 || calls[n-2] != "Remove("+tWorker+")" || calls[n-1] != "Release" {
-				t.Fatalf("calls %v, want Remove then Release last", calls)
+			// The clean rollback then drops the owned entry (TC-1220-10).
+			if n < 3 || calls[n-3] != "Remove("+tWorker+")" || calls[n-2] != "Release" || calls[n-1] != "Save(1)" || len(h.store.get().Owned) != 0 {
+				t.Fatalf("calls %v, owned %+v, want Remove, Release, then the entry dropped", calls, h.store.get().Owned)
 			}
 			recs := h.records("runnerworker.refused")
 			if len(recs) != 1 || recs[0].level != slog.LevelError || recs[0].attrs["container_id"] != tWorker {
@@ -524,7 +525,7 @@ func TestAdmitCreateFailureAndLateConflict(t *testing.T) {
 		wantRefusal(t, h.svc.Admit(ctx, testCmd(1)), proto.RunnerWorkerRuntimeError)
 		calls := h.log.snapshot()
 		n := len(calls)
-		if calls[n-2] != "Remove("+name+")" || calls[n-1] != "Release" {
+		if calls[n-3] != "Remove("+name+")" || calls[n-2] != "Release" || calls[n-1] != "Save(1)" {
 			t.Fatalf("calls %v", calls)
 		}
 		if recs := h.records("runnerworker.rollback_failed"); len(recs) != 0 {
@@ -537,7 +538,7 @@ func TestAdmitCreateFailureAndLateConflict(t *testing.T) {
 	wantRefusal(t, ack, proto.RunnerWorkerConflict)
 	calls := h.log.snapshot()
 	n := len(calls)
-	if calls[n-2] != "Remove("+tWorker+")" || calls[n-1] != "Release" {
+	if calls[n-3] != "Remove("+tWorker+")" || calls[n-2] != "Release" || calls[n-1] != "Save(1)" {
 		t.Fatalf("calls %v", calls)
 	}
 	h = newHarness(t)
@@ -578,7 +579,10 @@ func TestAdmitSerialised(t *testing.T) {
 		if h.log.count("Create") != 1 || h.log.overlap {
 			t.Fatalf("Create %d times, overlap %v", h.log.count("Create"), h.log.overlap)
 		}
-		want := proto.RunnerWorkerConflict
+		// The first attempt is owned until a remove verifies it, so a later
+		// generation is refused before it looks at the node
+		// (geekdojo/geekdojo-brain#1220).
+		want := proto.RunnerWorkerCleanupUnresolved
 		if second == 6 {
 			want = proto.RunnerWorkerStaleGeneration
 		}
@@ -659,8 +663,8 @@ func TestLoggingAndMessages(t *testing.T) {
 			t.Errorf("%s: %q is not a sentence", code, msg)
 		}
 	}
-	if len(messages) != 17 {
-		t.Errorf("%d messages for 17 refusals", len(messages))
+	if len(messages) != 19 {
+		t.Errorf("%d messages for 19 refusals", len(messages))
 	}
 	if !sentence.MatchString(pullFailedMessage) {
 		t.Errorf("%q is not a sentence", pullFailedMessage)
