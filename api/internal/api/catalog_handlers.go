@@ -226,14 +226,12 @@ const (
 // runner-pool holds' CoordinatorRefusal sentence on the BMC host (WARN), 500
 // when the BMC host setting could not be read, never taken as "no BMC host"
 // (ERROR). The rule and its one reader of the BMC host are the holds'
-// (ARCH-BL), so unwired holds refuse: the install cannot be checked. Install
-// is the only route that places a coordinator: no route moves an app to
-// another node.
+// (ARCH-BL). Unwired holds check nothing here, as in allowBMCHost: main
+// always wires them, and a wiring failure stops the api. Install is the only
+// route that places a coordinator: no route moves an app to another node.
 func (s *Server) allowCoordinator(w http.ResponseWriter, r *http.Request, node string) bool {
 	if s.nodeClaims == nil {
-		s.writeCodedFailure(w, r, http.StatusInternalServerError, codeBMCHostUnread, msgCoordinatorBMCUnread,
-			slog.String("node_id", node), slog.String("err", "the runner-pool holds are not wired"))
-		return false
+		return true
 	}
 	reason, err := s.nodeClaims.CoordinatorRefusal(r.Context(), node)
 	if err != nil {

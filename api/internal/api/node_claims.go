@@ -27,8 +27,8 @@ type nodeClaims interface {
 
 // SetNodeClaims wires the runner-pool holds. Unset, GET /api/nodes carries
 // no running list, GET /api/bmc/config no warnings, the fleet preview marks
-// no waits, the waiting view is empty, and a runner pool's coordinator is
-// not installed (its BMC host rule cannot be checked).
+// no waits, the waiting view is empty, and neither direction of the BMC host
+// and coordinator rule is checked.
 func (s *Server) SetNodeClaims(c nodeClaims) { s.nodeClaims = c }
 
 // msgHostJobWarning is the BMC settings' sentence for a board running a
