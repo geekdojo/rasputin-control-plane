@@ -163,13 +163,12 @@ func tdRefused(code runnerstart.Code, corr string) tdAnswer {
 // 6, 8 and 9; F-1229-25).
 func TestCleanup_TC1229_36_Settle(t *testing.T) {
 	type want struct {
-		gone      bool
-		phase     string
-		clean     bool
-		code      string
-		corr      string
-		calls     []string
-		runnerIDs []int64
+		gone  bool
+		phase string
+		clean bool
+		code  string
+		corr  string
+		calls []string
 	}
 	for name, c := range map[string]struct {
 		phase    string

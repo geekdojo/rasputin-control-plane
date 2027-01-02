@@ -214,7 +214,7 @@ func TestNodesRunning_TC1229_42_NoPool(t *testing.T) {
 		t.Fatal(err)
 	}
 	var got, want []map[string]any
-	_ = json.Unmarshal([]byte(f.do(t, http.MethodGet, "/api/nodes", "", admin).Body.String()), &got)
+	_ = json.Unmarshal(f.do(t, http.MethodGet, "/api/nodes", "", admin).Body.Bytes(), &got)
 	_ = json.Unmarshal([]byte(mainList), &want)
 	running, _ := got[0]["running"].([]any)
 	delete(got[0], "running")

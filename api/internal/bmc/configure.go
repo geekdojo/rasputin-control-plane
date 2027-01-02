@@ -100,6 +100,13 @@ const (
 	msgStopUnread        = "The control plane could not stop the CI job on %s; nothing was changed. Try again."
 )
 
+// sentenceError is an error whose text is a sentence a person reads as the
+// job's error (ERR-MESSAGE); the string type follows storage's and
+// updater's sentenceError.
+type sentenceError string
+
+func (e sentenceError) Error() string { return string(e) }
+
 // configureStopCIJob ends the runner-pool job on the new host before push:
 // each pass takes Changed(), then asks StopJobs. A free board goes on at
 // once; a runner still starting waits for the next change; a row whose end
@@ -121,14 +128,14 @@ func configureStopCIJob(holds PoolHolds, log *slog.Logger) jobs.DoFn {
 			out, err := holds.StopJobs(sc.Ctx, host, sc.JobID)
 			if err != nil {
 				if sc.Ctx.Err() != nil {
-					return nil, fmt.Errorf(msgStopTimedOut, host)
+					return nil, sentenceError(fmt.Sprintf(msgStopTimedOut, host))
 				}
 				// The cause goes to the api log; the job error is the
 				// sentence alone (ERR-MESSAGE).
 				log.LogAttrs(sc.Ctx, slog.LevelError, "bmc: the CI job on the new host could not be stopped", slog.String("component", "bmc"),
 					slog.String("event", "bmc.stop_ci_job_failed"), slog.String("job_id", sc.JobID), slog.String("node_id", host),
 					slog.String("err", err.Error()))
-				return nil, fmt.Errorf(msgStopUnread, host)
+				return nil, sentenceError(fmt.Sprintf(msgStopUnread, host))
 			}
 			switch {
 			case out.Freed:
@@ -142,7 +149,7 @@ func configureStopCIJob(holds PoolHolds, log *slog.Logger) jobs.DoFn {
 				log.LogAttrs(sc.Ctx, slog.LevelWarn, "bmc: the CI job on the new host could not be confirmed stopped", slog.String("component", "bmc"),
 					slog.String("event", "bmc.stop_ci_job_refused"), slog.String("job_id", sc.JobID), slog.String("node_id", host),
 					slog.String("code", out.Code), slog.String("correlation_id", out.CorrelationID))
-				return nil, fmt.Errorf(msgStopUnconfirmable, host, out.CorrelationID)
+				return nil, sentenceError(fmt.Sprintf(msgStopUnconfirmable, host, out.CorrelationID))
 			}
 			if !asked {
 				sc.Log("info", fmt.Sprintf("stopping the CI job on %s before it becomes the BMC host", host))
@@ -151,7 +158,7 @@ func configureStopCIJob(holds PoolHolds, log *slog.Logger) jobs.DoFn {
 			select {
 			case <-ch:
 			case <-sc.Ctx.Done():
-				return nil, fmt.Errorf(msgStopTimedOut, host)
+				return nil, sentenceError(fmt.Sprintf(msgStopTimedOut, host))
 			}
 		}
 	}
@@ -438,7 +445,7 @@ func configureValidate(inv *inventory.Store, sessions *SessionManager, powerRunn
 		}
 		if spec.Kind != "none" && holds != nil {
 			if _, err := holds.HoldForBMC(sc.Ctx, spec.HostNodeID, sc.JobID); err != nil {
-				return nil, fmt.Errorf(msgHoldUnread, spec.HostNodeID)
+				return nil, sentenceError(fmt.Sprintf(msgHoldUnread, spec.HostNodeID))
 			}
 		}
 		sc.Log("info", fmt.Sprintf("bmc.configure kind=%s host=%s hash=%s", spec.Kind, spec.HostNodeID, spec.ConfigHash))

@@ -344,7 +344,7 @@ func runGated(fanout []plannedTarget, k int, mayStart func() bool, g *fleetGate,
 	// recheck asks the budget again after each board ends while boards
 	// still wait, so a spent budget stops them too.
 	recheck := make(chan struct{}, 1)
-	var pending atomic.Int32
+	var pending atomic.Int64
 	var waiters sync.WaitGroup
 	var waiting []plannedTarget
 	var free []plannedTarget
@@ -355,7 +355,7 @@ func runGated(fanout []plannedTarget, k int, mayStart func() bool, g *fleetGate,
 			waiting = append(waiting, t)
 		}
 	}
-	pending.Store(int32(len(waiting)))
+	pending.Store(int64(len(waiting)))
 	for _, t := range waiting {
 		waiters.Add(1)
 		go func(t plannedTarget) {

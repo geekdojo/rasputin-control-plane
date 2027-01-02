@@ -1208,7 +1208,7 @@ type cascadeResult struct {
 func (r cascadeResult) terminalError() error {
 	switch {
 	case len(r.WaitExpired) > 0:
-		return fmt.Errorf(msgRunWaitExpired, len(r.WaitExpired), strings.Join(r.WaitExpired, ", "), len(r.Remaining))
+		return sentenceError(fmt.Sprintf(msgRunWaitExpired, len(r.WaitExpired), strings.Join(r.WaitExpired, ", "), len(r.Remaining)))
 	case r.CanaryFailure != "":
 		return fmt.Errorf("canary %s failed — aborted before fan-out, %d node(s) untouched",
 			r.CanaryFailure, len(r.Remaining))
