@@ -1,6 +1,17 @@
 package ghapp
 
-import "github.com/geekdojo/rasputin-control-plane/api/internal/apps"
+import (
+	"errors"
+
+	"github.com/geekdojo/rasputin-control-plane/api/internal/apps"
+)
+
+// ErrTileNotGranted: Deps.Grants does not grant the catalog tile a setup
+// discovery (GrantsTile), so DiscoverForTile made no GitHub call
+// (geekdojo/geekdojo-brain#1233). It is its own error, not ErrNotGranted,
+// because no app exists yet: the owner reads that this control plane has not
+// recorded a runner-pool version of the tile, never that no app has the ID.
+var ErrTileNotGranted = errors.New("ghapp: the catalog tile is not granted a GitHub App discovery")
 
 // TileGrants is the switch that keeps GitHub tokens off until a tile is
 // granted them (geekdojo/geekdojo-brain#1223). Its zero value grants nothing.

@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -21,7 +22,10 @@ const (
 )
 
 // TC-1233-51, the route: the tile discover needs app.set_secret, answers
-// 503 unwired, 404 for a malformed tile ID with no call, decodes strictly,
+// 503 unwired, 404 catalog_tile_not_found for a malformed tile ID with no
+// call, 404 github_app_not_granted for a tile not granted, each with its own
+// sentence and never the app route's "No app has that ID." (F-1233-53),
+// decodes strictly,
 // passes the tile and an absent installation ID to DiscoverForTile,
 // destroys the key, answers the discovery as the app route writes it, maps
 // refusals through gitHubAppAnswer (WARN for the owner's, ERROR for
@@ -60,8 +64,8 @@ func TestRunnerPoolTileDiscover_TC1233_51(t *testing.T) {
 	f.srv.SetPoolCredentials(pc)
 
 	if code, e, _ := do("/api/catalog/Not_A_Tile/runner-pool/github-app/discover", noID, admin); code != http.StatusNotFound ||
-		e.Code != codeAppNotFound || pc.tileDiscovers != 0 {
-		t.Errorf("TC-1233-51 malformed tile = %d %s, %d calls", code, e.Code, pc.tileDiscovers)
+		e.Code != codeCatalogTileNotFound || e.Error != msgCatalogTileIDInvalid || pc.tileDiscovers != 0 {
+		t.Errorf("TC-1233-51 malformed tile = %d %s %q, %d calls", code, e.Code, e.Error, pc.tileDiscovers)
 	}
 	if code, e, _ := do(tileDiscoverPath, noID[:len(noID)-1]+`,"acknowledgeResidualPrivilege":true}`, admin); code != http.StatusBadRequest ||
 		e.Error != msgGitHubAppRequestInvalid || pc.tileDiscovers != 0 {
@@ -88,7 +92,7 @@ func TestRunnerPoolTileDiscover_TC1233_51(t *testing.T) {
 		code   string
 		level  slog.Level
 	}{
-		{ghapp.ErrNotGranted, http.StatusNotFound, codeAppNotFound, slog.LevelWarn},
+		{fmt.Errorf("%w: tile github-runner-pool", ghapp.ErrTileNotGranted), http.StatusNotFound, codeGitHubAppNotGranted, slog.LevelWarn},
 		{ghapp.ErrKeyInvalid, http.StatusBadRequest, codeGitHubAppKeyInvalid, slog.LevelWarn},
 		{&ghapp.AppPublicError{Slug: "octoapp"}, http.StatusUnprocessableEntity, codeGitHubAppPublic, slog.LevelWarn},
 		{&ghapp.GitHubError{Op: "list_installations", Status: 502, Kind: ghapp.ErrUnavailable}, http.StatusServiceUnavailable,
@@ -97,13 +101,22 @@ func TestRunnerPoolTileDiscover_TC1233_51(t *testing.T) {
 		pc.discoverErr = c.err
 		a := gitHubAppAnswer(c.err, "")
 		code, e, _ := do(tileDiscoverPath, noID, admin)
-		if code != c.status || e.Code != c.code || e.Error != a.msg {
-			t.Errorf("TC-1233-51 %v = %d %s, want %d %s", c.err, code, e.Code, c.status, c.code)
+		if code != c.status || e.Code != c.code || e.Error != a.msg || e.Error == msgAppNotFound {
+			t.Errorf("TC-1233-51 %v = %d %s %q, want %d %s", c.err, code, e.Code, e.Error, c.status, c.code)
 		}
 		recs := f.logs.withAttr("code", c.code)
 		if len(recs) == 0 || recs[len(recs)-1].Level != c.level || attrs(recs[len(recs)-1])["tile_id"] != "github-runner-pool" {
 			t.Errorf("TC-1233-51 %v: want a %v record with tile_id", c.err, c.level)
 		}
+	}
+	// F-1233-53: the tile's not-granted answer is its own, one mapping for
+	// every writer (TC-1233-23), and the app route's ErrNotGranted keeps its.
+	if a := gitHubAppAnswer(ghapp.ErrTileNotGranted, ""); a.code != codeGitHubAppNotGranted || a.msg != msgGitHubAppTileNotGranted ||
+		!strings.Contains(a.msg, "has not recorded a runner-pool version of this catalog tile") {
+		t.Errorf("F-1233-53 tile not granted = %s %q", a.code, a.msg)
+	}
+	if a := gitHubAppAnswer(ghapp.ErrNotGranted, ""); a.code != codeAppNotFound || a.msg != msgAppNotFound {
+		t.Errorf("F-1233-53 the app route's not granted = %s %q, want it unchanged", a.code, a.msg)
 	}
 	for _, b := range append(bodies, logText(f.logs)) {
 		if strings.Contains(b, poolNeedle) {

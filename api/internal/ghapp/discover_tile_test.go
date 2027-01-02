@@ -32,13 +32,14 @@ func (r *rig) discoveredRecords() []slog.Record {
 	return out
 }
 
-// TC-1233-51 (a): a tile not granted is ErrNotGranted with no GitHub call
-// and no store read; Granted(app) still answers through GrantsTile.
+// TC-1233-51 (a): a tile not granted is ErrTileNotGranted, not the app's
+// ErrNotGranted, with no GitHub call and no store read; Granted(app) still
+// answers through GrantsTile.
 func TestDiscoverForTile_NotGranted_TC1233_51(t *testing.T) {
 	r := orgRig(t, false, nil)
 	for _, tile := range []string{"other", ""} {
-		if _, err := r.discoverTile(tile, discReq(key0(t))); !errors.Is(err, ErrNotGranted) {
-			t.Errorf("TC-1233-51 tile %q: %v, want ErrNotGranted", tile, err)
+		if _, err := r.discoverTile(tile, discReq(key0(t))); !errors.Is(err, ErrTileNotGranted) || errors.Is(err, ErrNotGranted) {
+			t.Errorf("TC-1233-51 tile %q: %v, want ErrTileNotGranted", tile, err)
 		}
 	}
 	if n := len(r.gh.callLog()); n != 0 || r.store.reads != 0 {

@@ -33,6 +33,8 @@ const (
 	codeGitHubUnavailable            = "github_unavailable"
 	codeGitHubAppPublic              = "github_app_public"
 	codeGitHubAppSuspended           = "github_app_suspended"
+	codeGitHubAppNotGranted          = "github_app_not_granted"
+	codeCatalogTileNotFound          = "catalog_tile_not_found"
 	codePoolCredentialsUnavailable   = "pool_credentials_unavailable"
 	codePoolCredentialsFailed        = "pool_credentials_failed"
 )
@@ -52,6 +54,10 @@ const (
 	msgGitHubAppServiceOff       = "This control plane cannot bind a GitHub App: the service is not wired. The api log names the cause."
 	msgGitHubAppSaveFailed       = "The GitHub App binding could not be saved. The api log names the cause."
 	msgGitHubAppSuspended        = "A key rotation did not finish, so the binding issues no token. Import the key again to finish it."
+	// The tile discover's own answers (geekdojo/geekdojo-brain#1233): no app
+	// exists yet, so neither says "app".
+	msgGitHubAppTileNotGranted = "This control plane has not recorded a runner-pool version of this catalog tile from a signed catalog, so it cannot set up a runner pool from it."
+	msgCatalogTileIDInvalid    = "No catalog tile has that ID. A tile ID is 1 to 63 lowercase letters, digits or dashes, and does not start or end with a dash."
 )
 
 // gitHubAppBodyLimit caps the PUT body: a PEM key is about 1.7 KiB, and 500
@@ -284,6 +290,8 @@ func gitHubAppAnswer(err error, scope ghapp.Scope) gitHubAppReply {
 		return refused(http.StatusBadRequest, codeGitHubAppConsentRequired, ghapp.NewResidualPrivilege(scope).Message)
 	case errors.Is(err, ghapp.ErrNoApp), errors.Is(err, ghapp.ErrNotGranted), errors.Is(err, apps.ErrAppNotFound), errors.Is(err, secrets.ErrNoSuchApp):
 		return refused(http.StatusNotFound, codeAppNotFound, msgAppNotFound, slog.String("cause", gitHubAppCause(err)))
+	case errors.Is(err, ghapp.ErrTileNotGranted):
+		return refused(http.StatusNotFound, codeGitHubAppNotGranted, msgGitHubAppTileNotGranted, slog.String("cause", "tile_not_granted"))
 	case errors.Is(err, ghapp.ErrRequestInvalid):
 		return refused(http.StatusBadRequest, codeInvalidRequest, msgGitHubAppIDsInvalid, slog.String("cause", "ids_invalid"))
 	case errors.Is(err, ghapp.ErrKeyInvalid):

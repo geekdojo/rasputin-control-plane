@@ -49,12 +49,12 @@ func (s *Server) handlePostRunnerPoolGitHubAppDiscover(w http.ResponseWriter, r 
 // POST /api/catalog/{id}/runner-pool/github-app/discover
 // Discovery for a catalog tile's setup, before any app of it exists
 // (geekdojo/geekdojo-brain#1233): the same body, answer and mapping as the
-// app route, with the key required and nothing written. A tile that is not
-// granted is 404, as an ungranted app is.
+// app route, with the key required and nothing written. A malformed tile ID
+// and a tile that is not granted are 404 with the tile's own sentences.
 func (s *Server) handlePostCatalogRunnerPoolDiscover(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if !catalog.ValidDNSLabel(id) {
-		s.writeCodedError(w, r, http.StatusNotFound, codeAppNotFound, msgAppNotFound, slog.String("cause", "id_invalid"))
+		s.writeCodedError(w, r, http.StatusNotFound, codeCatalogTileNotFound, msgCatalogTileIDInvalid, slog.String("cause", "id_invalid"))
 		return
 	}
 	if !s.poolCredentialsWired(w, r, slog.String("tile_id", id)) {
