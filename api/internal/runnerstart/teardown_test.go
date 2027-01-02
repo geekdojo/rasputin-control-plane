@@ -279,8 +279,10 @@ func TestTeardownSilentNode(t *testing.T) {
 				res, err := call(r)
 				ref := wantCode(t, err, c.code)
 				want := inventory.ExplainNoResponder(c.node, proto.RunnerWorkerRemoveSubject(tNode))
-				if want.Kind != c.kind || ref.Message != want.String() {
-					t.Errorf("%s: kind %v, message %q, want %q", op, want.Kind, ref.Message, want.String())
+				// F-1229-64: the explainer's sentence, inside teardown's own.
+				wantMsg := tdNodeFailed + ": " + want.String() + "." + tdNext
+				if want.Kind != c.kind || ref.Message != wantMsg {
+					t.Errorf("%s: kind %v, message %q, want %q", op, want.Kind, ref.Message, wantMsg)
 				}
 				if c.kind == inventory.SilenceOldAgent && !strings.Contains(ref.Message, "update the node") {
 					t.Errorf("%s: %q", op, ref.Message)
@@ -619,4 +621,116 @@ func TestStop_TC1229_67(t *testing.T) {
 			t.Errorf("stop does not reuse nodeRemove and deregister alone:\n%s", fn)
 		}
 	})
+}
+
+// F-1229-64: every code a teardown returns carries teardown's own sentence,
+// saying what failed and what happens next, never the start path's.
+func TestTeardownSentences_F1229_64(t *testing.T) {
+	const next = " The pool's reservation is kept, and the removal is tried again at the next job completion, node registration or api start."
+	const ghFail = "Rasputin could not remove the runner from GitHub." + next
+	cases := map[string]struct {
+		rig  func(t *testing.T) *rig
+		call func(*rig) (TeardownResult, error)
+		code Code
+		want string
+	}{
+		"malformed": {func(t *testing.T) *rig { return teardownRig(t) },
+			func(r *rig) (TeardownResult, error) { return r.svc.RemoveRegistration(ctx(), testTeardown(0)) }, CodeMalformed,
+			"The request to remove the runner is malformed, so nothing was sent to GitHub or the node. The pool's reservation is kept."},
+		"github unavailable, remove registration": {func(t *testing.T) *rig {
+			r := teardownRig(t)
+			r.gh.seq[opRemoveRunner] = []answer{{500, ""}}
+			return r
+		}, func(r *rig) (TeardownResult, error) { return r.svc.RemoveRegistration(ctx(), testTeardown(tRunnerID)) }, CodeGitHubUnavailable, ghFail},
+		"github unavailable, retire": {func(t *testing.T) *rig {
+			r := teardownRig(t)
+			r.gh.seq[opRemoveRunner] = []answer{{400, tVirtualBody}}
+			return r
+		}, func(r *rig) (TeardownResult, error) { return r.svc.Retire(ctx(), testTeardown(tRunnerID)) }, CodeGitHubUnavailable, ghFail},
+		"github unavailable, release after a clean node": {func(t *testing.T) *rig {
+			r := teardownRig(t, removeOK)
+			r.gh.seq[opRemoveRunner] = []answer{{500, ""}}
+			return r
+		}, func(r *rig) (TeardownResult, error) { return r.svc.Release(ctx(), testTeardown(tRunnerID)) }, CodeGitHubUnavailable, ghFail},
+		"app unreadable": {func(t *testing.T) *rig {
+			r := teardownRig(t)
+			r.svc.d.Apps = fakeApps{err: errors.New("db gone")}
+			return r
+		}, func(r *rig) (TeardownResult, error) { return r.svc.RemoveRegistration(ctx(), testTeardown(tRunnerID)) }, CodeAppUnreadable,
+			"Rasputin could not remove the runner from GitHub. The pool's app record could not be read." + next},
+		"node refused": {func(t *testing.T) *rig {
+			return teardownRig(t, proto.RunnerWorkerRemoveAck{Refusal: "scope_mismatch", CorrelationID: "corr-t"})
+		}, func(r *rig) (TeardownResult, error) { return r.svc.Release(ctx(), testTeardown(tRunnerID)) }, CodeNodeRefused,
+			"The node refused to stop and remove the runner's worker." + next},
+		"agent unavailable": {func(t *testing.T) *rig {
+			r := teardownRig(t)
+			r.bus.err = errors.New("bus closed")
+			return r
+		}, func(r *rig) (TeardownResult, error) { return r.svc.Stop(ctx(), testTeardown(tRunnerID)) }, CodeAgentUnavailable,
+			"The node's agent did not answer the request to stop and remove the runner's worker." + next},
+		"conflict": {func(t *testing.T) *rig {
+			r := teardownRig(t)
+			r.gh.seq[opRemoveRunner] = []answer{busy}
+			return r
+		}, func(r *rig) (TeardownResult, error) { return r.svc.Retire(ctx(), testTeardown(tRunnerID)) }, CodeConflict,
+			"GitHub still counts a job on this runner, so its worker was left running; it is removed after the job ends."},
+		"cleanup unresolved": {func(t *testing.T) *rig { return teardownRig(t, unresolved) },
+			func(r *rig) (TeardownResult, error) { return r.svc.Stop(ctx(), testTeardown(tRunnerID)) }, CodeCleanupUnresolved,
+			proto.RunnerWorkerCleanupUnresolvedMessage},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			r := c.rig(t)
+			_, err := c.call(r)
+			ref := wantCode(t, err, c.code)
+			if ref.Message != c.want {
+				t.Errorf("message %q, want %q", ref.Message, c.want)
+			}
+			if strings.Contains(ref.Message, "the start") || strings.Contains(ref.Message, "register the runner") {
+				t.Errorf("a start sentence: %q", ref.Message)
+			}
+		})
+	}
+	// CodeEncodeFailed cannot be provoked: the remove command always encodes.
+	tr := &teardown{}
+	if got := tr.sentence(refusal(CodeEncodeFailed, false, nil)); got !=
+		"The api could not encode the request to stop and remove the runner's worker, so the node was not asked."+next {
+		t.Errorf("encode failed: %q", got)
+	}
+}
+
+// F-1229-64: a stop the node does not verify is never a removal. A node that
+// answers a stop request with its worker still running is CodeNodeRefused,
+// with NodeClean false and nothing sent to GitHub, for every op that stops.
+func TestFailedStopIsNeverReleased_F1229_64(t *testing.T) {
+	for op, c := range map[string]struct {
+		rig  func(t *testing.T) *rig
+		call func(*rig) (TeardownResult, error)
+		ghOK int // GitHub calls made before the stop
+	}{
+		"stop": {func(t *testing.T) *rig { return teardownRig(t, nodeRunning) },
+			func(r *rig) (TeardownResult, error) { return r.svc.Stop(ctx(), testTeardown(tRunnerID)) }, 0},
+		"release": {func(t *testing.T) *rig {
+			r := teardownRig(t, nodeRunning, nodeRunning)
+			r.gh.seq[opRemoveRunner] = []answer{removed}
+			return r
+		}, func(r *rig) (TeardownResult, error) { return r.svc.Release(ctx(), testTeardown(tRunnerID)) }, 1},
+		"retire": {func(t *testing.T) *rig {
+			r := teardownRig(t, nodeRunning)
+			r.gh.seq[opRemoveRunner] = []answer{removed}
+			return r
+		}, func(r *rig) (TeardownResult, error) { return r.svc.Retire(ctx(), testTeardown(tRunnerID)) }, 1},
+	} {
+		t.Run(op, func(t *testing.T) {
+			r := c.rig(t)
+			res, err := c.call(r)
+			wantCode(t, err, CodeNodeRefused)
+			if res.NodeClean || len(r.deletes()) != c.ghOK {
+				t.Errorf("result %+v, deletes %v", res, r.deletes())
+			}
+			if s := r.stops(); len(s) == 0 || !s[len(s)-1] {
+				t.Errorf("the last remove was not a stop: %v", s)
+			}
+		})
+	}
 }

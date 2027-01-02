@@ -147,6 +147,7 @@ func (s *Service) teardownRun(ctx context.Context, op string, r TeardownRequest,
 		ref = refusal(CodeGitHubUnavailable, false, err)
 		err = ref
 	}
+	ref.Message = t.sentence(ref)
 	level := slog.LevelWarn
 	if errorCodes[ref.Code] {
 		level = slog.LevelError
@@ -174,6 +175,45 @@ func (t *teardown) check() error {
 	return nil
 }
 
+// Teardown's own sentences (F-1229-64): what failed, taking the runner off
+// GitHub or stopping its worker on the node, and what happens next. The
+// start path's sentences name the start, so a teardown never shows them.
+const (
+	tdMalformed  = "The request to remove the runner is malformed, so nothing was sent to GitHub or the node. The pool's reservation is kept."
+	tdGitHub     = "Rasputin could not remove the runner from GitHub."
+	tdNodeFailed = "Rasputin could not stop and remove the runner's worker on the node"
+	tdNext       = " The pool's reservation is kept, and the removal is tried again at the next job completion, node registration or api start."
+)
+
+// tdNode is the reason for each node-side code that has no sentence of its
+// own from the node or the silence explainer.
+var tdNode = map[Code]string{
+	CodeNodeRefused:      "The node refused to stop and remove the runner's worker.",
+	CodeAgentUnavailable: "The node's agent did not answer the request to stop and remove the runner's worker.",
+	CodeEncodeFailed:     "The api could not encode the request to stop and remove the runner's worker, so the node was not asked.",
+}
+
+// sentence is ref's sentence for a teardown. CodeConflict and
+// CodeCleanupUnresolved are teardown's own already. A refusal from the
+// GitHub removal (t.event set) keeps its reason when it has one of its own:
+// the app, grant or binding that stopped the removal. A silent node keeps
+// the explainer's sentence, which names the verb and the remedy.
+func (t *teardown) sentence(ref *Refusal) string {
+	switch {
+	case ref.Code == CodeConflict, ref.Code == CodeCleanupUnresolved:
+		return ref.Message
+	case ref.Code == CodeMalformed:
+		return tdMalformed
+	case ref.Code == CodeGitHubUnavailable:
+		return tdGitHub + tdNext
+	case t.event != "":
+		return tdGitHub + " " + sentences[ref.Code] + tdNext
+	case ref.Message != sentences[ref.Code]:
+		return tdNodeFailed + ": " + ref.Message + "." + tdNext
+	}
+	return tdNode[ref.Code] + tdNext
+}
+
 func (t *teardown) removeCmd(stop bool) proto.RunnerWorkerRemoveCmd {
 	r := t.req
 	return proto.RunnerWorkerRemoveCmd{Version: proto.RunnerWorkerOpVersion, CorrelationID: r.CorrelationID, NodeID: r.NodeID,
@@ -196,13 +236,10 @@ func (t *teardown) release(ctx context.Context, res *TeardownResult) error {
 				return refusal(CodeConflict, false, ErrRunnerBusy)
 			}
 		}
-		if _, err := t.nodeRemove(ctx, true, res); err != nil {
-			return err
-		}
-		if !res.NodeClean {
-			return refusal(CodeNodeRefused, false, errors.New("the node still reports the worker running"))
-		}
-		return nil
+		// With stop, nodeRemove answers nil only on the node's OK, which
+		// sets NodeClean; a worker still running is CodeNodeRefused.
+		_, err := t.nodeRemove(ctx, true, res)
+		return err
 	}
 	if t.req.RunnerID != 0 {
 		return t.deregister(ctx, res)
@@ -221,21 +258,16 @@ func (t *teardown) retire(ctx context.Context, res *TeardownResult) error {
 		res.RegistrationBusy = false
 		return refusal(CodeConflict, false, ErrRunnerBusy)
 	}
-	if _, err := t.nodeRemove(ctx, true, res); err != nil {
-		return err
-	}
-	if !res.NodeClean {
-		return refusal(CodeNodeRefused, false, errors.New("the node still reports the worker running"))
-	}
-	return nil
+	// nodeRemove with stop answers nil only on the node's OK, which sets
+	// NodeClean; a running worker is CodeNodeRefused.
+	_, err := t.nodeRemove(ctx, true, res)
+	return err
 }
 
 func (t *teardown) stop(ctx context.Context, res *TeardownResult) error {
+	// A nil error here is the node's OK, so NodeClean is set (nodeRemove).
 	if _, err := t.nodeRemove(ctx, true, res); err != nil {
 		return err
-	}
-	if !res.NodeClean {
-		return refusal(CodeNodeRefused, false, errors.New("the node still reports the worker running"))
 	}
 	if t.req.RunnerID != 0 {
 		return t.deregister(ctx, res)
