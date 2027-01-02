@@ -7,8 +7,8 @@ package api
 // real *runnerpools.Holds over the real *runnerpools.Grant and a
 // runnerpools.Store the real catalogsync recorder recorded the runner-pool
 // tile into, passed to SetNodeClaims and to bmc.ConfigureWorkflow as main
-// passes runnerPoolHolds; the catalog install reads bmc.host_node_id from
-// the real setup store.
+// passes runnerPoolHolds; the holds, and so the catalog install, read
+// bmc.host_node_id from the real setup store as main's bmcHostSetting does.
 
 import (
 	"context"
@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -34,20 +35,44 @@ import (
 
 const (
 	bcInstallRefused = "Node " + drBMC + " is the cluster's BMC host, so the runner pool's coordinator cannot run on it."
-	bcHostRefused    = "Node " + drCoord + " runs the runner pool coordinator runners, so it cannot be the BMC host. Move the coordinator to another node, or remove it, first."
+	bcHostRefused    = "Node " + drCoord + " runs the runner pool coordinator runners, so it cannot be the BMC host. Remove the coordinator's app, or choose another node."
 )
+
+// bcPlainID is a tile with no runner pool.
+const bcPlainID = "plain-web"
+
+// bcPlainTile is a catalog tile with no runner pool: the coordinator rule
+// never applies to it.
+func bcPlainTile() tileschema.BundleTile {
+	image := "ghcr.io/geekdojo/plain-web:1@sha256:" + strings.Repeat("a", 64)
+	return tileschema.BundleTile{
+		Tile: tileschema.Tile{ID: bcPlainID, Name: "Plain web", Tagline: "t", Description: "d",
+			Collection: tileschema.CollectionEssentials, Arch: "both", ExposureDefault: "lan-only", RAMFloorMB: 64,
+			Status: tileschema.StatusAvailable},
+		Compose: "services:\n  web:\n    image: " + image + "\n",
+		Safety:  tileschema.SafetyFacts{Images: []string{image}},
+	}
+}
 
 // bcRig is the fixture with the runner pool wired as main wires it.
 type bcRig struct {
 	f     *apiFixture
 	c     *http.Cookie
 	holds *runnerpools.Holds
+	bmc   *bcSetting
 }
 
-// bcSetting reads bmc.host_node_id as main's bmcHostSetting does.
-type bcSetting struct{ st *setup.Store }
+// bcSetting reads bmc.host_node_id as main's bmcHostSetting does; once
+// unread is set, every read fails.
+type bcSetting struct {
+	st     *setup.Store
+	unread atomic.Bool
+}
 
-func (b bcSetting) Host(ctx context.Context) (string, error) {
+func (b *bcSetting) Host(ctx context.Context) (string, error) {
+	if b.unread.Load() {
+		return "", errors.New("database is locked")
+	}
 	return b.st.Get(ctx, setup.KeyBMCHostNode)
 }
 
@@ -68,7 +93,7 @@ func newBCRig(t *testing.T) *bcRig {
 	}
 	t.Cleanup(func() { _ = store.Close() })
 	cat, err := catalogsync.New(t.TempDir(), stubVerifier{}, tileschema.Bundle{SchemaVersion: tileschema.ContractMajor, Version: 5,
-		PublishedAt: "2027-01-01T00:00:00Z", Tiles: []tileschema.BundleTile{drPoolTile()}}, store)
+		PublishedAt: "2027-01-01T00:00:00Z", Tiles: []tileschema.BundleTile{drPoolTile(), bcPlainTile()}}, store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +103,8 @@ func newBCRig(t *testing.T) *bcRig {
 		t.Fatal(err)
 	}
 	st := f.setupSvc.Store()
-	holds, err := runnerpools.NewHolds(runnerpools.HoldsDeps{Store: store, Apps: f.appsStore, BMC: bcSetting{st}, Grant: grant,
+	setting := &bcSetting{st: st}
+	holds, err := runnerpools.NewHolds(runnerpools.HoldsDeps{Store: store, Apps: f.appsStore, BMC: setting, Grant: grant,
 		Stop: bcFreeStops{}, Log: log})
 	if err != nil {
 		t.Fatal(err)
@@ -103,7 +129,7 @@ func newBCRig(t *testing.T) *bcRig {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = sub.Unsubscribe() })
-	return &bcRig{f: f, c: f.authenticate(t), holds: holds}
+	return &bcRig{f: f, c: f.authenticate(t), holds: holds, bmc: setting}
 }
 
 func (r *bcRig) call(t *testing.T, method, path string, body any) (int, []byte) {
@@ -201,6 +227,33 @@ func TestF1233_BMCCoord_InstallBMCUnreadRefused(t *testing.T) {
 	}
 }
 
+// TestF1233_BMCCoord_PlainTileOnBMCHost (F-1233-65): the rule is the
+// coordinator's alone. A tile with no runner pool installs on the BMC host,
+// and still installs when the BMC host setting cannot be read, because the
+// setting is never asked for it.
+func TestF1233_BMCCoord_PlainTileOnBMCHost(t *testing.T) {
+	r := newBCRig(t)
+	r.setBMCHost(t, drBMC)
+	if code, body := r.call(t, http.MethodPost, "/api/catalog/"+bcPlainID+"/install", map[string]any{"targetNode": drBMC, "name": "web-a"}); code != http.StatusCreated {
+		t.Fatalf("install on the BMC host %s: %d %s", drBMC, code, body)
+	}
+	// The holds' BMC host reader fails from here on; the plain tile never
+	// asks it.
+	r.bmc.unread.Store(true)
+	if code, body := r.call(t, http.MethodPost, "/api/catalog/"+bcPlainID+"/install", map[string]any{"targetNode": drBMC, "name": "web-b"}); code != http.StatusCreated {
+		t.Fatalf("install with the BMC host unreadable: %d %s", code, body)
+	}
+	if n := r.appCount(t); n != 2 {
+		t.Errorf("%d apps, want 2", n)
+	}
+	if recs := r.f.logs.withAttr("code", codeBMCHostUnread); len(recs) != 0 {
+		t.Errorf("%d %s records for a plain tile", len(recs), codeBMCHostUnread)
+	}
+	// The same reader does refuse the pool's coordinator.
+	code, body := r.install(t, drCoord, "runners")
+	r.refusedWith(t, code, body, http.StatusInternalServerError, codeBMCHostUnread, msgCoordinatorBMCUnread, slog.LevelError)
+}
+
 // TestF1233_BMCCoord_BMCHostOntoCoordinatorRefused: with a coordinator
 // installed on a node, the BMC settings show the sentence for that node
 // beforehand, POST /api/bmc/config is a 409 with it (WARN) and submits no
@@ -295,7 +348,7 @@ func TestF1233_BMCCoord_BMCHostUnreadRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	failing, err := runnerpools.NewHolds(runnerpools.HoldsDeps{Store: store, Apps: bcFailingApps{}, BMC: bcSetting{r.f.setupSvc.Store()},
+	failing, err := runnerpools.NewHolds(runnerpools.HoldsDeps{Store: store, Apps: bcFailingApps{}, BMC: &bcSetting{st: r.f.setupSvc.Store()},
 		Grant: bcNoGrant{}, Stop: noStops{}, Log: log})
 	if err != nil {
 		t.Fatal(err)

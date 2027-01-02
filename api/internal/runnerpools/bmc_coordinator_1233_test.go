@@ -19,8 +19,12 @@ import (
 
 // TestF1233_BMCCoord_CoordinatorRefusal: a coordinator is refused on the BMC
 // host, with its own sentence from the source the boards rule uses, and
-// nowhere else.
+// nowhere else. The host comes from the Holds' injected BMC reader, the one
+// the boards rule reads (F-1233-63), and a failed read is an error, never
+// "no BMC host".
 func TestF1233_BMCCoord_CoordinatorRefusal(t *testing.T) {
+	ctx := context.Background()
+	r := newRig(t)
 	for _, c := range []struct {
 		name, node, bmc, want string
 	}{
@@ -29,9 +33,16 @@ func TestF1233_BMCCoord_CoordinatorRefusal(t *testing.T) {
 		{"no BMC host configured", "n1", "", ""},
 		{"an empty node is not the unset BMC host", "", "", ""},
 	} {
-		if got := CoordinatorRefusal(c.node, c.bmc); got != c.want {
-			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		r.bmc.set(c.bmc, nil)
+		got, err := r.holds.CoordinatorRefusal(ctx, c.node)
+		if err != nil || got != c.want {
+			t.Errorf("%s: %q %v, want %q", c.name, got, err, c.want)
 		}
+	}
+	// Fail closed: an unreadable setting is an error with no sentence.
+	r.bmc.set("", errors.New("database is locked"))
+	if got, err := r.holds.CoordinatorRefusal(ctx, "bmc-1"); err == nil || got != "" {
+		t.Errorf("an unreadable BMC host: %q %v, want an error", got, err)
 	}
 	// One sentence source: the boards rule reads the same format.
 	if got, want := neverAllowed("bmc-1", &proto.Node{ID: "bmc-1", Role: proto.RoleCompute}, hostFacts{BMCHost: "bmc-1"}),
@@ -49,8 +60,8 @@ func (errGrant) Check(context.Context, *apps.App) (Binding, error) {
 
 // TestF1233_BMCCoord_BMCHostRefusals: a node running a coordinator (granted,
 // or its record pending) cannot become the BMC host, with a sentence saying
-// to move or remove it; a node running only another app can; a failed read
-// is an error, never "no coordinator".
+// to remove its app or choose another node; a node running only another app
+// can; a failed read is an error, never "no coordinator".
 func TestF1233_BMCCoord_BMCHostRefusals(t *testing.T) {
 	ctx := context.Background()
 	r := newRig(t)
@@ -69,8 +80,8 @@ func TestF1233_BMCCoord_BMCHostRefusals(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string]string{
-		armNodeA: "Node " + armNodeA + " runs the runner pool coordinator " + coord.Name + ", so it cannot be the BMC host. Move the coordinator to another node, or remove it, first.",
-		armNodeB: "Node " + armNodeB + " runs the runner pool coordinator " + pending.Name + ", so it cannot be the BMC host. Move the coordinator to another node, or remove it, first.",
+		armNodeA: "Node " + armNodeA + " runs the runner pool coordinator " + coord.Name + ", so it cannot be the BMC host. Remove the coordinator's app, or choose another node.",
+		armNodeB: "Node " + armNodeB + " runs the runner pool coordinator " + pending.Name + ", so it cannot be the BMC host. Remove the coordinator's app, or choose another node.",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("refusals\n got %q\nwant %q", got, want)

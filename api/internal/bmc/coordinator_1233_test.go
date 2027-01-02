@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/jobs"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/setup"
 	"github.com/geekdojo/rasputin-control-plane/proto"
 	"github.com/nats-io/nats.go"
 )
@@ -55,7 +56,7 @@ func (l *recLog) WithGroup(string) slog.Handler      { return l }
 // rule's sentence (WARN), and refuses when that could not be read (ERROR);
 // nothing is pushed either way. A host with no coordinator is pushed.
 func TestF1233_BMCCoord_ValidateRefuses(t *testing.T) {
-	const sentence = "Node host-1 runs the runner pool coordinator runners, so it cannot be the BMC host. Move the coordinator to another node, or remove it, first."
+	const sentence = "Node host-1 runs the runner pool coordinator runners, so it cannot be the BMC host. Remove the coordinator's app, or choose another node."
 	for _, c := range []struct {
 		name     string
 		refusals map[string]string
@@ -118,5 +119,70 @@ func TestF1233_BMCCoord_ValidateRefuses(t *testing.T) {
 				t.Errorf("held after the refused job: %v", pr.h.Held())
 			}
 		})
+	}
+}
+
+// laterCoordHolds answers no coordinator on the first ask and refusal from
+// the second on: a coordinator installed on the new host while stop_ci_job
+// waited.
+type laterCoordHolds struct {
+	PoolHolds
+	asks    *atomic.Int32
+	refusal map[string]string
+}
+
+func (c laterCoordHolds) BMCHostRefusals(context.Context, []string) (map[string]string, error) {
+	if c.asks.Add(1) == 1 {
+		return map[string]string{}, nil
+	}
+	return c.refusal, nil
+}
+
+// TestF1233_BMCCoord_PushRechecks (F-1233-64): a coordinator installed on
+// the new host after validate passed is refused before the push, with the
+// rule's sentence at WARN: nothing is sent to the host's agent, the BMC host
+// setting is unchanged, and the hold ends with the job.
+func TestF1233_BMCCoord_PushRechecks(t *testing.T) {
+	const sentence = "Node host-1 runs the runner pool coordinator runners, so it cannot be the BMC host. Remove the coordinator's app, or choose another node."
+	f := newFixture(t)
+	inv := newInvStore(t)
+	insertNode(t, f, inv, "host-1")
+	insertNode(t, f, inv, "node-1")
+	st, _ := setupStoreAt(t)
+	pr := realHolds(t, f.nc)
+	var pushes atomic.Int32
+	sub, err := f.nc.Subscribe(proto.BMCConfigureSubject("host-1"), func(m *nats.Msg) {
+		pushes.Add(1)
+		ack, _ := json.Marshal(proto.BMCConfigureAck{OK: true, ConfigHash: "h"})
+		_ = m.Respond(ack)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sub.Unsubscribe() })
+	logs := &recLog{}
+	asks := &atomic.Int32{}
+	holds := laterCoordHolds{PoolHolds: pr.h, asks: asks, refusal: map[string]string{"host-1": sentence}}
+	pr.runner.Register(ConfigureWorkflow(f.svc, inv, st, NewSessionManager(f.svc), nil, holds, slog.New(logs)))
+	j, err := pr.runner.Submit(f.ctx, "bmc.configure", ConfigureSpec{Kind: "mock", HostNodeID: "host-1",
+		Config: json.RawMessage(`{"targets":["node-1"]}`), ConfigHash: "h"}, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pr.runner.Wait()
+	done, _ := pr.jst.GetJob(f.ctx, j.ID)
+	if done.Status != jobs.StatusFailed || !strings.Contains(done.Error, sentence) || pushes.Load() != 0 || asks.Load() != 2 {
+		t.Fatalf("job %s %q, %d pushes, %d asks; want failed with the sentence, no push, two asks", done.Status, done.Error, pushes.Load(), asks.Load())
+	}
+	if host, _ := st.Get(f.ctx, setup.KeyBMCHostNode); host != "" {
+		t.Errorf("the BMC host became %q", host)
+	}
+	logs.mu.Lock()
+	defer logs.mu.Unlock()
+	if len(logs.recs) != 1 || logs.recs[0] != "WARN bmc.coordinator_host_refused" {
+		t.Errorf("log records %q, want one WARN bmc.coordinator_host_refused", logs.recs)
+	}
+	if len(pr.h.Held()) != 0 {
+		t.Errorf("held after the refused job: %v", pr.h.Held())
 	}
 }

@@ -9,8 +9,6 @@ import (
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/apps"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/catalog"
-	"github.com/geekdojo/rasputin-control-plane/api/internal/runnerpools"
-	"github.com/geekdojo/rasputin-control-plane/api/internal/setup"
 	"github.com/geekdojo/rasputin-control-plane/proto"
 	"github.com/oklog/ulid/v2"
 )
@@ -224,19 +222,26 @@ const (
 )
 
 // allowCoordinator reports whether a runner pool's coordinator may be
-// installed on node, answering the request when it may not: 409 with
-// runnerpools.CoordinatorRefusal's sentence on the BMC host (WARN), 500 when
-// the BMC host setting could not be read, never taken as "no BMC host"
-// (ERROR). Install is the only route that places a coordinator: no route
-// moves an app to another node.
+// installed on node, answering the request when it may not: 409 with the
+// runner-pool holds' CoordinatorRefusal sentence on the BMC host (WARN), 500
+// when the BMC host setting could not be read, never taken as "no BMC host"
+// (ERROR). The rule and its one reader of the BMC host are the holds'
+// (ARCH-BL), so unwired holds refuse: the install cannot be checked. Install
+// is the only route that places a coordinator: no route moves an app to
+// another node.
 func (s *Server) allowCoordinator(w http.ResponseWriter, r *http.Request, node string) bool {
-	host, err := s.setup.Store().Get(r.Context(), setup.KeyBMCHostNode)
+	if s.nodeClaims == nil {
+		s.writeCodedFailure(w, r, http.StatusInternalServerError, codeBMCHostUnread, msgCoordinatorBMCUnread,
+			slog.String("node_id", node), slog.String("err", "the runner-pool holds are not wired"))
+		return false
+	}
+	reason, err := s.nodeClaims.CoordinatorRefusal(r.Context(), node)
 	if err != nil {
 		s.writeCodedFailure(w, r, http.StatusInternalServerError, codeBMCHostUnread, msgCoordinatorBMCUnread,
 			slog.String("node_id", node), slog.String("err", err.Error()))
 		return false
 	}
-	if reason := runnerpools.CoordinatorRefusal(node, host); reason != "" {
+	if reason != "" {
 		s.writeCodedError(w, r, http.StatusConflict, codeCoordinatorOnBMCHost, reason, slog.String("node_id", node))
 		return false
 	}

@@ -120,7 +120,7 @@ func TestConfigurePushAndRecord(t *testing.T) {
 	spec := ConfigureSpec{Kind: "mock", HostNodeID: "host-1",
 		Config: json.RawMessage(`{"targets":["node-1"]}`), ConfigHash: "h42"}
 
-	if _, err := configurePush(st)(stepCtx(f.ctx, f.nc, spec)); err != nil {
+	if _, err := configurePush(st, nil, nil)(stepCtx(f.ctx, f.nc, spec)); err != nil {
 		t.Fatalf("push: %v", err)
 	}
 	if got.Kind != "mock" || got.ConfigHash != "h42" {
@@ -162,7 +162,7 @@ func TestConfigurePush_HostRefusalIsTyped(t *testing.T) {
 	defer func() { _ = sub.Unsubscribe() }()
 
 	spec := ConfigureSpec{Kind: "mock", HostNodeID: "host-1", Config: json.RawMessage(`{}`), ConfigHash: "h"}
-	_, err = configurePush(newSetupStore(t))(stepCtx(f.ctx, f.nc, spec))
+	_, err = configurePush(newSetupStore(t), nil, nil)(stepCtx(f.ctx, f.nc, spec))
 	if err == nil || !strings.Contains(err.Error(), "pinned") {
 		t.Errorf("pin nack must surface as a typed failure: %v", err)
 	}
@@ -215,7 +215,7 @@ func TestConfigurePush_InjectsUnlockBusSideOnly(t *testing.T) {
 	if strings.Contains(string(spec.Config), "s3kr1t") {
 		t.Fatal("test setup: spec must not contain the secret")
 	}
-	if _, err := configurePush(st)(stepCtx(f.ctx, f.nc, spec)); err != nil {
+	if _, err := configurePush(st, nil, nil)(stepCtx(f.ctx, f.nc, spec)); err != nil {
 		t.Fatalf("push: %v", err)
 	}
 	var pushed map[string]any

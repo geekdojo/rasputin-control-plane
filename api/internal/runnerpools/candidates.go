@@ -47,16 +47,22 @@ func coordinatorRefusal(node string, f hostFacts) string {
 	return ""
 }
 
-// CoordinatorRefusal is why node cannot run a runner pool's coordinator
-// while bmcHost ("" when none is configured) is the BMC host, or "" when it
-// can: the catalog install's check.
-func CoordinatorRefusal(node, bmcHost string) string {
-	return coordinatorRefusal(node, hostFacts{BMCHost: bmcHost})
+// CoordinatorRefusal is why node cannot run a runner pool's coordinator, or
+// "" when it can: the catalog install's check. It reads the BMC host through
+// the same injected reader as the boards rule, so the install, the drawer's
+// CoordinatorExclusion and SetMembers share one reader of it. A BMC host
+// setting that cannot be read is an error, never "no BMC host".
+func (h *Holds) CoordinatorRefusal(ctx context.Context, node string) (string, error) {
+	host, err := h.d.BMC.Host(ctx)
+	if err != nil {
+		return "", fmt.Errorf("runnerpools: read the BMC host: %w", err)
+	}
+	return coordinatorRefusal(node, hostFacts{BMCHost: host}), nil
 }
 
 // msgBMCHostRunsCoordinator is why a node running a runner pool's
 // coordinator cannot become the BMC host: the node, then the app.
-const msgBMCHostRunsCoordinator = "Node %s runs the runner pool coordinator %s, so it cannot be the BMC host. Move the coordinator to another node, or remove it, first."
+const msgBMCHostRunsCoordinator = "Node %s runs the runner pool coordinator %s, so it cannot be the BMC host. Remove the coordinator's app, or choose another node."
 
 // isCoordinator reports whether a is a runner pool's coordinator: the grant
 // grants it, or its version's record is pending. A check that failed is an

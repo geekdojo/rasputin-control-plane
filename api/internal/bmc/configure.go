@@ -69,7 +69,7 @@ func ConfigureWorkflow(svc *Service, inv *inventory.Store, st *setup.Store, sess
 		Steps: []jobs.WorkflowStep{
 			{Name: "validate", Timeout: 3 * time.Second, Do: configureValidate(inv, sessions, powerRunning, holds, log)},
 			{Name: "stop_ci_job", Timeout: stopCIJobTimeout, Do: configureStopCIJob(holds, log)},
-			{Name: "push", Timeout: 15 * time.Second, Do: configurePush(st)},
+			{Name: "push", Timeout: 15 * time.Second, Do: configurePush(st, holds, log)},
 			{Name: "record", Timeout: 3 * time.Second, Do: configureRecord(st)},
 		},
 		OnTerminal: func(_ context.Context, jobID string, _ bool, _ string) {
@@ -488,11 +488,22 @@ func configureValidate(inv *inventory.Store, sessions *SessionManager, powerRunn
 // served unredacted by the jobs API and persist in the audit trail) —
 // the bitscope unlock lives under its own settings key and is injected
 // into the bus command here, at dispatch time only.
-func configurePush(st *setup.Store) jobs.DoFn {
+//
+// It asks the coordinator rule again first (F-1233-64): stop_ci_job can wait
+// up to 10 minutes, and a coordinator installed on the new host meanwhile
+// passed validate. Asked here, before anything is sent, a refusal leaves the
+// new host's agent unconfigured; asked after the push, it would leave that
+// agent running the BMC while settings name the old host.
+func configurePush(st *setup.Store, holds PoolHolds, log *slog.Logger) jobs.DoFn {
 	return func(sc *jobs.StepCtx) (json.RawMessage, error) {
 		spec, err := parseConfigureSpec(sc.Spec)
 		if err != nil {
 			return nil, err
+		}
+		if spec.Kind != "none" {
+			if err := refuseCoordinatorHost(sc.Ctx, holds, spec.HostNodeID, sc.JobID, log); err != nil {
+				return nil, err
+			}
 		}
 		pushCfg := spec.Config
 		if c, ok := CredentialFor(spec.Kind); ok {

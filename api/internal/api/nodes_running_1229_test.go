@@ -66,6 +66,11 @@ func (f *fakeNodeClaims) BMCHostRefusals(context.Context, []string) (map[string]
 	return nil, nil
 }
 
+// CoordinatorRefusal answers that no node is the BMC host.
+func (f *fakeNodeClaims) CoordinatorRefusal(context.Context, string) (string, error) {
+	return "", nil
+}
+
 func (f *fakeNodeClaims) calls() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()

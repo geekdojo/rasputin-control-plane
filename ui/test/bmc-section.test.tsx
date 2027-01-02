@@ -81,7 +81,7 @@ describe('TC-1229-69 the BMC host warning', () => {
 // APPLY, read on load like the job warning.
 describe('F1233_BMCCoord the coordinator refusal', () => {
   const REFUSAL =
-    'Node x runs the runner pool coordinator runners, so it cannot be the BMC host. Move the coordinator to another node, or remove it, first.';
+    "Node x runs the runner pool coordinator runners, so it cannot be the BMC host. Remove the coordinator's app, or choose another node.";
 
   test('selecting the coordinator node shows the sentence; another node does not', async () => {
     const { r, calls } = await mount({ backend: 'bitscope', hostNodeId: 'n1', config: {}, hostRefusals: { x: REFUSAL } });

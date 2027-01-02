@@ -15,17 +15,20 @@ import (
 
 // nodeClaims is what the api reads from the runner-pool holds
 // (geekdojo/geekdojo-brain#1229; *runnerpools.Holds): what runs on each
-// board, which boards a pool job is on, and the updater's holds for the
-// fleet preview and waiting view.
+// board, which boards a pool job is on, the BMC host and coordinator rule in
+// both directions (geekdojo/geekdojo-brain#1233), and the updater's holds for
+// the fleet preview and waiting view.
 type nodeClaims interface {
 	ApplyRunning(ctx context.Context, caps authz.Set, nodes []*proto.Node) error
 	BMCHostRefusals(ctx context.Context, nodes []string) (map[string]string, error)
+	CoordinatorRefusal(ctx context.Context, node string) (string, error)
 	updater.PoolHolds
 }
 
 // SetNodeClaims wires the runner-pool holds. Unset, GET /api/nodes carries
 // no running list, GET /api/bmc/config no warnings, the fleet preview marks
-// no waits, and the waiting view is empty.
+// no waits, the waiting view is empty, and a runner pool's coordinator is
+// not installed (its BMC host rule cannot be checked).
 func (s *Server) SetNodeClaims(c nodeClaims) { s.nodeClaims = c }
 
 // msgHostJobWarning is the BMC settings' sentence for a board running a
