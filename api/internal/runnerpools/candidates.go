@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/geekdojo/rasputin-control-plane/api/internal/apps"
 	"github.com/geekdojo/rasputin-control-plane/proto"
 )
 
@@ -74,7 +75,10 @@ func memberRefusal(id string, n *proto.Node, f hostFacts, arch string) string {
 const msgBMCHostUnread = "The boards were not changed, because the cluster's BMC host setting could not be read. Try again; the api log names the cause."
 
 // Candidate is one node as the Boards step shows it: its facts, whether it
-// is a member now, and why it cannot be one ("" when it can).
+// is a member now, why it cannot be one ("" when it can), and, for a member
+// the static rule allows, why it is not a free eligible board now ("" when
+// it is): offline, an unconfirmed image, a fleet update, update or BMC
+// hold, another pool's runner, and the rest of Eligible's live reasons.
 type Candidate struct {
 	NodeID              string           `json:"nodeId"`
 	Hostname            string           `json:"hostname"`
@@ -86,6 +90,7 @@ type Candidate struct {
 	PersistentFreeBytes uint64           `json:"persistentFreeBytes"`
 	Member              bool             `json:"member"`
 	Excluded            string           `json:"excluded,omitempty"`
+	NotEligibleNow      string           `json:"notEligibleNow,omitempty"`
 }
 
 // CandidatesView is what GET /api/apps/{id}/runner-pool/candidates answers:
@@ -125,6 +130,12 @@ func (s *Service) Candidates(ctx context.Context, appID string) (CandidatesView,
 	if exists {
 		v.PoolArch = p.Arch
 	}
+	var live map[string]string
+	if exists {
+		if live, err = s.liveReasons(ctx, app, p.ID); err != nil {
+			return CandidatesView{}, err
+		}
+	}
 	seen := map[string]bool{}
 	for _, n := range nodes {
 		seen[n.ID] = true
@@ -133,6 +144,9 @@ func (s *Service) Candidates(ctx context.Context, appID string) (CandidatesView,
 			Excluded: memberRefusal(n.ID, n, f, v.PoolArch)}
 		if n.Storage != nil {
 			c.PersistentFreeBytes = n.Storage.PersistentFreeBytes
+		}
+		if c.Member && c.Excluded == "" {
+			c.NotEligibleNow = live[n.ID]
 		}
 		v.Candidates = append(v.Candidates, c)
 	}
@@ -144,6 +158,41 @@ func (s *Service) Candidates(ctx context.Context, appID string) (CandidatesView,
 		}
 	}
 	return v, nil
+}
+
+// liveReasons is, by node, why each of the pool's members is not a free
+// eligible board now: Eligible's reasons under the pool's current settings
+// and grant. A state of the whole pool (no grant, no worker image for its
+// architecture, a control plane that cannot start workers yet) is no one
+// board's reason and gives none. Any other failed read is an error, never
+// "no reason" (ERR-CLOSED). The static rule's sentences are in the map too;
+// Candidates shows them as Excluded, not here.
+func (s *Service) liveReasons(ctx context.Context, app *apps.App, poolID string) (map[string]string, error) {
+	b, err := s.d.Grant.Check(ctx, app)
+	var gr *GrantRefusal
+	switch {
+	case errors.As(err, &gr):
+		return nil, nil
+	case err != nil:
+		return nil, err
+	}
+	set, err := s.d.Store.Snapshot(ctx, poolID)
+	if err != nil {
+		return nil, err
+	}
+	set.Binding = b
+	_, excl, err := s.Eligible(ctx, set)
+	switch {
+	case errors.Is(err, ErrNoWorkerPath), errors.Is(err, errNoWorkerImage):
+		return nil, nil
+	case err != nil:
+		return nil, err
+	}
+	out := make(map[string]string, len(excl))
+	for _, e := range excl {
+		out[e.NodeID] = e.Reason
+	}
+	return out, nil
 }
 
 // errBMCHostRead marks a Candidates failure to read the BMC host setting.
