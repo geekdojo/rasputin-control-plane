@@ -1930,3 +1930,188 @@ export interface RestoreStartResponse {
   restarting: boolean;
   detail: string;
 }
+
+// ----- Runner pool (geekdojo/geekdojo-brain#1233) ----------------------------
+
+/** A runner pool's worker reach (proto.RunnerWorkerReach). */
+export interface RunnerPoolReach {
+  home: boolean;
+  mesh: boolean;
+  console: boolean;
+  homeEntries: string[];
+  meshEntries: string[];
+  egressEntries: string[];
+  egressMode: string;
+}
+
+/** What turning one reach switch on opens, and its DNS effect. */
+export interface RunnerPoolSwitchExposure {
+  switch: 'home' | 'mesh' | 'console';
+  opens: string;
+  dns: string;
+}
+
+/** One egress mode, with what a job can reach under it. */
+export interface RunnerPoolEgressMode {
+  mode: string;
+  recommended: boolean;
+  reaches: string;
+}
+
+/** GET /api/apps/{id}/runner-pool. */
+export interface RunnerPoolView {
+  appId: string;
+  poolId?: string;
+  arch: string;
+  generation: number;
+  maxRunning: number;
+  reach: RunnerPoolReach;
+  members: { nodeId: string; hostname: string; architecture: string }[] | null;
+  grant: { granted: boolean; reason?: string; catalogVersion?: number; arches?: string[] };
+  homeNetworkWarnings: string[] | null;
+  switchExposures: RunnerPoolSwitchExposure[] | null;
+  egressModes: RunnerPoolEgressMode[] | null;
+}
+
+/**
+ * One node a pool could list, with the refusal set_members would give it.
+ * Its status is never read: whether a node is offline comes from GET
+ * /api/nodes (F-1233-54).
+ */
+export interface RunnerPoolCandidate {
+  nodeId: string;
+  hostname: string;
+  architecture: string;
+  role: string;
+  member: boolean;
+  excluded?: string;
+}
+
+/** GET /api/apps/{id}/runner-pool/candidates. */
+export interface RunnerPoolCandidates {
+  poolArch: string;
+  candidates: RunnerPoolCandidate[] | null;
+}
+
+/**
+ * GET /api/runner-pool/candidates: every node a new pool could take, the
+ * network a new pool starts with, and how many nodes a pool takes, with the
+ * sentence shown when more are picked.
+ */
+export interface RunnerPoolNewCandidates {
+  candidates: RunnerPoolCandidate[] | null;
+  reach: RunnerPoolReach;
+  egressModes: RunnerPoolEgressMode[] | null;
+  maxMembers: number;
+  maxMembersSentence: string;
+}
+
+export type GitHubScope = 'repository' | 'organization';
+
+export interface GitHubDocLink {
+  title: string;
+  url: string;
+}
+
+export interface GitHubResidualPrivilege {
+  scope: string;
+  message: string;
+  docs: GitHubDocLink[];
+}
+
+/** The boundaries the console explains at the point of choice (ghapp.SetupStatements). */
+export interface GitHubSetupStatements {
+  privateApp: string;
+  privateGroup: string[];
+  publicGroup: string[];
+  forkPullRequests: string;
+  forkPullRequestsDoc: GitHubDocLink;
+  publicNotYet: string;
+  /** How a workflow reaches the pool: by exact scale set name only. */
+  targeting: { exactName: string; publicName: string; oneArchitecture: string };
+}
+
+export interface GitHubGroupCandidate {
+  id: number;
+  name: string;
+  visibility: string;
+  privateFit: string;
+  publicFit: string;
+}
+
+export interface GitHubRepositoryCandidate {
+  id: number;
+  fullName: string;
+  private: boolean;
+  excluded?: string;
+}
+
+export interface GitHubPreviewMember {
+  id: number;
+  fullName: string;
+  private: boolean;
+  groupKind?: string;
+  confirmed: boolean;
+}
+
+/** POST …/runner-pool/github-app/discover, for an app or a catalog tile. */
+export interface GitHubDiscovery {
+  /** The installation discovery used: the bound one, or the App's one installation. */
+  installationId: number;
+  account: { id: number; login: string; type: string };
+  scope: GitHubScope;
+  found: string;
+  /** What discovery found and, where the pool cannot be set up yet, what to do next. */
+  foundSentence: string;
+  app: { slug: string; name: string; htmlUrl: string; permissions: Record<string, string> | null };
+  requiredPermissions: Record<string, string> | null;
+  grantedPermissions: Record<string, string> | null;
+  runnerGroups: GitHubGroupCandidate[] | null;
+  repositories: GitHubRepositoryCandidate[] | null;
+  preview?: { scope: unknown; members: GitHubPreviewMember[] | null; publicRepositories: number };
+  previewRefusal?: { reason: string; message: string };
+  residualPrivilege: GitHubResidualPrivilege;
+  publicRepositoriesEnabled: boolean;
+  statements: GitHubSetupStatements;
+}
+
+/** A stored binding, never its key (ghapp.Binding). */
+export interface GitHubAppBinding {
+  clientId: string;
+  installationId: number;
+  account: { id: number; login: string; type: string };
+  scope: GitHubScope;
+  repositoryIds: number[] | null;
+  privateRunnerGroupId: number;
+  publicRunnerGroupId: number;
+  scaleSetName: string;
+  generation: number;
+  suspended: boolean;
+}
+
+/** GET /api/apps/{id}/runner-pool/github-app. */
+export interface GitHubAppStatus {
+  bound: boolean;
+  binding?: GitHubAppBinding;
+  check?: { ok: boolean; code?: string; message?: string; reason?: string };
+  runsOn: { private?: string; public?: string };
+  statements: GitHubSetupStatements;
+  publicRepositoriesEnabled: boolean;
+}
+
+/**
+ * A GitHub App's identity and, optionally, the selection to preview or
+ * bind. installationId is optional on discover, where the api takes the
+ * bound or the one installation; the PUT needs it.
+ */
+export interface GitHubAppRequest {
+  clientId: string;
+  installationId?: number;
+  privateKey?: string;
+  scope?: GitHubScope;
+  repositoryIds?: number[];
+  privateRunnerGroupId?: number;
+  publicRunnerGroupId?: number;
+  scaleSetName?: string;
+  acknowledgeResidualPrivilege?: boolean;
+}
