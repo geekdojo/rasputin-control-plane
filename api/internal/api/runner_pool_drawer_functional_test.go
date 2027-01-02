@@ -341,9 +341,9 @@ func TestRunnerPoolSetup_FunctionalDrawer(t *testing.T) {
 //     response body or log record; no discover left before both fields were
 //     filled.
 //   - TC-1233-64: with the BMC host setting failing from after the node list
-//     was read, DEPLOY stops at SET THE NODES with the api's sentence; no
-//     set_limit or deploy job exists, the pool has no members and a limit of
-//     0, and the coordinator was never started. With the setting fixed, one
+//     was read and the install answered, DEPLOY stops at SET THE NODES with
+//     the api's sentence; no set_limit or deploy job exists, the pool has no
+//     members and a limit of 0, and the coordinator was never started. With the setting fixed, one
 //     RETRY reaches done, and the api saw exactly one PUT of the binding.
 //
 // It proves neither GitHub's real answers (the bench's TC-1233-40) nor a
@@ -377,8 +377,13 @@ func TestRunnerPoolDrawer_Functional(t *testing.T) {
 		d := newDrawerWalk(t, dir)
 		d.open()
 		d.fill()
-		// F-1233-56: the setting fails after the node list was read.
-		d.bmc.down.Store(true)
+		// F-1233-56: the setting fails after the node list was read, and
+		// after the install, which reads it for the coordinator rule (#781):
+		// it goes down once the install has answered, before the browser
+		// sees that answer, so step 3 is the first step to read it.
+		d.rec.mu.Lock()
+		d.rec.afterInstall = func() { d.bmc.down.Store(true) }
+		d.rec.mu.Unlock()
 		d.clickButton("DEPLOY")
 		d.waitFor(`document.querySelector('[data-step="members"][data-state="failed"]') !== null`, "SET THE NODES failed")
 		d.snapshot("stopped")
@@ -493,6 +498,9 @@ type drRecorder struct {
 	discovers []bool // each discover: did it carry a client ID and a key
 	puts      int
 	bodies    []string
+	// afterInstall, when set, runs once a catalog install has answered 2xx
+	// and before that answer reaches the browser.
+	afterInstall func()
 }
 
 func (r *drRecorder) ServeHTTP(w http.ResponseWriter, req *http.Request) {
@@ -521,7 +529,16 @@ func (r *drRecorder) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	r.next.ServeHTTP(rec, req)
 	r.mu.Lock()
 	r.bodies = append(r.bodies, rec.Body.String())
+	after := r.afterInstall
+	if after != nil && req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/install") && rec.Code/100 == 2 {
+		r.afterInstall = nil
+	} else {
+		after = nil
+	}
 	r.mu.Unlock()
+	if after != nil {
+		after()
+	}
 	for k, v := range rec.Header() {
 		w.Header()[k] = v
 	}
