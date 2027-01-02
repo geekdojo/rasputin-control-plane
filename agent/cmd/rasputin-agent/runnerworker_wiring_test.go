@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/geekdojo/rasputin-control-plane/agent/internal/runnerworker"
 	"github.com/geekdojo/rasputin-control-plane/proto"
@@ -144,11 +145,19 @@ func TestRunnerWorkerWiring(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if m := <-got[first]; m != "0" {
-		t.Errorf("the first connection got %q", m)
-	}
-	if m := <-got[second]; m != "1" {
-		t.Errorf("the second connection got %q", m)
+	for _, want := range []struct {
+		c    *nats.Conn
+		name string
+		msg  string
+	}{{first, "first", "0"}, {second, "second", "1"}} {
+		select {
+		case m := <-got[want.c]:
+			if m != want.msg {
+				t.Errorf("the %s connection got %q", want.name, m)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("after 5s: the %s connection never received its publish %q", want.name, want.msg)
+		}
 	}
 	select {
 	case m := <-got[first]:
