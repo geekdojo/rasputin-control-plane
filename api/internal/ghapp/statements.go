@@ -5,10 +5,14 @@ package ghapp
 // that the console explains each boundary). They live in the api so an agent
 // reads the same text the console shows (ARCH-PARITY).
 type SetupStatements struct {
-	// PrivateApp is why the App must be private.
-	PrivateApp string `json:"privateApp"`
-	// PrivateGroup are the private runner group's rules.
-	PrivateGroup []string `json:"privateGroup"`
+	// PrivateApp is why the App must be private, with GitHub's page on
+	// making it so.
+	PrivateApp    string  `json:"privateApp"`
+	PrivateAppDoc DocLink `json:"privateAppDoc"`
+	// PrivateGroup are the private runner group's rules, with GitHub's page
+	// on runner groups.
+	PrivateGroup    []string `json:"privateGroup"`
+	PrivateGroupDoc DocLink  `json:"privateGroupDoc"`
 	// PublicGroup are the public runner group's rules.
 	PublicGroup []string `json:"publicGroup"`
 	// ForkPullRequests is the fork pull-request boundary, with GitHub's page.
@@ -31,6 +35,14 @@ type TargetingStatements struct {
 	PublicName      string `json:"publicName"`
 	OneArchitecture string `json:"oneArchitecture"`
 }
+
+// docPrivateApp is GitHub's page on making an App private, and
+// docRunnerGroups its page on runner groups; each resolved to a
+// docs.github.com page on 2027-01-02.
+const (
+	docPrivateApp   = "https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/making-a-github-app-public-or-private"
+	docRunnerGroups = "https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/manage-access"
+)
 
 // docForkPrivate is GitHub's page on workflows from forks of private
 // repositories; the anchor resolved on 2027-01-01.
@@ -56,13 +68,15 @@ func foundSentence(found string) string { return foundSentences[found] }
 // Statements are the setup statements.
 func Statements() SetupStatements {
 	return SetupStatements{
-		PrivateApp: "The GitHub App must be private. A public App can be installed by anyone on GitHub, and a second installation stops the pool, because Rasputin refuses every token while the App has more than one installation.",
+		PrivateApp:    "The GitHub App must be private. A public App can be installed by anyone on GitHub, and a second installation stops the pool, because Rasputin refuses every token while the App has more than one installation.",
+		PrivateAppDoc: DocLink{Title: "Making a GitHub App public or private", URL: docPrivateApp},
 		PrivateGroup: []string{
 			"The private runner group must be a group the organization owns, not the Default group and not inherited from an enterprise.",
 			"Its repository access must be set to selected repositories, and it must not allow public repositories.",
 			"Every repository in it must be private; its jobs get full use of a board, so add only repositories whose code you trust.",
 			"A repository added to the group later runs nothing until you confirm the group's members again.",
 		},
+		PrivateGroupDoc: DocLink{Title: "Managing access to self-hosted runners using groups", URL: docRunnerGroups},
 		PublicGroup: []string{
 			"The public runner group must be restricted to selected workflows: files listed at refs/heads/<default branch> of its own repositories only.",
 			"GitHub accepts that restriction only after the listed files exist on each repository's default branch, so add them there first.",

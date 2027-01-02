@@ -8,6 +8,7 @@ import (
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/catalog"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/ghapp"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/runnerpools"
 )
 
 // The runner pool setup reads (geekdojo/geekdojo-brain#1233): discovery of a
@@ -153,5 +154,13 @@ func (s *Server) handleGetNewRunnerPoolCandidates(w http.ResponseWriter, r *http
 		return
 	}
 	v, err := s.runnerPools.NewPoolCandidates(r.Context())
-	s.writeRunnerPoolRead(w, r, v, err)
+	s.writeRunnerPoolRead(w, r, newRunnerPoolCandidates{NewPoolView: v, Statements: ghapp.Statements()}, err)
+}
+
+// newRunnerPoolCandidates is A3's answer: the new pool's candidates and
+// defaults, and the setup statements, so the drawer explains why the App
+// must be private before the owner pastes anything (TC-1233-33).
+type newRunnerPoolCandidates struct {
+	runnerpools.NewPoolView
+	Statements ghapp.SetupStatements `json:"statements"`
 }
