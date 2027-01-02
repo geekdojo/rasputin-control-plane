@@ -607,6 +607,7 @@ func (s *Server) routes() *routeMux {
 	gate("POST /api/apps/{id}/runner-pool/github-app/discover", needs("app.set_secret"), s.handlePostRunnerPoolGitHubAppDiscover)
 	gate("GET /api/apps/{id}/runner-pool/github-app", needs("app.set_secret"), s.handleGetRunnerPoolGitHubApp)
 	gate("GET /api/apps/{id}/runner-pool/candidates", needs("nodes.read"), s.handleGetRunnerPoolCandidates)
+	gate("GET /api/runner-pool/candidates", needs("nodes.read"), s.handleGetNewRunnerPoolCandidates)
 	// geekdojo/geekdojo-brain#1027: the app's sign-in, read and switched.
 	gate("GET /api/apps/{id}/sso", needs("apps.read"), s.handleGetAppSSO)
 	gate("POST /api/apps/{id}/sso", job(apps.SSOSwitchKind), s.handlePostAppSSO)
@@ -619,6 +620,7 @@ func (s *Server) routes() *routeMux {
 	gate("POST /api/catalog/_refresh", needs("catalog.refresh"), s.handleCatalogRefresh)
 	gate("GET /api/catalog/{id}", needs("catalog.read"), s.handleGetCatalogTile)
 	gate("POST /api/catalog/{id}/install", needs("catalog.install"), s.handleInstallCatalogTile)
+	gate("POST /api/catalog/{id}/runner-pool/github-app/discover", needs("app.set_secret"), s.handlePostCatalogRunnerPoolDiscover)
 
 	// Bundle bytes are content-addressed: the SHA-256 in the path is the
 	// capability. Agents have no session cookie in v0; the tailnet is

@@ -1,21 +1,25 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"net/http"
 
+	"github.com/geekdojo/rasputin-control-plane/api/internal/catalog"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/ghapp"
 )
 
 // The runner pool setup reads (geekdojo/geekdojo-brain#1233): discovery of a
-// GitHub App before it is bound, the binding's status, and the boards a pool
-// may use. Every rule they show lives in ghapp and runnerpools (ARCH-PARITY);
+// GitHub App before it is bound, for an app or a catalog tile, the binding's
+// status, and the boards a pool, or a new pool, may use. Every rule they show lives in ghapp and runnerpools (ARCH-PARITY);
 // these handlers decode, call and map.
 
 // gitHubAppDiscoverRequest is the discover body. The key is optional: with
 // none, discovery uses the stored key of the same App and installation. The
-// selection is optional: with one, the answer carries its preview.
+// installation ID is optional: with none, discovery uses the bound one, or
+// the App's one installation. The selection is optional: with one, the
+// answer carries its preview.
 type gitHubAppDiscoverRequest struct {
 	ClientID             string  `json:"clientId"`
 	InstallationID       int64   `json:"installationId"`
@@ -27,30 +31,57 @@ type gitHubAppDiscoverRequest struct {
 	ScaleSetName         string  `json:"scaleSetName"`
 }
 
+// discoverFunc is one of the service's two discovery entries.
+type discoverFunc func(ctx context.Context, user, subjectID string, req ghapp.DiscoverRequest) (ghapp.Discovery, error)
+
 // POST /api/apps/{id}/runner-pool/github-app/discover
 // Reads what the App can reach and, for a selection, what binding it would
 // give, writing nothing. The key is destroyed after the call and never
 // echoed.
 func (s *Server) handlePostRunnerPoolGitHubAppDiscover(w http.ResponseWriter, r *http.Request) {
 	id, ok := s.operatorSecretAppID(w, r)
-	if !ok || !s.poolCredentialsWired(w, r, id) {
+	if !ok || !s.poolCredentialsWired(w, r, appIDAttr(id)) {
 		return
 	}
+	s.serveGitHubAppDiscover(w, r, id, appIDAttr(id), s.poolCredentials.Discover)
+}
+
+// POST /api/catalog/{id}/runner-pool/github-app/discover
+// Discovery for a catalog tile's setup, before any app of it exists
+// (geekdojo/geekdojo-brain#1233): the same body, answer and mapping as the
+// app route, with the key required and nothing written. A malformed tile ID
+// and a tile that is not granted are 404 with the tile's own sentences.
+func (s *Server) handlePostCatalogRunnerPoolDiscover(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !catalog.ValidDNSLabel(id) {
+		s.writeCodedError(w, r, http.StatusNotFound, codeCatalogTileNotFound, msgCatalogTileIDInvalid, slog.String("cause", "id_invalid"))
+		return
+	}
+	if !s.poolCredentialsWired(w, r, slog.String("tile_id", id)) {
+		return
+	}
+	s.serveGitHubAppDiscover(w, r, id, slog.String("tile_id", id), s.poolCredentials.DiscoverForTile)
+}
+
+// serveGitHubAppDiscover decodes the discover body strictly, calls discover
+// for id, destroys the key, and answers the discovery or its refusal, logged
+// under subject.
+func (s *Server) serveGitHubAppDiscover(w http.ResponseWriter, r *http.Request, id string, subject slog.Attr, discover discoverFunc) {
 	var b gitHubAppDiscoverRequest
 	if err := decodeGitHubAppBody(http.MaxBytesReader(w, r.Body, gitHubAppBodyLimit), &b); err != nil {
 		// The decoder's text can quote the body, which holds the key, so
 		// only a fixed cause is logged.
 		s.writeCodedError(w, r, http.StatusBadRequest, codeInvalidRequest, msgGitHubAppRequestInvalid,
-			slog.String("app_id", id), slog.String("cause", gitHubAppBodyCause(err)))
+			subject, slog.String("cause", gitHubAppBodyCause(err)))
 		return
 	}
 	req := ghapp.DiscoverRequest{ClientID: b.ClientID, InstallationID: b.InstallationID, PrivateKey: keyOf(b.PrivateKey),
 		Scope: ghapp.Scope(b.Scope), RepositoryIDs: b.RepositoryIDs, PrivateRunnerGroupID: b.PrivateRunnerGroupID,
 		PublicRunnerGroupID: b.PublicRunnerGroupID, ScaleSetName: b.ScaleSetName}
-	d, err := s.poolCredentials.Discover(r.Context(), userName(r), id, req)
+	d, err := discover(r.Context(), userName(r), id, req)
 	req.PrivateKey.Destroy()
 	if err != nil {
-		s.writeGitHubAppError(w, r, id, req.Scope, err)
+		s.writeGitHubAppError(w, r, subject, req.Scope, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, d)
@@ -78,12 +109,12 @@ type gitHubAppStatus struct {
 // failing is an error.
 func (s *Server) handleGetRunnerPoolGitHubApp(w http.ResponseWriter, r *http.Request) {
 	id, ok := s.operatorSecretAppID(w, r)
-	if !ok || !s.poolCredentialsWired(w, r, id) {
+	if !ok || !s.poolCredentialsWired(w, r, appIDAttr(id)) {
 		return
 	}
 	v, err := s.poolCredentials.Status(r.Context(), id)
 	if err != nil {
-		s.writeGitHubAppError(w, r, id, "", err)
+		s.writeGitHubAppError(w, r, appIDAttr(id), "", err)
 		return
 	}
 	out := gitHubAppStatus{StatusView: v}
@@ -105,9 +136,22 @@ func (s *Server) handleGetRunnerPoolGitHubApp(w http.ResponseWriter, r *http.Req
 // it. It needs nodes.read, which the pool's own read does not.
 func (s *Server) handleGetRunnerPoolCandidates(w http.ResponseWriter, r *http.Request) {
 	id, ok := s.operatorSecretAppID(w, r)
-	if !ok || !s.runnerPoolsWired(w, r, id) {
+	if !ok || !s.runnerPoolsWired(w, r, appIDAttr(id)) {
 		return
 	}
 	v, err := s.runnerPools.Candidates(r.Context(), id)
-	s.writeRunnerPoolRead(w, r, id, v, err)
+	s.writeRunnerPoolRead(w, r, v, err, appIDAttr(id))
+}
+
+// GET /api/runner-pool/candidates
+// Every node a new pool could take, before its app exists
+// (geekdojo/geekdojo-brain#1233), each with the refusal set_members would
+// give it, with the network a new pool starts with and how many nodes a pool
+// takes. It needs nodes.read, as the app's candidates read does.
+func (s *Server) handleGetNewRunnerPoolCandidates(w http.ResponseWriter, r *http.Request) {
+	if !s.runnerPoolsWired(w, r) {
+		return
+	}
+	v, err := s.runnerPools.NewPoolCandidates(r.Context())
+	s.writeRunnerPoolRead(w, r, v, err)
 }

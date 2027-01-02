@@ -33,6 +33,9 @@ const (
 	codeGitHubUnavailable            = "github_unavailable"
 	codeGitHubAppPublic              = "github_app_public"
 	codeGitHubAppSuspended           = "github_app_suspended"
+	codeGitHubAppNotGranted          = "github_app_not_granted"
+	codeGitHubAppGrantUnchecked      = "github_app_grant_unchecked"
+	codeCatalogTileNotFound          = "catalog_tile_not_found"
 	codePoolCredentialsUnavailable   = "pool_credentials_unavailable"
 	codePoolCredentialsFailed        = "pool_credentials_failed"
 )
@@ -52,6 +55,11 @@ const (
 	msgGitHubAppServiceOff       = "This control plane cannot bind a GitHub App: the service is not wired. The api log names the cause."
 	msgGitHubAppSaveFailed       = "The GitHub App binding could not be saved. The api log names the cause."
 	msgGitHubAppSuspended        = "A key rotation did not finish, so the binding issues no token. Import the key again to finish it."
+	// The tile discover's own answers (geekdojo/geekdojo-brain#1233): no app
+	// exists yet, so neither says "app".
+	msgGitHubAppTileNotGranted     = "This control plane has not recorded a runner-pool version of this catalog tile from a signed catalog, so it cannot set up a runner pool from it."
+	msgGitHubAppTileGrantUnchecked = "This control plane could not check whether it has recorded a runner-pool version of this catalog tile, so it cannot set up a runner pool from it now. Try again; the api log names the cause."
+	msgCatalogTileIDInvalid        = "No catalog tile has that ID. A tile ID is 1 to 63 lowercase letters, digits or dashes, and does not start or end with a dash."
 )
 
 // gitHubAppBodyLimit caps the PUT body: a PEM key is about 1.7 KiB, and 500
@@ -64,6 +72,7 @@ type poolCredentials interface {
 	Bind(ctx context.Context, user, appID string, req ghapp.BindRequest) (ghapp.Binding, error)
 	Revoke(ctx context.Context, user, appID string) error
 	Discover(ctx context.Context, user, appID string, req ghapp.DiscoverRequest) (ghapp.Discovery, error)
+	DiscoverForTile(ctx context.Context, user, tileID string, req ghapp.DiscoverRequest) (ghapp.Discovery, error)
 	Status(ctx context.Context, appID string) (ghapp.StatusView, error)
 }
 
@@ -75,6 +84,7 @@ func (s *Server) SetPoolCredentials(p poolCredentials) { s.poolCredentials = p }
 type runnerPoolViewer interface {
 	View(ctx context.Context, appID string) (runnerpools.View, error)
 	Candidates(ctx context.Context, appID string) (runnerpools.CandidatesView, error)
+	NewPoolCandidates(ctx context.Context) (runnerpools.NewPoolView, error)
 }
 
 // SetRunnerPools wires the runner pool's owner read
@@ -95,33 +105,34 @@ const (
 // through POST /api/jobs (runner_pool.set_members, set_network, set_limit).
 func (s *Server) handleGetRunnerPool(w http.ResponseWriter, r *http.Request) {
 	id, ok := s.operatorSecretAppID(w, r)
-	if !ok || !s.runnerPoolsWired(w, r, id) {
+	if !ok || !s.runnerPoolsWired(w, r, appIDAttr(id)) {
 		return
 	}
 	v, err := s.runnerPools.View(r.Context(), id)
-	s.writeRunnerPoolRead(w, r, id, v, err)
+	s.writeRunnerPoolRead(w, r, v, err, appIDAttr(id))
 }
 
 // runnerPoolsWired answers 503 when main did not wire the service: a
 // composition-root fault, logged at ERROR.
-func (s *Server) runnerPoolsWired(w http.ResponseWriter, r *http.Request, id string) bool {
+func (s *Server) runnerPoolsWired(w http.ResponseWriter, r *http.Request, subject ...slog.Attr) bool {
 	if s.runnerPools != nil {
 		return true
 	}
 	s.writeCodedFailure(w, r, http.StatusServiceUnavailable, codeRunnerPoolsUnavailable, msgRunnerPoolsServiceOff,
-		slog.String("app_id", id), slog.Bool("configfault", true))
+		append(subject, slog.Bool("configfault", true))...)
 	return false
 }
 
-// writeRunnerPoolRead answers a runner pool read: v, 404 for an absent app,
-// or 500 with a fixed sentence and the cause in the log.
-func (s *Server) writeRunnerPoolRead(w http.ResponseWriter, r *http.Request, id string, v any, err error) {
+// writeRunnerPoolRead answers a runner pool read of subject (its app_id
+// log field, none for a new pool): v, 404 for an absent app, or 500 with a fixed
+// sentence and the cause in the log.
+func (s *Server) writeRunnerPoolRead(w http.ResponseWriter, r *http.Request, v any, err error, subject ...slog.Attr) {
 	switch {
 	case errors.Is(err, runnerpools.ErrNoApp):
-		s.writeCodedError(w, r, http.StatusNotFound, codeAppNotFound, msgAppNotFound, slog.String("app_id", id))
+		s.writeCodedError(w, r, http.StatusNotFound, codeAppNotFound, msgAppNotFound, subject...)
 	case err != nil:
 		s.writeCodedFailure(w, r, http.StatusInternalServerError, codeRunnerPoolsFailed, msgRunnerPoolsFailed,
-			slog.String("app_id", id), slog.String("err", err.Error()))
+			append(subject, slog.String("err", err.Error()))...)
 	default:
 		writeJSON(w, http.StatusOK, v)
 	}
@@ -146,7 +157,7 @@ type gitHubAppRequest struct {
 // Binding, which never holds the key.
 func (s *Server) handlePutRunnerPoolGitHubApp(w http.ResponseWriter, r *http.Request) {
 	id, ok := s.operatorSecretAppID(w, r)
-	if !ok || !s.poolCredentialsWired(w, r, id) {
+	if !ok || !s.poolCredentialsWired(w, r, appIDAttr(id)) {
 		return
 	}
 	req, err := decodeGitHubAppRequest(http.MaxBytesReader(w, r.Body, gitHubAppBodyLimit))
@@ -160,7 +171,7 @@ func (s *Server) handlePutRunnerPoolGitHubApp(w http.ResponseWriter, r *http.Req
 	b, err := s.poolCredentials.Bind(r.Context(), userName(r), id, req)
 	req.PrivateKey.Destroy()
 	if err != nil {
-		s.writeGitHubAppError(w, r, id, ghapp.Scope(req.Scope), err)
+		s.writeGitHubAppError(w, r, appIDAttr(id), ghapp.Scope(req.Scope), err)
 		return
 	}
 	writeJSON(w, http.StatusOK, b)
@@ -171,11 +182,11 @@ func (s *Server) handlePutRunnerPoolGitHubApp(w http.ResponseWriter, r *http.Req
 // with or without the app's row.
 func (s *Server) handleDeleteRunnerPoolGitHubApp(w http.ResponseWriter, r *http.Request) {
 	id, ok := s.operatorSecretAppID(w, r)
-	if !ok || !s.poolCredentialsWired(w, r, id) {
+	if !ok || !s.poolCredentialsWired(w, r, appIDAttr(id)) {
 		return
 	}
 	if err := s.poolCredentials.Revoke(r.Context(), userName(r), id); err != nil {
-		s.writeGitHubAppError(w, r, id, "", err)
+		s.writeGitHubAppError(w, r, appIDAttr(id), "", err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -183,12 +194,12 @@ func (s *Server) handleDeleteRunnerPoolGitHubApp(w http.ResponseWriter, r *http.
 
 // poolCredentialsWired answers 503 when main did not wire the service: a
 // composition-root fault, logged at ERROR.
-func (s *Server) poolCredentialsWired(w http.ResponseWriter, r *http.Request, id string) bool {
+func (s *Server) poolCredentialsWired(w http.ResponseWriter, r *http.Request, subject slog.Attr) bool {
 	if s.poolCredentials != nil {
 		return true
 	}
 	s.writeCodedFailure(w, r, http.StatusServiceUnavailable, codePoolCredentialsUnavailable, msgGitHubAppServiceOff,
-		slog.String("app_id", id), slog.Bool("configfault", true))
+		subject, slog.Bool("configfault", true))
 	return false
 }
 
@@ -277,10 +288,16 @@ func gitHubAppAnswer(err error, scope ghapp.Scope) gitHubAppReply {
 		return gitHubAppReply{status: status, code: code, msg: msg, attrs: append(at, more...), failure: true}
 	}
 	switch {
+	case errors.Is(err, ghapp.ErrTileGrantUnchecked):
+		// First, so the store error it wraps can never match another case.
+		return failed(http.StatusServiceUnavailable, codeGitHubAppGrantUnchecked, msgGitHubAppTileGrantUnchecked,
+			slog.String("cause", "tile_grant_unchecked"), slog.String("err", err.Error()))
 	case errors.Is(err, ghapp.ErrConsentRequired):
 		return refused(http.StatusBadRequest, codeGitHubAppConsentRequired, ghapp.NewResidualPrivilege(scope).Message)
 	case errors.Is(err, ghapp.ErrNoApp), errors.Is(err, ghapp.ErrNotGranted), errors.Is(err, apps.ErrAppNotFound), errors.Is(err, secrets.ErrNoSuchApp):
 		return refused(http.StatusNotFound, codeAppNotFound, msgAppNotFound, slog.String("cause", gitHubAppCause(err)))
+	case errors.Is(err, ghapp.ErrTileNotGranted):
+		return refused(http.StatusNotFound, codeGitHubAppNotGranted, msgGitHubAppTileNotGranted, slog.String("cause", "tile_not_granted"))
 	case errors.Is(err, ghapp.ErrRequestInvalid):
 		return refused(http.StatusBadRequest, codeInvalidRequest, msgGitHubAppIDsInvalid, slog.String("cause", "ids_invalid"))
 	case errors.Is(err, ghapp.ErrKeyInvalid):
@@ -316,17 +333,21 @@ func gitHubAppAnswer(err error, scope ghapp.Scope) gitHubAppReply {
 	return failed(http.StatusInternalServerError, codePoolCredentialsFailed, msgGitHubAppSaveFailed, slog.String("err", err.Error()))
 }
 
-// writeGitHubAppError writes err's answer. Refusals the owner can fix log at
-// WARN; GitHub or the store failing logs at ERROR.
-func (s *Server) writeGitHubAppError(w http.ResponseWriter, r *http.Request, id string, scope ghapp.Scope, err error) {
+// writeGitHubAppError writes err's answer for subject (the app_id or
+// tile_id log field). Refusals the owner can fix log at WARN; GitHub or the
+// store failing logs at ERROR.
+func (s *Server) writeGitHubAppError(w http.ResponseWriter, r *http.Request, subject slog.Attr, scope ghapp.Scope, err error) {
 	a := gitHubAppAnswer(err, scope)
-	at := append([]slog.Attr{slog.String("app_id", id)}, a.attrs...)
+	at := append([]slog.Attr{subject}, a.attrs...)
 	if a.failure {
 		s.writeCodedFailure(w, r, a.status, a.code, a.msg, at...)
 		return
 	}
 	s.writeCodedError(w, r, a.status, a.code, a.msg, at...)
 }
+
+// appIDAttr is an app route's subject log field.
+func appIDAttr(id string) slog.Attr { return slog.String("app_id", id) }
 
 // gitHubAppCause is the fixed cause of a not-found or store answer.
 func gitHubAppCause(err error) string {

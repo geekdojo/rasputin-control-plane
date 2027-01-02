@@ -117,47 +117,96 @@ func (s *Service) Candidates(ctx context.Context, appID string) (CandidatesView,
 	if err != nil {
 		return CandidatesView{}, err
 	}
-	nodes, err := s.d.Nodes.List(ctx)
+	nodes, f, err := s.hosts(ctx)
 	if err != nil {
-		return CandidatesView{}, fmt.Errorf("runnerpools: list nodes: %w", err)
+		return CandidatesView{}, err
 	}
-	bmc, err := s.d.BMC.Host(ctx)
-	if err != nil {
-		return CandidatesView{}, errors.Join(errBMCHostRead, err)
-	}
-	f := hostFacts{BMCHost: bmc}
-	v := CandidatesView{Candidates: []Candidate{}}
-	if exists {
-		v.PoolArch = p.Arch
-	}
+	v := CandidatesView{}
+	var members []string
 	var live map[string]string
 	if exists {
+		v.PoolArch, members = p.Arch, p.Members
 		if live, err = s.liveReasons(ctx, app, p.ID); err != nil {
 			return CandidatesView{}, err
 		}
 	}
+	v.Candidates = candidatesOf(nodes, f, v.PoolArch, members, live)
+	return v, nil
+}
+
+// hosts lists every node and reads the host facts neverAllowed needs. A BMC
+// host setting that cannot be read is an error, never "no BMC host".
+func (s *Service) hosts(ctx context.Context) ([]*proto.Node, hostFacts, error) {
+	nodes, err := s.d.Nodes.List(ctx)
+	if err != nil {
+		return nil, hostFacts{}, fmt.Errorf("runnerpools: list nodes: %w", err)
+	}
+	bmc, err := s.d.BMC.Host(ctx)
+	if err != nil {
+		return nil, hostFacts{}, errors.Join(errBMCHostRead, err)
+	}
+	return nodes, hostFacts{BMCHost: bmc}, nil
+}
+
+// candidatesOf is every node as a candidate for a pool of arch ("" before a
+// pool exists) whose boards are members, each with memberRefusal's sentence
+// and, for a member the rule allows, its live reason (live, nil before a pool
+// exists), then each member inventory no longer has.
+func candidatesOf(nodes []*proto.Node, f hostFacts, arch string, members []string, live map[string]string) []Candidate {
+	out := []Candidate{}
 	seen := map[string]bool{}
 	for _, n := range nodes {
 		seen[n.ID] = true
 		c := Candidate{NodeID: n.ID, Hostname: n.Hostname, Architecture: n.Architecture, Role: n.Role, Status: n.Status,
-			AgentVersion: n.AgentVersion, ImageVersion: n.ImageVersion, Member: exists && slices.Contains(p.Members, n.ID),
-			Excluded: memberRefusal(n.ID, n, f, v.PoolArch)}
+			AgentVersion: n.AgentVersion, ImageVersion: n.ImageVersion, Member: slices.Contains(members, n.ID),
+			Excluded: memberRefusal(n.ID, n, f, arch)}
 		if n.Storage != nil {
 			c.PersistentFreeBytes = n.Storage.PersistentFreeBytes
 		}
 		if c.Member && c.Excluded == "" {
 			c.NotEligibleNow = live[n.ID]
 		}
-		v.Candidates = append(v.Candidates, c)
+		out = append(out, c)
 	}
-	if exists {
-		for _, id := range p.Members {
-			if !seen[id] {
-				v.Candidates = append(v.Candidates, Candidate{NodeID: id, Member: true, Excluded: memberRefusal(id, nil, f, v.PoolArch)})
-			}
+	for _, id := range members {
+		if !seen[id] {
+			out = append(out, Candidate{NodeID: id, Member: true, Excluded: memberRefusal(id, nil, f, arch)})
 		}
 	}
-	return v, nil
+	return out
+}
+
+// msgMaxMembers is what the owner reads when more nodes are picked for a new
+// pool than MaxMembers: the pool, and so its job limit, stops at 64.
+var msgMaxMembers = fmt.Sprintf("A runner pool takes at most %d nodes, so it runs at most %d jobs at once. Pick %d nodes or fewer.",
+	MaxMembers, MaxRunning, MaxMembers)
+
+// NewPoolView is what GET /api/runner-pool/candidates answers for a pool
+// that does not exist yet (geekdojo/geekdojo-brain#1233): every node with
+// the refusal SetMembers would give it, the network a new pool starts with,
+// and how many nodes a pool takes, with the sentence the console shows when
+// more are picked.
+type NewPoolView struct {
+	Candidates         []Candidate             `json:"candidates"`
+	Reach              proto.RunnerWorkerReach `json:"reach"`
+	EgressModes        []EgressMode            `json:"egressModes"`
+	MaxMembers         int                     `json:"maxMembers"`
+	MaxMembersSentence string                  `json:"maxMembersSentence"`
+}
+
+// NewPoolCandidates is every node an owner could choose for a new pool,
+// before its app exists: any architecture may still be chosen, so a node is
+// refused only by neverAllowed (the role and the BMC host) or for reporting
+// no architecture. The coordinator's node is not refused (Bryce,
+// 2027-01-01). It writes nothing. A BMC host setting that cannot be read is
+// an error, never "no BMC host".
+func (s *Service) NewPoolCandidates(ctx context.Context) (NewPoolView, error) {
+	nodes, f, err := s.hosts(ctx)
+	if err != nil {
+		return NewPoolView{}, err
+	}
+	return NewPoolView{Candidates: candidatesOf(nodes, f, "", nil, nil), Reach: DefaultReach(), EgressModes: EgressModes(),
+		MaxMembers: MaxMembers, MaxMembersSentence: msgMaxMembers}, nil
 }
 
 // liveReasons is, by node, why each of the pool's members is not a free

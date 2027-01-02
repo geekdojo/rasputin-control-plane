@@ -49,10 +49,15 @@ type AppLookup interface {
 	Get(ctx context.Context, id string) (*apps.App, error)
 }
 
-// Grants answers whether an app is granted GitHub tokens. TileGrants
-// satisfies it.
+// Grants answers whether an app is granted GitHub tokens, and whether a
+// catalog tile is, for the discovery its setup makes before any app of it
+// exists (geekdojo/geekdojo-brain#1233). Each fails closed: Granted answers
+// false for a grant it cannot check, and GrantsTile answers false with the
+// error, so the tile's setup can say the check failed rather than that the
+// tile is not recorded. TileGrants and *runnerpools.Grant satisfy it.
 type Grants interface {
 	Granted(app *apps.App) bool
+	GrantsTile(tileID string) (bool, error)
 }
 
 // GitHubAPI is the GitHub calls the service makes. *GitHub satisfies it.
@@ -523,7 +528,9 @@ func (s *Service) check(ctx context.Context, jwt secret.Value, installationID in
 
 // installation is check with no permission diff: exactly one installation,
 // installationID, matching the binding when there is one, of an
-// organization or a personal account. Discovery reads the granted
+// organization or a personal account. With no binding, installationID 0 is
+// whichever one installation the App has: only discovery passes 0
+// (geekdojo/geekdojo-brain#1233), as a bind refuses it first (checkRequest). Discovery reads the granted
 // permissions itself, to find the scope they fit.
 func (s *Service) installation(ctx context.Context, jwt secret.Value, installationID int64, bound *document) (Installation, error) {
 	list, err := s.d.GitHub.ListInstallations(ctx, jwt)
@@ -535,9 +542,9 @@ func (s *Service) installation(ctx context.Context, jwt secret.Value, installati
 	}
 	inst := list[0]
 	switch {
-	case inst.ID != installationID && bound == nil:
+	case bound == nil && installationID != 0 && inst.ID != installationID:
 		return Installation{}, fmt.Errorf("%w: the App's one installation is not the named one", ErrRefused)
-	case inst.ID != installationID:
+	case bound != nil && inst.ID != installationID:
 		return Installation{}, fmt.Errorf("%w: the App's one installation is not the bound one", ErrBindingMismatch)
 	case bound != nil && (inst.Account.ID != bound.Account.ID || inst.AppID != bound.GitHubAppID):
 		return Installation{}, fmt.Errorf("%w: the installation's account or App is not the bound one", ErrBindingMismatch)

@@ -1,7 +1,9 @@
 package api
 
 // TestRunnerPoolSetup_Functional (TC-1233-39, geekdojo/geekdojo-brain#1233)
-// proves an owner's whole Connect path through the real routes: the real
+// proves the pool page's Connect path, after the deploy drawer's calls that
+// TestRunnerPoolSetup_FunctionalDrawer walks first
+// (runner_pool_drawer_functional_test.go), through the real routes: the real
 // ghapp.Service, the real secrets.Service over secretstore.NewMock, and the
 // real GitHub client, against an httptest GitHub built from GitHub's own
 // published examples and the captured anonymous 404 body
@@ -19,7 +21,8 @@ package api
 //  9. no response body or log record holds the key.
 //
 // It does not prove GitHub's real answers, which the bench case TC-1233-40
-// does. It runs in CI with the package's tests; to run it alone:
+// does. It runs in CI with the package's tests; to run it and the drawer
+// walk alone:
 //
 //	go test ./api/internal/api -run TestRunnerPoolSetup_Functional
 
@@ -204,50 +207,164 @@ type suNoSwitch struct{}
 
 func (suNoSwitch) MarkSwitched(context.Context) error { return nil }
 
-func TestRunnerPoolSetup_Functional(t *testing.T) {
-	f := newAPIFixture(t)
-	c := f.authenticate(t)
-	ctx := context.Background()
+// suWalk is a functional walk's real services and its calls: the real
+// secrets.Service over secretstore.NewMock and the real ghapp.Service over
+// grants and the fake GitHub's real client, as main wires them, set on the
+// fixture's server. Every answer body is kept for the key search.
+type suWalk struct {
+	t      *testing.T
+	f      *apiFixture
+	c      *http.Cookie
+	m      *secretstore.Mock
+	keyPEM string
+	// needle is a slice of the key's base64 body, which no body or log
+	// record may hold.
+	needle string
+	gh     *suGitHub
+	bodies []string
+}
 
+func newSuWalk(t *testing.T, f *apiFixture, grants ghapp.Grants) *suWalk {
+	t.Helper()
 	k, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatal(err)
 	}
 	keyPEM := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(k)}))
-	// A slice of the key's base64 body: the needle step 9 searches for.
-	needle := strings.Split(keyPEM, "\n")[3]
-	gh := newSuGitHub(t, &k.PublicKey)
-
-	// The real services, as main wires them, over the in-memory store.
-	m := secretstore.NewMock(time.Now)
+	w := &suWalk{t: t, f: f, c: f.authenticate(t), m: secretstore.NewMock(time.Now), keyPEM: keyPEM,
+		needle: strings.Split(keyPEM, "\n")[3], gh: newSuGitHub(t, &k.PublicKey)}
 	session := func(cfg storesession.Config) *storesession.Session {
-		cfg.Role, cfg.Login, cfg.Observer, cfg.Log = "rasputin-api", m, suObserver{}, slog.New(slog.DiscardHandler)
+		cfg.Role, cfg.Login, cfg.Observer, cfg.Log = "rasputin-api", w.m, suObserver{}, slog.New(slog.DiscardHandler)
 		s, err := storesession.New(cfg)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return s
 	}
-	repo, err := secrets.NewRepository(session(storesession.Config{Store: m}))
+	repo, err := secrets.NewRepository(session(storesession.Config{Store: w.m}))
 	if err != nil {
 		t.Fatal(err)
 	}
-	sec, err := secrets.NewService(secrets.Deps{Repo: repo, Transit: session(storesession.Config{Transit: m}),
+	sec, err := secrets.NewService(secrets.Deps{Repo: repo, Transit: session(storesession.Config{Transit: w.m}),
 		Apps: suAppTargets{s: f.appsStore}, Switch: suNoSwitch{}, Log: slog.New(f.logs)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	base, _ := url.Parse(gh.srv.URL)
-	client, err := ghapp.NewGitHub(gh.srv.Client(), base)
+	base, _ := url.Parse(w.gh.srv.URL)
+	client, err := ghapp.NewGitHub(w.gh.srv.Client(), base)
 	if err != nil {
 		t.Fatal(err)
 	}
-	svc, err := ghapp.NewService(ghapp.Deps{Secrets: sec, Apps: f.appsStore, Grants: ghapp.NewTileGrants([]string{suTile}),
-		GitHub: client, Now: time.Now, Log: slog.New(f.logs)})
+	svc, err := ghapp.NewService(ghapp.Deps{Secrets: sec, Apps: f.appsStore, Grants: grants, GitHub: client, Now: time.Now, Log: slog.New(f.logs)})
 	if err != nil {
 		t.Fatal(err)
 	}
 	f.srv.SetPoolCredentials(svc)
+	return w
+}
+
+// call sends body as JSON and answers the status and body.
+func (w *suWalk) call(method, path string, body any) (int, []byte) {
+	w.t.Helper()
+	raw := ""
+	if body != nil {
+		b, _ := json.Marshal(body)
+		raw = string(b)
+	}
+	r := w.f.do(w.t, method, path, raw, w.c)
+	w.bodies = append(w.bodies, r.Body.String())
+	return r.Code, r.Body.Bytes()
+}
+
+// stored reports whether app has a GitHub App entry in the store.
+func (w *suWalk) stored(app string) bool {
+	w.t.Helper()
+	p, err := secretstore.NewKVPath(storepolicy.Mount, "apps/"+app+"/_github-app")
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	kv, err := w.m.Read(context.Background(), secret.Value{}, p, 0)
+	if errors.Is(err, secretstore.ErrNotFound) {
+		return false
+	}
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	kv.Destroy()
+	return true
+}
+
+// status is app's GitHub App Status.
+func (w *suWalk) status(app string) gitHubAppStatus {
+	w.t.Helper()
+	code, b := w.call(http.MethodGet, "/api/apps/"+app+"/runner-pool/github-app", nil)
+	var s gitHubAppStatus
+	if err := json.Unmarshal(b, &s); code != http.StatusOK || err != nil {
+		w.t.Fatalf("Status %s = %d %s", app, code, b)
+	}
+	return s
+}
+
+// suDiscovery is the part of a discovery the walks assert.
+type suDiscovery struct {
+	InstallationID int64  `json:"installationId"`
+	Scope          string `json:"scope"`
+	Found          string `json:"found"`
+	RunnerGroups   []struct {
+		ID         int64  `json:"id"`
+		PrivateFit string `json:"privateFit"`
+	} `json:"runnerGroups"`
+	Preview *struct {
+		Members []struct {
+			FullName  string `json:"fullName"`
+			Confirmed bool   `json:"confirmed"`
+		} `json:"members"`
+		PublicRepositories int `json:"publicRepositories"`
+	} `json:"preview"`
+	PreviewRefusal any `json:"previewRefusal"`
+}
+
+// discover posts body to path and answers the discovery, failing on any
+// other answer.
+func (w *suWalk) discover(path string, body map[string]any) suDiscovery {
+	w.t.Helper()
+	code, b := w.call(http.MethodPost, path, body)
+	var d suDiscovery
+	if err := json.Unmarshal(b, &d); code != http.StatusOK || err != nil {
+		w.t.Fatalf("discover %s = %d %s", path, code, b)
+	}
+	return d
+}
+
+// refusedPublic reports whether a call answered 422 github_app_public with
+// the sentence that says how to make the App private.
+func refusedPublic(code int, b []byte) bool {
+	var e codedError
+	_ = json.Unmarshal(b, &e)
+	return code == http.StatusUnprocessableEntity && e.Code == codeGitHubAppPublic && strings.Contains(e.Error, "Make private")
+}
+
+// noSecretReached fails the test when a body or log record holds the key or
+// the installation token.
+func (w *suWalk) noSecretReached(step string) {
+	w.t.Helper()
+	for _, s := range append(w.bodies, logText(w.f.logs)) {
+		if strings.Contains(s, w.needle) || strings.Contains(s, suToken) {
+			w.t.Errorf("%s: a secret reached a body or the log: %.200s", step, s)
+		}
+	}
+}
+
+func TestRunnerPoolSetup_Functional(t *testing.T) {
+	f := newAPIFixture(t)
+	ctx := context.Background()
+	w := newSuWalk(t, f, ghapp.NewTileGrants([]string{suTile}))
+	gh, keyPEM := w.gh, w.keyPEM
+	call, stored, status := w.call, w.stored, w.status
+	discover := func(body map[string]any) suDiscovery {
+		t.Helper()
+		return w.discover(discoverPath, body)
+	}
 	now := time.Now().UTC()
 	for _, id := range []string{opAppID, suAppB} {
 		if err := f.appsStore.Create(ctx, &apps.App{ID: id, Name: "runners-" + id[len(id)-1:], ComposeYAML: "services: {}\n",
@@ -256,68 +373,6 @@ func TestRunnerPoolSetup_Functional(t *testing.T) {
 		}
 	}
 
-	var bodies []string
-	call := func(method, path string, body any) (int, []byte) {
-		t.Helper()
-		raw := ""
-		if body != nil {
-			b, _ := json.Marshal(body)
-			raw = string(b)
-		}
-		w := f.do(t, method, path, raw, c)
-		bodies = append(bodies, w.Body.String())
-		return w.Code, w.Body.Bytes()
-	}
-	stored := func(app string) bool {
-		t.Helper()
-		p, err := secretstore.NewKVPath(storepolicy.Mount, "apps/"+app+"/_github-app")
-		if err != nil {
-			t.Fatal(err)
-		}
-		kv, err := m.Read(ctx, secret.Value{}, p, 0)
-		if errors.Is(err, secretstore.ErrNotFound) {
-			return false
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		kv.Destroy()
-		return true
-	}
-	status := func(app string) gitHubAppStatus {
-		t.Helper()
-		code, b := call(http.MethodGet, "/api/apps/"+app+"/runner-pool/github-app", nil)
-		var s gitHubAppStatus
-		if err := json.Unmarshal(b, &s); code != http.StatusOK || err != nil {
-			t.Fatalf("Status %s = %d %s", app, code, b)
-		}
-		return s
-	}
-	type discovery struct {
-		Scope        string `json:"scope"`
-		Found        string `json:"found"`
-		RunnerGroups []struct {
-			ID         int64  `json:"id"`
-			PrivateFit string `json:"privateFit"`
-		} `json:"runnerGroups"`
-		Preview *struct {
-			Members []struct {
-				FullName  string `json:"fullName"`
-				Confirmed bool   `json:"confirmed"`
-			} `json:"members"`
-			PublicRepositories int `json:"publicRepositories"`
-		} `json:"preview"`
-		PreviewRefusal any `json:"previewRefusal"`
-	}
-	discover := func(body map[string]any) discovery {
-		t.Helper()
-		code, b := call(http.MethodPost, discoverPath, body)
-		var d discovery
-		if err := json.Unmarshal(b, &d); code != http.StatusOK || err != nil {
-			t.Fatalf("discover = %d %s", code, b)
-		}
-		return d
-	}
 	ids := map[string]any{"clientId": suClientID, "installationId": suInstall}
 	with := func(extra map[string]any) map[string]any {
 		out := map[string]any{}
@@ -395,10 +450,7 @@ func TestRunnerPoolSetup_Functional(t *testing.T) {
 	gh.set(func(g *suGitHub) { g.public = true })
 	put8 := with(selection)
 	put8["privateKey"], put8["acknowledgeResidualPrivilege"] = keyPEM, true
-	code, b := call(http.MethodPut, "/api/apps/"+suAppB+"/runner-pool/github-app", put8)
-	var e codedError
-	_ = json.Unmarshal(b, &e)
-	if code != http.StatusUnprocessableEntity || e.Code != codeGitHubAppPublic || !strings.Contains(e.Error, "Make private") {
+	if code, b := call(http.MethodPut, "/api/apps/"+suAppB+"/runner-pool/github-app", put8); !refusedPublic(code, b) {
 		t.Fatalf("step 8: %d %s", code, b)
 	}
 	if stored(suAppB) || status(suAppB).Bound {
@@ -406,9 +458,5 @@ func TestRunnerPoolSetup_Functional(t *testing.T) {
 	}
 
 	// 9. No body or log record holds the key.
-	for _, s := range append(bodies, logText(f.logs)) {
-		if strings.Contains(s, needle) || strings.Contains(s, suToken) {
-			t.Errorf("step 9: a secret reached a body or the log: %.200s", s)
-		}
-	}
+	w.noSecretReached("step 9")
 }
