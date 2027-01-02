@@ -2,6 +2,10 @@ package runnerpools
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -10,7 +14,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/geekdojo/rasputin-control-plane/api/internal/ghapp"
 	"github.com/geekdojo/rasputin-control-plane/proto"
+	"github.com/geekdojo/rasputin-control-plane/secret"
 )
 
 // The new-pool candidates read (geekdojo/geekdojo-brain#1233, api addition
@@ -173,5 +179,41 @@ func TestGrant_GrantsTile_TC1233_51(t *testing.T) {
 	if len(recs) != 1 || recs[0].Level != slog.LevelError || attrsOf(recs[0])["tile_id"] != poolTileT ||
 		!strings.Contains(attrsOf(recs[0])["err"], "disk I/O error") {
 		t.Errorf("TC-1233-51 %d tile_grant_failed records, want one at ERROR with tile_id and err", len(recs))
+	}
+}
+
+// F-1233-52 (TC-1233-51 through the production wiring): ghapp.Service over
+// the real *Grant as its ghapp.Grants, as main.go passes runnerPoolGrant to
+// newPoolCredentials. The runner-pool tile, recorded into the store by the
+// real catalogsync recorder when the floor went into effect, gets past the
+// grant to GitHub; an ordinary tile of the same catalog and a tile no catalog
+// holds are refused ErrTileNotGranted with no GitHub call. That the
+// discovery then succeeds over the route is TestRunnerPoolSetup_FunctionalDrawer.
+func TestDiscoverForTile_ProductionGrant_F1233_52(t *testing.T) {
+	h := newHarness(t, standardFloor())
+	if h.bindingCount() == 0 {
+		t.Fatal("F-1233-52 the catalog recorder recorded no runner-pool version")
+	}
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
+	req := func() ghapp.DiscoverRequest {
+		return ghapp.DiscoverRequest{ClientID: "Iv23li1", PrivateKey: secret.New(append([]byte(nil), keyPEM...))}
+	}
+	gh := &countingGitHub{}
+	gs := h.ghapp(gh)
+	for _, tile := range []string{"ordinary", "not-a-tile", ""} {
+		if _, err := gs.DiscoverForTile(context.Background(), "owner", tile, req()); !errors.Is(err, ghapp.ErrTileNotGranted) {
+			t.Errorf("F-1233-52 tile %q = %v, want ErrTileNotGranted", tile, err)
+		}
+	}
+	if n := gh.count(); n != 0 {
+		t.Fatalf("F-1233-52 an ungranted tile reached GitHub %d times", n)
+	}
+	_, err = gs.DiscoverForTile(context.Background(), "owner", poolTileT, req())
+	if errors.Is(err, ghapp.ErrTileNotGranted) || gh.count() == 0 {
+		t.Errorf("F-1233-52 the recorded tile = %v after %d GitHub calls, want it past the grant to GitHub", err, gh.count())
 	}
 }
