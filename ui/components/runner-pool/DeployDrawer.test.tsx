@@ -10,6 +10,7 @@ import type { App, CatalogTile, GitHubAppRequest, GitHubAppStatus, GitHubDiscove
 import { DeployDrawer, RUNNER_POOL_GUIDE_HREF, type DrawerApi } from './DeployDrawer';
 import {
   APP,
+  BMC_COORDINATOR_SENTENCE,
   BMC_SENTENCE,
   boundStatus,
   CANDIDATES,
@@ -189,7 +190,7 @@ describe('DeployDrawer', () => {
     // The BMC host is listed but cannot take the coordinator, with the api's
     // sentence (Bryce, 2027-01-01); every other target can.
     for (const o of Array.from(coord.options)) assert.equal(o.disabled, o.value === 'pi-bmc', o.value);
-    assert.equal(body().querySelector('[data-coordinator-refused="pi-bmc"]')?.textContent, BMC_SENTENCE);
+    assert.equal(body().querySelector('[data-coordinator-refused="pi-bmc"]')?.textContent, BMC_COORDINATOR_SENTENCE);
     assert.equal(body().querySelectorAll('[data-coordinator-refused]').length, 1);
     assert.match(rowOf('pi-01').textContent ?? '', /COORDINATOR/);
     assert.match(text, /For higher security, give the coordinator a node of its own\./);

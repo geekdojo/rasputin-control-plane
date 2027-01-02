@@ -695,9 +695,10 @@ func (d *drawerWalk) fill() {
 	if got := d.eval(`document.querySelector('[aria-label="Coordinator node"]').value`); got != drCoord {
 		d.t.Errorf("the coordinator defaults to %q, want %q: never the BMC host %q", got, drCoord, drBMC)
 	}
-	// The BMC host is listed and cannot take the coordinator, with A3's sentence.
+	// The BMC host is listed and cannot take the coordinator, with A3's
+	// coordinatorExclusion, the sentence the catalog install refuses with.
 	if got := d.eval(`(() => { const o = [...document.querySelector('[aria-label="Coordinator node"]').options].find((o) => o.value === '` + drBMC + `');
-return (o ? String(o.disabled) : 'absent') + '|' + (document.querySelector('[data-coordinator-refused="` + drBMC + `"]')?.textContent ?? ''); })()`); got != "true|Node "+drBMC+" is the cluster's BMC host, so it cannot also be one of its boards." {
+return (o ? String(o.disabled) : 'absent') + '|' + (document.querySelector('[data-coordinator-refused="` + drBMC + `"]')?.textContent ?? ''); })()`); got != "true|Node "+drBMC+" is the cluster's BMC host, so the runner pool's coordinator cannot run on it." {
 		d.t.Errorf("the BMC host's coordinator option reads %q", got)
 	}
 	d.eval(`(() => { document.querySelector('[aria-label="ALL ARM64"]').click(); return ''; })()`)

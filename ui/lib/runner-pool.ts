@@ -355,16 +355,13 @@ export function rowsFor(candidates: readonly RunnerPoolCandidate[], arch: string
 
 /**
  * Why nodeId cannot take the pool's coordinator, or undefined when it can:
- * the api's sentence for the configured BMC host (Bryce, 2027-01-01: "keep
- * the bmc host away from the github runners regardless of coordinator or job
- * runner"). A3 refuses a new pool's compute node with a reported architecture
- * only as the BMC host (memberRefusal's order: the role, the BMC host, no
- * architecture), so that is the candidate this picks; the sentence is the
- * api's, never matched or copied here.
+ * A3's coordinatorExclusion, the sentence the catalog install refuses with
+ * (Bryce, 2027-01-01: "keep the bmc host away from the github runners
+ * regardless of coordinator or job runner"). The rule and its words are the
+ * api's; nothing here decides or copies them.
  */
 export function coordinatorRefusal(nodeId: string, candidates: readonly RunnerPoolCandidate[]): string | undefined {
-  const c = candidates.find((x) => x.nodeId === nodeId);
-  return c && c.role === 'compute' && c.architecture && c.excluded ? c.excluded : undefined;
+  return candidates.find((x) => x.nodeId === nodeId)?.coordinatorExclusion || undefined;
 }
 
 /**

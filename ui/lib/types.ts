@@ -1985,6 +1985,11 @@ export interface RunnerPoolCandidate {
   role: string;
   member: boolean;
   excluded?: string;
+  /**
+   * Why the node cannot run the pool's coordinator, the sentence the catalog
+   * install refuses with; absent when it can. Only A3 carries it.
+   */
+  coordinatorExclusion?: string;
 }
 
 /** GET /api/apps/{id}/runner-pool/candidates. */

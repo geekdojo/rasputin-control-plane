@@ -22,6 +22,8 @@ export const NEEDLE = 'MIIEpQIBAAKCAQEAuiNEEDLE1233';
 export const KEY = `-----BEGIN RSA PRIVATE KEY-----\n${NEEDLE}\n-----END RSA PRIVATE KEY-----\n`;
 export const APP = '01J9ZK3Q0M8X7Y6W5V4T3S2R3A';
 export const BMC_SENTENCE = "Node pi-bmc is the cluster's BMC host, so it cannot also be one of its boards.";
+/** A3's coordinatorExclusion for the BMC host, as main's api words it. */
+export const BMC_COORDINATOR_SENTENCE = "Node pi-bmc is the cluster's BMC host, so the runner pool's coordinator cannot run on it.";
 
 export function meWith(ops: readonly OperationName[]): CurrentUser {
   return { ...ME_NONE, operations: ops.map((name) => ({ no: OPERATIONS[name].no, name })) };
@@ -84,7 +86,7 @@ export const CANDIDATES: RunnerPoolCandidate[] = [
   cand('pi-04'),
   cand('pi-05'),
   cand('pi-06'),
-  cand('pi-bmc', { excluded: BMC_SENTENCE }),
+  cand('pi-bmc', { excluded: BMC_SENTENCE, coordinatorExclusion: BMC_COORDINATOR_SENTENCE }),
   cand('n100-a', { architecture: 'amd64' }),
   cand('n100-b', { architecture: 'amd64' }),
   cand('pi-new', { architecture: '', excluded: 'Node pi-new has not reported its architecture.' }),
