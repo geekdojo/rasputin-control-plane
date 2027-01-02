@@ -26,9 +26,9 @@ const (
 // write, so it only marks a hung step dead.
 const ownerStepTimeout = time.Minute
 
-// startStepTimeout bounds the start job's step: the agent's own bound on a
-// start, plus room for the GitHub calls before it.
-const startStepTimeout = proto.RunnerWorkerStartWork + 2*time.Minute
+// startStepTimeout bounds the start job's step: the agent's own bounds on an
+// admission and a start, plus room for the GitHub calls and the bus.
+const startStepTimeout = proto.RunnerWorkerAdmitWork + proto.RunnerWorkerStartWork + 2*time.Minute
 
 type setMembersSpec struct {
 	AppID   string   `json:"appId"`
@@ -122,8 +122,9 @@ func (s *Service) setLimitWorkflow() jobs.Workflow {
 // step that is never retried. The step reads the reservation's record,
 // the pool's current generation and the grant; a generation that moved
 // finishes the row stale_generation, and a lost grant or a changed compose
-// stale_grant, neither calling the Starter. Otherwise it starts the runner
-// from the record alone and hands the Result or the Refusal to the ledger.
+// stale_grant, neither calling the Starter. Otherwise it has the node admit
+// the worker from the record alone, checks the slot again (Admitted), then
+// starts the runner and hands the Result or the Refusal to the ledger.
 // A job that ends without finishing its row finishes it job_failed
 // (OnTerminal).
 func (s *Service) StartWorkflow() jobs.Workflow {
@@ -136,7 +137,7 @@ func (s *Service) StartWorkflow() jobs.Workflow {
 				if err := decodeSpec(sc.Spec, &spec, StartKind); err != nil {
 					return nil, err
 				}
-				return nil, s.startStep(sc.Ctx, spec)
+				return nil, s.startStep(sc.Ctx, sc.JobID, spec)
 			}}},
 		OnTerminal: func(ctx context.Context, jobID string, success bool, _ string) {
 			if success {
@@ -153,8 +154,10 @@ func (s *Service) StartWorkflow() jobs.Workflow {
 	}
 }
 
-// startStep is the start job's step.
-func (s *Service) startStep(ctx context.Context, spec startSpec) error {
+// startStep is the start job's step: the checks, then Admit, Admitted, Start
+// and FinishStart (geekdojo/geekdojo-brain#1230). A refused or unanswered
+// admission, or a refused Admitted, finishes the row without a start.
+func (s *Service) startStep(ctx context.Context, jobID string, spec startSpec) error {
 	rec, err := s.d.Ledger.StartRecord(ctx, spec.AttemptID)
 	if err != nil {
 		return fmt.Errorf("runnerpools: read the reservation %s: %w", spec.AttemptID, err)
@@ -170,7 +173,7 @@ func (s *Service) startStep(ctx context.Context, spec startSpec) error {
 		return err
 	}
 	if !ok || p.ID != spec.PoolID || rec.PoolID != spec.PoolID || rec.Generation != p.Generation {
-		return finish(RefusalStaleGeneration, "The pool's settings changed after the reservation was made, so the runner was not started.")
+		return finish(RefusalStaleGeneration, msgStartStale)
 	}
 	app, err := s.d.Apps.Get(ctx, spec.AppID)
 	if err != nil {
@@ -187,11 +190,31 @@ func (s *Service) startStep(ctx context.Context, spec startSpec) error {
 	case gerr != nil:
 		return gerr
 	}
+	if ack, err := s.d.Starter.Admit(ctx, rec.NodeID, rec.Admission); err != nil {
+		var ref *runnerstart.Refusal
+		if !errors.As(err, &ref) {
+			ref = &runnerstart.Refusal{Code: runnerstart.CodeAgentUnavailable, Message: "The node's agent did not answer the admission.", Spent: true, Cause: err}
+		}
+		s.admitRefused(ctx, rec, spec.AttemptID, ack.Refusal, ref.Code)
+		if ferr := s.d.Ledger.FinishStart(ctx, spec.AttemptID, nil, ref); ferr != nil {
+			return fmt.Errorf("runnerpools: finish the reservation %s: %w", spec.AttemptID, ferr)
+		}
+		return &OwnerRefusal{msg: ref.Message}
+	}
+	var ref *runnerstart.Refusal
+	switch err := s.d.Ledger.Admitted(ctx, spec.PoolID, spec.AttemptID, jobID); {
+	case errors.As(err, &ref):
+		return &OwnerRefusal{msg: ref.Message}
+	case err != nil:
+		return fmt.Errorf("runnerpools: record the admission of %s: %w", spec.AttemptID, err)
+	}
 	res, err := s.d.Starter.Start(ctx, runnerstart.Request{AppID: spec.AppID, PoolID: rec.PoolID, NodeID: rec.NodeID,
 		Admission: rec.Admission, AttemptID: spec.AttemptID, TargetKey: rec.TargetKey})
-	var ref *runnerstart.Refusal
 	switch {
 	case errors.As(err, &ref):
+		if ref.Code == runnerstart.CodeNodeRefused {
+			s.d.Workers.Fail(ctx, rec.NodeID, spec.AttemptID, string(ref.Code))
+		}
 		if ferr := s.d.Ledger.FinishStart(ctx, spec.AttemptID, nil, ref); ferr != nil {
 			return fmt.Errorf("runnerpools: finish the reservation %s: %w", spec.AttemptID, ferr)
 		}
@@ -203,4 +226,23 @@ func (s *Service) startStep(ctx context.Context, spec startSpec) error {
 		return fmt.Errorf("runnerpools: finish the reservation %s: %w", spec.AttemptID, err)
 	}
 	return nil
+}
+
+// admitRefused tells the worker path what a refused or unanswered admission
+// means for the board: an image the node lacks (image_not_present,
+// arch_mismatch) is forgotten, so the next Ready preloads it at once; a
+// stale generation is the reservation's, not the board's; anything else
+// marks the board failed, so it is not reserved again in a loop.
+func (s *Service) admitRefused(ctx context.Context, rec StartRecord, attemptID string, agent proto.RunnerWorkerRefusal, code runnerstart.Code) {
+	switch agent {
+	case proto.RunnerWorkerImageNotPresent, proto.RunnerWorkerArchMismatch:
+		s.d.Workers.Forget(rec.NodeID)
+	case proto.RunnerWorkerStaleGeneration:
+	default:
+		refusal := string(agent)
+		if refusal == "" {
+			refusal = string(code)
+		}
+		s.d.Workers.Fail(ctx, rec.NodeID, attemptID, refusal)
+	}
 }

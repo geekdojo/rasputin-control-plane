@@ -13,9 +13,9 @@
 // owner jobs are the endpoints; Service is the business service; Store is
 // the model service for the settings and the recorded versions. The
 // reservation ledger (SQLLedger) and the holds (Holds) are
-// geekdojo/geekdojo-brain#1229's. Until #1230 supplies a WorkerPath, the
-// composition root wires NoWorkerPath, so no pool has usable capacity and no
-// runner is started.
+// geekdojo/geekdojo-brain#1229's. The Preloader is the WorkerPath
+// (geekdojo/geekdojo-brain#1230): a board has usable capacity only once its
+// agent verified the pool's images on it.
 package runnerpools
 
 import (
@@ -82,6 +82,7 @@ type Ledger interface {
 	Reserve(ctx context.Context, r ReserveRequest) (proto.RunnerPoolReservation, uint64, error)
 	StartRecord(ctx context.Context, attemptID string) (StartRecord, error)
 	BeginStart(ctx context.Context, poolID, attemptID, jobID string) (uint64, error)
+	Admitted(ctx context.Context, poolID, attemptID, jobID string) error
 	FinishStart(ctx context.Context, attemptID string, res *runnerstart.Result, refusal *runnerstart.Refusal) error
 	FinishStartByJob(ctx context.Context, jobID, code string) error
 	Starting(ctx context.Context) ([]StartRecord, error)
@@ -109,6 +110,9 @@ const (
 	// RefusalStaleGeneration: the settings changed between reserve and the
 	// start job's step.
 	RefusalStaleGeneration runnerstart.Code = "stale_generation"
+	// RefusalHeld: the board was held between reserve and the start job's
+	// admission (geekdojo/geekdojo-brain#1230).
+	RefusalHeld runnerstart.Code = "held"
 	// RefusalStaleGrantCode: the app's compose changed, or its grant was lost,
 	// between reserve and the start job's step.
 	RefusalStaleGrantCode runnerstart.Code = "stale_grant"

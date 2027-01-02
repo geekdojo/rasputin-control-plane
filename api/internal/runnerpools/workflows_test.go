@@ -55,8 +55,9 @@ func TestWorkflows_Shapes(t *testing.T) {
 		t.Errorf("kinds %v", kinds)
 	}
 	// TC-1228-12: the start step is irreversible, never retried, and system.
+	// TC-1230-21: its bound is the admission's 10m, the start's 2m and 2m more.
 	st := workflowNamed(t, h.svc, StartKind)
-	if !st.System || !st.Steps[0].Irreversible || st.Steps[0].Retries != 0 || st.Steps[0].Timeout != proto.RunnerWorkerStartWork+2*time.Minute {
+	if !st.System || !st.Steps[0].Irreversible || st.Steps[0].Retries != 0 || st.Steps[0].Timeout != 14*time.Minute || startStepTimeout != proto.RunnerWorkerAdmitWork+proto.RunnerWorkerStartWork+2*time.Minute {
 		t.Errorf("TC-1228-12 start workflow %+v", st.Steps[0])
 	}
 

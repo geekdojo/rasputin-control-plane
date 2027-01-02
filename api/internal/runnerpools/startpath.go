@@ -10,8 +10,24 @@ import (
 )
 
 // The start phases of a reservation: reserved → starting (BeginStart, with
-// the start job's ID) → started or start_refused (FinishStart, or
-// FinishStartByJob for a job that ended without finishing its row).
+// the start job's ID) → admitted (Admitted, once the node holds a created
+// worker) → started or start_refused (FinishStart, or FinishStartByJob for a
+// job that ended without finishing its row).
+
+// startJobOwns is whether a row in phase belongs to its start job: starting,
+// or admitted (the node holds a created worker and the job is still at it).
+// Every place that leaves a start job's row to that job asks it.
+func startJobOwns(phase string) bool {
+	return phase == proto.RunnerPoolPhaseStarting || phase == proto.RunnerPoolPhaseAdmitted
+}
+
+// msgHeld is the start_refused sentence for a board held after the
+// reservation was made.
+const msgHeld = "The board was held for maintenance after the reservation was made, so the runner was not started."
+
+// msgStartStale is the start_refused sentence for a pool whose settings
+// changed after the reservation was made.
+const msgStartStale = "The pool's settings changed after the reservation was made, so the runner was not started."
 
 // BeginStart moves a reserved row to starting with jobID, in one IMMEDIATE
 // transaction that reads the holds: a reserved row on a held board is
@@ -26,9 +42,9 @@ func (l *SQLLedger) BeginStart(ctx context.Context, poolID, attemptID, jobID str
 		case !ok || r.PoolID != poolID:
 			return nil, ErrNoReservation
 		}
-		switch r.Phase {
-		case proto.RunnerPoolPhaseReserved:
-		case proto.RunnerPoolPhaseStarting:
+		switch {
+		case r.Phase == proto.RunnerPoolPhaseReserved:
+		case startJobOwns(r.Phase):
 			return nil, ErrAlreadyStarting
 		default:
 			return nil, ErrPastStarting
@@ -48,8 +64,54 @@ func (l *SQLLedger) BeginStart(ctx context.Context, poolID, attemptID, jobID str
 	})
 }
 
-// FinishStart moves a starting row to started, with res's runner and scale
-// set, or to start_refused with refusal's code.
+// Admitted moves jobID's starting row to admitted, in one IMMEDIATE
+// transaction: the check of the slot right before the registration is
+// minted. A board held since the reservation finishes the row start_refused
+// with RefusalHeld, and a pool whose generation moved with
+// RefusalStaleGeneration; either answers the *runnerstart.Refusal it
+// recorded. A row that is not starting under jobID answers ErrNoReservation
+// or ErrPastStarting and changes nothing.
+func (l *SQLLedger) Admitted(ctx context.Context, poolID, attemptID, jobID string) error {
+	_, err := l.write(ctx, "runner worker admitted", func(tx *sql.Tx) ([]change, error) {
+		r, ok, err := rowByID(ctx, tx, attemptID)
+		switch {
+		case err != nil:
+			return nil, fmt.Errorf("runnerpools: admitted: %w", err)
+		case !ok || r.PoolID != poolID:
+			return nil, ErrNoReservation
+		case r.Phase != proto.RunnerPoolPhaseStarting || r.JobID != jobID:
+			return nil, ErrPastStarting
+		}
+		p, ok, err := readPool(ctx, tx, poolByPoolID, poolID)
+		if err != nil {
+			return nil, fmt.Errorf("runnerpools: admitted: %w", err)
+		}
+		var ref *runnerstart.Refusal
+		switch {
+		case !ok || p.Generation != r.Generation:
+			ref = &runnerstart.Refusal{Code: RefusalStaleGeneration, Message: msgStartStale}
+		case l.d.Held.Held()[r.NodeID] != "":
+			ref = &runnerstart.Refusal{Code: RefusalHeld, Message: msgHeld}
+		}
+		if ref != nil {
+			c, err := l.finish(ctx, tx, r, nil, ref)
+			if err != nil {
+				return nil, err
+			}
+			return c, ref
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE runner_pool_reservations SET phase = 'admitted', updated_at = ?
+            WHERE attempt_id = ?`, l.d.Now().UnixMilli(), attemptID); err != nil {
+			return nil, fmt.Errorf("runnerpools: admitted: %w", err)
+		}
+		r.Phase = proto.RunnerPoolPhaseAdmitted
+		return []change{{event: "runnerpools.admitted", row: r}}, nil
+	})
+	return err
+}
+
+// FinishStart moves a starting or admitted row to started, with res's runner
+// and scale set, or to start_refused with refusal's code.
 func (l *SQLLedger) FinishStart(ctx context.Context, attemptID string, res *runnerstart.Result, refusal *runnerstart.Refusal) error {
 	_, err := l.write(ctx, "runner start finished", func(tx *sql.Tx) ([]change, error) {
 		r, ok, err := rowByID(ctx, tx, attemptID)
@@ -58,7 +120,7 @@ func (l *SQLLedger) FinishStart(ctx context.Context, attemptID string, res *runn
 			return nil, fmt.Errorf("runnerpools: finish start: %w", err)
 		case !ok:
 			return nil, ErrNoReservation
-		case r.Phase != proto.RunnerPoolPhaseStarting:
+		case !startJobOwns(r.Phase):
 			return nil, ErrPastStarting
 		}
 		return l.finish(ctx, tx, r, res, refusal)
@@ -66,8 +128,8 @@ func (l *SQLLedger) FinishStart(ctx context.Context, attemptID string, res *runn
 	return err
 }
 
-// FinishStartByJob moves jobID's starting row to start_refused with code. A
-// job with no starting row changes nothing.
+// FinishStartByJob moves jobID's starting or admitted row to start_refused
+// with code. A job with no such row changes nothing.
 func (l *SQLLedger) FinishStartByJob(ctx context.Context, jobID, code string) error {
 	_, err := l.write(ctx, "runner start finished", func(tx *sql.Tx) ([]change, error) {
 		rows, err := queryRows(ctx, tx, rowStartByJob, jobID)
@@ -109,7 +171,8 @@ func (l *SQLLedger) finish(ctx context.Context, tx *sql.Tx, r resRow, res *runne
 	return []change{{event: "runnerpools.started", row: r}}, nil
 }
 
-// Starting is every row left starting, each with its start job's ID.
+// Starting is every row left starting or admitted, each with its start
+// job's ID.
 func (l *SQLLedger) Starting(ctx context.Context) ([]StartRecord, error) {
 	rows, err := queryRows(ctx, l.d.Store.db, rowsStarting)
 	if err != nil {

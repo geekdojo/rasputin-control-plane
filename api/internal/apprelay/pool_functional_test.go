@@ -239,7 +239,15 @@ func (readyWorkers) Ready(_ context.Context, _ proto.RunnerWorkerImage, nodes []
 	return out, nil
 }
 
+func (readyWorkers) Forget(string) {}
+
+func (readyWorkers) Fail(context.Context, string, string, string) {}
+
 type okStarter struct{}
+
+func (okStarter) Admit(_ context.Context, _ string, cmd proto.RunnerWorkerAdmitCmd) (proto.RunnerWorkerAdmitAck, error) {
+	return proto.RunnerWorkerAdmitAck{OK: true, ContainerID: "w-" + cmd.Scope.AttemptID}, nil
+}
 
 func (okStarter) Start(_ context.Context, req runnerstart.Request) (runnerstart.Result, error) {
 	return runnerstart.Result{TargetKey: req.TargetKey, RunnerName: "r-1"}, nil
@@ -863,6 +871,10 @@ func (s spyLedger) BeginStart(ctx context.Context, pool, id, job string) (uint64
 	s.c.note("ledger.BeginStart")
 	return s.l.BeginStart(ctx, pool, id, job)
 }
+func (s spyLedger) Admitted(context.Context, string, string, string) error {
+	s.c.note("ledger.Admitted")
+	return nil
+}
 func (s spyLedger) FinishStart(ctx context.Context, id string, res *runnerstart.Result, ref *runnerstart.Refusal) error {
 	s.c.note("ledger.FinishStart")
 	return s.l.FinishStart(ctx, id, res, ref)
@@ -906,6 +918,11 @@ func (s spyCleaner) ResubmitKept(context.Context, string) error {
 type spyStarter struct {
 	s okStarter
 	c *spyCalls
+}
+
+func (s spyStarter) Admit(ctx context.Context, node string, cmd proto.RunnerWorkerAdmitCmd) (proto.RunnerWorkerAdmitAck, error) {
+	s.c.note("starter.Admit")
+	return s.s.Admit(ctx, node, cmd)
 }
 
 func (s spyStarter) Start(ctx context.Context, req runnerstart.Request) (runnerstart.Result, error) {
