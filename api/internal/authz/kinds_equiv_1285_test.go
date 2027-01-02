@@ -29,6 +29,9 @@ type frozenKind struct{ shape, cap string }
 // 2026-12-31, geekdojo/geekdojo-brain#1228: the three runner pool owner kinds
 // are added, each control with its own operation in the nodes task, and
 // "runner_pool.start" sysOnly.
+//
+// 2027-01-01, geekdojo/geekdojo-brain#1229: the runner pool's cleanup kinds
+// "runner_pool.release" and "runner_pool.retire" are added, sysOnly.
 var frozenKinds = map[string]frozenKind{
 	"accounts.define_role":               {"control", "iam"},
 	"accounts.edit_role":                 {"control", "iam"},
@@ -131,6 +134,8 @@ var frozenKinds = map[string]frozenKind{
 	"runner_pool.set_network":            {"control", "nodes"},
 	"runner_pool.set_limit":              {"control", "nodes"},
 	"runner_pool.start":                  {"sysOnly", ""},
+	"runner_pool.release":                {"sysOnly", ""},
+	"runner_pool.retire":                 {"sysOnly", ""},
 	"radius.device_add":                  {"control", "iam"},
 	"radius.device_edit":                 {"control", "iam"},
 	"radius.device_remove":               {"control", "iam"},

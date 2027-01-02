@@ -92,7 +92,7 @@ func TestConfigureJob_CredentialReachesOnlyTheBus(t *testing.T) {
 			}
 			t.Cleanup(func() { _ = jst.Close() })
 			runner := jobs.NewRunner(jst, f.nc)
-			runner.Register(ConfigureWorkflow(f.svc, inv, st, NewSessionManager(f.svc), nil))
+			runner.Register(ConfigureWorkflow(f.svc, inv, st, NewSessionManager(f.svc), nil, nil, nil))
 			j, err := runner.Submit(f.ctx, "bmc.configure", ConfigureSpec{
 				Kind: tc.kind, HostNodeID: "host-1", Config: json.RawMessage(tc.config), ConfigHash: "h",
 			}, "test")
@@ -136,8 +136,8 @@ func TestConfigureJob_CredentialReachesOnlyTheBus(t *testing.T) {
 				t.Errorf("the stored spec carries the credential: %s", done.Spec)
 			}
 			steps, _ := jst.ListSteps(f.ctx, j.ID)
-			if len(steps) != 3 {
-				t.Fatalf("recorded %d steps, want 3", len(steps))
+			if len(steps) != 4 { // validate, stop_ci_job, push, record
+				t.Fatalf("recorded %d steps, want 4", len(steps))
 			}
 			for _, s := range steps {
 				if strings.Contains(string(s.Result), tc.stored) || strings.Contains(s.Error, tc.stored) {

@@ -38,6 +38,11 @@ type bmcConfigView struct {
 	// (geekdojo/geekdojo-brain#548). The UI shows this sentence as-is, so it
 	// says what happened and what to do, not which field failed a check.
 	RedetectReason string `json:"redetectReason,omitempty"`
+	// HostJobWarnings is, for each board running a runner pool's CI job,
+	// what making it the BMC host does to that job
+	// (geekdojo/geekdojo-brain#1229). Omitted when none runs one, or when
+	// it could not be read.
+	HostJobWarnings map[string]string `json:"hostJobWarnings,omitempty"`
 }
 
 // GET /api/bmc/config — current selection from settings + the env-pin
@@ -73,6 +78,7 @@ func (s *Server) handleBMCGetConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	// A pinned host anywhere renders the whole section read-only.
 	if nodes, err := s.inv.List(r.Context()); err == nil {
+		view.HostJobWarnings = s.hostJobWarnings(r.Context(), nodes)
 		for _, n := range nodes {
 			if n.Metadata != nil {
 				if pinned, ok := n.Metadata[proto.MetadataBMCConfigPinned].(bool); ok && pinned {

@@ -204,9 +204,9 @@ func (f *fakeLedger) callList() []string {
 	return slices.Clone(f.calls)
 }
 
-func (f *fakeLedger) Eligible(context.Context, Settings) (int, error) {
+func (f *fakeLedger) Eligible(context.Context, string, []string) (int, []Exclusion, error) {
 	f.note("Eligible")
-	return f.eligible, nil
+	return f.eligible, nil, nil
 }
 
 func (f *fakeLedger) Reserve(_ context.Context, r ReserveRequest) (proto.RunnerPoolReservation, uint64, error) {
@@ -339,6 +339,18 @@ func (f fakeJobStatus) GetJob(_ context.Context, id string) (*jobs.Job, error) {
 	return &jobs.Job{ID: id, Status: s}, nil
 }
 
+// ledgerCleaner is the harness's Cleaner: release and retire answered by
+// the fake ledger, with nothing kept to resubmit.
+type ledgerCleaner struct{ l *fakeLedger }
+
+func (c ledgerCleaner) Release(ctx context.Context, pool, id string) (uint64, error) {
+	return c.l.Release(ctx, pool, id)
+}
+func (c ledgerCleaner) Retire(ctx context.Context, pool, id string) (uint64, error) {
+	return c.l.Retire(ctx, pool, id)
+}
+func (ledgerCleaner) ResubmitKept(context.Context, string) error { return nil }
+
 // fakeBMC is the BMC host setting: host, or err when set.
 type fakeBMC struct {
 	mu   sync.Mutex
@@ -356,6 +368,33 @@ func (f *fakeBMC) set(host string, err error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.host, f.err = host, err
+}
+
+// fakeWorkers is a WorkerPath: every node is ready unless listed in notReady,
+// and err is returned when set. calls counts Ready.
+type fakeWorkers struct {
+	mu       sync.Mutex
+	notReady map[string]bool
+	err      error
+	calls    int
+	images   []proto.RunnerWorkerImage
+}
+
+func (f *fakeWorkers) Ready(_ context.Context, image proto.RunnerWorkerImage, nodes []string) (map[string]bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls++
+	f.images = append(f.images, image)
+	if f.err != nil {
+		return nil, f.err
+	}
+	out := map[string]bool{}
+	for _, n := range nodes {
+		if !f.notReady[n] {
+			out[n] = true
+		}
+	}
+	return out, nil
 }
 
 // ---- The harness ----
@@ -386,6 +425,7 @@ type harness struct {
 	jobs    *fakeJobs
 	jobStat fakeJobStatus
 	bmc     *fakeBMC
+	workers *fakeWorkers
 	svc     *Service
 	log     logRec
 }
@@ -425,8 +465,15 @@ func (h *harness) open(floor tileschema.Bundle) {
 	if h.ledger == nil {
 		h.ledger, h.starter, h.jobs, h.jobStat, h.bmc = &fakeLedger{}, &fakeStarter{}, &fakeJobs{}, fakeJobStatus{}, &fakeBMC{}
 	}
-	if h.svc, err = New(Deps{Store: h.store, Apps: h.apps, Nodes: h.inv, BMC: h.bmc, Grant: h.grant, Jobs: h.jobs, JobStatus: h.jobStat,
-		Ledger: h.ledger, Starter: h.starter, NewID: func() string { return ulid.Make().String() }, Now: time.Now, Log: h.log.logger()}); err != nil {
+	if h.bmc == nil {
+		h.bmc = &fakeBMC{}
+	}
+	if h.workers == nil {
+		h.workers = &fakeWorkers{}
+	}
+	if h.svc, err = New(Deps{Store: h.store, Apps: h.apps, Nodes: h.inv, BMC: h.bmc, Workers: h.workers, Grant: h.grant, Jobs: h.jobs,
+		JobStatus: h.jobStat, Ledger: h.ledger, Cleanup: ledgerCleaner{h.ledger}, Starter: h.starter, NewID: func() string { return ulid.Make().String() }, Now: time.Now,
+		Log: h.log.logger()}); err != nil {
 		t.Fatal(err)
 	}
 	for _, n := range []proto.Node{

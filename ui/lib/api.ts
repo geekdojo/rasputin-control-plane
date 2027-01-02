@@ -57,6 +57,7 @@ import type {
   InstallReportDecision,
   SystemUpdateChangeEvent,
   SystemUpdatePlan,
+  FleetWaiting,
   UpdateChangeEvent,
   UpdateCheckResult,
 } from './types';
@@ -930,6 +931,25 @@ export function previewSystemUpdatePlan(input: {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(input),
   });
+}
+
+// getFleetWaiting reads the boards an open fleet run waits on, with what a
+// person reads about each (geekdojo/geekdojo-brain#1229).
+export function getFleetWaiting(runId: string): Promise<FleetWaiting> {
+  return jsonFetch<FleetWaiting>(`/api/updates/system/${encodeURIComponent(runId)}/waiting`);
+}
+
+// updateNow ends an open fleet run's wait on a board for its CI job: the
+// api stops the job and then updates the board (geekdojo/geekdojo-brain#1229).
+// A refusal (a 409 when the board is not waiting, or its runner is still
+// starting) throws an ApiError carrying the api's sentence.
+export async function updateNow(runId: string, nodeId: string): Promise<void> {
+  const path = `/api/updates/system/${encodeURIComponent(runId)}/nodes/${encodeURIComponent(nodeId)}/update-now`;
+  const res = await apiFetch(path, { method: 'POST' });
+  if (!res.ok) {
+    const sentence = await readErrorSentence(res);
+    throw new ApiError(`${path} → ${res.status}${sentence ? `: ${sentence}` : ''}`, res.status, sentence);
+  }
 }
 
 // listChildJobs returns the children of a given parent job (used for the

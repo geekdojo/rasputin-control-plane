@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/inventory"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/jobs"
+	"github.com/geekdojo/rasputin-control-plane/api/internal/runnerpools"
 	"github.com/geekdojo/rasputin-control-plane/api/internal/setup"
 	"github.com/geekdojo/rasputin-control-plane/proto"
 	"github.com/geekdojo/rasputin-control-plane/secret"
@@ -52,16 +54,119 @@ type RunningPowerJobsFn func(ctx context.Context) (bool, error)
 // agent and records it in settings. The settings write happens in the
 // record step — after a successful push — so config state and the job
 // audit trail can't diverge (a failed push leaves settings untouched).
-func ConfigureWorkflow(svc *Service, inv *inventory.Store, st *setup.Store, sessions *SessionManager, powerRunning RunningPowerJobsFn) jobs.Workflow {
+//
+// holds are the runner-pool holds (geekdojo/geekdojo-brain#1229): validate
+// holds the new host so no runner pool reserves it while it becomes the BMC
+// host, stop_ci_job ends a CI job running on it before anything is pushed,
+// and the hold ends with the job. Nil holds nothing. log takes the stop
+// step's events; nil discards them.
+func ConfigureWorkflow(svc *Service, inv *inventory.Store, st *setup.Store, sessions *SessionManager, powerRunning RunningPowerJobsFn, holds PoolHolds, log *slog.Logger) jobs.Workflow {
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
+	}
 	return jobs.Workflow{
 		Kind: "bmc.configure",
 		Steps: []jobs.WorkflowStep{
-			{Name: "validate", Timeout: 3 * time.Second, Do: configureValidate(inv, sessions, powerRunning)},
+			{Name: "validate", Timeout: 3 * time.Second, Do: configureValidate(inv, sessions, powerRunning, holds)},
+			{Name: "stop_ci_job", Timeout: stopCIJobTimeout, Do: configureStopCIJob(holds, log)},
 			{Name: "push", Timeout: 15 * time.Second, Do: configurePush(st)},
 			{Name: "record", Timeout: 3 * time.Second, Do: configureRecord(st)},
 		},
+		OnTerminal: func(_ context.Context, jobID string, _ bool, _ string) {
+			if holds != nil {
+				holds.Release(jobID)
+			}
+		},
 	}
 }
+
+// PoolHolds is what bmc.configure takes from the runner-pool holds
+// (ARCH-ISP): *runnerpools.Holds.
+type PoolHolds interface {
+	HoldForBMC(ctx context.Context, node, jobID string) (map[string]runnerpools.BoardUse, error)
+	StopJobs(ctx context.Context, node, byJob string) (runnerpools.StopOutcome, error)
+	Changed() <-chan struct{}
+	Release(jobID string, nodes ...string)
+}
+
+// stopCIJobTimeout bounds stop_ci_job. A normal stop is far inside it;
+// reaching it means the board never freed, and nothing is pushed.
+const stopCIJobTimeout = 10 * time.Minute
+
+// The stop step's refusals.
+const (
+	msgStopUnconfirmable = "The CI job on %s could not be confirmed stopped (reference %s); nothing was changed. Try again, or resolve it on the runner pool's page."
+	msgStopTimedOut      = "The CI job on %s did not stop within 10 minutes; nothing was changed. Try again."
+	msgStopUnread        = "The control plane could not stop the CI job on %s; nothing was changed. Try again."
+)
+
+// sentenceError is an error whose text is a sentence a person reads as the
+// job's error (ERR-MESSAGE); the string type follows storage's and
+// updater's sentenceError.
+type sentenceError string
+
+func (e sentenceError) Error() string { return string(e) }
+
+// configureStopCIJob ends the runner-pool job on the new host before push:
+// each pass takes Changed(), then asks StopJobs. A free board goes on at
+// once; a runner still starting waits for the next change; a row whose end
+// cannot be confirmed refuses. There is no timer: the step's 10-minute
+// bound is the only limit.
+func configureStopCIJob(holds PoolHolds, log *slog.Logger) jobs.DoFn {
+	return func(sc *jobs.StepCtx) (json.RawMessage, error) {
+		spec, err := parseConfigureSpec(sc.Spec)
+		if err != nil {
+			return nil, err
+		}
+		if spec.Kind == "none" || holds == nil {
+			return nil, nil
+		}
+		host := spec.HostNodeID
+		asked := false
+		for {
+			ch := holds.Changed()
+			out, err := holds.StopJobs(sc.Ctx, host, sc.JobID)
+			if err != nil {
+				if sc.Ctx.Err() != nil {
+					return nil, sentenceError(fmt.Sprintf(msgStopTimedOut, host))
+				}
+				// The cause goes to the api log; the job error is the
+				// sentence alone (ERR-MESSAGE).
+				log.LogAttrs(sc.Ctx, slog.LevelError, "bmc: the CI job on the new host could not be stopped", slog.String("component", "bmc"),
+					slog.String("event", "bmc.stop_ci_job_failed"), slog.String("job_id", sc.JobID), slog.String("node_id", host),
+					slog.String("err", err.Error()))
+				return nil, sentenceError(fmt.Sprintf(msgStopUnread, host))
+			}
+			switch {
+			case out.Freed:
+				if asked {
+					sc.Log("info", fmt.Sprintf("the CI job on %s was stopped", host))
+					log.LogAttrs(sc.Ctx, slog.LevelInfo, "bmc: the CI job on the new host was stopped", slog.String("component", "bmc"),
+						slog.String("event", "bmc.stop_ci_job_done"), slog.String("job_id", sc.JobID), slog.String("node_id", host))
+				}
+				return nil, nil
+			case out.Unconfirmable:
+				log.LogAttrs(sc.Ctx, slog.LevelWarn, "bmc: the CI job on the new host could not be confirmed stopped", slog.String("component", "bmc"),
+					slog.String("event", "bmc.stop_ci_job_refused"), slog.String("job_id", sc.JobID), slog.String("node_id", host),
+					slog.String("code", out.Code), slog.String("correlation_id", out.CorrelationID))
+				return nil, sentenceError(fmt.Sprintf(msgStopUnconfirmable, host, out.CorrelationID))
+			}
+			if !asked {
+				sc.Log("info", fmt.Sprintf("stopping the CI job on %s before it becomes the BMC host", host))
+				asked = true
+			}
+			select {
+			case <-ch:
+			case <-sc.Ctx.Done():
+				return nil, sentenceError(fmt.Sprintf(msgStopTimedOut, host))
+			}
+		}
+	}
+}
+
+// msgHoldUnread is validate's refusal when the new host's runner pool use
+// could not be read.
+const msgHoldUnread = "The control plane could not check whether a CI job is running on %s; nothing was changed. Try again."
 
 func parseConfigureSpec(raw json.RawMessage) (*ConfigureSpec, error) {
 	var spec ConfigureSpec
@@ -303,7 +408,7 @@ func RedetectNeeded(kind string, config json.RawMessage) string {
 	return sel.unusable()
 }
 
-func configureValidate(inv *inventory.Store, sessions *SessionManager, powerRunning RunningPowerJobsFn) jobs.DoFn {
+func configureValidate(inv *inventory.Store, sessions *SessionManager, powerRunning RunningPowerJobsFn, holds PoolHolds) jobs.DoFn {
 	return func(sc *jobs.StepCtx) (json.RawMessage, error) {
 		spec, err := parseConfigureSpec(sc.Spec)
 		if err != nil {
@@ -336,6 +441,11 @@ func configureValidate(inv *inventory.Store, sessions *SessionManager, powerRunn
 			}
 			if running {
 				return nil, errors.New("a bmc.power job is running — retry when it finishes")
+			}
+		}
+		if spec.Kind != "none" && holds != nil {
+			if _, err := holds.HoldForBMC(sc.Ctx, spec.HostNodeID, sc.JobID); err != nil {
+				return nil, sentenceError(fmt.Sprintf(msgHoldUnread, spec.HostNodeID))
 			}
 		}
 		sc.Log("info", fmt.Sprintf("bmc.configure kind=%s host=%s hash=%s", spec.Kind, spec.HostNodeID, spec.ConfigHash))

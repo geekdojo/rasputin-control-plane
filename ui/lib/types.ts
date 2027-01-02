@@ -107,6 +107,21 @@ export interface Node {
    * must never be rendered as healthy. See geekdojo/geekdojo-brain#202.
    */
   mesh?: MeshMembership;
+  /**
+   * What else runs on the node (geekdojo/geekdojo-brain#1229): only GET
+   * /api/nodes fills it, for a caller who may read apps. Absent means "not
+   * listed", never "nothing runs here".
+   */
+  running?: NodeWorkload[];
+}
+
+/** One thing running on a node, for information only. */
+export interface NodeWorkload {
+  kind: 'app' | 'runner-pool-coordinator' | 'runner-pool' | 'bmc-host';
+  appId?: string;
+  name?: string;
+  /** A runner pool's CI job is running on the node. */
+  jobRunning?: boolean;
 }
 
 /**
@@ -938,6 +953,27 @@ export interface PlanTarget {
   tier: NodeRole;
   compatible: string;
   canary: boolean;
+  /** The target runs a runner pool's CI job: the run waits for it to
+   *  finish before updating the board (geekdojo/geekdojo-brain#1229). */
+  waitsForJob?: boolean;
+  /** What a person reads about the wait, with waitsForJob. */
+  waitDetail?: string;
+}
+
+/** The boards an open fleet run waits on (geekdojo/geekdojo-brain#1229). */
+export interface FleetWaiting {
+  boards: FleetWaitingBoard[];
+  /** Set when the control plane is a target and a board waits. */
+  controlPlaneNote?: string;
+}
+
+export interface FleetWaitingBoard {
+  nodeId: string;
+  canary?: boolean;
+  sentence: string;
+  /** False when the run cannot tell when the board is free. */
+  confirmable: boolean;
+  updateNowNote?: string;
 }
 
 /** Read-only resolution of a system.update spec — what the cascade WOULD run,
@@ -1112,6 +1148,10 @@ export interface BMCConfigView {
   // longer checks. Nothing is sent to the board until it is detected again.
   // The sentence is written by the api and shown as-is.
   redetectReason?: string;
+  // For each board running a runner pool's CI job, what making it the BMC
+  // host does to that job (geekdojo/geekdojo-brain#1229). Absent when none
+  // runs one, or when the api could not read it.
+  hostJobWarnings?: Record<string, string>;
 }
 
 export interface BMCState {

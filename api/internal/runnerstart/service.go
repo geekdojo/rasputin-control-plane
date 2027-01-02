@@ -188,7 +188,7 @@ var sentences = map[Code]string{
 	CodeDatabaseUnavailable: "The api's database could not record the attempt.",
 	CodeNotRecorded:         "GitHub registered the runner, but the api could not record it.",
 	CodeEncodeFailed:        "The api could not encode the start command.",
-	CodeConflict:            "GitHub still counts a job on this runner, so its worker was left running.",
+	CodeConflict:            "GitHub still counts a job on this runner, so its worker was left running; it is removed after the job ends.",
 	CodeCleanupUnresolved:   proto.RunnerWorkerCleanupUnresolvedMessage,
 	CodeUnsupported:         "The node's agent is too old to remove runner workers; update the node.",
 }

@@ -7,6 +7,8 @@ import {
   createSystemUpdate,
   createUpdate,
   deleteBundle,
+  errorSentence,
+  getFleetWaiting,
   listBundles,
   listChildJobs,
   listSteps,
@@ -17,12 +19,14 @@ import {
   previewSystemUpdatePlan,
   openUpdatesWS,
   pullUpdate,
+  updateNow,
   uploadBundle,
 } from '../../../lib/api';
 import type {
   Bundle,
   BundleTrustMode,
   ComponentUpdate,
+  FleetWaiting,
   Job,
   JobStatus,
   JobStep,
@@ -716,9 +720,17 @@ function FleetUpdateDrawer({
                       {t.canary && (
                         <span style={{ color: ACCENT, fontSize: 8, marginLeft: 6, letterSpacing: 0.5 }}>CANARY</span>
                       )}
+                      {t.waitsForJob && (
+                        <span title={t.waitDetail} style={{ color: '#facc15', fontSize: 8, marginLeft: 6, letterSpacing: 0.5 }}>
+                          WAITS FOR CI JOB
+                        </span>
+                      )}
                     </td>
                     <td style={{ ...tdStyle, color: DIM }}>{t.tier}</td>
-                    <td style={{ ...tdStyle, color: DIM, paddingRight: 0 }}>{t.compatible}</td>
+                    <td style={{ ...tdStyle, color: DIM, paddingRight: 0 }}>
+                      {t.compatible}
+                      {t.waitsForJob && t.waitDetail && <div style={{ color: DIM, fontSize: 9 }}>{t.waitDetail}</div>}
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -986,7 +998,9 @@ function SystemUpdateButton({ bundle }: { bundle: Bundle }) {
 // stopped short of this node and it is staying on its old slot. On a run still
 // in flight that verdict is not in yet, and rendering it would tell an operator
 // a rollout had given up on nodes it is about to reach.
-type GridOutcome = NodeOutcome | 'running' | 'pending';
+// 'waiting-job' is a board the run waits on for a runner pool's CI job
+// (geekdojo/geekdojo-brain#1229): it holds no slot and has not started.
+type GridOutcome = NodeOutcome | 'running' | 'pending' | 'waiting-job';
 
 function outcomeColor(o: GridOutcome): string {
   switch (o) {
@@ -996,6 +1010,8 @@ function outcomeColor(o: GridOutcome): string {
       return '#f87171';
     case 'running':
       return ACCENT; // in flight right now
+    case 'waiting-job':
+      return '#facc15'; // held back by a CI job on the board
     default:
       return DIM; // not-attempted / pending — nothing has happened to this node
   }
@@ -1008,6 +1024,7 @@ function outcomeLabel(o: GridOutcome): string {
     case 'not-attempted':
       return 'NOT STARTED';
     case 'pending':
+    case 'waiting-job':
       return 'WAITING';
     default:
       return o.toUpperCase();
@@ -1083,12 +1100,25 @@ function stepResult<T>(steps: JobStep[], name: string): T | undefined {
 function SystemUpdateRow({ job, history }: { job: Job; history: NodeUpdate[] }) {
   const [children, setChildren] = useState<Job[]>([]);
   const [steps, setSteps] = useState<JobStep[]>([]);
+  const [waiting, setWaiting] = useState<FleetWaiting | null>(null);
+  const [nowError, setNowError] = useState<string | null>(null);
+  const open = job.status === 'running' || job.status === 'queued';
+
+  // Update now, behind a confirm that says what it does to the CI job.
+  const onUpdateNow = (nodeId: string, note: string) => {
+    if (!confirm(note)) return;
+    setNowError(null);
+    updateNow(job.id, nodeId)
+      .then(() => getFleetWaiting(job.id).then(setWaiting))
+      .catch((e: unknown) => setNowError(errorSentence(e, `Update now failed for ${nodeId}. Try again.`)));
+  };
 
   useEffect(() => {
     let active = true;
     const fetch = () => {
       listChildJobs(job.id).then((kids) => active && setChildren(kids)).catch(() => {});
       listSteps(job.id).then((s) => active && setSteps(s)).catch(() => {});
+      if (open) getFleetWaiting(job.id).then((w) => active && setWaiting(w)).catch(() => {});
     };
     fetch();
     const t = job.status === 'running' || job.status === 'queued' ? setInterval(fetch, 3000) : null;
@@ -1096,7 +1126,7 @@ function SystemUpdateRow({ job, history }: { job: Job; history: NodeUpdate[] }) 
       active = false;
       if (t) clearInterval(t);
     };
-  }, [job.id, job.status]);
+  }, [job.id, job.status, open]);
 
   const cascade = stepResult<{ results?: NodeResult[] }>(steps, 'cascade');
   const plan = stepResult<{ targets?: PlanTarget[]; skipped?: SkippedNode[] }>(steps, 'plan');
@@ -1105,7 +1135,12 @@ function SystemUpdateRow({ job, history }: { job: Job; history: NodeUpdate[] }) 
   // The grid is the cascade's when it has one. Until then — the whole time a
   // run is in flight — it is rebuilt from the plan and the child jobs, which
   // is the same pair the api's own post-reboot resume rebuilds from.
-  const results: GridRow[] = cascade?.results ?? liveGrid(plan?.targets ?? [], children, job.status);
+  // A board the run waits on for a CI job says so, with why, until it starts.
+  const waitingBy = new Map((open ? waiting?.boards ?? [] : []).map((b) => [b.nodeId, b]));
+  const results: GridRow[] = (cascade?.results ?? liveGrid(plan?.targets ?? [], children, job.status)).map((r) => {
+    const w = waitingBy.get(r.nodeId);
+    return w && r.outcome === 'pending' ? { ...r, outcome: 'waiting-job', detail: w.sentence } : r;
+  });
 
   const byChildId = new Map(children.map((c) => [c.id, c]));
   const count = (o: GridOutcome) => results.filter((r) => r.outcome === o).length;
@@ -1131,6 +1166,12 @@ function SystemUpdateRow({ job, history }: { job: Job; history: NodeUpdate[] }) 
         </span>
       </div>
       {job.error && <pre style={{ color: '#f87171', fontSize: 9, fontFamily: MONO, margin: '0 0 8px', whiteSpace: 'pre-wrap' }}>{job.error}</pre>}
+      {open && waiting?.controlPlaneNote && <Hint style={{ margin: '0 0 8px' }}>{waiting.controlPlaneNote}</Hint>}
+      {nowError && (
+        <Hint warn style={{ margin: '0 0 8px' }}>
+          {nowError}
+        </Hint>
+      )}
       {hasRows && (
         <table style={{ width: '100%', borderCollapse: 'collapse' }}>
           <thead>
@@ -1175,7 +1216,14 @@ function SystemUpdateRow({ job, history }: { job: Job; history: NodeUpdate[] }) 
                   </td>
                   <td style={{ ...tdStyle, color: DIM }}>{child?.startedAt ? new Date(child.startedAt).toLocaleTimeString() : '—'}</td>
                   <td style={{ ...tdStyle, color: DIM }}>{child?.finishedAt ? new Date(child.finishedAt).toLocaleTimeString() : '—'}</td>
-                  <td style={{ ...tdStyle, color: DIM, paddingRight: 0 }}>{r.detail || child?.error || ''}</td>
+                  <td style={{ ...tdStyle, color: DIM, paddingRight: 0 }}>
+                    {r.detail || child?.error || ''}
+                    {r.outcome === 'waiting-job' && waitingBy.get(r.nodeId)?.updateNowNote && (
+                      <Btn small style={{ marginLeft: 8 }} onClick={() => onUpdateNow(r.nodeId, waitingBy.get(r.nodeId)?.updateNowNote ?? '')}>
+                        Update now
+                      </Btn>
+                    )}
+                  </td>
                 </tr>
               );
             })}

@@ -1231,13 +1231,14 @@ func main() {
 	// The runner pool's service and its four job kinds, registered before
 	// runner.Recover so a start job left running is finished by its hook
 	// (geekdojo/geekdojo-brain#1228).
-	runnerPools, runnerStartLedger, err := newRunnerPoolService(ctx, runnerPoolDeps{DBPath: dbPath, Store: runnerPoolStore,
+	runnerPool, err := newRunnerPoolService(ctx, runnerPoolDeps{DBPath: dbPath, Store: runnerPoolStore,
 		Grant: runnerPoolGrant, Apps: appsStore, Inventory: invStore, Setup: setupStore, Tokens: poolCreds, Bus: busSrv.Conn(), Runner: runner, Jobs: jobStore, Log: logger})
 	if err != nil {
 		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: runner pools", "err", err.Error())
 		os.Exit(1)
 	}
-	defer runnerStartLedger.Close()
+	defer runnerPool.Attempts.Close()
+	runnerPools, runnerPoolHolds := runnerPool.Service, runnerPool.Holds
 	runner.Register(must(apps.DeleteWorkflow(appsStore, invStore, busSrv.Conn(), removeAppLeaf, appSecretDeps, appIdentity, appSSOW.clients)))
 	// app.sso_reopen_window (#1028): reopen an app's administrators-first
 	// window.
@@ -1265,6 +1266,7 @@ func main() {
 		SelfNodeID: selfNodeID,
 		Memory:     metricsStore,
 		Log:        logger,
+		Holds:      runnerPoolHolds,
 	}))
 	// The console root password reaches every node in inventory, the
 	// controlplane included, over that node's own command lane (#587).
@@ -1790,6 +1792,7 @@ func main() {
 		MeshCopy:      meshUpd.copier,
 		Log:           logger,
 		CommitChecks:  selfChecks,
+		Holds:         runnerPoolHolds,
 		Memory:        metricsStore,
 	}))
 	// storage.reconcile — #398: every five minutes, storage.inspect plus a
@@ -1873,7 +1876,7 @@ func main() {
 	// then its relay endpoint subscribes: after Recover, before agents are
 	// admitted (geekdojo/geekdojo-brain#1228, #623). Deferred here, it stops
 	// after admission has stopped.
-	stopRunnerPools, err := startRunnerPools(ctx, runnerPools, busSrv.Conn(), logger, cryptorand.Text)
+	stopRunnerPools, err := startRunnerPools(ctx, runnerPool, busSrv.Conn(), logger, cryptorand.Text)
 	if err != nil {
 		logger.Log(ctx, logkit.LevelFatal, "rasputin-api: runner pool relay", "err", err.Error())
 		os.Exit(1)
@@ -1980,6 +1983,7 @@ func main() {
 		onFirewallRegistration(hookCtx, n)
 		consoleConverger.OnRegistered(hookCtx, n)
 		fallbacks.OnRegistered(hookCtx, n)
+		runnerPool.Recoverer.OnRegistered(hookCtx, n)
 	})
 	// A node whose registered key was REPLACED raises a crit alert
 	// (geekdojo/geekdojo-brain#514). inventory audits the change in the log
@@ -2311,6 +2315,10 @@ func main() {
 	srv.SetPoolCredentials(poolCreds)
 	// GET /api/apps/{id}/runner-pool (geekdojo/geekdojo-brain#1228).
 	srv.SetRunnerPools(runnerPools)
+	// What runs on each board, the BMC warning, the fleet preview's waits
+	// and the waiting view read the runner-pool holds
+	// (geekdojo/geekdojo-brain#1229).
+	srv.SetNodeClaims(runnerPoolHolds)
 	// GET /api/roles reads the role table (geekdojo/geekdojo-brain#1286).
 	srv.SetRoles(rolesW.roles)
 	// The issuer the app drawer shows a manual sign-in app's owner (#1027):
@@ -2435,7 +2443,7 @@ func main() {
 			}
 		}
 		return false, nil
-	}))
+	}, runnerPoolHolds, logger))
 	// Event-driven reconcile: re-push the selection when the host
 	// re-registers stale (reflash / missed push). No ticker
 	// (bmc-settings.md §4).

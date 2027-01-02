@@ -30,8 +30,13 @@ type SystemUpdateConfig struct {
 	// memory floor (geekdojo/geekdojo-brain#1011). Nil refuses every run whose
 	// release states a floor; a run with no floor never reads it.
 	Memory NodeMemory
-	// Log takes the plan step's floor refusal record. Nil writes none.
+	// Log takes the plan step's floor refusal record and the fleet wait's
+	// records. Nil writes none.
 	Log *slog.Logger
+	// Holds are the runner-pool holds (geekdojo/geekdojo-brain#1229): the
+	// plan holds its targets, a target running a pool's CI job waits for it,
+	// and a waited board passes one start point. Nil: no hold and no wait.
+	Holds PoolHolds
 }
 
 // SystemUpdateWorkflow returns the three-step system.update saga.
@@ -71,9 +76,22 @@ func SystemUpdateWorkflow(
 		Kind: "system.update",
 		Steps: []jobs.WorkflowStep{
 			{Name: "plan", Timeout: 5 * time.Second, Do: systemPlan(store, inv, cfg)},
-			{Name: "cascade", Timeout: 2 * time.Hour, Do: systemCascade(store, inv, jobStore, runner, nc, cfg)},
+			// The cascade's bound is the fleet wait's limit plus the two
+			// hours a run with nothing to wait for has always had.
+			{Name: "cascade", Timeout: fleetWaitLimit + 2*time.Hour, Do: systemCascade(store, inv, jobStore, runner, nc, cfg)},
 			{Name: "summarize", Timeout: 5 * time.Second, Do: systemSummarize(jobStore, nc)},
 		},
+		OnTerminal: releaseRunHolds(cfg.Holds),
+	}
+}
+
+// releaseRunHolds ends every hold and start mark a job took, on every end
+// of it, a restart-failed one included.
+func releaseRunHolds(holds PoolHolds) func(context.Context, string, bool, string) {
+	return func(_ context.Context, jobID string, _ bool, _ string) {
+		if holds != nil {
+			holds.Release(jobID)
+		}
 	}
 }
 
@@ -90,7 +108,13 @@ type plannedTarget struct {
 	// the `planned` event tells the operator which node is about to carry the
 	// risk while there is still time to override it.
 	Canary bool `json:"canary,omitempty"`
-	node   *proto.Node
+	// WaitsForJob marks a target running a runner pool's CI job at plan
+	// time: it waits for the job, then passes the start point
+	// (geekdojo/geekdojo-brain#1229). WaitUnread marks one that waits
+	// because its use could not be read.
+	WaitsForJob bool `json:"waitsForJob,omitempty"`
+	WaitUnread  bool `json:"waitUnread,omitempty"`
+	node        *proto.Node
 }
 
 // systemPlanState is what step 1 stashes for step 2 to read. Both steps build
@@ -165,6 +189,20 @@ func buildPlan(
 	spec proto.SystemUpdateSpec,
 	cfg SystemUpdateConfig,
 ) (systemPlanState, error) {
+	return buildPlanMarked(ctx, store, inv, spec, cfg, nil)
+}
+
+// buildPlanMarked is buildPlan with mark run over the targets before the
+// canaries are picked (geekdojo/geekdojo-brain#1229): the plan step's fleet
+// hold, or the preview's read. Nil marks nothing.
+func buildPlanMarked(
+	ctx context.Context,
+	store *Store,
+	inv *inventory.Store,
+	spec proto.SystemUpdateSpec,
+	cfg SystemUpdateConfig,
+	mark func([]plannedTarget),
+) (systemPlanState, error) {
 	if (spec.Version == "") == (spec.BundleSHA256 == "") {
 		return systemPlanState{}, errors.New("exactly one of version or bundleSha256 is required")
 	}
@@ -202,6 +240,9 @@ func buildPlan(
 				NodeID: n.ID, BundleSHA256: bundle.SHA256, Compatible: bundle.Compatible,
 				Tier: n.Role, node: n,
 			}
+		}
+		if mark != nil {
+			mark(targets)
 		}
 		if err := assignCanaries(targets, spec.CanaryNodes); err != nil {
 			return systemPlanState{}, err
@@ -304,6 +345,9 @@ func buildPlan(
 		return systemPlanState{}, r.planError()
 	}
 
+	if mark != nil {
+		mark(targets)
+	}
 	if err := assignCanaries(targets, spec.CanaryNodes); err != nil {
 		return systemPlanState{}, err
 	}
@@ -346,8 +390,9 @@ func (g canaryGroup) String() string { return string(g.Tier) + "/" + g.Compatibl
 
 // assignCanaries marks one canary per (tier, arch) group, in place.
 //
-// The default pick is the first target in planned order within the group,
-// which is deterministic and matches what the `planned` event already shows an
+// The default pick is the first target in planned order within the group
+// that is not waiting for a CI job, else the group's first
+// (geekdojo/geekdojo-brain#1229), which is deterministic and matches what the `planned` event already shows an
 // operator. An id in `overrides` replaces the default pick for its own group.
 //
 // Every override problem is an error rather than a silent fallback. An
@@ -363,7 +408,7 @@ func assignCanaries(targets []plannedTarget, overrides []string) error {
 			continue
 		}
 		g := canaryGroup{Tier: t.Tier, Compatible: t.Compatible}
-		if _, seen := chosen[g]; !seen {
+		if c, seen := chosen[g]; !seen || (targets[c].WaitsForJob && !t.WaitsForJob) {
 			chosen[g] = i
 		}
 	}
@@ -439,7 +484,9 @@ func PreviewPlan(
 	spec proto.SystemUpdateSpec,
 	cfg SystemUpdateConfig,
 ) (proto.SystemUpdatePlan, error) {
-	state, err := buildPlan(ctx, store, inv, spec, cfg)
+	// The preview reads each target's use the way the plan step's hold
+	// does, holding nothing, so its waits and canaries are the run's.
+	state, err := buildPlanMarked(ctx, store, inv, spec, cfg, markPlan(ctx, cfg.Holds, "", false))
 	if err != nil {
 		return proto.SystemUpdatePlan{}, err
 	}
@@ -447,6 +494,10 @@ func PreviewPlan(
 	for i, t := range state.Targets {
 		targets[i] = proto.PlanTarget{
 			NodeID: t.NodeID, Tier: t.Tier, Compatible: t.Compatible, Canary: t.Canary,
+		}
+		if t.WaitsForJob {
+			targets[i].WaitsForJob = true
+			targets[i].WaitDetail = previewSentence(ctx, cfg.Holds, t)
 		}
 	}
 	// Only when self is actually a target — an operator whose controlplane is
@@ -508,7 +559,7 @@ func systemPlan(store *Store, inv *inventory.Store, cfg SystemUpdateConfig) jobs
 		if err := json.Unmarshal(sc.Spec, &spec); err != nil {
 			return nil, fmt.Errorf("invalid spec: %w", err)
 		}
-		state, err := buildPlan(sc.Ctx, store, inv, spec, cfg)
+		state, err := buildPlanMarked(sc.Ctx, store, inv, spec, cfg, markPlan(sc.Ctx, cfg.Holds, sc.JobID, true))
 		if err != nil {
 			if r, ok := floorRefusalOf(err); ok {
 				r.log(sc.Ctx, cfg.Log, sc.JobID)
@@ -678,6 +729,17 @@ func planTargets(nodes []*proto.Node, exclude map[string]struct{}, bundleCompat,
 type childDriver struct {
 	submit func(sc *jobs.StepCtx, t plannedTarget) (childID string, err error)
 	wait   func(sc *jobs.StepCtx, childID string) (jobs.Status, error)
+	// node and latest are the start point's reads of a waited board
+	// (geekdojo/geekdojo-brain#1229): its inventory row, and its latest
+	// update's job. Nil skips the already-current check.
+	node   func(ctx context.Context, id string) (*proto.Node, error)
+	latest func(ctx context.Context, id string) (*NodeUpdate, error)
+	// waitCtx is the fleet wait's context; nil is the run's context with
+	// a deadline fleetWaitLimit from the cascade's start.
+	waitCtx func(sc *jobs.StepCtx) (context.Context, context.CancelFunc)
+	// after is the re-read schedule of a waiter whose last read of its
+	// board failed (F-1229-56); nil is time.After.
+	after func(d time.Duration) <-chan time.Time
 }
 
 func liveChildDriver(jobStore *jobs.Store, runner *jobs.Runner, nc *nats.Conn) childDriver {
@@ -711,7 +773,9 @@ func systemCascade(
 	nc *nats.Conn,
 	cfg SystemUpdateConfig,
 ) jobs.DoFn {
-	return systemCascadeWith(store, inv, nc, cfg, liveChildDriver(jobStore, runner, nc))
+	drv := liveChildDriver(jobStore, runner, nc)
+	drv.node, drv.latest = inv.Get, store.LatestNodeUpdate
+	return systemCascadeWith(store, inv, nc, cfg, drv)
 }
 
 // systemCascadeWith is systemCascade with the child driver injected.
@@ -772,6 +836,11 @@ func systemCascadeWith(
 			}
 		}
 		targets := state.Targets
+		gate, endWait := newFleetGate(sc, cfg, drv, state.BundleVer)
+		defer endWait()
+		// Every hold and mark of this run that is left ends with the cascade:
+		// the boards it did not start are reservable at once.
+		defer gate.release(state.targetIDs()...)
 
 		maxInFlight := proto.DefaultMaxInFlight
 		if spec.MaxInFlight != nil {
@@ -876,6 +945,35 @@ func systemCascadeWith(
 			return true
 		}
 
+		// decided records a board the start point answered for with no
+		// child: already at the run's version, or still waiting when the
+		// wait limit passed.
+		decided := func(t plannedTarget, v gateVerdict, detail string) {
+			gridMu.Lock()
+			defer gridMu.Unlock()
+			row := proto.NodeResult{NodeID: t.NodeID, Tier: t.Tier, Compatible: t.Compatible, Canary: t.Canary, Detail: detail}
+			switch v {
+			case gateCurrent:
+				row.Outcome = proto.NodeOutcomeSucceeded
+				sc.Log("info", fmt.Sprintf("%s: %s", t.NodeID, detail))
+				publishSystemChange(nc, proto.SystemUpdateChangeEvt{
+					ParentJobID: sc.JobID, Change: proto.SystemUpdateNodeSucceeded, NodeID: t.NodeID,
+					BundleID: t.BundleSHA256, Detail: detail, Tier: t.Tier, Compatible: t.Compatible,
+					Canary: t.Canary, Ts: time.Now().UTC(),
+				})
+			case gateExpired:
+				row.Outcome = proto.NodeOutcomeNotAttempted
+				sc.Log("error", fmt.Sprintf("%s: %s", t.NodeID, detail))
+			}
+			grid[t.NodeID] = row
+		}
+		// runHeld runs one board and then ends this run's hold and start mark
+		// on it, on every path.
+		runHeld := func(t plannedTarget, isCanary bool) bool {
+			defer gate.release(t.NodeID)
+			return runOne(t, isCanary)
+		}
+
 		// gateEvt publishes a canary_* verdict for one (tier, arch) pair. This
 		// is the fan-out authorisation, distinct from the canary node's own
 		// node_* outcome.
@@ -901,7 +999,24 @@ func systemCascadeWith(
 				canaries = append(canaries, c.NodeID)
 				g := canaryGroup{Tier: c.Tier, Compatible: c.Compatible}
 				sc.Log("info", fmt.Sprintf("canary for %s: %s — fan-out for this architecture is gated on it", g, c.NodeID))
-				if !runOne(c, true) {
+				if gate != nil && !gate.quick(c) {
+					// A canary that waits holds its whole group: nothing of
+					// it starts until the canary has run.
+					switch v, detail := gate.admit(c, nil); v {
+					case gateCurrent:
+						gate.release(c.NodeID)
+						decided(c, v, detail)
+						gateEvt(proto.SystemUpdateCanaryPassed, c, "fan-out authorised for this architecture")
+						continue
+					case gateExpired:
+						gate.release(c.NodeID)
+						decided(c, v, detail)
+						break tiers
+					case gateStopped:
+						break tiers
+					}
+				}
+				if !runHeld(c, true) {
 					canaryFailure = fmt.Sprintf("%s (%s)", c.NodeID, g)
 					gateEvt(proto.SystemUpdateCanaryFailed, c, "fan-out aborted; nothing else was touched")
 					sc.Log("error", fmt.Sprintf(
@@ -975,8 +1090,18 @@ func systemCascadeWith(
 				}
 				return false
 			}
-			runBounded(fanout, k, mayStart, func(t plannedTarget) { runOne(t, false) })
+			if gate == nil {
+				runBounded(fanout, k, mayStart, func(t plannedTarget) { runOne(t, false) })
+				continue
+			}
+			runGated(fanout, k, mayStart, gate, func(t plannedTarget) { runHeld(t, false) }, decided)
+			gate.release(tierIDs(tier.Targets)...)
+			if len(gate.expiredBoards()) > 0 || sc.Ctx.Err() != nil {
+				break tiers
+			}
 		}
+		waitExpired := gate.expiredBoards()
+		logExpired(sc.Ctx, cfg.Log, sc.JobID, waitExpired)
 
 		// The whole report, in PLANNED order — not completion order. Under
 		// bounded parallelism nodes finish in whatever sequence the fleet
@@ -987,6 +1112,9 @@ func systemCascadeWith(
 		results := make([]proto.NodeResult, 0, len(targets))
 		for _, t := range targets {
 			row, attempted := grid[t.NodeID]
+			if attempted && row.Outcome == proto.NodeOutcomeNotAttempted {
+				remaining = append(remaining, t.NodeID) // the wait limit passed
+			}
 			if !attempted {
 				// Under best-effort a target is only left unattempted when
 				// something stopped the run on purpose — the canary gate or a
@@ -1048,6 +1176,7 @@ func systemCascadeWith(
 			Canaries:      canaries,
 			CanaryFailure: canaryFailure,
 			BudgetSpent:   spentTiers,
+			WaitExpired:   waitExpired,
 			Results:       results,
 		})
 	}
@@ -1069,12 +1198,17 @@ type cascadeResult struct {
 	CanaryFailure string `json:"canaryFailure,omitempty"`
 	// BudgetSpent lists the tiers whose failure budget stopped new starts.
 	BudgetSpent []string `json:"budgetSpent,omitempty"`
+	// WaitExpired lists the boards still waiting for a CI job when the
+	// run's wait limit passed (geekdojo/geekdojo-brain#1229).
+	WaitExpired []string `json:"waitExpired,omitempty"`
 }
 
 // terminalError is the run's verdict, or nil. Computed here rather than in the
 // cascade so the report is published before the saga is failed.
 func (r cascadeResult) terminalError() error {
 	switch {
+	case len(r.WaitExpired) > 0:
+		return sentenceError(fmt.Sprintf(msgRunWaitExpired, len(r.WaitExpired), strings.Join(r.WaitExpired, ", "), len(r.Remaining)))
 	case r.CanaryFailure != "":
 		return fmt.Errorf("canary %s failed — aborted before fan-out, %d node(s) untouched",
 			r.CanaryFailure, len(r.Remaining))
@@ -1128,15 +1262,54 @@ func budgetLabel(budget int) string {
 // spent, up to k−1 further failures can still land. Allowing that is the
 // design, not a rounding error.
 func runBounded(targets []plannedTarget, k int, mayStart func() bool, run func(plannedTarget)) {
+	feed := make(chan plannedTarget)
+	stop := make(chan struct{})
+	go func() {
+		defer close(feed)
+		for _, t := range targets {
+			select {
+			case feed <- t:
+			case <-stop:
+				return
+			}
+		}
+	}()
+	runBoundedFeed(feed, nil, k, mayStart, run, func() { close(stop) })
+}
+
+// runBoundedFeed is runBounded over the targets a feed sends, in the order
+// it sends them (geekdojo/geekdojo-brain#1229: a board that waited for its
+// CI job is fed once freed). A value on recheck asks mayStart again with
+// nothing to start, so boards still waiting stop once the budget is spent;
+// nil never asks. stopped is called once when mayStart stops the loop; the
+// feed's sender then sends nothing more.
+func runBoundedFeed(feed <-chan plannedTarget, recheck <-chan struct{}, k int, mayStart func() bool, run func(plannedTarget), stopped func()) {
 	if k < 1 {
 		k = 1
 	}
 	sem := make(chan struct{}, k)
 	var wg sync.WaitGroup
-	for _, t := range targets {
+	for {
+		var t plannedTarget
+		select {
+		case next, ok := <-feed:
+			if !ok {
+				wg.Wait()
+				return
+			}
+			t = next
+		case <-recheck:
+			if mayStart != nil && !mayStart() {
+				stopped()
+				wg.Wait()
+				return
+			}
+			continue
+		}
 		sem <- struct{}{}
 		if mayStart != nil && !mayStart() {
 			<-sem
+			stopped()
 			break
 		}
 		wg.Add(1)

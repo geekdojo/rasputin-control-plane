@@ -26,7 +26,7 @@
 //
 // Pure functions, so the rule executes under `npm test`.
 
-import type { Node } from './types';
+import type { Node, NodeWorkload } from './types';
 
 type TargetNode = Pick<Node, 'id' | 'status' | 'firstSeen' | 'mesh'>;
 
@@ -65,10 +65,30 @@ export function defaultDeployTarget(targets: readonly TargetNode[]): string {
   return best?.id ?? '';
 }
 
-/** The picker's label for one node; an off-mesh node says so. */
-export function deployTargetLabel(n: Pick<Node, 'id' | 'role' | 'architecture' | 'status' | 'mesh'>): string {
+/** What one running item reads as in the picker (geekdojo/geekdojo-brain#1229). */
+function workloadLabel(w: NodeWorkload): string {
+  switch (w.kind) {
+    case 'app':
+      return w.name ?? '';
+    case 'runner-pool-coordinator':
+      return `runner pool coordinator ${w.name ?? ''}`.trim();
+    case 'runner-pool':
+      return `runner pool ${w.name ?? ''}`.trim() + (w.jobRunning ? ' (job running)' : '');
+    case 'bmc-host':
+      return 'BMC host';
+  }
+  return '';
+}
+
+/**
+ * The picker's label for one node; an off-mesh node says so, and what runs
+ * on the node follows its facts.
+ */
+export function deployTargetLabel(n: Pick<Node, 'id' | 'role' | 'architecture' | 'status' | 'mesh' | 'running'>): string {
   const facts = [n.role, n.architecture, n.status, isOffMesh(n) ? 'OFF MESH' : ''].filter(Boolean);
-  return `${n.id} (${facts.join(', ')})`;
+  const running = (n.running ?? []).map(workloadLabel).filter(Boolean);
+  const label = `${n.id} (${facts.join(', ')})`;
+  return running.length > 0 ? `${label}: ${running.join(', ')}` : label;
 }
 
 /**

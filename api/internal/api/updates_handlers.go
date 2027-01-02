@@ -632,7 +632,7 @@ func (s *Server) handleSystemUpdatePlan(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, "exactly one of version or bundleSha256 is required")
 		return
 	}
-	cfg := updater.SystemUpdateConfig{SelfNodeID: s.selfNodeID}
+	cfg := updater.SystemUpdateConfig{SelfNodeID: s.selfNodeID, Holds: s.updaterHolds()}
 	if s.metrics != nil {
 		// Only a real store: a nil *metrics.Store in the interface would be a
 		// reader that panics, where no reader refuses (ERR-CLOSED).

@@ -117,7 +117,7 @@ func TestRunnerPoolJSON_TC1228_20(t *testing.T) {
 	}
 	want := `{"code":"ok","message":"m","correlationId":"c","generation":2,"seq":7,` +
 		`"capacity":{"poolId":"P","generation":2,"limit":1,"eligible":0},` +
-		`"reservation":{"attemptId":"T","nodeId":"N","targetKey":"repo:1","phase":"reserved","generation":2},` +
+		`"reservation":{"attemptId":"T","nodeId":"N","targetKey":"repo:1","phase":"reserved","nodeClean":false,"generation":2},` +
 		`"jobId":"J","currentGeneration":4,"supportedVersions":[1]}`
 	if string(reply) != want {
 		t.Errorf("reply = %s\nwant %s", reply, want)
@@ -159,5 +159,31 @@ func TestRunnerReachParsers_TC1228_17(t *testing.T) {
 	}
 	if err := (RunnerWorkerReach{EgressMode: "github"}).Validate(); err != nil {
 		t.Errorf("Validate refused a default reach: %v", err)
+	}
+}
+
+// TC-1229-57: what runs on a node, on the wire (geekdojo/geekdojo-brain#1229).
+func TestNodeWorkload_TC1229_57(t *testing.T) {
+	for _, c := range []struct{ got, want string }{
+		{NodeWorkloadApp, "app"},
+		{NodeWorkloadRunnerPoolCoordinator, "runner-pool-coordinator"},
+		{NodeWorkloadRunnerPool, "runner-pool"},
+		{NodeWorkloadBMCHost, "bmc-host"},
+	} {
+		if c.got != c.want {
+			t.Errorf("TC-1229-57 kind %q, want %q", c.got, c.want)
+		}
+	}
+	empty, _ := json.Marshal(Node{ID: "n"})
+	if strings.Contains(string(empty), "running") {
+		t.Errorf("TC-1229-57 an empty running list is on the wire: %s", empty)
+	}
+	raw, _ := json.Marshal(Node{ID: "n", Running: []NodeWorkload{{Kind: NodeWorkloadBMCHost}, {Kind: NodeWorkloadRunnerPool, AppID: "a", Name: "ci", JobRunning: true}}})
+	if !strings.Contains(string(raw), `"running":[{"kind":"bmc-host"},{"kind":"runner-pool","appId":"a","name":"ci","jobRunning":true}]`) {
+		t.Errorf("TC-1229-57 running %s", raw)
+	}
+	var back Node
+	if err := json.Unmarshal([]byte(`{"id":"n"}`), &back); err != nil || back.Running != nil {
+		t.Errorf("TC-1229-57 a body with no running decodes to %v (%v)", back.Running, err)
 	}
 }

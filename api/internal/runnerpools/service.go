@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/geekdojo/rasputin-control-plane/api/internal/apps"
@@ -31,11 +32,12 @@ type AppReader interface {
 	Get(ctx context.Context, id string) (*apps.App, error)
 }
 
-// NodeReader reads a node, a missing one being (nil, nil), and lists every
-// node (*inventory.Store).
+// NodeReader reads a node, a missing one being (nil, nil), lists every
+// node, and annotates nodes with their derived status (*inventory.Store).
 type NodeReader interface {
 	Get(ctx context.Context, id string) (*proto.Node, error)
 	List(ctx context.Context) ([]*proto.Node, error)
+	Presence(ctx context.Context, nodes []*proto.Node)
 }
 
 // GrantChecker is the grant (*Grant).
@@ -53,6 +55,14 @@ type JobReader interface {
 	GetJob(ctx context.Context, id string) (*jobs.Job, error)
 }
 
+// Cleaner takes reservations' runners down (*Cleanup): the relay's release
+// and retire, and the resubmission of freed rows GitHub still counts.
+type Cleaner interface {
+	Release(ctx context.Context, poolID, attemptID string) (uint64, error)
+	Retire(ctx context.Context, poolID, attemptID string) (uint64, error)
+	ResubmitKept(ctx context.Context, poolID string) error
+}
+
 // Starter starts one runner (*runnerstart.Service).
 type Starter interface {
 	Start(ctx context.Context, req runnerstart.Request) (runnerstart.Result, error)
@@ -65,19 +75,23 @@ type Deps struct {
 	Apps      AppReader
 	Nodes     NodeReader
 	BMC       BMCHost
+	Workers   WorkerPath
 	Grant     GrantChecker
 	Jobs      JobSubmitter
 	JobStatus JobReader
 	Ledger    Ledger
+	Cleanup   Cleaner
 	Starter   Starter
 	NewID     func() string
 	Now       func() time.Time
 	Log       *slog.Logger
 }
 
-// Service is the runner pool's business service.
+// Service is the runner pool's business service. startsOff logs, once per
+// process, that no pool has usable capacity while starts are off.
 type Service struct {
-	d Deps
+	d         Deps
+	startsOff sync.Once
 }
 
 // New refuses a Deps with a nil field.
@@ -91,6 +105,8 @@ func New(d Deps) (*Service, error) {
 		return nil, errors.New("runnerpools: New: Deps.Nodes is nil")
 	case d.BMC == nil:
 		return nil, errors.New("runnerpools: New: Deps.BMC is nil")
+	case d.Workers == nil:
+		return nil, errors.New("runnerpools: New: Deps.Workers is nil")
 	case d.Grant == nil:
 		return nil, errors.New("runnerpools: New: Deps.Grant is nil")
 	case d.Jobs == nil:
@@ -99,6 +115,8 @@ func New(d Deps) (*Service, error) {
 		return nil, errors.New("runnerpools: New: Deps.JobStatus is nil")
 	case d.Ledger == nil:
 		return nil, errors.New("runnerpools: New: Deps.Ledger is nil")
+	case d.Cleanup == nil:
+		return nil, errors.New("runnerpools: New: Deps.Cleanup is nil")
 	case d.Starter == nil:
 		return nil, errors.New("runnerpools: New: Deps.Starter is nil")
 	case d.NewID == nil:
@@ -504,8 +522,6 @@ func ledgerErr(err error) error {
 	switch {
 	case errors.As(err, &r):
 		return r
-	case errors.Is(err, ErrUnsupported):
-		return refusal(proto.RunnerPoolUnsupported, MsgUnsupported, "the reservation ledger is not available")
 	case errors.Is(err, ErrNoReservation):
 		return refusal(proto.RunnerPoolNotFound, msgNoReservation, "no such reservation")
 	case errors.Is(err, ErrAlreadyStarting):
@@ -523,11 +539,18 @@ func staleGeneration(current uint64) *Refusal {
 }
 
 // Capacity is the pool's limit and its eligible boards. A limit of 0 is
-// paused.
+// paused. Each call first resubmits the pool's freed rows GitHub still
+// counts a runner for, whose job has ended (hand-off item 5); a failure
+// there is logged and the answer stands.
 func (s *Service) Capacity(ctx context.Context, c Caller) (proto.RunnerPoolReply, error) {
 	app, p, err := s.identify(ctx, c, "", false)
 	if err != nil {
 		return proto.RunnerPoolReply{}, err
+	}
+	if err := s.d.Cleanup.ResubmitKept(ctx, p.ID); err != nil {
+		s.d.Log.LogAttrs(ctx, slog.LevelWarn, "kept runner registrations could not be resubmitted",
+			slog.String("component", "runnerpools"), slog.String("event", "runnerpools.resubmit_failed"),
+			slog.String("pool_id", p.ID), slog.String("err", err.Error()))
 	}
 	b, err := s.granted(ctx, app)
 	if err != nil {
@@ -541,9 +564,9 @@ func (s *Service) Capacity(ctx context.Context, c Caller) (proto.RunnerPoolReply
 		return proto.RunnerPoolReply{}, refusal(proto.RunnerPoolPaused, msgPaused, "the limit is 0")
 	}
 	set.Binding = b
-	n, err := s.d.Ledger.Eligible(ctx, set)
+	n, err := s.eligibleCount(ctx, set)
 	if err != nil {
-		return proto.RunnerPoolReply{}, ledgerErr(err)
+		return proto.RunnerPoolReply{}, err
 	}
 	return proto.RunnerPoolReply{Code: proto.RunnerPoolOK, Generation: set.Generation,
 		Capacity: &proto.RunnerPoolCapacity{PoolID: set.PoolID, Generation: set.Generation, Limit: set.Limit, Eligible: n}}, nil
@@ -571,11 +594,52 @@ func (s *Service) Reserve(ctx context.Context, c Caller, poolID string, generati
 		return proto.RunnerPoolReply{}, refusal(proto.RunnerPoolInvalid, msgBadTarget, "the target key is not group:<id> or repo:<id>")
 	}
 	set.Binding = b
-	res, seq, err := s.d.Ledger.Reserve(ctx, ReserveRequest{AppID: app.ID, TargetKey: targetKey, Settings: set})
+	cands, _, err := s.candidates(ctx, set)
+	switch {
+	case errors.Is(err, ErrNoWorkerPath):
+		s.startsUnavailable(ctx, set.PoolID)
+		return proto.RunnerPoolReply{}, refusal(proto.RunnerPoolUnsupported, MsgUnsupported, "this control plane cannot start runner workers yet")
+	case errors.Is(err, errNoWorkerImage):
+		return proto.RunnerPoolReply{}, refusal(proto.RunnerPoolNoEligibleNode, fmt.Sprintf(msgNoWorkerImage, set.Arch), "no worker image for "+set.Arch)
+	case err != nil:
+		return proto.RunnerPoolReply{}, err
+	}
+	res, seq, err := s.d.Ledger.Reserve(ctx, ReserveRequest{AppID: app.ID, TargetKey: targetKey, Settings: set, Candidates: cands})
 	if err != nil {
 		return proto.RunnerPoolReply{}, ledgerErr(err)
 	}
 	return proto.RunnerPoolReply{Code: proto.RunnerPoolOK, Generation: set.Generation, Seq: seq, Reservation: &res}, nil
+}
+
+// eligibleCount is Capacity's eligible boards: 0 while starts are off
+// (logged once) and for a version with no worker image for the pool's
+// architecture, else the ledger's count over the candidates.
+func (s *Service) eligibleCount(ctx context.Context, set Settings) (int, error) {
+	n, _, err := s.Eligible(ctx, set)
+	switch {
+	case errors.Is(err, ErrNoWorkerPath):
+		s.startsUnavailable(ctx, set.PoolID)
+		return 0, nil
+	case errors.Is(err, errNoWorkerImage):
+		return 0, nil
+	}
+	return n, err
+}
+
+// Eligible is the pool's eligible count under set and why each member that
+// is not a free eligible board now is not, the static rule's reason first,
+// then the live facts, then the transaction's. ErrNoWorkerPath and a
+// version with no worker image pass through as errors.
+func (s *Service) Eligible(ctx context.Context, set Settings) (int, []Exclusion, error) {
+	cands, excl, err := s.candidates(ctx, set)
+	if err != nil {
+		return 0, nil, err
+	}
+	n, more, err := s.d.Ledger.Eligible(ctx, set.PoolID, cands)
+	if err != nil {
+		return 0, nil, ledgerErr(err)
+	}
+	return n, append(excl, more...), nil
 }
 
 // StartKind is the system-only job that starts one reserved runner.
@@ -647,12 +711,12 @@ func (s *Service) Start(ctx context.Context, c Caller, poolID string, generation
 // Release gives a reservation back. It needs no grant: cleanup works after a
 // grant is lost (F-1228-01).
 func (s *Service) Release(ctx context.Context, c Caller, poolID, attemptID string) (proto.RunnerPoolReply, error) {
-	return s.cleanup(ctx, c, poolID, attemptID, s.d.Ledger.Release)
+	return s.cleanup(ctx, c, poolID, attemptID, s.d.Cleanup.Release)
 }
 
 // Retire removes a reservation's runner. It needs no grant.
 func (s *Service) Retire(ctx context.Context, c Caller, poolID, attemptID string) (proto.RunnerPoolReply, error) {
-	return s.cleanup(ctx, c, poolID, attemptID, s.d.Ledger.Retire)
+	return s.cleanup(ctx, c, poolID, attemptID, s.d.Cleanup.Retire)
 }
 
 func (s *Service) cleanup(ctx context.Context, c Caller, poolID, attemptID string, op func(ctx context.Context, poolID, attemptID string) (uint64, error)) (proto.RunnerPoolReply, error) {
