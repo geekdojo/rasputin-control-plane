@@ -15,12 +15,14 @@ import {
   putGitHubApp,
 } from '../../lib/api';
 import { holds } from '../../lib/access';
-import { defaultDeployTarget, deployTargetLabel } from '../../lib/deploy-target';
+import { deployTargetLabel } from '../../lib/deploy-target';
 import { useMe } from '../../lib/me-context';
 import {
   archGroups,
   bindBody,
   defaultArch,
+  coordinatorRefusal,
+  defaultCoordinator,
   deployAccess,
   deployPlan,
   deployReady,
@@ -106,7 +108,6 @@ export function DeployDrawer({
   const canReadNodes = holds(me, 'nodes.read');
   const [name, setName] = useState(tile.id);
   const [coordinatorChoice, setCoordinator] = useState('');
-  const coordinator = coordinatorChoice || defaultDeployTarget(deployTargets);
   const [cands, setCands] = useState<RunnerPoolNewCandidates | null>(null);
   const [candsError, setCandsError] = useState<string | null>(null);
   const [archChoice, setArch] = useState('');
@@ -151,6 +152,7 @@ export function DeployDrawer({
   const groups = useMemo(() => archGroups(candidates, tile.arch), [candidates, tile.arch]);
   const arch = archChoice || defaultArch(groups);
   const rows = useMemo(() => rowsFor(candidates, arch), [candidates, arch]);
+  const coordinator = coordinatorChoice || defaultCoordinator(deployTargets, candidates);
 
   const discover = useMemo(() => (body: GitHubAppRequest) => api.discoverGitHubAppForTile(tile.id, body), [api, tile.id]);
   const conn = useGitHubConnect({ discover, arch: arch || 'arm64', keyRef });
@@ -261,11 +263,19 @@ export function DeployDrawer({
               <SectionLabel>COORDINATOR</SectionLabel>
               <Select value={coordinator} onChange={(e) => setCoordinator(e.target.value)} aria-label="Coordinator node">
                 {deployTargets.map((t) => (
-                  <option key={t.id} value={t.id}>
+                  <option key={t.id} value={t.id} disabled={!!coordinatorRefusal(t.id, candidates)}>
                     {deployTargetLabel(t)}
                   </option>
                 ))}
               </Select>
+              {deployTargets.map((t) => {
+                const why = coordinatorRefusal(t.id, candidates);
+                return why ? (
+                  <div key={t.id} data-coordinator-refused={t.id}>
+                    <Hint style={{ marginTop: 5 }}>{why}</Hint>
+                  </div>
+                ) : null;
+              })}
               <Hint style={{ marginTop: 5 }}>
                 For higher security, give the coordinator a node of its own.{' '}
                 <a href={RUNNER_POOL_GUIDE_HREF} target="_blank" rel="noreferrer" style={{ color: ACCENT }}>

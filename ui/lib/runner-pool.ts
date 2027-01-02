@@ -6,6 +6,7 @@
 // the console asks for, when, and in what order.
 
 import { holds, type Me, type OperationName } from './access';
+import { defaultDeployTarget } from './deploy-target';
 import type {
   GitHubAppRequest,
   GitHubAppStatus,
@@ -295,8 +296,11 @@ function workloadWords(w: NodeWorkload): string {
 /**
  * What else runs on a node, for its row: the one reader of Node.running
  * (#1229's field). nodes is the page's GET /api/nodes answer, null when it
- * failed. A failed read, a node missing from it and a node whose running is
- * absent are each unknown, never "nothing else" (F-1233-35).
+ * failed. The api's contract: running is [] for a node it read with nothing
+ * else on it ("nothing else"), the list for a node with workloads, and absent
+ * for a node it did not read. A failed read, a node missing from it and a
+ * node whose running is absent are each unknown, never "nothing else"
+ * (F-1233-35).
  */
 export function runningText(nodeId: string, nodes: readonly Node[] | null): string {
   const running = nodes?.find((n) => n.id === nodeId)?.running;
@@ -347,6 +351,28 @@ export function defaultArch(groups: readonly ArchGroup[]): string {
  */
 export function rowsFor(candidates: readonly RunnerPoolCandidate[], arch: string): RunnerPoolCandidate[] {
   return listedCandidates(candidates).filter((c) => c.architecture === arch || !c.architecture);
+}
+
+/**
+ * Why nodeId cannot take the pool's coordinator, or undefined when it can:
+ * the api's sentence for the configured BMC host (Bryce, 2027-01-01: "keep
+ * the bmc host away from the github runners regardless of coordinator or job
+ * runner"). A3 refuses a new pool's compute node with a reported architecture
+ * only as the BMC host (memberRefusal's order: the role, the BMC host, no
+ * architecture), so that is the candidate this picks; the sentence is the
+ * api's, never matched or copied here.
+ */
+export function coordinatorRefusal(nodeId: string, candidates: readonly RunnerPoolCandidate[]): string | undefined {
+  const c = candidates.find((x) => x.nodeId === nodeId);
+  return c && c.role === 'compute' && c.architecture && c.excluded ? c.excluded : undefined;
+}
+
+/**
+ * The coordinator's default node: the catalog's default deploy target among
+ * the targets coordinatorRefusal allows, so it is never the BMC host.
+ */
+export function defaultCoordinator(targets: readonly Node[], candidates: readonly RunnerPoolCandidate[]): string {
+  return defaultDeployTarget(targets.filter((t) => !coordinatorRefusal(t.id, candidates)));
 }
 
 /** Every pickable node in rows: ALL's ticks. */

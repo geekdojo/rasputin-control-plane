@@ -65,6 +65,8 @@ describe('the catalog page branch', () => {
   test('the runner pool tile opens DeployDrawer with the page nodes, and no second socket', async () => {
     const { r, calls, sockets } = await page();
     const before = sockets();
+    const reads = () => calls.filter((c) => c.url === '/api/nodes').length;
+    const readsBefore = reads();
     await click(button(r.container, 'Install GitHub Actions runner pool'));
     // DeployDrawer: its coordinator picker over the page's targets and its node list.
     const coord = document.querySelector('[aria-label="Coordinator node"]') as HTMLSelectElement;
@@ -75,7 +77,9 @@ describe('the catalog page branch', () => {
     // No InstallDrawer: its INSTALL would be a second button of the tile card's label.
     assert.equal(document.querySelectorAll('button[aria-label="Install GitHub Actions runner pool"]').length, 1, 'an install drawer');
     assert.equal(sockets(), before, 'the drawer opened a socket');
-    assert.equal(calls.filter((c) => c.url === '/api/nodes').length, 1, 'the drawer read the nodes again');
+    // The page reads the nodes once more as any drawer opens (refreshNodes,
+    // geekdojo/geekdojo-brain#1229); the drawer itself reads them never.
+    assert.equal(reads(), readsBefore + 1, 'the drawer read the nodes again');
     // onClose closes it.
     await click(button(document.body, 'Close'));
     assertAbsent(document.querySelector('[aria-label="Coordinator node"]'), 'the drawer stayed open');

@@ -8,7 +8,9 @@ import {
   bindBody,
   boardRow,
   boardsSave,
+  coordinatorRefusal,
   defaultArch,
+  defaultCoordinator,
   DEPLOY_OPERATIONS,
   deployAccess,
   deployPlan,
@@ -210,6 +212,32 @@ describe('runner pool decisions', () => {
     assert.equal(runningText('n1', [{ ...node([]), id: 'other' }]), RUNNING_UNKNOWN);
     assert.equal(runningText('n1', null), RUNNING_UNKNOWN);
     assert.notEqual(RUNNING_UNKNOWN, 'nothing else');
+  });
+
+  // The coordinator is never the BMC host (Bryce, 2027-01-01: "keep the bmc
+  // host away from the github runners regardless of coordinator or job
+  // runner"): coordinatorRefusal answers A3's own sentence for it, and the
+  // default passes over it.
+  test('coordinatorRefusal gives the BMC host the api sentence, and defaultCoordinator never lands on it', () => {
+    const at = (id: string): Node => ({ id, role: 'compute', hostname: id, agentVersion: '', firstSeen: '2027-01-01T00:00:00Z', lastSeen: '', status: 'online' });
+    const API_BMC = 'API-BMC: whatever the api says about its BMC host.';
+    const bmc = cand({ nodeId: 'bmc-host', excluded: API_BMC });
+    const noArch = cand({ nodeId: 'q', architecture: '', excluded: 'Node q has not reported its architecture.' });
+    const fw = cand({ nodeId: 'fw', role: 'firewall', excluded: 'Node fw is a firewall node; a runner pool takes compute nodes only.' });
+    const cands = [cand({ nodeId: 'n1' }), bmc, cand({ nodeId: 'n2' }), noArch, fw];
+    // The BMC host gets the api's sentence, as the api words it.
+    assert.equal(coordinatorRefusal('bmc-host', cands), API_BMC);
+    // Nothing else is refused as a coordinator: not a free compute node, not
+    // a node with no reported architecture (the install takes it), and not a
+    // node A3 does not list.
+    for (const id of ['n1', 'n2', 'q', 'missing']) assert.equal(coordinatorRefusal(id, cands), undefined, id);
+    // All joined at one instant, so the tie goes by ID and 'bmc-host' sorts first.
+    const targets = [at('n1'), at('bmc-host'), at('n2')];
+    assert.equal(defaultCoordinator(targets, cands), 'n1');
+    // Without the api's refusal the same targets default to the BMC host: the skip is what moves it.
+    assert.equal(defaultCoordinator(targets, [cand({ nodeId: 'n1' }), cand({ nodeId: 'bmc-host' }), cand({ nodeId: 'n2' })]), 'bmc-host');
+    // The BMC host alone: no default, so the owner must choose.
+    assert.equal(defaultCoordinator([at('bmc-host')], [bmc]), '');
   });
 
   // TC-1233-56 (the decisions; the rendered toggle is in the component tests)

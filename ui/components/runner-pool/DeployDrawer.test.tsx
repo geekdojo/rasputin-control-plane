@@ -186,6 +186,11 @@ describe('DeployDrawer', () => {
     const coord = field<HTMLSelectElement>('Coordinator node');
     assert.deepEqual(Array.from(coord.options).map((o) => o.value), TARGETS.map((n) => n.id));
     assert.equal(coord.value, 'pi-01');
+    // The BMC host is listed but cannot take the coordinator, with the api's
+    // sentence (Bryce, 2027-01-01); every other target can.
+    for (const o of Array.from(coord.options)) assert.equal(o.disabled, o.value === 'pi-bmc', o.value);
+    assert.equal(body().querySelector('[data-coordinator-refused="pi-bmc"]')?.textContent, BMC_SENTENCE);
+    assert.equal(body().querySelectorAll('[data-coordinator-refused]').length, 1);
     assert.match(rowOf('pi-01').textContent ?? '', /COORDINATOR/);
     assert.match(text, /For higher security, give the coordinator a node of its own\./);
     const guide = Array.from(body().querySelectorAll('a')).find((a) => a.textContent?.startsWith('Guide'));
@@ -212,6 +217,22 @@ describe('DeployDrawer', () => {
     assert.equal(h.discovers.length, 0);
   });
 
+  // The coordinator default never lands on the BMC host (Bryce, 2027-01-01),
+  // even when it is the node the catalog's own default would pick.
+  test('the coordinator defaults past the BMC host even when it joined first', async () => {
+    const h = harness();
+    const nodes = NODES.map((n) => (n.id === 'pi-bmc' ? { ...n, firstSeen: '2026-10-01T00:00:00Z' } : n));
+    const targets = nodes.filter((n) => n.role === 'compute' && n.status !== 'offline');
+    mounted = await render(
+      <MeContext.Provider value={meWith(OWNER_OPS)}>
+        <DeployDrawer tile={TILE} nodes={nodes} deployTargets={targets} onClose={() => undefined} api={h.api} runJob={h.runJob} />
+      </MeContext.Provider>,
+    );
+    const coord = field<HTMLSelectElement>('Coordinator node');
+    assert.equal(coord.value, 'pi-01');
+    assert.doesNotMatch(rowOf('pi-bmc').textContent ?? '', /COORDINATOR/);
+  });
+
   // TC-1233-56: an arm64 tile offers no AMD64 segment (F-1233-37).
   test('an arm64 tile offers no amd64 group and no toggle', async () => {
     const h = harness();
@@ -234,10 +255,11 @@ describe('DeployDrawer', () => {
     assert.equal(deployBtn().disabled, true);
   });
 
-  // TC-1233-55: an unknown running list is said as unknown.
-  test('a failed node read says what runs there is not known', async () => {
+  // TC-1233-55: running [] is "nothing else"; an absent list or an unread node is unknown.
+  test('an empty running list reads nothing else, and an absent one or a failed node read says it is not known', async () => {
     const h = harness();
-    await open(h, OWNER_OPS, NODES.map((n) => ({ ...n, running: undefined })));
+    await open(h, OWNER_OPS, NODES.map((n) => (n.id === 'pi-03' ? { ...n, running: [] } : { ...n, running: undefined })));
+    assert.equal(rowOf('pi-03').querySelector('[data-runs]')?.textContent, 'nothing else');
     assert.equal(rowOf('pi-01').querySelector('[data-runs]')?.textContent, 'what else runs here is not known');
     await mounted!.unmount();
     mounted = undefined;

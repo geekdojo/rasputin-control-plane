@@ -131,8 +131,9 @@ func drPoolTile() tileschema.BundleTile {
 // drWire wires the runner pool as main does, over the fixture's stores: the
 // pool store, the catalog that records the tile into it, the grant over
 // both, the pool service on the fixture's job runner, and ghapp.Service over
-// that grant, with the reservation ledger and holds as main wires them and
-// no worker path. It answers the walk.
+// that grant, with the reservation ledger and holds as main wires them (the
+// holds also answer what runs on each node in GET /api/nodes) and no worker
+// path. It answers the walk.
 func drWire(t *testing.T, f *apiFixture) *suWalk {
 	t.Helper()
 	return drWireWith(t, f, drBMCHost{})
@@ -178,6 +179,7 @@ func drWireWith(t *testing.T, f *apiFixture, bmc runnerpools.BMCHost) *suWalk {
 		f.runner.Register(w)
 	}
 	f.srv.SetRunnerPools(svc)
+	f.srv.SetNodeClaims(holds)
 	now := time.Now().UTC()
 	for _, n := range []proto.Node{
 		{ID: drCoord, Role: proto.RoleCompute, Architecture: "arm64"},
@@ -673,15 +675,22 @@ func (d *drawerWalk) open() {
 	d.snapshot("opened")
 }
 
-// fill picks n1 for the coordinator, clicks ALL, pastes the client ID and
-// then the key, and waits for the scope box and an enabled DEPLOY. No
-// discover may leave before the key. (The fixture's nodes all joined at one
-// instant, so the catalog's default target is the first by ID, the BMC host.)
+// fill checks the coordinator defaults to n1 and cannot be the BMC host,
+// clicks ALL, pastes the client ID and then the key, and waits for the scope
+// box and an enabled DEPLOY. No discover may leave before the key. (The
+// fixture's nodes all joined at one instant, so the catalog's default target
+// alone would be the first by ID, the BMC host; the drawer's default passes
+// over it.)
 func (d *drawerWalk) fill() {
 	d.t.Helper()
-	d.eval(`(() => { const s = document.querySelector('[aria-label="Coordinator node"]');
-Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(s, ` + "'" + drCoord + "'" + `);
-s.dispatchEvent(new Event('change', { bubbles: true })); return ''; })()`)
+	if got := d.eval(`document.querySelector('[aria-label="Coordinator node"]').value`); got != drCoord {
+		d.t.Errorf("the coordinator defaults to %q, want %q: never the BMC host %q", got, drCoord, drBMC)
+	}
+	// The BMC host is listed and cannot take the coordinator, with A3's sentence.
+	if got := d.eval(`(() => { const o = [...document.querySelector('[aria-label="Coordinator node"]').options].find((o) => o.value === '` + drBMC + `');
+return (o ? String(o.disabled) : 'absent') + '|' + (document.querySelector('[data-coordinator-refused="` + drBMC + `"]')?.textContent ?? ''); })()`); got != "true|Node "+drBMC+" is the cluster's BMC host, so it cannot also be one of its boards." {
+		d.t.Errorf("the BMC host's coordinator option reads %q", got)
+	}
 	d.eval(`(() => { document.querySelector('[aria-label="ALL ARM64"]').click(); return ''; })()`)
 	d.paste("Client ID", suClientID)
 	d.snapshot("client ID")
