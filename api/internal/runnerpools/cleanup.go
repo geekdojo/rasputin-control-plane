@@ -181,24 +181,24 @@ func (c *Cleanup) StopJobs(ctx context.Context, node, byJob string) (StopOutcome
 	return out, nil
 }
 
-// Workflows are the release and retire job kinds.
+// Workflows are the release and retire job kinds. Each literal names its
+// kind as a constant, so authz's kind-table scan (TC-1001-16) resolves it.
 func (c *Cleanup) Workflows() []jobs.Workflow {
-	return []jobs.Workflow{c.workflow(ReleaseKind), c.workflow(RetireKind)}
+	return []jobs.Workflow{
+		{Kind: ReleaseKind, System: true, Steps: c.steps(ReleaseKind)},
+		{Kind: RetireKind, System: true, Steps: c.steps(RetireKind)},
+	}
 }
 
-func (c *Cleanup) workflow(kind string) jobs.Workflow {
-	return jobs.Workflow{
-		Kind:   kind,
-		System: true,
-		Steps: []jobs.WorkflowStep{{Name: "teardown", Timeout: cleanupStepTimeout, Irreversible: true,
-			Do: func(sc *jobs.StepCtx) (json.RawMessage, error) {
-				var spec cleanupSpec
-				if err := decodeSpec(sc.Spec, &spec, kind); err != nil {
-					return nil, err
-				}
-				return nil, c.teardown(sc.Ctx, sc.JobID, spec.AttemptID)
-			}}},
-	}
+func (c *Cleanup) steps(kind string) []jobs.WorkflowStep {
+	return []jobs.WorkflowStep{{Name: "teardown", Timeout: cleanupStepTimeout, Irreversible: true,
+		Do: func(sc *jobs.StepCtx) (json.RawMessage, error) {
+			var spec cleanupSpec
+			if err := decodeSpec(sc.Spec, &spec, kind); err != nil {
+				return nil, err
+			}
+			return nil, c.teardown(sc.Ctx, sc.JobID, spec.AttemptID)
+		}}}
 }
 
 // teardown is a cleanup job's step: the one teardown the row calls for,

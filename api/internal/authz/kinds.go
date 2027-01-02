@@ -290,6 +290,9 @@ var kindTable = func() map[string]rule {
 	// handler submits (geekdojo/geekdojo-brain#1228).
 	add(control, "runner_pool.set_members", "runner_pool.set_network", "runner_pool.set_limit")
 	add(sysOnly, "runner_pool.start")
+	// The runner pool's cleanup jobs: release and retire, submitted by the
+	// ledger's cleanup and by StopJobs (geekdojo/geekdojo-brain#1229).
+	add(sysOnly, "runner_pool.release", "runner_pool.retire")
 	// The OS outcome kinds: recorded from what the OS reports.
 	add(never, "os.seal_key", "os.store_init", "os.store_provision", "os.store_rollback", "os.store_migrate")
 	return t
