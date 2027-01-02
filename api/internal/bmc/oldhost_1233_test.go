@@ -516,3 +516,296 @@ func TestF1233_BMCCoord_OldHostFormerHostsParser(t *testing.T) {
 		t.Error("a move with the list unreadable wrote nothing and answered nil")
 	}
 }
+
+// liveBMC is the registration metadata of an agent running an active BMC
+// backend, as publishRegistered sends it.
+func liveBMC(pinned bool) map[string]any {
+	m := map[string]any{proto.MetadataBMCTargets: []string{"node-1"}}
+	if pinned {
+		m[proto.MetadataBMCConfigPinned] = true
+	}
+	return m
+}
+
+// fakeClock is the reconcile's rate-limit clock, moved by the test.
+type fakeClock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (c *fakeClock) now() time.Time { c.mu.Lock(); defer c.mu.Unlock(); return c.t }
+func (c *fakeClock) add(d time.Duration) {
+	c.mu.Lock()
+	c.t = c.t.Add(d)
+	c.mu.Unlock()
+}
+
+// clocked is the rig's reconciler on a fake clock.
+func (r *ohRig) clocked(t *testing.T) (*reconciler, *fakeClock) {
+	t.Helper()
+	c := &fakeClock{t: time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)}
+	rec := r.reconciler(t, idle)
+	rec.now = c.now
+	return rec, c
+}
+
+func (r *ohRig) registerMeta(t *testing.T, rec *reconciler, node string, meta map[string]any) {
+	t.Helper()
+	subj, data := regMsg(t, node, meta)
+	rec.onRegistered(subj, data)
+}
+
+// recordSettings writes the BMC settings as an earlier release left them,
+// with no former-host list.
+func (r *ohRig) recordSettings(t *testing.T, kind, host string) {
+	t.Helper()
+	for k, v := range map[string]string{setup.KeyBMCBackend: kind, setup.KeyBMCHostNode: host} {
+		if err := r.st.Set(r.f.ctx, k, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestF1233_BMCCoord_OldHostUpgradeLiveBackend (review new-3): under an
+// earlier release the host moved from h1 to h2 and h1 kept its backend; the
+// list does not exist. After the upgrade both register with a live backend.
+// h1 is listed and barred, is sent the off, and is allowed again only after
+// its OK ack; h2, the recorded host, is neither listed nor sent the off.
+func TestF1233_BMCCoord_OldHostUpgradeLiveBackend(t *testing.T) {
+	r := newOHRig(t)
+	r.recordSettings(t, "mock", "h2")
+	r.agents.online("h1", true) // its first answer is not OK
+	r.agents.online("h2", false)
+	rec, clock := r.clocked(t)
+	r.registerMeta(t, rec, "h2", liveBMC(false))
+	r.registerMeta(t, rec, "h1", liveBMC(false))
+	if l := r.former(t); !slices.Equal(l, []string{"h1"}) {
+		t.Fatalf("former hosts %q, want [h1]", l)
+	}
+	if got, want := r.barred(t, "h1"), fmt.Sprintf(ohCoordSentence, "h1"); got != want {
+		t.Errorf("h1 before its ack: %q, want %q", got, want)
+	}
+	if n := r.agents.offCount("h1"); n != 1 {
+		t.Errorf("h1 was sent %d offs, want 1", n)
+	}
+	if ev := r.events(); !slices.Contains(ev, "WARN bmc.live_backend_barred") {
+		t.Errorf("log %q, want WARN bmc.live_backend_barred", ev)
+	}
+	r.agents.online("h1", false)
+	clock.add(61 * time.Second)
+	r.registerMeta(t, rec, "h1", nil) // the off's re-registration advertises nothing
+	if n := r.agents.offCount("h1"); n != 2 {
+		t.Errorf("h1 was sent %d offs, want 2", n)
+	}
+	if l := r.former(t); len(l) != 0 {
+		t.Errorf("former hosts %q after the ack, want none", l)
+	}
+	if s := r.barred(t, "h1"); s != "" {
+		t.Errorf("h1 still barred after its ack: %q", s)
+	}
+	if n := r.agents.offCount("h2"); n != 0 {
+		t.Errorf("the recorded host was sent %d offs", n)
+	}
+}
+
+// A node that advertises no BMC backend is not listed, and is sent nothing.
+func TestF1233_BMCCoord_OldHostNoBMCNotListed(t *testing.T) {
+	r := newOHRig(t)
+	r.recordSettings(t, "mock", "h2")
+	r.agents.online("h3", false)
+	rec, _ := r.clocked(t)
+	r.registerMeta(t, rec, "h3", nil)
+	r.registerMeta(t, rec, "h3", map[string]any{proto.MetadataBMCTargets: []string{}})
+	if l := r.former(t); len(l) != 0 {
+		t.Errorf("former hosts %q, want none", l)
+	}
+	if n := r.agents.offCount("h3"); n != 0 {
+		t.Errorf("h3 was sent %d offs", n)
+	}
+	if s := r.barred(t, "h3"); s != "" {
+		t.Errorf("h3 barred: %q", s)
+	}
+}
+
+// With no host or no backend recorded (a rebuilt control plane, or BMC
+// switched off), a node with a live backend is barred and sent no off: it may
+// run the cluster's only power control.
+func TestF1233_BMCCoord_OldHostLiveBackendNoHostRecorded(t *testing.T) {
+	for _, c := range []struct{ name, kind, host string }{
+		{"nothing recorded", "", ""},
+		{"no backend", "", "h2"},
+		{"no host", "mock", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newOHRig(t)
+			r.recordSettings(t, c.kind, c.host)
+			r.agents.online("h1", false)
+			rec, _ := r.clocked(t)
+			r.registerMeta(t, rec, "h1", liveBMC(false))
+			if l := r.former(t); !slices.Equal(l, []string{"h1"}) {
+				t.Errorf("former hosts %q, want [h1]", l)
+			}
+			if n := r.agents.offCount("h1"); n != 0 {
+				t.Errorf("h1 was sent %d offs, want none", n)
+			}
+		})
+	}
+}
+
+// A pinned node with a live backend that is not the host is barred, is sent
+// no off, and a later registration sends none either.
+func TestF1233_BMCCoord_OldHostPinnedBarredNoOff(t *testing.T) {
+	r := newOHRig(t)
+	r.recordSettings(t, "mock", "h2")
+	r.agents.online("h1", false)
+	rec, clock := r.clocked(t)
+	r.registerMeta(t, rec, "h1", liveBMC(true))
+	clock.add(2 * time.Minute)
+	r.registerMeta(t, rec, "h1", liveBMC(true))
+	if l := r.former(t); !slices.Equal(l, []string{"h1"}) {
+		t.Errorf("former hosts %q, want [h1]", l)
+	}
+	if got, want := r.barred(t, "h1"), fmt.Sprintf(ohCoordSentence, "h1"); got != want {
+		t.Errorf("h1: %q, want %q", got, want)
+	}
+	if n := r.agents.offCount("h1"); n != 0 {
+		t.Errorf("the pinned node was sent %d offs, want none", n)
+	}
+}
+
+// With the list or the settings unreadable, a live backend is sent no off,
+// and the failure is logged at ERROR.
+func TestF1233_BMCCoord_OldHostLiveBackendUnreadable(t *testing.T) {
+	t.Run("list", func(t *testing.T) {
+		r := newOHRig(t)
+		r.recordSettings(t, "mock", "h2")
+		if err := r.st.Set(r.f.ctx, KeyFormerHosts, "not json"); err != nil {
+			t.Fatal(err)
+		}
+		r.agents.online("h1", false)
+		rec, _ := r.clocked(t)
+		r.registerMeta(t, rec, "h1", liveBMC(false))
+		if n := r.agents.offCount("h1"); n != 0 {
+			t.Errorf("h1 was sent %d offs with the list unreadable", n)
+		}
+		if ev := r.events(); !slices.Contains(ev, "ERROR bmc.former_hosts_unread") {
+			t.Errorf("log %q, want ERROR bmc.former_hosts_unread", ev)
+		}
+	})
+	t.Run("settings", func(t *testing.T) {
+		r := newOHRig(t)
+		r.recordSettings(t, "mock", "h2")
+		r.agents.online("h1", false)
+		rec, _ := r.clocked(t)
+		if err := r.st.Close(); err != nil {
+			t.Fatal(err)
+		}
+		r.registerMeta(t, rec, "h1", liveBMC(false))
+		if n := r.agents.offCount("h1"); n != 0 {
+			t.Errorf("h1 was sent %d offs with the settings unreadable", n)
+		}
+		if ev := r.events(); !slices.Contains(ev, "ERROR bmc.former_hosts_unread") {
+			t.Errorf("log %q, want ERROR bmc.former_hosts_unread", ev)
+		}
+	})
+}
+
+// The rate limit holds a re-send back for one minute and lets it through
+// after, on the reconcile's clock.
+func TestF1233_BMCCoord_OldHostRateLimitExpires(t *testing.T) {
+	r := newOHRig(t)
+	r.recordSettings(t, "mock", "h2")
+	if err := recordHostMove(r.f.ctx, r.st, "h1", "h2"); err != nil {
+		t.Fatal(err)
+	}
+	r.agents.online("h1", true) // refuses every off
+	rec, clock := r.clocked(t)
+	r.register(t, rec, "h1")
+	clock.add(59 * time.Second)
+	r.register(t, rec, "h1")
+	if n := r.agents.offCount("h1"); n != 1 {
+		t.Fatalf("h1 was sent %d offs within the minute, want 1", n)
+	}
+	clock.add(2 * time.Second)
+	r.register(t, rec, "h1")
+	if n := r.agents.offCount("h1"); n != 2 {
+		t.Errorf("h1 was sent %d offs after the minute, want 2", n)
+	}
+}
+
+// TestF1233_BMCCoord_OldHostResendAfterSubscribe (review new-2): once
+// subscribed, the reconcile sends the off to every listed node under the same
+// rules: never to the recorded host, not while a configure job is in flight,
+// and not with no backend recorded. StartReconcile does it by itself.
+func TestF1233_BMCCoord_OldHostResendAfterSubscribe(t *testing.T) {
+	listed := func(t *testing.T, r *ohRig) {
+		t.Helper()
+		if err := r.st.Set(r.f.ctx, KeyFormerHosts, `["h1","h2","h3"]`); err != nil {
+			t.Fatal(err)
+		}
+		for _, n := range []string{"h1", "h2", "h3"} {
+			r.agents.online(n, false)
+		}
+	}
+	t.Run("rules", func(t *testing.T) {
+		r := newOHRig(t)
+		r.recordSettings(t, "mock", "h2")
+		listed(t, r)
+		busy := true
+		rec := r.reconciler(t, func() bool { return busy })
+		rec.switchOffListed()
+		for _, n := range []string{"h1", "h3"} {
+			if c := r.agents.offCount(n); c != 0 {
+				t.Errorf("%s was sent %d offs while a configure job was in flight", n, c)
+			}
+		}
+		busy = false
+		rec.switchOffListed()
+		for _, n := range []string{"h1", "h3"} {
+			if c := r.agents.offCount(n); c != 1 {
+				t.Errorf("%s was sent %d offs, want 1", n, c)
+			}
+		}
+		if c := r.agents.offCount("h2"); c != 0 {
+			t.Errorf("the recorded host was sent %d offs", c)
+		}
+		if l := r.former(t); !slices.Equal(l, []string{"h2"}) {
+			t.Errorf("former hosts %q, want [h2]", l)
+		}
+	})
+	t.Run("no backend", func(t *testing.T) {
+		r := newOHRig(t)
+		r.recordSettings(t, "", "h2")
+		listed(t, r)
+		r.reconciler(t, idle).switchOffListed()
+		for _, n := range []string{"h1", "h2", "h3"} {
+			if c := r.agents.offCount(n); c != 0 {
+				t.Errorf("%s was sent %d offs with no backend recorded", n, c)
+			}
+		}
+	})
+	t.Run("StartReconcile", func(t *testing.T) {
+		r := newOHRig(t)
+		r.recordSettings(t, "mock", "h2")
+		if err := recordHostMove(r.f.ctx, r.st, "h1", "h2"); err != nil {
+			t.Fatal(err)
+		}
+		r.agents.online("h1", false)
+		unsub, err := StartReconcile(r.f.nc, r.st, func(context.Context) (bool, error) { return false, nil },
+			func(context.Context, string, any, string) error { return nil }, slog.New(r.logs), r.f.svc.cfg.MAC)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(unsub)
+		deadline := time.Now().Add(5 * time.Second)
+		for !slices.Contains(r.events(), "INFO bmc.former_host_off") {
+			if time.Now().After(deadline) {
+				t.Fatalf("no off confirmed within 5s of subscribing; log %q, offs %d", r.events(), r.agents.offCount("h1"))
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if l := r.former(t); len(l) != 0 {
+			t.Errorf("former hosts %q after the ack", l)
+		}
+	})
+}
