@@ -136,8 +136,8 @@ func TestConfigureJob_CredentialReachesOnlyTheBus(t *testing.T) {
 				t.Errorf("the stored spec carries the credential: %s", done.Spec)
 			}
 			steps, _ := jst.ListSteps(f.ctx, j.ID)
-			if len(steps) != 4 { // validate, stop_ci_job, push, record
-				t.Fatalf("recorded %d steps, want 4", len(steps))
+			if len(steps) != 5 { // validate, stop_ci_job, push, record, switch_off_old_host
+				t.Fatalf("recorded %d steps, want 5", len(steps))
 			}
 			for _, s := range steps {
 				if strings.Contains(string(s.Result), tc.stored) || strings.Contains(s.Error, tc.stored) {
