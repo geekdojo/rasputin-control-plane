@@ -15,6 +15,7 @@ package bmc
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -99,6 +100,7 @@ func (a *agents) count(node string) int {
 type fhRig struct {
 	f      *fixture
 	st     *setup.Store
+	stPath string
 	agents *agents
 	holds  *runnerpools.Holds
 	pr     *poolRig
@@ -112,7 +114,7 @@ func newFHRig(t *testing.T) *fhRig {
 	for _, id := range []string{"h1", "h2", "h3", "node-1"} {
 		insertNode(t, f, inv, id)
 	}
-	st, _ := setupStoreAt(t)
+	st, stPath := setupStoreAt(t)
 	pr := realHolds(t, f.nc)
 	store, err := runnerpools.OpenStore(f.ctx, filepath.Join(t.TempDir(), "pools.db"), time.Now, slog.New(slog.DiscardHandler))
 	if err != nil {
@@ -126,7 +128,7 @@ func newFHRig(t *testing.T) *fhRig {
 	}
 	logs := &recLog{}
 	pr.runner.Register(ConfigureWorkflow(f.svc, inv, st, NewSessionManager(f.svc), nil, holds, slog.New(logs)))
-	return &fhRig{f: f, st: st, agents: newAgents(t, f.nc, "h1", "h2", "h3"), holds: holds, pr: pr, logs: logs}
+	return &fhRig{f: f, st: st, stPath: stPath, agents: newAgents(t, f.nc, "h1", "h2", "h3"), holds: holds, pr: pr, logs: logs}
 }
 
 // configure runs a bmc.configure job of kind on host, and answers the
@@ -433,6 +435,61 @@ func TestF1233_BMCCoord_FormerHostLiveBackendListed(t *testing.T) {
 			t.Errorf("node-1: %q, want %q", got, want)
 		}
 	})
+}
+
+// failWrites makes every write of key to the rig's setup store fail, with a
+// trigger on the settings table the store writes through.
+func (r *fhRig) failWrites(t *testing.T, key string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", r.stPath+"?_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, op := range []string{"INSERT", "UPDATE"} {
+		q := fmt.Sprintf(`CREATE TRIGGER fail_%s BEFORE %s ON settings WHEN NEW.key='%s' BEGIN SELECT RAISE(ABORT,'injected'); END`,
+			strings.ToLower(op), op, key)
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestF1233_BMCCoord_FormerHostRecordWriteFails (F-1233-83): the new host's
+// agent registers advertising the BMC mid-job and acks the push, then the
+// record step's write of the backend, or of the host, fails. The job fails,
+// the recorded host stays h1, and node-1, which runs the backend, stays
+// listed and is refused as the coordinator's node with the former-host
+// sentence: the record step takes the new host off the list only once the
+// host is written.
+func TestF1233_BMCCoord_FormerHostRecordWriteFails(t *testing.T) {
+	for _, key := range []string{setup.KeyBMCBackend, setup.KeyBMCHostNode} {
+		t.Run(key, func(t *testing.T) {
+			r := newFHRig(t)
+			r.move(t, "h1")
+			r.failWrites(t, key)
+			r.midJobAgent(t, r.reconciler(inFlight), "node-1", func(cmd proto.BMCConfigureCmd) []byte {
+				buf, _ := json.Marshal(proto.BMCConfigureAck{OK: true, ConfigHash: cmd.ConfigHash})
+				return buf
+			})
+			done := r.configure(t, "mock", "node-1")
+			if done.Status != jobs.StatusFailed || !strings.Contains(done.Error, "injected") {
+				t.Fatalf("move: %s %q, want failed on the %s write", done.Status, done.Error, key)
+			}
+			if ev := r.events(); !slices.Contains(ev, "WARN bmc.live_backend_barred") {
+				t.Errorf("log %q: the mid-job registration was not listed", ev)
+			}
+			if h := r.host(t); h != "h1" {
+				t.Errorf("the BMC host became %q, want h1", h)
+			}
+			if l := r.former(t); !slices.Contains(l, "node-1") {
+				t.Errorf("former hosts %q, want node-1 listed", l)
+			}
+			if got, want := r.barred(t, "node-1"), fmt.Sprintf(fhSentence, "node-1"); got != want {
+				t.Errorf("node-1: %q, want %q", got, want)
+			}
+		})
+	}
 }
 
 // TestF1233_BMCCoord_FormerHostUnreadableList (case 6, the BMC side): a

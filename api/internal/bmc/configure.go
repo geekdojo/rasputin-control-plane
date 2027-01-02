@@ -587,8 +587,10 @@ func configureRecord(st *setup.Store) jobs.DoFn {
 			return json.Marshal(spec)
 		}
 		// The host being replaced goes on the former-host list before the
-		// new host is written, so no failure between the two leaves it
-		// unbarred; the new host comes off the list (a move back).
+		// new host is written, and the new host comes off the list (a move
+		// back, or a mid-job registration) only after it is written, so no
+		// failure between the writes leaves a node running the backend
+		// neither the recorded host nor listed (F-1233-83).
 		old, err := st.Get(sc.Ctx, setup.KeyBMCHostNode)
 		if err != nil {
 			return nil, fmt.Errorf("read the recorded BMC host: %w", err)

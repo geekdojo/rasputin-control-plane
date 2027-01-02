@@ -225,8 +225,9 @@ func advertisesBMC(ev proto.NodeRegisteredEvt) bool {
 // listed (fail closed): listing only keeps a node out of runner pools. It
 // lists while a bmc.configure job is in flight too: a move's new host
 // registers before the record step writes it, and the record step takes it
-// off the list again under the same lock (recordHostMove). A move that fails
-// after the agent applied it leaves the node listed (F-1233-83). A list that
+// off the list again under the same lock, only once it has written the host
+// (recordHostMove). A move that fails after the agent applied it, at the
+// push or at the record step's writes, leaves the node listed (F-1233-83). A list that
 // cannot be read or written logs at ERROR; every runner-pool rule refuses on
 // that same unreadable list.
 func (r *reconciler) barLiveBackend(node string) {

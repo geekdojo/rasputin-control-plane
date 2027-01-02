@@ -76,24 +76,33 @@ func changeFormerHosts(ctx context.Context, st *setup.Store, change func([]strin
 	return nil
 }
 
-// recordHostMove puts old on the list (unless it is "" or the new host) and
-// takes the new host off it, then runs write, the record step's writes of
-// the backend and the new host, all under formerHostsMu. The list is written
-// first, so a failure never leaves the old host unbarred. A list that
-// cannot be read or written is an error, and write does not run.
+// recordHostMove moves the recorded BMC host from old to host, all under
+// formerHostsMu, in three steps: it puts old on the list (unless it is "" or
+// host), runs write (the record step's writes of the backend and the new
+// host), and only then takes host off the list (a move back, or a mid-job
+// registration barLiveBackend listed). Each failure stops it and is
+// returned, and each leaves every node that may run the backend either the
+// recorded host or listed (F-1233-83): a list that cannot be read or written
+// at the first step writes nothing, and write does not run; a failed write leaves host on the list if
+// it was there; a failed last step leaves host, now recorded, also listed,
+// which only keeps a barred node barred.
 func recordHostMove(ctx context.Context, st *setup.Store, old, host string, write func() error) error {
 	formerHostsMu.Lock()
 	defer formerHostsMu.Unlock()
 	if err := changeFormerHosts(ctx, st, func(list []string) []string {
-		out := slices.DeleteFunc(slices.Clone(list), func(id string) bool { return id == host })
-		if old != "" && old != host && !slices.Contains(out, old) {
-			out = append(out, old)
+		if old == "" || old == host || slices.Contains(list, old) {
+			return list
 		}
-		return out
+		return append(slices.Clone(list), old)
 	}); err != nil {
 		return err
 	}
-	return write()
+	if err := write(); err != nil {
+		return err
+	}
+	return changeFormerHosts(ctx, st, func(list []string) []string {
+		return slices.DeleteFunc(slices.Clone(list), func(id string) bool { return id == host })
+	})
 }
 
 // listUnlessHost puts node on the list unless it is the recorded host, both
